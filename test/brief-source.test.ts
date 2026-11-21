@@ -1,8 +1,8 @@
 /**
  * The Brief on the screens' layer (screens redesign Task 17), held by its
- * source where node cannot build its DOM: the panel's stream is filled
- * through OsPanel.setStream, the sheet is shown through sheet.show (which
- * dressPanel wraps), keys are weighed rather than left as text buttons, and
+ * source where node cannot build its DOM: it mounts on the screens' shell
+ * (os/screen.ts, Stage 4), whose stream is filled through OsPanel.setStream
+ * and whose sheet is shown through sheet.show (which dressPanel wraps), keys are weighed rather than left as text buttons, and
  * the old dateline is gone with its import.
  */
 import assert from 'node:assert/strict';
@@ -14,16 +14,20 @@ import { fileURLToPath } from 'node:url';
 const UI = join(dirname(fileURLToPath(import.meta.url)), '..', 'app', 'src', 'ui');
 const src = readFileSync(join(UI, 'brief.ts'), 'utf8');
 const words = readFileSync(join(UI, 'brief-words.ts'), 'utf8');
+const shell = readFileSync(join(UI, 'os', 'screen.ts'), 'utf8');
 
-test('the Brief fills its stream through the panel, never a stream of its own', () => {
-  assert.match(src, /panel\.setStream\(streamWords\(/);
+test('the Brief fills its stream through the shell, never a stream of its own', () => {
+  assert.match(src, /screen\.setStream\(streamWords\(/);
+  assert.match(shell, /setStream: \(words\) => panel\.setStream\(words\)/);
   assert.doesNotMatch(src, /createStream/);
 });
 
-test('the Brief is dressed as the panel and shown through the sheet', () => {
-  assert.match(src, /dressPanel\(sheet\)/);
-  assert.match(src, /sheet\.show\(\)/);
-  assert.doesNotMatch(src, /panel\.show/);
+test('the Brief mounts on the shell, which dresses it as the panel and shows it through the sheet', () => {
+  assert.match(src, /mountScreen\(parent, 'brief', /);
+  assert.doesNotMatch(src, /createSheet|dressPanel/);
+  assert.match(shell, /dressPanel\(sheet\)/);
+  assert.match(shell, /sheet\.show\(\)/);
+  assert.doesNotMatch(shell, /panel\.show/);
 });
 
 test('every key is weighed with its sum, and named with it', () => {
@@ -33,9 +37,11 @@ test('every key is weighed with its sum, and named with it', () => {
 });
 
 test('the pins are fed the city, and shown and hidden with the screen', () => {
-  assert.match(src, /createPins\(parent, sheet\.root, sheet\.body, opts\.city\)/);
-  assert.match(src, /pins\.show\(\)/);
-  assert.match(src, /pins\.hide\(\)/);
+  assert.match(src, /city: opts\.city/);
+  assert.doesNotMatch(src, /createPins/);
+  assert.match(shell, /createPins\(parent, sheet\.root, list, o\.city, /);
+  assert.match(shell, /pins\.show\(\)/);
+  assert.match(shell, /pins\.hide\(\)/);
 });
 
 test('a run summary is revealed by a sweep, never typed', () => {

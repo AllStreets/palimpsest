@@ -1,7 +1,7 @@
 /**
  * The morning brief (#/brief): his morning page, rebuilt on the screens'
  * layer (screens redesign Task 17, the locked Targeting direction). The
- * panel is dressed by os/panel.ts: the head is the near plate, with the day,
+ * panel is the screens' shell (os/screen.ts): the head is the near plate, with the day,
  * the since readout, the three head figures and the two rangefinders; the
  * list is the four ledgers over the stream of the brief's own words. Each row
  * is a designator, where and when, the headline and its figures, and its keys
@@ -28,7 +28,7 @@ import { EFFECT } from './brief-actions';
 import { actedLine, actionLabel, briefMeta, briefTitle, capBounds, emptyMorning, grantState, HANDLED_HEAD, headFigures, itemReadouts, itemSentence, keyAria, keySum, kindWords, pinToneOf, sinceLine, streamWords, toneOf, usageLine, waitingGroups, weightOf } from './brief-words';
 import { agreementLine } from './school-words';
 import { WORK_KINDS } from '../../../shared/school-rules';
-import { createSheet, el, textButton } from './controls';
+import { el, textButton } from './controls';
 import { awardRounds, type Names } from './detail';
 import { handoffs } from './handoffs';
 import { coalesce, namesOf, refusal } from './pages';
@@ -37,9 +37,9 @@ import { externalLink } from './external';
 import { summaryBlocks, summaryNodes } from './summary-md';
 import { weighKey } from './os/control';
 import { scanOnce, typeIn } from './os/motion';
-import { dressPanel } from './os/panel';
-import { createPins, type OsCity, type PinTarget } from './os/pins';
+import type { OsCity, PinTarget } from './os/pins';
 import { agreementScales, figure, rangefinder, readoutRow, segmentBar } from './os/readout';
+import { mountScreen } from './os/screen';
 import { subjectKey } from './os/subject';
 
 export interface BriefScreen {
@@ -89,17 +89,10 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
   // The palette (Phase 5) goes where the brief's items go: the city's flight to a tower, and the one event stream.
   handoffs.listen = opts.listen;
   handoffs.flyToTower = (repo) => opts.flyToFloor({ repo, floorId: null, agentId: null });
-  const sheet = createSheet(parent, 'brief', '', opts.onDismiss);
-  // The screens' panel: the brackets, the rail, three panes and the stream. Its show wraps the sheet's, so the
-  // sheet is always shown through sheet.show (Task 5).
-  const panel = dressPanel(sheet);
-  const head = panel.head;
-  // Scrolled, the head folds to its slim bar (the day and the three figures on one line), and opens again at the
-  // top. Only a class changes; the fold is opacity and transform (brief.css), so the list never lays out again.
-  sheet.body.addEventListener('scroll', () => {
-    const on = sheet.body.scrollTop > 4;
-    if ((sheet.root.dataset.scrolled === 'true') !== on) sheet.root.dataset.scrolled = String(on);
-  }, { passive: true });
+  // The screens' shell (Stage 4): the panel, its brackets, rail, panes and stream, the head's fold to its slim bar
+  // (the day and the three figures on one line) when the list scrolls, and the pins with their lock.
+  const screen = mountScreen(parent, 'brief', { title: '', onDismiss: opts.onDismiss, city: opts.city });
+  const { sheet, head } = screen;
   const title = head.querySelector<HTMLElement>('.sheet-title')!;
   // The day is the page's heading: no kicker over it. The sheet is named for the screen it is.
   sheet.root.setAttribute('aria-label', 'Brief');
@@ -154,16 +147,6 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
   handledList.hidden = true;
   secs.get('waiting')!.box.append(handledHead, handledList);
 
-  // The pins over the city. The Brief stands for the app's life, so the pins' scroll listener and observer on the
-  // list stay with it; both only mark a flag while the pins are hidden.
-  const pins = createPins(parent, sheet.root, sheet.body, opts.city);
-  /** What the pins were last given, so an unchanged brief sets nothing. */
-  let pinKey = '';
-  let targets: PinTarget[] = [];
-  /** The row under the pointer and the row holding focus: the lock follows hover, then focus, then the default. */
-  let hoverId: string | null = null;
-  let focusId: string | null = null;
-  let activeWas: { id: string | null; row: HTMLElement | null } = { id: null, row: null };
   /** Whether the since line types in on the next render: once per open. */
   let typeSince = false;
   let sinceText: string | null = null;
@@ -573,6 +556,8 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
   function row(item: BriefItem, now: number, n: number | null): HTMLElement {
     const li = el('li', `brief-item k-${item.kind}`);
     li.dataset.item = item.id;
+    // The shell's lock follows this row by its id, under the pointer and holding focus.
+    li.dataset.target = item.id;
     li.dataset.kind = item.kind;
     if (item.repo) li.dataset.repo = item.repo;
     li.dataset.tone = toneOf(item.kind);
@@ -673,44 +658,11 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
       p.setAttribute('role', 'alert');
       li.append(p);
     }
-    // The lock follows the row under the pointer, then the one holding focus.
-    li.addEventListener('pointerenter', () => {
-      hoverId = item.id;
-      aim();
-    });
-    li.addEventListener('pointerleave', () => {
-      if (hoverId === item.id) hoverId = null;
-      aim();
-    });
-    li.addEventListener('focusin', () => {
-      focusId = item.id;
-      aim();
-    });
-    li.addEventListener('focusout', (e) => {
-      if (focusId === item.id && !li.contains(e.relatedTarget as Node | null)) focusId = null;
-      aim();
-    });
     return li;
   }
 
-  /** The item the lock is on: the hovered target, else the focused one, else the autonomy ask, else the first. */
-  function activeId(): string | null {
-    const has = (id: string | null): id is string => !!id && targets.some((t) => t.id === id);
-    if (has(hoverId)) return hoverId;
-    if (has(focusId)) return focusId;
-    return (targets.find((t) => t.tone === 'grant') ?? targets[0])?.id ?? null;
-  }
-
-  /** Puts the lock on the active item and marks its row; nothing is written when neither moved. */
-  function aim(): void {
-    const id = activeId();
-    const r = id ? rows.get(id)?.el ?? null : null;
-    if (id === activeWas.id && r === activeWas.row) return;
-    activeWas.row?.classList.remove('is-active');
-    r?.classList.add('is-active');
-    activeWas = { id, row: r };
-    pins.setActive(id, r);
-  }
+  /** Where the lock rests when no row is hovered or focused: the autonomy ask, else the first. */
+  const restOf = (targets: PinTarget[]): string | null => (targets.find((t) => t.tone === 'grant') ?? targets[0])?.id ?? null;
 
   /** The pins' targets: the open waiting items with a district, numbered in list order. */
   function pinTargets(open: BriefItem[]): PinTarget[] {
@@ -860,14 +812,9 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
       } else fill(s.list, list, now, seen, numbers, true);
     }
     for (const id of [...rows.keys()]) if (!seen.has(id)) rows.delete(id);
-    panel.setStream(streamWords(b, names));
-    const key = JSON.stringify(next);
-    if (key !== pinKey) {
-      pinKey = key;
-      targets = next;
-      pins.setTargets(next);
-    }
-    aim();
+    screen.setStream(streamWords(b, names));
+    // The shell gives the pins only a changed list, and re-aims the lock: hover, then focus, then the rest.
+    screen.setTargets(next, restOf(next));
     if (focusNext) {
       const f = focusNext;
       focusNext = null;
@@ -881,32 +828,25 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
     show() {
       if (!sheet.shown) {
         typeSince = true;
-        sheet.show();
-        pins.show();
+        screen.show();
         unlisten = opts.listen(onEvent);
       }
       render();
       read();
     },
     hide() {
-      sheet.hide();
-      pins.hide();
-      delete sheet.root.dataset.scrolled;
+      screen.hide();
       unlisten?.();
       unlisten = null;
       sinceStop?.();
       sinceStop = null;
       for (const stop of typing.splice(0)) stop();
-      pins.setActive(null, null);
       whyOpen.clear();
       tierOpen.clear();
       capOpen = false;
       quiet.clear();
       errors.clear();
       rows.clear();
-      hoverId = null;
-      focusId = null;
-      activeWas = { id: null, row: null };
       for (const s of secs.values()) s.list.replaceChildren();
       handledList.replaceChildren();
     },

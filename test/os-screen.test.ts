@@ -1,0 +1,43 @@
+/**
+ * The screens' shell (app/src/ui/os/screen.ts, Stage 4 Task 2): on a crowded board the pins get at most `max`
+ * targets, taken from the rows nearest the list's visible window, in list order, and rows that cannot be placed
+ * (a null top) come last (Review Focus 4).
+ */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import { targetsInView } from '../app/src/ui/os/screen.js';
+
+const ROW = 30;
+const rows = (n: number): Array<{ id: string }> => Array.from({ length: n }, (_, i) => ({ id: `r${i}` }));
+const topOf = (id: string): number => Number(id.slice(1)) * ROW;
+/** A window from the top of row `a` to the foot of row `b`. */
+const over = (a: number, b: number): { top: number; bottom: number } => ({ top: a * ROW, bottom: (b + 1) * ROW - 1 });
+
+test('40 rows with the window over rows 18 to 24: 20 targets, the window in them, in list order', () => {
+  const got = targetsInView(rows(40), topOf, over(18, 24));
+  assert.equal(got.length, 20);
+  const ids = got.map((t) => t.id);
+  for (let i = 18; i <= 24; i++) assert.ok(ids.includes(`r${i}`), `row ${i} is pinned`);
+  const idx = ids.map((id) => Number(id.slice(1)));
+  assert.deepEqual(idx, [...idx].sort((a, b) => a - b), 'in list order');
+  // The nearest the window: one unbroken run of rows around it, six or seven on each side.
+  assert.deepEqual(idx, Array.from({ length: 20 }, (_, i) => idx[0] + i));
+  assert.ok(idx[0] >= 11 && idx[0] <= 12, `the run starts at row ${idx[0]}`);
+});
+
+test('rows with a null top come last', () => {
+  const ts = rows(6);
+  const top = (id: string): number | null => (id === 'r1' || id === 'r3' ? null : topOf(id));
+  const got = targetsInView(ts, top, over(0, 5)).map((t) => t.id);
+  assert.deepEqual(got, ['r0', 'r2', 'r4', 'r5', 'r1', 'r3']);
+  // With room for fewer, the placed rows win.
+  assert.deepEqual(targetsInView(ts, top, over(0, 5), 4).map((t) => t.id), ['r0', 'r2', 'r4', 'r5']);
+});
+
+test('max is honoured', () => {
+  assert.equal(targetsInView(rows(40), topOf, over(0, 3), 5).length, 5);
+  assert.deepEqual(targetsInView(rows(40), topOf, over(0, 3), 5).map((t) => t.id), ['r0', 'r1', 'r2', 'r3', 'r4']);
+  assert.equal(targetsInView(rows(3), topOf, over(0, 3)).length, 3);
+  assert.deepEqual(targetsInView(rows(10), topOf, over(0, 9), 0), []);
+});
