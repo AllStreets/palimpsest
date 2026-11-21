@@ -236,6 +236,33 @@ test('the contrast reader resolves what control.css writes', () => {
   assert.equal(decls(KEY).border, '0');
 });
 
+// ---------------------------------------------------------------- the held grant switch (Stage 4, Task 3)
+
+const SWITCH = '.os-switch[data-weight]';
+const SWITCH_HELD = ".os-switch[data-weight][aria-disabled='true']";
+const GRANT_SWITCH_ON = ".os-switch[data-weight='grant'][aria-checked='true']";
+const GRANT_SWITCH_HELD = ".os-switch[data-weight='grant'][aria-disabled='true']";
+
+test("a held grant switch keeps its red word at 4.5:1: it never takes the whole switch's opacity", () => {
+  assert.ok(decls(SWITCH_HELD).opacity, 'control.css dims a held switch');
+  // A held grant switch that is on: the cascade from the base switch through held, on and held grant.
+  const d = cascade(SWITCH, SWITCH_HELD, GRANT_SWITCH_ON, GRANT_SWITCH_HELD);
+  const opacity = d.opacity === undefined ? 1 : Number(d.opacity);
+  assert.equal(opacity, 1, `a held grant switch fades to ${d.opacity}`);
+  // Its word is in the on-ink, which is red, standing on the panel at its thinnest.
+  assert.equal(d['--os-sw-ink'], 'var(--os-red)', 'the grant switch is red while on');
+  const red = paint(d['--os-sw-ink']);
+  const ratio = contrast(lay(PANEL, { rgb: red.rgb, a: opacity }), PANEL);
+  assert.ok(ratio >= 4.5, `the held grant switch's word is ${ratio.toFixed(2)}:1`);
+  // It still reads as held: its ticks and its slot dim, as the held grant key's reticle does.
+  const parts = [...CONTROL.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter(([, sel]) => args(sel.trim()).some((x) => x.startsWith(GRANT_SWITCH_HELD + ' ')));
+  for (const part of ['.os-key-ret', '.os-switch-slot']) {
+    const rule = parts.find(([, sel]) => args(sel.trim()).includes(`${GRANT_SWITCH_HELD} ${part}`));
+    assert.ok(rule, `a held grant switch does not dim its ${part}`);
+    assert.match(rule[2], /opacity:\s*0\.45/, `a held grant switch's ${part} is not at 0.45`);
+  }
+});
+
 // ---------------------------------------------------------------- the pins' and the lock's tags on their backplate (Task 10)
 
 const PINS_CSS = readFileSync(new URL('../app/src/ui/os/pins.css', import.meta.url), 'utf8')

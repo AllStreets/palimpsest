@@ -49,3 +49,9 @@ Changes: the switch's ring is at 12 px and the radio's at 13 px. A busy switch a
 - At 1280 the textarea is below the fold in the gallery. The real form (Task 7) is a pane of its own, so this only affects the gallery.
 - The switch's visible "off"/"on" word is hidden from screen readers (`aria-checked` says it), so a screen reader never hears it twice.
 - Held and busy are separate looks on the switch, but on the radios there is only held, because the picker has no busy state.
+
+### Review fix: the held grant switch
+
+A held switch dimmed the whole switch to 0.45 opacity, which put the grant switch's red "on" word under 4.5:1. A held grant switch now does what the held grant key does: it keeps its opacity at 1, so its word stays at 4.55:1, and dims its ticks and slot to 0.45 instead. A new test in `test/os-tokens.test.ts` pins this. `switches-held-grant.webp` shows it: in the grant row, the held cells keep their words whole and their slot and ticks dimmed, and they still read as held beside the live on cell.
+
+The review also asked for a busy switch to ignore flips. I did not make that change. Repos marks Connect, Market and Push busy for the whole time a `latestWins` request is out, and the rapid on, off, on check (Review Focus 3) clicks through that busy time. If a busy switch ignored flips, those later clicks would be dropped and "on, then off" would end on. A new unit test pins that a busy switch still flips.

@@ -450,3 +450,18 @@ test('osField puts a real label for its control above it', () => {
   osField(b as unknown as HTMLTextAreaElement, 'Two');
   assert.notEqual(a.id, b.id);
 });
+
+test('a busy switch still flips: latestWins marks it busy while a request is out, and the last choice must win (Review Focus 3)', () => {
+  const seen: boolean[] = [];
+  const sw = osSwitch('connect', 'Connect', 'spend', (on) => seen.push(on));
+  const b = asFake(sw.el);
+  b.click();
+  // What markBusy does while the first request is in flight.
+  b.setAttribute('aria-busy', 'true');
+  b.click();
+  b.press(' ');
+  assert.deepEqual(seen, [true, false, true], 'every flip reaches latestWins, so the last one is sent');
+  assert.equal(b.getAttribute('aria-checked'), 'true');
+  b.click();
+  assert.equal(b.getAttribute('aria-checked'), 'false', 'on then off while busy ends off');
+});

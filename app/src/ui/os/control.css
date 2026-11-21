@@ -472,6 +472,18 @@
   opacity: 0.45;
   cursor: default;
 }
+/*
+ * A held grant switch cannot dim by opacity: its red word at 0.45 falls under
+ * 4.5:1 over the panel. As the held grant key does, it keeps its words whole
+ * and dims its ticks and its slot instead. Same shape, plainly held.
+ */
+.os-switch[data-weight='grant'][aria-disabled='true'] {
+  opacity: 1;
+}
+.os-switch[data-weight='grant'][aria-disabled='true'] .os-key-ret,
+.os-switch[data-weight='grant'][aria-disabled='true'] .os-switch-slot {
+  opacity: 0.45;
+}
 .os-switch[data-weight][aria-busy='true'] {
   cursor: progress;
 }
