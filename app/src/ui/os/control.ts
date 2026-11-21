@@ -11,7 +11,14 @@
  * The reticle is four child ticks, so each corner moves on its own diagonal
  * by transform alone; the key's own ::after stays free for the .os-focus ring.
  * The sum is set as text. No CSS import, so this runs in node.
+ *
+ * In the same family: osSwitch (a breaker in a reticle, its on-ink by weight),
+ * osField (a readout well with its label above) and osRadios (segments, the
+ * checked one locked in its own reticle).
  */
+import type { Switch } from '../controls.js';
+
+export type { Switch } from '../controls.js';
 
 export const WEIGHTS = ['look', 'decide', 'spend', 'grant'] as const;
 export type Weight = (typeof WEIGHTS)[number];
@@ -83,4 +90,180 @@ export function osKey(label: string, weight: Weight, onClick: () => void, opts: 
   b.addEventListener('click', onClick);
   weighKey(b, weight, opts.sum);
   return b;
+}
+
+// ---------------------------------------------------------------- the switch
+
+/**
+ * A designed on/off switch: a square slot with a scale along its floor and a
+ * carriage that slides home, its on-ink set by `weight`, a mono off/on word
+ * beside it, and the whole held in corner ticks. role=switch, aria-checked,
+ * class `os-switch ${className}`. Keeps createSwitch's Switch interface.
+ *
+ * Space and Enter are taken in hand, not left to the button's own click, so a
+ * key flips it exactly once wherever the browser would also click. A disabled
+ * switch stays in the tab order and says so with aria-disabled.
+ */
+export function osSwitch(className: string, label: string, weight: Weight, onChange: (on: boolean) => void): Switch {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = `os-switch ${className}`.trim();
+  b.classList.add('os-focus');
+  b.dataset.weight = weight;
+  b.setAttribute('role', 'switch');
+  b.setAttribute('aria-label', label);
+  const slot = span('os-switch-slot');
+  slot.setAttribute('aria-hidden', 'true');
+  slot.append(span('os-switch-lit'), span('os-switch-car'));
+  const word = span('os-switch-word os-figs', 'off');
+  word.setAttribute('aria-hidden', 'true');
+  b.append(reticle(), slot, word);
+
+  const sw: Switch = {
+    el: b,
+    on: false,
+    set(on) {
+      sw.on = on;
+      b.setAttribute('aria-checked', String(on));
+      word.textContent = on ? 'on' : 'off';
+    },
+    setDisabled(disabled) {
+      if (disabled) b.setAttribute('aria-disabled', 'true');
+      else b.removeAttribute('aria-disabled');
+    },
+  };
+  sw.set(false);
+  const flip = (): void => {
+    if (b.getAttribute('aria-disabled') === 'true') return;
+    sw.set(!sw.on);
+    onChange(sw.on);
+  };
+  b.addEventListener('click', flip);
+  b.addEventListener('keydown', (e) => {
+    if (e.key !== ' ' && e.key !== 'Enter') return;
+    e.preventDefault();
+    if (!e.repeat) flip();
+  });
+  // A button clicks on Space's release; that click is the keydown's, already flipped.
+  b.addEventListener('keyup', (e) => {
+    if (e.key === ' ') e.preventDefault();
+  });
+  return sw;
+}
+
+// ---------------------------------------------------------------- the field
+
+let fieldSeq = 0;
+
+/**
+ * An input, select or textarea dressed as a readout field: its label above in
+ * the mono, a real <label for>, and the control in a dark well held by corner
+ * ticks that close in and take the amber ring on keyboard focus. A select gets
+ * a drawn caret. The control keeps its id if it has one. Returns the field.
+ */
+export function osField<E extends HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>(control: E, label: string): HTMLElement {
+  if (!control.id) control.id = `os-field-${++fieldSeq}`;
+  const field = document.createElement('div');
+  field.className = 'os-field';
+  const lab = document.createElement('label');
+  lab.className = 'os-field-label';
+  lab.htmlFor = control.id;
+  lab.textContent = label;
+  const well = span('os-field-well');
+  well.dataset.control = control.tagName.toLowerCase();
+  control.classList.add('os-field-control');
+  well.append(reticle(), control);
+  if (control.tagName.toLowerCase() === 'select') {
+    const caret = span('os-field-caret');
+    caret.setAttribute('aria-hidden', 'true');
+    well.append(caret);
+  }
+  field.append(lab, well);
+  return field;
+}
+
+// ---------------------------------------------------------------- the segmented radios
+
+/**
+ * Segmented radios: a mono label above, then a row of segments, role=radiogroup
+ * with roving tabindex. Each segment is a reticle segment: the checked one is
+ * locked in its own amber corners and lit. `sum` (a tier's credits) sits in a
+ * window at the segment's foot and is part of its name. Arrow keys, Home and
+ * End move the check and the focus together and pick; `set` checks without
+ * picking; `disable` holds the group where it is.
+ */
+export function osRadios<V extends string>(
+  label: string,
+  choices: Array<{ value: V; text: string; sum?: string }>,
+  value: V,
+  onPick: (v: V) => void,
+  className?: string,
+): { root: HTMLElement; set(v: V): void; disable(on: boolean): void } {
+  const root = document.createElement('div');
+  root.className = className ? `os-radios ${className}` : 'os-radios';
+  const head = span('os-radios-label', label);
+  head.setAttribute('aria-hidden', 'true');
+  const group = document.createElement('div');
+  group.className = 'os-radios-row';
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-label', label);
+  root.append(head, group);
+
+  let held = false;
+  const segs = choices.map((c) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'os-radio os-focus';
+    b.setAttribute('role', 'radio');
+    b.dataset.value = c.value;
+    b.setAttribute('aria-label', c.sum ? `${c.text}, ${c.sum}` : c.text);
+    b.append(reticle(), span('os-radio-text', c.text));
+    if (c.sum) b.append(span('os-radio-sum os-figs', c.sum));
+    group.append(b);
+    return b;
+  });
+
+  const check = (v: V): void => {
+    for (const [i, b] of segs.entries()) {
+      const on = choices[i].value === v;
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+    }
+  };
+  const pick = (i: number, focus: boolean): void => {
+    if (held) return;
+    check(choices[i].value);
+    if (focus) segs[i].focus();
+    onPick(choices[i].value);
+  };
+  for (const [i, b] of segs.entries()) {
+    b.addEventListener('click', () => {
+      if (b.getAttribute('aria-checked') !== 'true') pick(i, false);
+    });
+    b.addEventListener('keydown', (e) => {
+      const n = segs.length;
+      let next = -1;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (i + 1) % n;
+      else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (i - 1 + n) % n;
+      else if (e.key === 'Home') next = 0;
+      else if (e.key === 'End') next = n - 1;
+      if (next < 0) return;
+      e.preventDefault();
+      pick(next, true);
+    });
+  }
+  check(value);
+  return {
+    root,
+    set: check,
+    disable(on) {
+      held = on;
+      for (const b of segs) {
+        if (on) b.setAttribute('aria-disabled', 'true');
+        else b.removeAttribute('aria-disabled');
+      }
+      if (on) group.setAttribute('aria-disabled', 'true');
+      else group.removeAttribute('aria-disabled');
+    },
+  };
 }

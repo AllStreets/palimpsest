@@ -296,6 +296,72 @@
   }
 }
 
+/* The controls kind stands wide: the keys down the left, the switches, radios and fields down the right. */
+.os-gallery.is-wide {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-content: start;
+  column-gap: 72px;
+  width: min(100vw, 1560px);
+}
+.os-gallery-col.is-forms > .os-gallery-label {
+  margin: 0 0 18px;
+}
+.os-gallery-col.is-forms > .os-gallery-label ~ .os-gallery-label {
+  margin-top: 34px;
+}
+.os-gallery-switches {
+  display: grid;
+  grid-template-columns: max-content repeat(5, max-content);
+  align-items: center;
+  column-gap: 22px;
+  row-gap: 14px;
+  padding-left: 6px;
+}
+.os-gallery-swname {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding-right: 10px;
+}
+.os-gallery-swname .os-gallery-wword {
+  font-size: 17px;
+}
+.os-gallery-radios {
+  display: grid;
+  gap: 22px;
+  padding-left: 6px;
+}
+.os-gallery-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 20px 28px;
+  max-width: 560px;
+  padding-left: 6px;
+}
+.os-gallery-fields .is-wide {
+  grid-column: 1 / -1;
+}
+@media (max-width: 1400px) {
+  .os-gallery.is-wide {
+    column-gap: 56px;
+    padding-right: 40px;
+  }
+  .os-gallery-switches {
+    column-gap: 14px;
+    row-gap: 8px;
+  }
+  .os-gallery-col.is-forms > .os-gallery-label ~ .os-gallery-label {
+    margin-top: 22px;
+  }
+  .os-gallery-radios {
+    gap: 14px;
+  }
+  .os-gallery-fields {
+    gap: 14px 20px;
+  }
+}
+
 /* The readouts: each instrument in its own band. */
 .os-gallery-readout {
   margin-bottom: 40px;

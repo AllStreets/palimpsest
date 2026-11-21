@@ -306,6 +306,182 @@
   animation-play-state: paused;
 }
 
+/* ---------------------------------------------------------------- the switch: a breaker in a reticle */
+
+/*
+ * Not a pill and not a knob: a square slot with a scale along its floor, and
+ * a square carriage that slides home and lights in its weight's ink, with a
+ * mono off/on word beside it, the whole held in four corner ticks. Off, the
+ * carriage is an empty frame at the slot's start. On, it is solid at the end
+ * and the slot behind it is lit. Red is the grant's, and only while on.
+ */
+.os-switch[data-weight] {
+  /* The on-ink, set per weight below; the ticks' ink, arm and thickness. */
+  --os-sw-ink: var(--os-amber);
+  --os-sw-lit: rgba(var(--os-amber-rgb), 0.16);
+  --os-tick: rgba(var(--os-amber-rgb), 0.45);
+  --os-arm: 5px;
+  --os-th: 1.5px;
+  --os-ret-out: 0px;
+  position: relative;
+  isolation: isolate;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  margin: 0;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  appearance: none;
+  color: var(--os-dim);
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.os-switch[data-weight]:focus-visible {
+  outline: none;
+}
+.os-switch[data-weight].os-focus::after {
+  /* Far enough past the switch's own ticks that the ring reads as a second, outer frame. */
+  inset: -12px;
+}
+/* Off, the ticks stand off and faint; aimed at, they draw nearer; on, they lock onto the switch in its ink. */
+.os-switch[data-weight] .os-key-tick {
+  opacity: 0.6;
+  transform: translate(calc(var(--dx) * 3px), calc(var(--dy) * 3px));
+}
+.os-switch[data-weight]:not([aria-disabled='true'], [aria-busy='true']):is(:hover, :focus-visible) .os-key-tick {
+  opacity: 1;
+  transform: translate(calc(var(--dx) * 1px), calc(var(--dy) * 1px));
+}
+
+/* The slot: a dark square well with a scale of fine ticks along its floor. */
+.os-switch-slot {
+  position: relative;
+  box-sizing: border-box;
+  flex: none;
+  width: 46px;
+  height: 18px;
+  background:
+    repeating-linear-gradient(to right, rgba(var(--os-amber-rgb), 0.3) 0 1px, transparent 1px 5px) left 3px bottom 2px / calc(100% - 6px) 3px no-repeat,
+    rgba(var(--os-ground-rgb), 0.75);
+  box-shadow: inset 0 0 0 1px rgba(var(--os-amber-rgb), 0.32);
+}
+/* The light behind the carriage, faded in when on. */
+.os-switch-lit {
+  position: absolute;
+  inset: 0;
+  background: var(--os-sw-lit);
+  box-shadow: inset 0 0 0 1px var(--os-sw-ink);
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+/* The carriage: an empty frame off, a solid block on, with a dark notch for a grip. */
+.os-switch-car {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  box-sizing: border-box;
+  width: 18px;
+  height: 12px;
+  border: 1.5px solid var(--os-dim);
+  transition: transform var(--os-base) var(--os-ease);
+}
+.os-switch-car::before,
+.os-switch-car::after {
+  content: '';
+  position: absolute;
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+.os-switch-car::before {
+  inset: -1.5px;
+  background: var(--os-sw-ink);
+}
+.os-switch-car::after {
+  top: 2px;
+  bottom: 2px;
+  left: 50%;
+  width: 3px;
+  margin-left: -1.5px;
+  background:
+    linear-gradient(var(--os-ground), var(--os-ground)) left / 1px 100% no-repeat,
+    linear-gradient(var(--os-ground), var(--os-ground)) right / 1px 100% no-repeat;
+}
+.os-switch-word {
+  min-width: 3ch;
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+}
+
+.os-switch[data-weight][aria-checked='true'] {
+  --os-tick: var(--os-sw-ink);
+}
+.os-switch[data-weight][aria-checked='true'] .os-key-tick {
+  opacity: 1;
+  transform: none;
+}
+.os-switch[data-weight][aria-checked='true'] .os-switch-lit,
+.os-switch[data-weight][aria-checked='true'] .os-switch-car::before,
+.os-switch[data-weight][aria-checked='true'] .os-switch-car::after {
+  opacity: 1;
+}
+.os-switch[data-weight][aria-checked='true'] .os-switch-car {
+  transform: translateX(22px);
+  border-color: var(--os-sw-ink);
+}
+.os-switch[data-weight][aria-checked='true'] .os-switch-word {
+  color: var(--os-sw-ink);
+}
+
+/* The on-ink by weight: look ice, decide the plain ink, spend amber, the grant red. */
+.os-switch[data-weight='look'] {
+  --os-sw-ink: var(--os-ice);
+  --os-sw-lit: rgba(var(--os-ice-rgb), 0.14);
+}
+.os-switch[data-weight='decide'] {
+  --os-sw-ink: var(--os-ink);
+  --os-sw-lit: rgba(var(--os-amber-rgb), 0.1);
+}
+.os-switch[data-weight='spend'] {
+  --os-sw-ink: var(--os-amber);
+  --os-sw-lit: rgba(var(--os-amber-rgb), 0.2);
+}
+.os-switch[data-weight='spend'][aria-checked='true'] .os-switch-slot {
+  box-shadow: var(--os-glow-spend);
+}
+/* Off, a grant switch is amber like any other; it turns red only once it is on. */
+.os-switch[data-weight='grant'][aria-checked='true'] {
+  --os-sw-ink: var(--os-red);
+  --os-sw-lit: rgba(var(--os-red-rgb), 0.2);
+}
+.os-switch[data-weight='grant'][aria-checked='true'] .os-switch-slot {
+  box-shadow:
+    inset 0 0 0 1px rgba(var(--os-red-rgb), 0.6),
+    0 0 14px rgba(var(--os-red-rgb), 0.35);
+}
+
+/* Held: dim, same shape. Waiting on the engine: the carriage dims where it stands. */
+.os-switch[data-weight][aria-disabled='true'] {
+  opacity: 0.45;
+  cursor: default;
+}
+.os-switch[data-weight][aria-busy='true'] {
+  cursor: progress;
+}
+.os-switch[data-weight][aria-busy='true'] .os-switch-car {
+  opacity: 0.55;
+}
+.os-switch[data-weight][aria-busy='true'] .os-switch-lit {
+  opacity: 0.35;
+}
+
 /* ---------------------------------------------------------------- still: every mark at rest */
 
 @media (prefers-reduced-motion: reduce) {
@@ -315,7 +491,11 @@
   }
   .os-key[data-weight],
   .os-key[data-weight]::before,
-  .os-key-tick {
+  .os-key-tick,
+  .os-switch-lit,
+  .os-switch-car,
+  .os-switch-car::before,
+  .os-switch-car::after {
     transition: none;
   }
 }
@@ -327,5 +507,15 @@
   }
   .os-key-tick {
     border-color: ButtonText;
+  }
+  .os-switch-slot {
+    border: 1px solid ButtonText;
+  }
+  .os-switch-car {
+    border-color: ButtonText;
+  }
+  .os-switch[aria-checked='true'] .os-switch-car {
+    background: Highlight;
+    forced-color-adjust: none;
   }
 }

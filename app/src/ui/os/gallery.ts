@@ -15,7 +15,7 @@ import * as THREE from 'three';
 import { projectToView } from '../../city/labels.js';
 import { contrast, hex, over } from '../contrast.js';
 import { createSheet } from '../controls.js';
-import { osKey, WEIGHTS, type Weight } from './control.js';
+import { osField, osKey, osRadios, osSwitch, WEIGHTS, type Weight } from './control.js';
 import { scanOnce, typeIn } from './motion.js';
 import { dressPanel } from './panel.js';
 import { createPins, type OsCity, type PinTarget } from './pins.js';
@@ -176,13 +176,13 @@ const KEYS: Record<Weight, { label: string; sum?: string; for: string }> = {
 const STATES = ['at rest', 'focused', 'disabled', 'busy'] as const;
 
 /**
- * The controls: each of the four weights, lightest to heaviest, at rest,
+ * The keys: each of the four weights, lightest to heaviest, at rest,
  * focused, disabled and busy. Keyboard focus can be on one key only, so the
  * grant's focused key takes it on mount; the others carry
  * data-gallery-focus, for a still that focuses each in turn.
  */
-function controlsSpecimen(host: HTMLElement): void {
-  host.append(el('p', 'os-gallery-label', 'Keys, lightest to heaviest'));
+function keysColumn(col: HTMLElement): HTMLButtonElement | null {
+  col.append(el('p', 'os-gallery-label', 'Keys, lightest to heaviest'));
   let first: HTMLButtonElement | null = null;
   for (const w of WEIGHTS) {
     const spec = KEYS[w];
@@ -205,8 +205,115 @@ function controlsSpecimen(host: HTMLElement): void {
       states.append(cell);
     }
     row.append(states);
-    host.append(row);
+    col.append(row);
   }
+  return first;
+}
+
+/** Each weight's switch in the specimen: the Repos switch it stands for. */
+const SWITCHES: Record<Weight, { cls: string; name: string; for: string }> = {
+  look: { cls: 'follow', name: 'Follow', for: 'a view' },
+  decide: { cls: 'market', name: 'Market', for: 'Market' },
+  spend: { cls: 'connect', name: 'Connect', for: 'Connect' },
+  grant: { cls: 'push', name: 'Push', for: 'Push mode' },
+};
+
+/** The switch states shown: off, on, held off, held on, busy on. */
+const SWITCH_STATES: Array<{ word: string; on: boolean; held?: boolean; busy?: boolean }> = [
+  { word: 'off', on: false },
+  { word: 'on', on: true },
+  { word: 'held', on: false, held: true },
+  { word: 'held on', on: true, held: true },
+  { word: 'busy', on: true, busy: true },
+];
+
+/**
+ * The switches, the segmented radios and the fields, in every state: each
+ * weight's switch off, on, held and busy (only the grant's is red, and only
+ * on); a tier picker with its sums, a filter, and a held picker; and an input,
+ * a select, a number, a textarea and a held input. Every one is live: the
+ * switches flip and the radios pick. Each kind of control has one carrying
+ * data-gallery-focus, for a still that focuses it.
+ */
+function formsColumn(col: HTMLElement): void {
+  col.append(el('p', 'os-gallery-label', 'Switches, by weight'));
+  const grid = el('div', 'os-gallery-switches');
+  grid.append(el('span', ''));
+  for (const s of SWITCH_STATES) grid.append(el('span', 'os-gallery-role', s.word));
+  for (const w of WEIGHTS) {
+    const spec = SWITCHES[w];
+    const name = el('p', 'os-gallery-swname');
+    name.append(el('span', 'os-gallery-wword', w[0].toUpperCase() + w.slice(1)), el('span', 'os-gallery-role', spec.for));
+    grid.append(name);
+    for (const st of SWITCH_STATES) {
+      const sw = osSwitch(spec.cls, `${spec.name}, ${st.word}`, w, () => {});
+      sw.set(st.on);
+      if (st.held) sw.setDisabled(true);
+      if (st.busy) sw.el.setAttribute('aria-busy', 'true');
+      if (st.word === 'on') sw.el.dataset.galleryFocus = `switch-${w}`;
+      const cell = el('div', 'os-gallery-swcell');
+      cell.append(sw.el);
+      grid.append(cell);
+    }
+  }
+  col.append(grid);
+
+  col.append(el('p', 'os-gallery-label', 'Segmented radios'));
+  const radios = el('div', 'os-gallery-radios');
+  const tier = osRadios('Tier', [
+    { value: 'quick', text: 'Quick', sum: '20 cr' },
+    { value: 'standard', text: 'Standard', sum: '60 cr' },
+    { value: 'deep', text: 'Deep', sum: '140 cr' },
+  ], 'standard', () => {});
+  tier.root.querySelector<HTMLElement>('[aria-checked="true"]')?.setAttribute('data-gallery-focus', 'radios');
+  const show = osRadios('Show', [
+    { value: 'all', text: 'All' },
+    { value: 'open', text: 'Open' },
+    { value: 'bidding', text: 'Bidding' },
+    { value: 'mine', text: 'Mine' },
+  ], 'open', () => {});
+  const held = osRadios('Tier, held while a run is out', [
+    { value: 'quick', text: 'Quick', sum: '20 cr' },
+    { value: 'standard', text: 'Standard', sum: '60 cr' },
+  ], 'quick', () => {});
+  held.disable(true);
+  radios.append(tier.root, show.root, held.root);
+  col.append(radios);
+
+  col.append(el('p', 'os-gallery-label', 'Fields'));
+  const fields = el('div', 'os-gallery-fields');
+  const title = document.createElement('input');
+  title.type = 'text';
+  title.value = 'Fix the nightly export window';
+  title.dataset.galleryFocus = 'field';
+  const repo = document.createElement('select');
+  for (const r of ['harbor-ledger', 'kumo', 'quarry']) repo.append(new Option(r, r));
+  const budget = document.createElement('input');
+  budget.type = 'number';
+  budget.placeholder = '60';
+  const lock = document.createElement('input');
+  lock.type = 'text';
+  lock.value = 'wren/not-built-yet';
+  lock.disabled = true;
+  const done = document.createElement('textarea');
+  done.placeholder = 'Rows stamped 23:59 UTC land in their own day, with a test that shows it.';
+  const wide = osField(done, 'What done looks like');
+  wide.classList.add('is-wide');
+  fields.append(osField(title, 'Title'), osField(repo, 'Repo'), osField(budget, 'Budget, in credits'), osField(lock, 'Repo, held'), wide);
+  col.append(fields);
+}
+
+/**
+ * The controls: the keys in their weights down the left, and the switches,
+ * segmented radios and fields down the right, each in every state.
+ */
+function controlsSpecimen(host: HTMLElement): void {
+  host.classList.add('is-wide');
+  const keys = el('div', 'os-gallery-col');
+  const forms = el('div', 'os-gallery-col is-forms');
+  host.append(keys, forms);
+  const first = keysColumn(keys);
+  formsColumn(forms);
   // After layout, so the ring shows as keyboard focus does.
   requestAnimationFrame(() => first?.focus({ preventScroll: true }));
 }
