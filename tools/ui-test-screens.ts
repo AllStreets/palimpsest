@@ -664,8 +664,9 @@ export async function pinsChecks(page: Page, errors: string[]): Promise<void> {
   check((await frameHooks(page)) === 1, `the pins run one frame hook (${await frameHooks(page)})`);
   const unbuilt = await page.locator('.os-sample-row[data-target][data-unbuilt]').count();
   const unbuiltPins = await page.evaluate(() => {
-    const repos = [...document.querySelectorAll<HTMLElement>('.os-sample-row[data-unbuilt]')].map((r) => r.dataset.repo);
-    return [...document.querySelectorAll<HTMLElement>('.os-pin')].filter((p) => repos.includes(p.dataset.repo)).length;
+    // A pin carries its subject's key (subject.ts): a district's is `repo:<full>`.
+    const keys = [...document.querySelectorAll<HTMLElement>('.os-sample-row[data-unbuilt]')].map((r) => `repo:${r.dataset.repo}`);
+    return [...document.querySelectorAll<HTMLElement>('.os-pin')].filter((p) => keys.includes(p.dataset.at ?? '')).length;
   });
   check(unbuilt === 1 && unbuiltPins === 0 && errors.length === before, `a target whose district does not stand makes no pin and no error (${unbuilt} such, ${unbuiltPins} pins)`);
   await page.screenshot({ path: join(SHOTS, 'pins.png') });

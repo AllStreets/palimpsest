@@ -1,7 +1,8 @@
 /**
  * The city pins and the lock-on (Task 10): while a screen is open over the city, one set of labels names the
- * towers. Each district with items waiting gets a numbered amber pin over its tower; every other standing district
- * gets a quiet one, a small tick and its name, dim, never numbered and never lifted. The active item (the hovered
+ * towers. Each subject with items waiting (a district, a floor, a firm's tower or an agent's: subject.ts) gets a
+ * numbered amber pin over it; every other standing district gets a quiet one, a small tick and its name, dim, never
+ * numbered and never lifted (unless the screen asks for none: `quiet: false`). The active item (the hovered
  * or focused row, or else the first target, which the caller decides) gets a lock round its tower and a leader
  * from its row's rail to the ring at the tower's head, routed in right angles round every pin, tag and the
  * telemetry. The city's own plates fade while the pins show (pins.css) and come back when they go.
@@ -14,8 +15,8 @@
  *     of everything it avoids changes by a pixel;
  *   - writes are transforms, a custom property when a tag lifts, and classes, each only when it changes.
  *
- * Where a tower has no frame (not built, or mid-rebuild), stands behind the eye or off the pane, it has no pin; a
- * locked tower off the pane has no lock; a row scrolled out of the list has no leader, and the lock stays; where
+ * Where a subject has no frame (not built, mid-rebuild, a firm with no tower standing, a key that names nothing),
+ * stands behind the eye or off the pane, it has no pin; a locked tower off the pane has no lock; a row scrolled out of the list has no leader, and the lock stays; where
  * no route is clear, no leader is drawn. Red is the grant's and the lock's on the grant alone. Every word is set
  * with textContent.
  */
@@ -24,27 +25,34 @@ import * as THREE from 'three';
 import { projectToView } from '../../city/labels.js';
 import { crowdedTowers, lockGeometry, lockLabel, lockTagBox, pinLabel, placePins, tagCustomProperties, towerHalf, type LockAt, type PinCandidate, type Projected, type TowerSpan, type View } from './pin-layout.js';
 import { routeLeader, routePath, type Box } from './route.js';
+import { parseSubject } from './subject.js';
 import type { Tone } from './tokens.js';
 
-/** The city under the pins: its camera, where a tower stands, a hook run every frame after the plates, and what stands. */
+/** The city under the pins: its camera, where a subject stands, a hook run every frame after the plates, and what stands. */
 export interface OsCity {
   camera: THREE.Camera;
-  towerFrame(repo: string): { center: THREE.Vector3; width: number; height: number } | null;
+  /** Where the subject a key names stands (subject.ts), or null where it cannot be placed. */
+  frameOf(at: string): { center: THREE.Vector3; width: number; height: number } | null;
   onFrame(fn: () => void): () => void;
-  /** The repos of the districts standing now (the city's last occupancy). */
-  districts(): string[];
+  /** The keys of the districts standing now, as `repo:<full>` (the city's last occupancy). */
+  standing(): string[];
   /** Holds the city still, its last frame on the canvas (true), or lets it draw again (false): terminal mode (Task 12). */
   hold(on: boolean): void;
 }
 
-/** One item the pins track: its number in the list, its district, the district's short name and its figure. */
+/** One item the pins track: its number in the list, its subject's key, the short name its tag shows and its figure. */
 export interface PinTarget {
   id: string;
   n: number;
-  repo: string;
+  at: string;
   name: string;
   figure: string;
   tone: Tone | 'ask' | 'grant';
+}
+
+export interface PinsOptions {
+  /** Whether every standing district without a target gets a quiet pin (default true). */
+  quiet?: boolean;
 }
 
 export interface OsPins {
@@ -85,7 +93,8 @@ const RAIL = 2;
 let showing = 0;
 
 interface Pin {
-  repo: string;
+  /** Its subject's key. */
+  at: string;
   quiet: boolean;
   targets: PinTarget[];
   /** What the pin was last drawn from, so a change redraws it and nothing else does (null: never drawn). */
@@ -94,7 +103,7 @@ interface Pin {
   tag: HTMLElement;
   frame: Frame | null;
   /** Where its tower's head projects this frame, and its candidate for placement (its tag's size, 0 until read). */
-  at: Projected;
+  head: Projected;
   cand: PinCandidate;
   /** Where its tower's foot projects, and the plumb down to it: drawn only while another pinned tower crowds it. */
   footAt: Projected;
@@ -122,12 +131,23 @@ const svg = (tag: string, cls: string): SVGElement => {
   return n;
 };
 
-const shortName = (repo: string): string => repo.split('/').pop() || repo;
+/** A quiet pin's name: it has no target to name it, so its district's key gives the repo's short name. */
+const quietName = (at: string): string => {
+  const s = parseSubject(at);
+  const repo = s?.kind === 'repo' ? s.repo : at;
+  return repo.split('/').pop() || repo;
+};
+/** Whether a target's key can stand without being a standing district: a floor, a firm or an agent (framed or not). */
+const placeable = (at: string): boolean => {
+  const s = parseSubject(at);
+  return !!s && s.kind !== 'repo';
+};
 const translate = (x: number, y: number): string => `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
 /** Rounded to a tenth of a pixel, so a write happens only when something moved enough to see. */
 const tenth = (v: number): number => Math.round(v * 10) / 10;
 
-export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HTMLElement, city: OsCity | undefined): OsPins {
+export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HTMLElement, city: OsCity | undefined, opts: PinsOptions = {}): OsPins {
+  const quietOn = opts.quiet ?? true;
   const root = el('div', 'os-pins');
   root.setAttribute('aria-hidden', 'true');
   root.hidden = true;
@@ -173,9 +193,9 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
   let unhook: (() => void) | null = null;
   let targets: PinTarget[] = [];
   let pins: Pin[] = [];
-  const byRepo = new Map<string, Pin>();
+  const byAt = new Map<string, Pin>();
   let cands: PinCandidate[] = [];
-  /** The districts as last read, and their key: districts() allocates, so it is read only at a refresh. */
+  /** The standing districts as last read, and their key: standing() allocates, so it is read only at a refresh. */
   let districts: string[] | null = null;
   let districtsKey = '';
 
@@ -234,7 +254,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     if (pin.quiet) delete pin.el.dataset.tone;
     else pin.el.dataset.tone = pin.targets[0].tone;
     const tag = el('span', 'os-pin-tag');
-    if (pin.quiet) tag.append(el('span', 'os-pin-name', shortName(pin.repo)));
+    if (pin.quiet) tag.append(el('span', 'os-pin-name', quietName(pin.at)));
     else {
       const lead = pin.targets[0];
       tag.append(el('span', 'os-pin-n os-figs', pinLabel(pin.targets.map((t) => t.n))), el('span', 'os-pin-name', lead.name), el('span', 'os-pin-fig os-figs', lead.figure));
@@ -257,34 +277,37 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     sizesDirty = true;
   }
 
-  function newPin(repo: string): Pin {
+  function newPin(at: string): Pin {
     const box = el('div', 'os-pin');
-    box.dataset.repo = repo;
+    box.dataset.at = at;
     const tag = el('span', 'os-pin-tag');
-    const at = { x: 0, y: 0, behind: false };
-    return { repo, quiet: true, targets: [], sig: null, el: box, tag, frame: null, at, cand: { repo, quiet: true, locked: false, at: null, w: 0, h: 0 }, footAt: { x: 0, y: 0, behind: false }, plumb: null, footTick: null, crowd: false, plumbLen: NaN, shown: false, locked: false, lift: 0, x: NaN, y: NaN };
+    const head = { x: 0, y: 0, behind: false };
+    return { at, quiet: true, targets: [], sig: null, el: box, tag, frame: null, head, cand: { at, quiet: true, locked: false, head: null, w: 0, h: 0 }, footAt: { x: 0, y: 0, behind: false }, plumb: null, footTick: null, crowd: false, plumbLen: NaN, shown: false, locked: false, lift: 0, x: NaN, y: NaN };
   }
 
-  /** One pin per standing district: those with targets first, in item order, then the quiet ones. */
+  /**
+   * One pin per subject with targets, in item order: a district only while it stands, any other subject while its
+   * key parses (it shows once it has a frame). Then, unless asked for none, a quiet pin on every other standing district.
+   */
   function build(): void {
     buildDirty = false;
     const repos = districts ?? [];
     const standing = new Set(repos);
     const waiting = new Map<string, PinTarget[]>();
     for (const t of [...targets].sort((a, b) => a.n - b.n)) {
-      if (!standing.has(t.repo)) continue;
-      const list = waiting.get(t.repo);
+      if (!standing.has(t.at) && !placeable(t.at)) continue;
+      const list = waiting.get(t.at);
       if (list) list.push(t);
-      else waiting.set(t.repo, [t]);
+      else waiting.set(t.at, [t]);
     }
-    const order = [...waiting.keys(), ...repos.filter((r) => !waiting.has(r))];
+    const order = [...waiting.keys(), ...(quietOn ? repos.filter((r) => !waiting.has(r)) : [])];
     const next: Pin[] = [];
-    const gone = new Map(byRepo);
-    byRepo.clear();
-    for (const repo of order) {
-      const pin = gone.get(repo) ?? newPin(repo);
-      gone.delete(repo);
-      const ts = waiting.get(repo) ?? [];
+    const gone = new Map(byAt);
+    byAt.clear();
+    for (const at of order) {
+      const pin = gone.get(at) ?? newPin(at);
+      gone.delete(at);
+      const ts = waiting.get(at) ?? [];
       pin.targets = ts;
       pin.quiet = ts.length === 0;
       pin.cand.quiet = pin.quiet;
@@ -293,7 +316,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
         pin.sig = sig;
         draw(pin);
       }
-      byRepo.set(repo, pin);
+      byAt.set(at, pin);
       next.push(pin);
     }
     for (const pin of gone.values()) pin.el.remove();
@@ -309,8 +332,8 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
 
   /** The lock's words and colour, and its brackets closing in, when the active item changes. */
   function drawActive(): void {
-    const on = !!active && byRepo.has(active.repo);
-    const shared = on ? byRepo.get(active!.repo)!.targets.map((t) => t.n) : [];
+    const on = !!active && byAt.has(active.at);
+    const shared = on ? byAt.get(active!.at)!.targets.map((t) => t.n) : [];
     const key = on ? `${active!.id}\u0001${lockLabel(active!.n, shared)}\u0001${active!.name}\u0001${active!.figure}\u0001${active!.tone}` : '';
     if (key === activeKey) return;
     activeKey = key;
@@ -352,7 +375,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       teleBox = r.width > 0 ? { x0: r.left, y0: r.top, x1: r.right, y1: r.bottom } : null;
     }
     if (frames % REFRESH === 0 || framesDirty) {
-      const ds = city.districts();
+      const ds = city.standing();
       const key = ds.join('\n');
       if (key !== districtsKey || districts === null) {
         districtsKey = key;
@@ -361,7 +384,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       }
       if (!buildDirty) {
         framesDirty = false;
-        for (const pin of pins) pin.frame = city.towerFrame(pin.repo);
+        for (const pin of pins) pin.frame = city.frameOf(pin.at);
       }
     }
     frames++;
@@ -399,7 +422,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     }
 
     // The lock first, so the pins stand clear of its tag and ring.
-    const lockPin = active ? byRepo.get(active.repo) : undefined;
+    const lockPin = active ? byAt.get(active.at) : undefined;
     let at: LockAt | null = null;
     if (lockPin?.frame) {
       const f = lockPin.frame;
@@ -417,7 +440,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
 
     for (const pin of pins) {
       pin.cand.locked = !!at && pin === lockPin;
-      pin.cand.at = pin.frame && pin.cand.w ? project(pin.frame, pin.frame.height / 2, pin.at) : null;
+      pin.cand.head = pin.frame && pin.cand.w ? project(pin.frame, pin.frame.height / 2, pin.head) : null;
     }
     const placed = placePins(cands, reserved, view);
     // Pinned towers that stand together on screen: each draws its plumb (the locked one has the lock's brackets).
@@ -425,7 +448,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     for (let i = 0; i < pins.length; i++) {
       const pin = pins[i];
       const f = pin.frame;
-      const a = pin.cand.at;
+      const a = pin.cand.head;
       if (pin.quiet || !f || !a || !placed[i].shown) {
         spans.push(null);
         continue;
@@ -466,8 +489,8 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       const pin = pins[i];
       const p = placed[i];
       if (p.shown) {
-        const x = tenth(pin.at.x);
-        const y = tenth(pin.at.y);
+        const x = tenth(pin.head.x);
+        const y = tenth(pin.head.y);
         if (x !== pin.x || y !== pin.y) {
           pin.x = x;
           pin.y = y;
@@ -488,7 +511,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
         pin.el.classList.toggle('crowd', crowd);
       }
       if (crowd && pin.plumb && pin.footTick) {
-        const len = tenth(Math.max(0, spans[i]!.foot - pin.at.y));
+        const len = tenth(Math.max(0, spans[i]!.foot - pin.head.y));
         if (len !== pin.plumbLen) {
           pin.plumbLen = len;
           pin.plumb.style.transform = `scaleY(${len.toFixed(1)})`;
@@ -602,7 +625,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       targets = t.slice();
       if (active) active = targets.find((x) => x.id === active!.id) ?? null;
       if (city && districts === null) {
-        districts = city.districts();
+        districts = city.standing();
         districtsKey = districts.join('\n');
       }
       build();

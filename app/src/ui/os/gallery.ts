@@ -20,6 +20,7 @@ import { scanOnce, typeIn } from './motion.js';
 import { dressPanel } from './panel.js';
 import { createPins, type OsCity, type PinTarget } from './pins.js';
 import { agreementScales, figure, rangefinder, readoutRow, segmentBar } from './readout.js';
+import { parseSubject, subjectKey } from './subject.js';
 import { createTerminal } from './terminal.js';
 import { COLOUR, GROUND, type ColourToken } from './tokens.js';
 
@@ -276,9 +277,13 @@ function pickDistricts(city: OsCity, paneLeft: number): string[] {
   const seen = { x: 0, y: 0, behind: false };
   const at = new THREE.Vector3();
   const inView: Array<{ repo: string; d: number }> = [];
-  const all = city.districts();
+  // The standing districts' keys, as their repos: every one is a `repo:` subject.
+  const all = city.standing().flatMap((key) => {
+    const s = parseSubject(key);
+    return s?.kind === 'repo' ? [s.repo] : [];
+  });
   for (const repo of all) {
-    const f = city.towerFrame(repo);
+    const f = city.frameOf(subjectKey({ kind: 'repo', repo }));
     if (!f) continue;
     at.set(f.center.x, f.center.y + f.height / 2, f.center.z);
     projectToView(at, city.camera, w, h, seen);
@@ -320,7 +325,7 @@ function pinsSpecimen(host: HTMLElement, city?: OsCity): () => void {
   const repoB = b ?? 'kumo/cache';
   const repoC = c ?? 'quarry/deploy';
   const short = shortName;
-  const rows: Array<{ repo: string; line: string; figs: string[]; target?: Omit<PinTarget, 'n' | 'repo' | 'name'> }> = [
+  const rows: Array<{ repo: string; line: string; figs: string[]; target?: Omit<PinTarget, 'n' | 'at' | 'name'> }> = [
     { repo: repoA, line: `${short(repoA)}: a dependency bump waits on review`, figs: ['#41', '0.66', 'waiting'], target: { id: 'r1', figure: '0.66 cr', tone: 'warn' } },
     { repo: repoB, line: `${short(repoB)}: asks to act here on its own`, figs: ['48 of 50', 'agreed'], target: { id: 'r2', figure: '48 of 50', tone: 'grant' } },
     { repo: repoC, line: `${short(repoC)}: the flaky clock test is fixed`, figs: ['#207', '2.38', 'merged'] },
@@ -338,7 +343,7 @@ function pinsSpecimen(host: HTMLElement, city?: OsCity): () => void {
     row.dataset.repo = r.repo;
     row.append(el('span', 'os-sample-line', r.line), el('span', 'os-sample-row-figs os-figs', r.figs.join('  ')));
     if (r.target) {
-      const t: PinTarget = { ...r.target, n: i + 1, repo: r.repo, name: short(r.repo) };
+      const t: PinTarget = { ...r.target, n: i + 1, at: subjectKey({ kind: 'repo', repo: r.repo }), name: short(r.repo) };
       targets.push(t);
       row.dataset.target = t.id;
       if (r.repo === UNBUILT) row.dataset.unbuilt = '';

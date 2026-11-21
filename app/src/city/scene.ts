@@ -185,6 +185,8 @@ export interface City {
   quarterShows(): Map<string, QuarterShow>;
   /** Where an agent's tower stands, root to roof, for framing the camera on it. */
   agentFrame(agentId: string): Frame | null;
+  /** Where a firm's tallest standing agent tower stands in its quarter, root to roof; null when none stands. */
+  firmFrame(firmId: string): Frame | null;
   /** Keeps the view centred in the part of the window not covered by a panel this wide on the right. */
   setInset(px: number): void;
   /** Compiles every material for the current scene so later frames never stall on a shader compile. */
@@ -1574,6 +1576,32 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
     return null;
   }
 
+  function firmFrame(firmId: string): Frame | null {
+    const quarter = quarterPieces.find((q) => q.firmId === firmId);
+    if (!quarter) return null;
+    // Each agent's tower, root to roof, from its pick proxies; the tallest names the firm.
+    const towers = new Map<string, THREE.Box3>();
+    for (const [o, agentId] of quarter.piece.agents ?? []) {
+      o.updateWorldMatrix(true, false);
+      const b = new THREE.Box3(new THREE.Vector3(-0.5, -0.5, -0.5), new THREE.Vector3(0.5, 0.5, 0.5)).applyMatrix4(o.matrixWorld);
+      const box = towers.get(agentId);
+      if (box) box.union(b);
+      else towers.set(agentId, b);
+    }
+    let best: THREE.Box3 | null = null;
+    let bestH = -Infinity;
+    for (const box of towers.values()) {
+      const h = box.max.y - box.min.y;
+      if (h > bestH) {
+        bestH = h;
+        best = box;
+      }
+    }
+    if (!best || best.isEmpty()) return null;
+    const size = best.getSize(new THREE.Vector3());
+    return { center: best.getCenter(new THREE.Vector3()), width: Math.max(size.x, size.z), height: size.y };
+  }
+
   let highlighted: { repo: string; floorId: string } | null = null;
   let mark: THREE.Group | null = null;
   const markMaterials = {
@@ -2308,6 +2336,7 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
     hold: (on) => stillness.set(on),
     held: () => stillness.held(),
     agentFrame,
+    firmFrame,
     setInset(px) {
       insetTarget = Math.max(0, Math.min(px, width() * 0.6));
     },

@@ -69,6 +69,7 @@ import { createRunhead } from './ui/runhead';
 import { createSettings } from './ui/settings';
 import type { GalleryKind } from './ui/os/gallery';
 import type { OsCity } from './ui/os/pins';
+import { parseSubject, subjectKey } from './ui/os/subject';
 
 /** A vehicle as the debug handle reports it. */
 interface VehicleProbe {
@@ -466,9 +467,24 @@ async function main(): Promise<void> {
    */
   const osCity: OsCity = {
     camera: city.camera,
-    towerFrame: (repo) => city.towerFrame(repo),
+    // A pin's subject (subject.ts): a district, one of its floors, a firm's tallest tower or an agent's. A key that
+    // names nothing has no frame, so it gets no pin.
+    frameOf: (at) => {
+      const s = parseSubject(at);
+      if (!s) return null;
+      switch (s.kind) {
+        case 'repo':
+          return city.towerFrame(s.repo);
+        case 'floor':
+          return city.floorFrame(s.repo, s.floorId);
+        case 'firm':
+          return city.firmFrame(s.firmId);
+        case 'agent':
+          return city.agentFrame(s.agentId);
+      }
+    },
     onFrame: (fn) => city.onFrame(fn),
-    districts: () => city.districts(),
+    standing: () => city.districts().map((repo) => subjectKey({ kind: 'repo', repo })),
     hold: (on) => city.hold(on),
   };
 

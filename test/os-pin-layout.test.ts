@@ -24,13 +24,13 @@ import {
 
 const VIEW: View = { w: 1440, h: 900, left: 560 };
 const at = (x: number, y: number, behind = false): Projected => ({ x, y, behind });
-const target = (repo: string, a: Projected | null, w = 150, h = 36): PinCandidate => ({ repo, quiet: false, locked: false, at: a, w, h });
+const target = (at: string, a: Projected | null, w = 150, h = 36): PinCandidate => ({ at, quiet: false, locked: false, head: a, w, h });
 
 test('a tower behind the eye or not built gets no pin', () => {
   const out = placePins([target('a/none', null), target('a/behind', at(800, 400, true))], [], VIEW);
   assert.deepEqual(out, [
-    { repo: 'a/none', shown: false, lift: 0, box: null },
-    { repo: 'a/behind', shown: false, lift: 0, box: null },
+    { at: 'a/none', shown: false, lift: 0, box: null },
+    { at: 'a/behind', shown: false, lift: 0, box: null },
   ]);
 });
 
@@ -64,9 +64,9 @@ test('a target lifts clear of a reserved box', () => {
 });
 
 test('a quiet pin never lifts and waits over a target\'s tag, and stands where it is clear', () => {
-  const quiet = (repo: string, a: Projected): PinCandidate => ({ repo, quiet: true, locked: false, at: a, w: 80, h: 18 });
+  const quiet = (at: string, a: Projected): PinCandidate => ({ at, quiet: true, locked: false, head: a, w: 80, h: 18 });
   const out = placePins([target('t', at(800, 400)), quiet('q1', at(830, 405)), quiet('q2', at(1200, 600))], [], VIEW);
-  assert.deepEqual(out[1], { repo: 'q1', shown: false, lift: 0, box: null });
+  assert.deepEqual(out[1], { at: 'q1', shown: false, lift: 0, box: null });
   assert.equal(out[2].shown, true);
   assert.equal(out[2].lift, 0);
 });
@@ -78,15 +78,15 @@ test('lifting stops at 4: the sixth stands at the fourth lift, overlapping, neve
 });
 
 test('the locked pin is shown, takes no room and adds no box', () => {
-  const locked: PinCandidate = { repo: 'L', quiet: false, locked: true, at: at(800, 400), w: 150, h: 36 };
+  const locked: PinCandidate = { at: 'L', quiet: false, locked: true, head: at(800, 400), w: 150, h: 36 };
   const out = placePins([locked, target('b', at(810, 400))], [], VIEW);
-  assert.deepEqual(out[0], { repo: 'L', shown: true, lift: 0, box: null });
+  assert.deepEqual(out[0], { at: 'L', shown: true, lift: 0, box: null });
   assert.equal(out[1].lift, 0);
 });
 
 test('placements come back in input order', () => {
   const out = placePins([target('z', at(900, 300)), target('a', at(1200, 600))], [], VIEW);
-  assert.deepEqual(out.map((p) => p.repo), ['z', 'a']);
+  assert.deepEqual(out.map((p) => p.at), ['z', 'a']);
 });
 
 test('lockGeometry: null when either end is behind or the head is off the pane', () => {

@@ -12,6 +12,7 @@ import * as THREE from 'three';
 
 import { tagCustomProperties } from '../app/src/ui/os/pin-layout.js';
 import { createPins, type OsCity, type PinTarget } from '../app/src/ui/os/pins.js';
+import { parseSubject } from '../app/src/ui/os/subject.js';
 
 type Listener = (e?: unknown) => void;
 
@@ -157,30 +158,36 @@ afterEach(() => {
   g.window = saved.window;
 });
 
-/** A city of towers along the x axis, seen from the south, its hooks run by hand. */
-function makeCity(towers: Record<string, number | null>): OsCity & { hooks: Set<() => void>; frame(n?: number): void; frames: Map<string, number> } {
+/**
+ * A city of towers along the x axis, seen from the south, its hooks run by hand. A floor stands on its repo's tower,
+ * and `extra` places other subjects (a firm's tower, an agent's) by key: null there is a subject that cannot be placed.
+ */
+function makeCity(towers: Record<string, number | null>, extra: Record<string, number | null> = {}): OsCity & { hooks: Set<() => void>; frame(n?: number): void; frames: Map<string, number> } {
   const camera = new THREE.PerspectiveCamera(50, 1440 / 900, 1, 5000);
   camera.position.set(0, 200, 900);
   camera.lookAt(0, 60, 0);
   camera.updateMatrixWorld();
   const hooks = new Set<() => void>();
   const frames = new Map<string, number>();
+  const tower = (x: number | null | undefined, y = 60, h = 120) => (x === undefined || x === null ? null : { center: new THREE.Vector3(x, y, 0), width: 30, height: h });
   return {
     camera,
     hooks,
     frames,
     hold: () => {},
-    towerFrame(repo) {
-      frames.set(repo, (frames.get(repo) ?? 0) + 1);
-      const x = towers[repo];
-      if (x === undefined || x === null) return null;
-      return { center: new THREE.Vector3(x, 60, 0), width: 30, height: 120 };
+    frameOf(at) {
+      frames.set(at, (frames.get(at) ?? 0) + 1);
+      if (at in extra) return tower(extra[at]);
+      const s = parseSubject(at);
+      if (s?.kind === 'repo') return tower(towers[s.repo]);
+      if (s?.kind === 'floor') return tower(towers[s.repo], 90, 8);
+      return null;
     },
     onFrame(fn) {
       hooks.add(fn);
       return () => hooks.delete(fn);
     },
-    districts: () => Object.keys(towers),
+    standing: () => Object.keys(towers).map((r) => `repo:${r}`),
     frame(n = 1) {
       for (let i = 0; i < n; i++) for (const fn of [...hooks]) fn();
     },
@@ -208,17 +215,22 @@ const row = (top: number, scroller: Fake): Fake => {
   return r;
 };
 
-const T = (id: string, n: number, repo: string, tone: PinTarget['tone'] = 'warn', name = repo.split('/')[1]): PinTarget => ({ id, n, repo, name, figure: `${n}.00 cr`, tone });
+const T = (id: string, n: number, repo: string, tone: PinTarget['tone'] = 'warn', name = repo.split('/')[1]): PinTarget => ({ id, n, at: `repo:${repo}`, name, figure: `${n}.00 cr`, tone });
+/** A target on any subject, by its key. */
+const S = (id: string, n: number, at: string, name: string, tone: PinTarget['tone'] = 'warn'): PinTarget => ({ id, n, at, name, figure: `${n}.00 cr`, tone });
 
 const TOWERS = { 'a/one': -60, 'a/two': 120, 'a/three': 260, 'a/rebuilding': null };
 
-function setup(towers: Record<string, number | null> = TOWERS) {
-  const city = makeCity(towers);
+function setup(towers: Record<string, number | null> = TOWERS, opts?: { quiet?: boolean; extra?: Record<string, number | null> }) {
+  const city = makeCity(towers, opts?.extra);
   const host = makeHost();
-  const pins = createPins(host.parent as unknown as HTMLElement, host.panel as unknown as HTMLElement, host.scroller as unknown as HTMLElement, city);
+  const pins = createPins(host.parent as unknown as HTMLElement, host.panel as unknown as HTMLElement, host.scroller as unknown as HTMLElement, city, opts?.quiet === undefined ? undefined : { quiet: opts.quiet });
   const root = host.parent.find('os-pins')[0];
-  const pinOf = (repo: string): Fake | undefined => root.find('os-pin').find((p) => p.dataset.repo === repo);
-  return { city, host, pins, root, pinOf };
+  /** A pin by its subject's key. */
+  const pinAt = (at: string): Fake | undefined => root.find('os-pin').find((p) => p.dataset.at === at);
+  /** A district's pin, by its repo. */
+  const pinOf = (repo: string): Fake | undefined => pinAt(`repo:${repo}`);
+  return { city, host, pins, root, pinOf, pinAt };
 }
 
 test('show and hide are idempotent: one hook, one resize listener, the plates handed over and back', () => {
@@ -262,7 +274,7 @@ test('one pin per standing district: numbered where items wait, quiet elsewhere,
   const { pins, root, pinOf } = setup();
   pins.setTargets([T('i5', 5, 'a/one'), T('i3', 3, 'a/one'), T('i4', 4, 'a/two', 'grant'), T('i9', 9, 'x/unbuilt')]);
   const all = root.find('os-pin');
-  assert.deepEqual(all.map((p) => p.dataset.repo).sort(), ['a/one', 'a/rebuilding', 'a/three', 'a/two']);
+  assert.deepEqual(all.map((p) => p.dataset.at).sort(), ['repo:a/one', 'repo:a/rebuilding', 'repo:a/three', 'repo:a/two']);
   assert.equal(pinOf('x/unbuilt'), undefined, 'a target whose district does not stand makes no pin');
   // A shared district shows its lowest number plus how many more, and its lowest item's name.
   assert.equal(pinOf('a/one')!.find('os-pin-n')[0].textContent, '03 +1');
@@ -301,16 +313,16 @@ test('frames: the pins stand on their towers, a null frame is skipped without a 
   assert.match(pinOf('a/one')!.style.transform, /^translate3d\(/);
 });
 
-test('towerFrame is read again every 90 frames, not every frame', () => {
+test('frameOf is read again every 90 frames, not every frame', () => {
   const { city, pins } = setup();
   pins.setTargets([T('i1', 1, 'a/one')]);
   pins.show();
   city.frame(2);
-  const first = city.frames.get('a/one') ?? 0;
+  const first = city.frames.get('repo:a/one') ?? 0;
   city.frame(60);
-  assert.equal(city.frames.get('a/one'), first, 'no reads between refreshes');
+  assert.equal(city.frames.get('repo:a/one'), first, 'no reads between refreshes');
   city.frame(40);
-  assert.equal(city.frames.get('a/one'), first + 1, 'one read at the next refresh');
+  assert.equal(city.frames.get('repo:a/one'), first + 1, 'one read at the next refresh');
 });
 
 test('the lock: amber on an item, red on the grant, its words as text, its brackets closing on each new lock', () => {
@@ -429,4 +441,63 @@ test('the leader keeps clear of the telemetry, after a resize that leaves the pa
   s.pins.show();
   s.city.frame(4);
   assert.ok(s.path() && !crossesBox(s.path(), TELE), `after hide and show: ${s.path()}`);
+});
+
+test('subjects: two targets on one floor share a pin, and a floor and its district are two pins', () => {
+  const { city, pins, root, pinAt, pinOf } = setup();
+  pins.setTargets([S('j1', 1, 'floor:a/two#f-3', 'two, floor 3'), S('j2', 2, 'floor:a/two#f-3', 'two, floor 3'), T('j3', 3, 'a/two')]);
+  pins.show();
+  city.frame(3);
+  const floor = pinAt('floor:a/two#f-3')!;
+  assert.ok(floor, 'the floor has a pin');
+  assert.equal(root.find('os-pin').filter((p) => p.dataset.at === 'floor:a/two#f-3').length, 1, 'one pin for the floor');
+  assert.equal(floor.find('os-pin-n')[0].textContent, '01 +1');
+  // The name is the target's own, never the key's.
+  assert.equal(floor.find('os-pin-name')[0].textContent, 'two, floor 3');
+  assert.ok(floor.classList.contains('on'));
+  assert.ok(pinOf('a/two') && pinOf('a/two') !== floor, 'the district keeps a pin of its own');
+  assert.equal(pinOf('a/two')!.find('os-pin-n')[0].textContent, '03');
+  assert.equal(root.find('os-pins-tele')[0].textContent, 'track 03');
+});
+
+test('a firm and an agent pin on their towers; a subject that cannot be placed gets no pin, lock or leader (Review Focus 1)', () => {
+  const extra = { 'firm:quickset': 180, 'agent:ola-bergstrom': 400, 'firm:bankrupt': null, 'agent:gone': null };
+  const { city, host, pins, root, pinAt } = setup(TOWERS, { extra });
+  pins.setTargets([S('f1', 1, 'firm:quickset', 'Quickset'), S('a1', 2, 'agent:ola-bergstrom', 'Ola'), S('f2', 3, 'firm:bankrupt', 'Broke'), S('a2', 4, 'agent:gone', 'Gone'), S('x', 5, 'floor:x/unbuilt#f-1', 'unbuilt'), S('m', 6, 'ship:x', 'nothing')]);
+  pins.show();
+  city.frame(3);
+  assert.ok(pinAt('firm:quickset')!.classList.contains('on'));
+  assert.ok(pinAt('agent:ola-bergstrom')!.classList.contains('on'));
+  for (const at of ['firm:bankrupt', 'agent:gone', 'floor:x/unbuilt#f-1', 'ship:x']) {
+    const p = pinAt(at);
+    assert.ok(!p || !p.classList.contains('on'), `${at} shows no pin`);
+  }
+  const lock = root.find('os-lock')[0];
+  const lines = root.find('os-pins-lines')[0];
+  for (const id of ['f2', 'a2', 'x', 'm']) {
+    pins.setActive(id, row(300, host.scroller) as unknown as HTMLElement);
+    city.frame(3);
+    assert.ok(!lock.classList.contains('on'), `${id}: no lock`);
+    assert.ok(!lines.classList.contains('on'), `${id}: no leader`);
+  }
+  // And the hook still runs: nothing threw.
+  assert.equal(city.hooks.size, 1);
+  pins.setActive('f1', row(300, host.scroller) as unknown as HTMLElement);
+  city.frame(3);
+  assert.ok(lock.classList.contains('on'), 'a placed firm takes the lock');
+  assert.equal(lock.find('os-lock-name')[0].textContent, 'Quickset');
+});
+
+test('quiet: false draws no quiet pin for a standing district without a target', () => {
+  const { city, pins, root, pinOf } = setup(TOWERS, { quiet: false });
+  pins.setTargets([T('i1', 1, 'a/one'), S('i2', 2, 'floor:a/two#f-1', 'two')]);
+  pins.show();
+  city.frame(3);
+  assert.deepEqual(root.find('os-pin').map((p) => p.dataset.at).sort(), ['floor:a/two#f-1', 'repo:a/one']);
+  assert.equal(root.find('os-pin').filter((p) => p.classList.contains('quiet')).length, 0);
+  assert.equal(pinOf('a/three'), undefined);
+  // The default keeps them.
+  const d = setup();
+  d.pins.setTargets([T('i1', 1, 'a/one')]);
+  assert.ok(d.pinOf('a/three')!.classList.contains('quiet'));
 });

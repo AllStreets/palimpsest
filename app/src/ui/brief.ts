@@ -40,6 +40,7 @@ import { scanOnce, typeIn } from './os/motion';
 import { dressPanel } from './os/panel';
 import { createPins, type OsCity, type PinTarget } from './os/pins';
 import { agreementScales, figure, rangefinder, readoutRow, segmentBar } from './os/readout';
+import { subjectKey } from './os/subject';
 
 export interface BriefScreen {
   show(): void;
@@ -722,7 +723,7 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
       out.push({
         id: item.id,
         n: out.length + 1,
-        repo: item.repo,
+        at: subjectKey({ kind: 'repo', repo: item.repo }),
         name: cleanText(item.repo.split('/').pop() ?? item.repo, 80),
         figure: cost ?? (first ? `${first.v}${first.k ? ` ${first.k}` : ''}` : ''),
         tone: pinToneOf(item),

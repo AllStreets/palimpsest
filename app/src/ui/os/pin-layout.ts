@@ -64,7 +64,7 @@ export function tagCustomProperties(): Record<string, string> {
   };
 }
 
-/** A district pin's number: the lowest item number there, plus how many more share it ("03 +2"). */
+/** A pin's number: the lowest item number there, plus how many more share it ("03 +2"). */
 export function pinLabel(ns: number[]): string {
   if (ns.length === 0) return '';
   const k = ns.length - 1;
@@ -154,19 +154,19 @@ export function towerHalf(head: Projected, foot: Projected, frame: { width: numb
   return Math.max(2, ((foot.y - head.y) * frame.width) / Math.max(1e-6, frame.height) / 2);
 }
 
-/** One pin to place: its district, whether it is quiet or the one locked on, where its tower's head projects, and its tag's size. */
+/** One pin to place: its subject's key, whether it is quiet or the one locked on, where its tower's head projects, and its tag's size. */
 export interface PinCandidate {
-  repo: string;
+  at: string;
   quiet: boolean;
   locked: boolean;
-  at: Projected | null;
+  head: Projected | null;
   w: number;
   h: number;
 }
 
 /** Where a pin stands this frame: whether it shows, how far its tag lifts, and its box for the router (null when it takes no room). */
 export interface PinPlacement {
-  repo: string;
+  at: string;
   shown: boolean;
   lift: number;
   box: Box | null;
@@ -181,10 +181,10 @@ export interface PinPlacement {
 export function placePins(cands: PinCandidate[], reserved: Box[], view: View): PinPlacement[] {
   const taken: Box[] = [...reserved];
   return cands.map((c): PinPlacement => {
-    const hidden: PinPlacement = { repo: c.repo, shown: false, lift: 0, box: null };
-    const at = c.at;
+    const hidden: PinPlacement = { at: c.at, shown: false, lift: 0, box: null };
+    const at = c.head;
     if (!at || !inPane(at, view)) return hidden;
-    if (c.locked) return { repo: c.repo, shown: true, lift: 0, box: null };
+    if (c.locked) return { at: c.at, shown: true, lift: 0, box: null };
     const hit = (b: Box): boolean => taken.some((o) => overlaps(b, o));
     let lift = 0;
     if (c.quiet) {
@@ -193,6 +193,6 @@ export function placePins(cands: PinCandidate[], reserved: Box[], view: View): P
       for (let k = 0; k < PIN_TAG.maxLifts && hit(faceBox(at, c.w, c.h, lift)); k++) lift += c.h + PIN_TAG.gap;
     }
     taken.push(faceBox(at, c.w, c.h, lift), markBox(at));
-    return { repo: c.repo, shown: true, lift, box: pinTagBox(at, c.w, c.h, lift) };
+    return { at: c.at, shown: true, lift, box: pinTagBox(at, c.w, c.h, lift) };
   });
 }
