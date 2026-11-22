@@ -884,7 +884,8 @@ async function main(): Promise<void> {
     city.setStopped(s);
   };
   const settings = createSettings(document.body, { listen, onDismiss: toCity, onStopped: setStopped, drawn: () => ({ quality: city.quality(), drop: droppedAt }) });
-  const jobBoard = createJobs(document.body, { listen, onDismiss: toCity });
+  // The job board on the screens' shell (stage 4 Task 6): each job in flight pinned over its floor in the city.
+  const jobBoard = createJobs(document.body, { listen, onDismiss: toCity, city: osCity });
   void api.health().then((h) => setStopped(h.stopped), () => {});
 
   // ---------------------------------------------------------------- the inspector

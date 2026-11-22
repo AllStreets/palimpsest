@@ -1,0 +1,1080 @@
+/*
+ * The job board on the screens' layer (screens redesign stage 4, Task 6).
+ * The panel, the keys, the fields, the readouts and the pins are the os
+ * layer's (os/index.css). The head, its fold and a row's rhythm are the
+ * Brief's, value for value, so the two screens read as one instrument; what
+ * is the board's own is its signature, the pipeline rail, and its live
+ * instruments: the round's gauge over the bid ladder, and the stage strip.
+ *
+ * Every colour comes from the --os-* tokens and black for shadows. Only the
+ * two faces. Red is the lock's and the grant's alone, so nothing here is red.
+ * Motion is transform and opacity only, and still under reduced motion.
+ */
+
+.sheet.jobs [hidden] {
+  display: none !important;
+}
+
+/* The ink of each stage of the pipeline: a section, its rail segment and its rows share it. */
+.sheet.jobs {
+  --job-proposed: var(--os-ice);
+  --job-bidding: var(--os-amber);
+  --job-running: var(--os-ok);
+  --job-waiting: var(--os-warn);
+  --job-done: var(--os-ink2);
+  --job-failed: var(--os-fail);
+}
+
+/* ---------------------------------------------------------------- the head: the near plate (the Brief's) */
+
+.sheet.jobs .sheet-title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 22px rgba(var(--os-amber-rgb), 0.18);
+}
+.jobs-figs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px clamp(16px, 1.9vw, 26px);
+  margin-top: 18px;
+}
+.jobs-figs .os-figure-v {
+  font-size: 32px;
+}
+/* Each figure's label carries its stage's ink as a small plate, the key to the rail under it. */
+.jobs-figs .os-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.jobs-figs .os-label::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: var(--key, var(--os-dim));
+}
+.jobs-figs .os-figure:nth-child(1) {
+  --key: var(--job-proposed);
+}
+.jobs-figs .os-figure:nth-child(2) {
+  --key: var(--job-bidding);
+}
+.jobs-figs .os-figure:nth-child(3) {
+  --key: var(--job-running);
+}
+.jobs-figs .os-figure:nth-child(4) {
+  --key: var(--job-waiting);
+}
+.jobs-figs .os-figure:nth-child(5) {
+  --key: var(--job-done);
+}
+/* Failed is not on the rail: its key is drawn hollow, in the fail ink, never filled. */
+.jobs-figs .os-figure:nth-child(6) .os-label::before {
+  background: none;
+  box-shadow: inset 0 0 0 1.5px var(--job-failed);
+}
+
+/*
+ * The pipeline rail, the board's signature. One bar across the head, a segment per stage work moves through, each
+ * as long as its count, notched to the next like a conveyor's plates, inked by its stage and engraved with a fine
+ * scale. An empty stage keeps a hollow notch, so the five always read. Over each, its count and its word.
+ */
+.jobs-rail {
+  display: flex;
+  gap: 4px;
+  margin-top: 16px;
+}
+.jobs-rail-seg {
+  all: unset;
+  --ink: var(--job-proposed);
+  position: relative;
+  flex: calc(var(--n, 0) + 0.6) 1 0;
+  min-width: 30px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+}
+.jobs-rail-seg[data-sec='bidding'] {
+  --ink: var(--job-bidding);
+}
+.jobs-rail-seg[data-sec='running'] {
+  --ink: var(--job-running);
+}
+.jobs-rail-seg[data-sec='waiting'] {
+  --ink: var(--job-waiting);
+}
+.jobs-rail-seg[data-sec='done'] {
+  --ink: var(--job-done);
+}
+.jobs-rail-seg:disabled {
+  cursor: default;
+}
+.jobs-rail-bar {
+  position: relative;
+  display: block;
+  height: 14px;
+  overflow: hidden;
+  /* A plate notched in at its tail and pointed at its head: work moves left to right. */
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 0 100%, 7px 50%);
+  background:
+    repeating-linear-gradient(to right, rgba(0, 0, 0, 0.42) 0 1px, transparent 1px 6px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ink) 82%, var(--os-ink)), var(--ink) 55%, color-mix(in srgb, var(--ink) 70%, var(--os-ground)));
+  opacity: 0.88;
+}
+.jobs-rail-seg:first-child .jobs-rail-bar {
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 0 100%);
+}
+/* An empty stage: a hatched, unlit plate. */
+.jobs-rail-seg.is-empty .jobs-rail-bar {
+  background: repeating-linear-gradient(-55deg, color-mix(in srgb, var(--ink) 38%, transparent) 0 1px, transparent 1px 5px), color-mix(in srgb, var(--ink) 8%, transparent);
+  opacity: 1;
+}
+/* The live stages carry a band of light running down the plate, one pass at a time: work is moving there. */
+.jobs-rail-sweep {
+  position: absolute;
+  inset: 0;
+  width: 46px;
+  background: linear-gradient(to right, transparent, color-mix(in srgb, var(--os-ink) 60%, transparent), transparent);
+  opacity: 0;
+  transform: translateX(-60px);
+}
+.jobs-rail-seg:is([data-sec='bidding'], [data-sec='running']):not(.is-empty) .jobs-rail-sweep {
+  animation: jobs-rail-flow 3.2s cubic-bezier(0.45, 0, 0.3, 1) infinite;
+}
+.jobs-rail-seg[data-sec='running']:not(.is-empty) .jobs-rail-sweep {
+  animation-delay: 1.6s;
+}
+@keyframes jobs-rail-flow {
+  0% {
+    opacity: 0;
+    transform: translateX(-60px);
+  }
+  12% {
+    opacity: 1;
+  }
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(var(--run, 520px));
+  }
+}
+.jobs-rail-label {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding-left: 9px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.jobs-rail-seg:first-child .jobs-rail-label {
+  padding-left: 0;
+}
+.jobs-rail-n {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.jobs-rail-word {
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.jobs-rail-seg.is-empty .jobs-rail-n {
+  color: var(--os-dim);
+}
+.jobs-rail-seg[data-sec='waiting']:not(.is-empty) .jobs-rail-n {
+  color: var(--os-amber-hi);
+  text-shadow: 0 0 14px rgba(var(--os-amber-rgb), 0.5);
+}
+.jobs-rail-seg:not(:disabled):hover .jobs-rail-word {
+  color: var(--os-ink);
+}
+.jobs-rail-seg:not(:disabled):hover .jobs-rail-bar {
+  opacity: 1;
+}
+.jobs-rail-seg.os-focus:focus-visible::after {
+  inset: -6px -3px;
+}
+
+.jobs-filter-host {
+  margin-top: 18px;
+}
+.sheet.jobs .jobs-filter {
+  margin: 0;
+  padding: 0;
+}
+.sheet.jobs .job-pr-link:focus-visible {
+  outline: none;
+}
+/* The filter: its label beside the segments, on one line, so the head stays short. */
+.sheet.jobs .jobs-filter.os-radios {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.jobs-filter .os-radios-row {
+  flex-wrap: wrap;
+}
+.sheet.jobs .jobs-filter .os-radio {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 15px;
+}
+
+/*
+ * The fold, the Brief's: the head stands over the top of the list; scrolled, the full head fades and lifts away and
+ * the slim bar (the title and the rail in small) fades in. Opacity and transform only.
+ */
+.sheet.jobs.os-panel .sheet-head {
+  position: absolute;
+  top: 14px;
+  left: -14px;
+  right: 22px;
+  margin: 0;
+}
+.sheet.jobs.os-panel .sheet-head::after {
+  transform-origin: top;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.jobs .sheet-head > :is(.sheet-title, .jobs-figs, .jobs-rail, .jobs-filter-host) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.jobs-slim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 0 26px 0 40px;
+  background:
+    linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
+    linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
+    rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.4),
+    0 14px 22px -12px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.jobs-slim-title {
+  flex: none;
+  font-family: var(--os-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.jobs-rail.is-slim {
+  flex: 1;
+  margin: 0;
+  gap: 3px;
+}
+.jobs-rail.is-slim .jobs-rail-seg {
+  min-width: 34px;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+.jobs-rail.is-slim .jobs-rail-bar {
+  flex: 1;
+  height: 8px;
+}
+.jobs-rail.is-slim .jobs-rail-label {
+  order: -1;
+  padding: 0;
+}
+.jobs-rail.is-slim .jobs-rail-word {
+  display: none;
+}
+.jobs-rail.is-slim .jobs-rail-n {
+  font-size: 13px;
+}
+.sheet.jobs[data-scrolled='true'] .sheet-head:not(:has(.jobs-rail-seg:focus-visible, .os-radio:focus-visible)) {
+  pointer-events: none;
+}
+.sheet.jobs[data-scrolled='true'] .sheet-head:not(:has(.jobs-rail-seg:focus-visible, .os-radio:focus-visible))::after {
+  opacity: 0;
+  transform: scaleY(0.6);
+}
+.sheet.jobs[data-scrolled='true'] .sheet-head:not(:has(.jobs-rail-seg:focus-visible, .os-radio:focus-visible)) > :is(.sheet-title, .jobs-figs, .jobs-rail, .jobs-filter-host) {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+.sheet.jobs[data-scrolled='true'] .sheet-head:not(:has(.jobs-rail-seg:focus-visible, .os-radio:focus-visible)) > .jobs-slim {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.sheet.jobs.os-panel .sheet-body {
+  margin-top: 62px;
+  padding-top: calc(var(--os-head, 340px) - 62px + 18px);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
+}
+
+/* ---------------------------------------------------------------- the list */
+
+.jobs-empty {
+  margin: 26px 0 0;
+  font-family: var(--os-display);
+  font-size: 26px;
+  font-weight: 500;
+  color: var(--os-ink2);
+}
+.jobs-trouble {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 14px 0 0;
+}
+.jobs-trouble-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-fail);
+}
+.jobs-sec {
+  --ink: var(--job-proposed);
+}
+.jobs-sec[data-sec='bidding'] {
+  --ink: var(--job-bidding);
+}
+.jobs-sec[data-sec='running'] {
+  --ink: var(--job-running);
+}
+.jobs-sec[data-sec='waiting'] {
+  --ink: var(--job-waiting);
+}
+.jobs-sec[data-sec='done'] {
+  --ink: var(--job-done);
+}
+.jobs-sec:is([data-sec='failed'], [data-sec='halted']) {
+  --ink: var(--job-failed);
+}
+.jobs-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 26px 0 6px;
+}
+.jobs-sec:first-of-type .jobs-sec-head {
+  padding-top: 8px;
+}
+.jobs-sec-name {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--ink, var(--os-amber));
+}
+.jobs-sec-head::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, color-mix(in srgb, var(--ink, var(--os-amber)) 40%, transparent), color-mix(in srgb, var(--ink, var(--os-amber)) 6%, transparent));
+}
+.jobs-sec-count {
+  order: 2;
+  font-size: 12px;
+  color: var(--os-dim);
+}
+.job-list,
+.prop-lines,
+.bid-ladder,
+.sat-out {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* ---------------------------------------------------------------- a row (the Brief's rhythm) */
+
+.job-row {
+  --ink: var(--os-amber);
+  position: relative;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  padding: 14px 14px 14px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.job-row > * {
+  grid-column: 2;
+  min-width: 0;
+}
+.job-row > .job-des {
+  grid-column: 1;
+  grid-row: 1 / span 3;
+}
+.job-row[aria-busy='true'],
+.prop-line[aria-busy='true'] {
+  opacity: 0.6;
+  cursor: progress;
+}
+.job-row[data-tone='ice'] {
+  --ink: var(--os-ice);
+}
+.job-row[data-tone='ok'] {
+  --ink: var(--os-ok);
+}
+.job-row[data-tone='warn'] {
+  --ink: var(--os-warn);
+}
+.job-row[data-tone='fail'] {
+  --ink: var(--os-fail);
+}
+.job-row[data-tone='quiet'] {
+  --ink: var(--os-dim);
+}
+
+/* The designator: the pin's number in four corner ticks, in its stage's ink; else a short hairline. */
+.job-des,
+.prop-des {
+  align-self: start;
+  justify-self: start;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 1px 5px no-repeat;
+}
+.job-des:empty,
+.prop-des:empty {
+  width: 12px;
+  height: 1px;
+  margin: 10px 0 0 8px;
+  background: var(--ink);
+  opacity: 0.55;
+}
+
+/* The row the lock is on: its designator lit, a warm wash, and a lit bar at the rail where the leader leaves. */
+:is(.job-row, .prop-line).is-active {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.075), rgba(var(--os-amber-rgb), 0.02) 80%, rgba(var(--os-amber-rgb), 0.08));
+}
+:is(.job-row, .prop-line).is-active > :is(.job-des, .prop-des):not(:empty) {
+  color: var(--os-ground);
+  background-color: var(--ink);
+  box-shadow: 0 0 14px rgba(var(--os-amber-rgb), 0.5);
+}
+:is(.job-row, .prop-line).is-active::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -34px;
+  width: 24px;
+  background: linear-gradient(to right, transparent, rgba(var(--os-amber-rgb), 0.12));
+  border-right: 2px solid var(--os-amber);
+  pointer-events: none;
+}
+/* The job the address names: a bar of its ink down the gutter. */
+.job-row.focus::before {
+  content: '';
+  position: absolute;
+  left: -14px;
+  top: 12px;
+  bottom: 12px;
+  width: 2px;
+  background: var(--ink);
+}
+
+/* Where, how and when, over the headline. */
+.job-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.job-repo {
+  color: var(--os-amber);
+}
+.job-ref {
+  color: var(--os-ink2);
+  text-decoration: none;
+}
+a.job-ref:hover {
+  color: var(--os-ink);
+}
+.job-src {
+  color: var(--os-dim);
+}
+.job-ago {
+  color: var(--os-ice);
+}
+.job-head {
+  margin: 0;
+  font-family: var(--os-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.job-title {
+  color: inherit;
+  text-decoration: none;
+}
+a.job-title:hover {
+  color: var(--os-amber-hi);
+}
+a.job-title:focus-visible,
+.job-ref:focus-visible,
+.prop-repo:focus-visible,
+.audit-line-title:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+/* The quieter ledgers (done today, failed, halted): smaller headlines, as the Brief's other ledgers. */
+.jobs-sec:is([data-sec='done'], [data-sec='failed'], [data-sec='halted']) .job-row {
+  padding: 11px 14px 11px 0;
+}
+.jobs-sec:is([data-sec='done'], [data-sec='failed'], [data-sec='halted']) .job-head {
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--os-ink2);
+}
+.job-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 18px;
+  margin-top: 9px;
+}
+.job-line > .os-readouts {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.job-acts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px 12px;
+  margin-left: auto;
+  padding: 4px 4px 4px 0;
+}
+.sheet.jobs .os-key[data-weight] {
+  font-size: 15px;
+}
+.sheet.jobs .os-key[data-weight='look'] {
+  padding: 0 6px;
+}
+.sheet.jobs a.os-key {
+  text-decoration: none;
+}
+.job-ask {
+  font-size: 11.5px;
+  color: var(--os-ink);
+}
+.job-quiet {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--os-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet.jobs .job-error {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--os-fail);
+}
+
+/* ---------------------------------------------------------------- the round: its gauge over the bid ladder */
+
+.job-round {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px 14px 12px 16px;
+  background:
+    linear-gradient(to right, rgba(var(--os-amber-rgb), 0.05), transparent 60%),
+    rgba(var(--os-ground-rgb), 0.55);
+  box-shadow:
+    inset 1px 0 0 rgba(var(--os-amber-rgb), 0.55),
+    inset 0 1px 0 rgba(var(--os-amber-rgb), 0.1);
+}
+.job-round > .job-quiet {
+  margin: 0;
+}
+/* The gauge on one line: its name, the scale draining toward the close, and the clock at its end. */
+.job-round-gauge.os-range {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) 6ch;
+  align-items: center;
+  column-gap: 14px;
+  min-width: 0;
+}
+.job-round-gauge .os-range-top {
+  display: contents;
+}
+.job-round-gauge .os-label {
+  grid-area: 1 / 1;
+}
+.job-round-gauge .os-range-scale {
+  grid-area: 1 / 2;
+}
+.job-round-gauge .os-range-read {
+  grid-area: 1 / 3;
+  justify-self: end;
+}
+.job-round-gauge .os-range-fig {
+  font-size: 17px;
+  color: var(--os-amber-hi);
+}
+.job-round-gauge.is-late .os-range-fig {
+  color: var(--os-warn);
+}
+.job-round-gauge.is-closed .os-range-fig {
+  color: var(--os-dim);
+}
+/* The run drains toward the close, from its left: the window's time left. */
+.job-round-gauge .os-range-run {
+  transition: transform 1s linear;
+}
+
+.bid-ladder-head,
+.bid {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) 7ch 6ch 6ch minmax(92px, 0.7fr);
+  column-gap: 12px;
+  align-items: center;
+}
+.bid-ladder-head {
+  padding: 0 6px 4px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.18);
+  font-family: var(--os-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-dim);
+}
+.bid-ladder-head > span:first-child {
+  grid-column: 2;
+}
+.bid-ladder-head > span:nth-child(n + 2) {
+  justify-self: end;
+}
+.bid-ladder-head > span[title] {
+  cursor: help;
+}
+.bid-none {
+  margin: 4px 0 0 38px;
+  font-size: 11px;
+  color: var(--os-dim);
+}
+.bid {
+  position: relative;
+  padding: 5px 6px 5px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.06);
+}
+.bid-rank {
+  justify-self: start;
+  font-size: 10.5px;
+  color: var(--os-dim);
+}
+.bid-firm {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  min-width: 0;
+}
+.bid-firm-name {
+  font-family: var(--os-display);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bid-num {
+  justify-self: end;
+  font-size: 12.5px;
+  color: var(--os-ink);
+}
+.bid-est {
+  color: var(--os-ink2);
+}
+.bid-est.by-appraiser {
+  color: var(--os-ice);
+}
+.bid-est.none {
+  color: var(--os-dim);
+}
+/* EV: its figure over a bar measured against the best bid's. */
+.bid-ev {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  height: 18px;
+}
+.bid-ev-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 1px;
+  height: 3px;
+  background: var(--os-amber);
+  opacity: 0.45;
+  transform: scaleX(var(--ev, 0));
+  transform-origin: left center;
+}
+.bid-ev-v {
+  position: relative;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--os-ink);
+}
+.bid.neg .bid-ev-v {
+  color: var(--os-dim);
+}
+/* The lead: the bid the award would choose now, lit in amber, its rank locked in corner ticks. */
+.bid.lead {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.13), rgba(var(--os-amber-rgb), 0.02));
+  box-shadow: inset 2px 0 0 var(--os-amber);
+}
+.bid.lead .bid-rank {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 16px;
+  margin-left: 2px;
+  color: var(--os-amber-hi);
+  background:
+    linear-gradient(var(--os-amber), var(--os-amber)) top left / 4px 1px no-repeat,
+    linear-gradient(var(--os-amber), var(--os-amber)) top left / 1px 4px no-repeat,
+    linear-gradient(var(--os-amber), var(--os-amber)) top right / 4px 1px no-repeat,
+    linear-gradient(var(--os-amber), var(--os-amber)) top right / 1px 4px no-repeat,
+    linear-gradient(var(--os-amber), var(--os-amber)) bottom left / 4px 1px no-repeat,
+    linear-gradient(var(--os-amber), var(--os-amber)) bottom left / 1px 4px no-repeat,
+    linear-gradient(var(--os-amber), var(--os-amber)) bottom right / 4px 1px no-repeat,
+    linear-gradient(var(--os-amber), var(--os-amber)) bottom right / 1px 4px no-repeat;
+}
+.bid-agent {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--os-dim);
+}
+.bid.lead .bid-firm-name {
+  font-weight: 600;
+  color: var(--os-amber-hi);
+}
+.bid.lead .bid-ev-bar {
+  opacity: 1;
+  box-shadow: 0 0 8px rgba(var(--os-amber-rgb), 0.6);
+}
+.bid.lead .bid-ev-v {
+  color: var(--os-amber-hi);
+}
+/* A bid that has just come in sweeps onto its rung, a scan of light crossing it once. */
+.bid.fresh {
+  animation: jobs-bid-in var(--os-slow) var(--os-ease) both;
+}
+.bid.fresh::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 30%;
+  background: linear-gradient(to right, transparent, rgba(var(--os-amber-rgb), 0.35), transparent);
+  pointer-events: none;
+  animation: jobs-bid-scan 1.1s var(--os-ease) 0.12s both;
+}
+@keyframes jobs-bid-in {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes jobs-bid-scan {
+  from {
+    opacity: 1;
+    transform: translateX(-100%);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(340%);
+  }
+}
+
+.job-satout-box {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  margin-top: -4px;
+}
+.job-satout-box .os-key[data-weight='look'] {
+  font-size: 13px;
+}
+.sheet.jobs .sat-out {
+  margin: 0;
+}
+.sheet.jobs .sat-out li {
+  padding: 2px 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--os-dim);
+}
+.sheet.jobs .sat-who {
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- a run: its five stages */
+
+.job-stages-box {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  row-gap: 5px;
+  max-width: 430px;
+  margin-top: 12px;
+}
+.os-ticks.job-stages {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 8px;
+}
+.os-ticks.job-stages rect.on {
+  fill: var(--os-ok);
+}
+/* A stage not reached yet is waiting, not missed: hollow in the quiet ink, never the fail ink. */
+.os-ticks.job-stages rect.off {
+  stroke: var(--os-dim);
+}
+.job-stage-words {
+  display: contents;
+}
+.job-stage-words > span {
+  font-size: 10.5px;
+  color: var(--os-dim);
+  white-space: nowrap;
+}
+.job-stage-words > span.done {
+  color: var(--os-ink2);
+}
+.job-stage-words > span.now {
+  color: var(--os-ok);
+}
+
+/* ---------------------------------------------------------------- proposals: a group's lines, an audit's gaps */
+
+.prop-lines {
+  margin-top: 10px;
+}
+.prop-line {
+  --ink: var(--os-ice);
+  position: relative;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  column-gap: 12px;
+  align-items: center;
+  padding: 9px 0 9px 0;
+  border-top: 1px solid rgba(var(--os-ice-rgb), 0.1);
+}
+.prop-line > .prop-des {
+  margin-top: 0;
+  transform: scale(0.88);
+  transform-origin: left center;
+}
+.prop-line > .job-error {
+  grid-column: 2 / -1;
+}
+.prop-line > .job-acts {
+  padding: 0 4px 0 0;
+}
+.prop-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.prop-line:not(.audit-line) .prop-main {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 12px;
+}
+.prop-repo {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--os-ink);
+  text-decoration: none;
+}
+.prop-age {
+  font-size: 11px;
+  color: var(--os-ice);
+}
+.audit-line-title {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.15;
+  color: var(--os-ink);
+  text-decoration: none;
+}
+a.prop-repo:hover,
+a.audit-line-title:hover {
+  color: var(--os-amber-hi);
+}
+.prop-claim {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--os-dim);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.prop-claim-text {
+  color: var(--os-ink2);
+  quotes: '\201C' '\201D';
+}
+.audit-group-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.audit-group-head .os-key {
+  font-size: 13px !important;
+  font-weight: 500;
+}
+/* An audit line's tier: the segmented radios in small, each with its sum. */
+.prop-tier .os-radios-label {
+  display: none;
+}
+.sheet.jobs .prop-tier .os-radio {
+  height: 30px;
+  padding: 0 9px;
+  gap: 7px;
+  font-size: 14px;
+}
+
+/* ---------------------------------------------------------------- the foot: where jobs come from, and Post a job */
+
+.jobs-sources {
+  max-width: 66ch;
+  margin: 40px 0 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: var(--os-dim);
+}
+.post-job {
+  margin-top: 8px;
+}
+.post-fields {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.75fr) minmax(0, 1.3fr) minmax(0, 1.1fr);
+  gap: 14px;
+  margin-top: 12px;
+}
+.post-field-body .os-field-control {
+  min-height: 36px;
+  height: 36px;
+  resize: vertical;
+}
+.post-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 14px 20px;
+  margin-top: 16px;
+  padding-right: 4px;
+}
+.post-submit.os-key {
+  font-size: 16px;
+}
+.post-hint,
+.post-said {
+  margin: 10px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--os-dim);
+}
+.post-said:empty {
+  display: none;
+}
+.post-said.ok {
+  color: var(--os-ok);
+}
+.post-said.err {
+  color: var(--os-fail);
+}
+
+/* ---------------------------------------------------------------- still */
+
+@media (prefers-reduced-motion: reduce) {
+  .jobs-rail-sweep,
+  .jobs-rail-seg:is([data-sec='bidding'], [data-sec='running']):not(.is-empty) .jobs-rail-sweep,
+  .bid.fresh,
+  .bid.fresh::after {
+    animation: none;
+  }
+  .job-round-gauge .os-range-run,
+  .sheet.jobs.os-panel .sheet-head::after,
+  .sheet.jobs .sheet-head > :is(.sheet-title, .jobs-figs, .jobs-rail, .jobs-filter-host),
+  .jobs-slim {
+    transition: none;
+  }
+}
+
+/* An audit line's keys (Dismiss, the tier, Accept) are wide: they take their own line under the claim, at the right. */
+.prop-line.audit-line {
+  grid-template-columns: 34px minmax(0, 1fr);
+  align-items: start;
+  row-gap: 8px;
+}
+.prop-line.audit-line > .job-acts {
+  grid-column: 2;
+}

@@ -16,7 +16,9 @@ const OS = join(UI, 'os');
 const walk = (dir: string): string[] => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? walk(join(dir, f)) : [join(dir, f)]));
 /** The os layer, and the Brief's own sheet built on it (Task 17), which holds to the same rules. */
 const BRIEF_CSS = join(UI, 'brief.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS];
+/** The job board's sheet (stage 4 Task 6), on the same layer and held to the same rules. */
+const JOBS_CSS = join(UI, 'jobs.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));
@@ -177,8 +179,8 @@ test('the .ts motion lint catches what it should and passes what it should', () 
   for (const src of good) assert.deepEqual(tsMotionFaults(src), [], `flagged: ${src}`);
 });
 
-test('no HTML parsing in the os layer or the Brief', () => {
-  for (const f of [...ts, join(UI, 'brief.ts')]) {
+test('no HTML parsing in the os layer, the Brief or the job board', () => {
+  for (const f of [...ts, join(UI, 'brief.ts'), join(UI, 'jobs.ts')]) {
     assert.ok(!/\b(innerHTML|outerHTML|insertAdjacentHTML)\b/.test(read(f)), `${name(f)} parses HTML; set text with textContent`);
   }
 });
@@ -343,4 +345,22 @@ test("red on the Brief is the autonomy ask's alone", () => {
     for (const s of selectors(sel)) assert.ok(/is-ask|brief-grant-tag/.test(s), `brief.css ${s} is red but not the autonomy ask`);
   }
   assert.ok(all.some(([sel, body]) => sel.includes('is-ask') && RED.test(body)), 'the ask is not in red brackets');
+});
+
+// ---------------------------------------------------------------- the job board's own sheet (stage 4 Task 6)
+
+test("the job board's sheet takes every colour from the tokens, only the two faces, and no red", () => {
+  assert.ok(css.includes(JOBS_CSS), 'jobs.css is in the motion and reduced-motion lints');
+  const sheet = uncomment(read(JOBS_CSS));
+  for (const [sel, body] of rules(sheet)) {
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(body), `jobs.css ${sel} sets a colour by hex`);
+    for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) {
+      assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `jobs.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
+    }
+    // A named colour, but black in a mask (which reads only its alpha).
+    assert.ok(!/(?<![-\w])(white|black)(?![-\w])/.test(body.replace(/mask-image:[^;]*;/g, '')), `jobs.css ${sel} names a colour by hand`);
+    for (const m of body.matchAll(/var\(--([\w-]+)/g)) assert.ok(m[1].startsWith('os-') || m[1].startsWith('job-') || ['ink', 'n', 'ev', 'run', 'key'].includes(m[1]), `jobs.css ${sel} reads --${m[1]}, not a token`);
+    assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `jobs.css ${sel} names an old face`);
+    assert.ok(!RED.test(body), `jobs.css ${sel} is red: red is the lock's and the grant's alone`);
+  }
 });

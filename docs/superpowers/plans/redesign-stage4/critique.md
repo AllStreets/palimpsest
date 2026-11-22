@@ -55,3 +55,49 @@ Changes: the switch's ring is at 12 px and the radio's at 13 px. A busy switch a
 A held switch dimmed the whole switch to 0.45 opacity, which put the grant switch's red "on" word under 4.5:1. A held grant switch now does what the held grant key does: it keeps its opacity at 1, so its word stays at 4.55:1, and dims its ticks and slot to 0.45 instead. A new test in `test/os-tokens.test.ts` pins this. `switches-held-grant.webp` shows it: in the grant row, the held cells keep their words whole and their slot and ticks dimmed, and they still read as held beside the live on cell.
 
 The review also asked for a busy switch to ignore flips. I did not make that change. Repos marks Connect, Market and Push busy for the whole time a `latestWins` request is out, and the rapid on, off, on check (Review Focus 3) clicks through that busy time. If a busy switch ignored flips, those later clicks would be dropped and "on, then off" would end on. A new unit test pins that a busy switch still flips.
+
+## Task 6: Jobs on the shell
+
+Each round sets one Jobs still beside the Brief's (`redesign-stage2-3/stills/task-17/brief.webp`) and names every difference in the head, the row rhythm, the key shape and the type. The stills are under `stills/task-6/`. The before stills are under `stills/before/`.
+
+### Round 1 (`jobs-round1.webp`, `jobs-bidding-live-round1.webp`)
+
+Beside the Brief:
+
+- **Head.** The plate, the title size and the figures matched the Brief. Six figures at 32 px against the Brief's three at 38 px, which is right for six. But the rail labels repeated the figures' counts ("03 proposed" under "03 Proposed"), and a short segment clipped its word ("01 wai…").
+- **Row rhythm.** The 44 px designator column, the meta line and the line of readouts with the keys at the right all matched. But the headlines of proposals and audit lines were set in a serif, with the audit's own title in italic serif. The old market.css `.job-title` and `.audit-group-head .job-title` rules were still loaded. This is the anti-goal: two type systems on one panel.
+- **Key shape.** Accept, Dismiss and Withdraw were the Brief's keys. But the audit lines' keys fell into a narrow right column, so Dismiss, the tier and Accept stacked down three lines. The old `.prop-line.audit-line` grid was overriding the new one.
+- **Instruments.** The round's gauge stood in a narrow box at the right of its well, not across it. The old `.round-clock { margin-left: auto }` was still applied. Two bids from one firm read as the same line twice, because the agent was not shown.
+- **Fold.** The head did not fold when the list scrolled. The sheet's title holds programmatic focus, so `:has(:focus-visible)` kept the head open.
+
+Changes: the board's old rules came out of market.css (the CSS removal below), so nothing of the old sheet reaches the new markup. The rail names its stages without counts. Audit lines put their keys on their own line. The gauge spans its well. The ladder shows the agent beside the firm. The fold opens only for the head's own controls (`.jobs-rail-seg`, `.os-radio`).
+
+### Round 2 (`jobs-round2.webp`, `jobs-hover-round2.webp`, `jobs-scrolled-round2.webp`, `jobs-1280-round2.webp`)
+
+Beside the Brief:
+
+- **Head.** The head folds to the Brief's slim bar, with the title and the rail in small (each stage's count beside its plate). The rail is the one thing the Brief does not have, and it reads as the board's own. At 1280 the full head stands about 430 px of 800: the title, the figures, the rail with a word row under it, and a 34 px filter. That is a third more than the Brief's head.
+- **Row rhythm.** Same as the Brief's, line for line. The quieter ledgers (done, failed, halted) step their headlines down to 18 px ink2, as the Brief's other ledgers do.
+- **Key shape.** Same keys. On the audit lines the tier radios still showed a bronze hairline floating above the checked tier. The district page's `.prop-tier-choice[aria-checked]::after` rule reached the new radios, which carry the same class for the contract. And `all: unset` from the same rule fought the segment's own face.
+- **Type.** Only the two faces now. The README claim is set in the mono in ink2, not in the old italic serif.
+- **Instruments.** The round's well holds a gauge line, then the ladder: rank, firm and agent, price, confidence, estimate, and EV as a figure over a bar measured against the best bid. The lead has an amber rule, a lit rank in corner ticks and an amber-hi EV. The gauge took two lines (its name and clock over a mostly empty scale), which made a six-round board long.
+- **Live.** The hover still holds the lock and the leader on the hovered round (04, harbor-ledger, with its tag over the tower).
+
+Changes: the figures carry their stage's ink as a small plate before each label, the key to the rail under them, so the rail drops its word row. Failed, which is not on the rail, gets a hollow fail-ink plate. The filter's segments are 30 px. The gauge is one line: its name, the scale draining toward the close, and the clock. The district page's tier rules are scoped to `:not(.os-radio)`, so they keep drawing the district page and no longer reach the board.
+
+### Round 3 (final: `jobs.webp`, `jobs-hover.webp`, `jobs-bidding-live.webp`, `jobs-scrolled.webp`, `jobs-1280.webp`, `jobs-overview.webp`, `jobs-reduced-motion.webp`, `jobs-closed.webp`)
+
+Beside the Brief:
+
+- **Head.** The same plate, the same 54 px title and the same slim fold. The figures sit where the Brief's do, each label led by a small plate in its stage's ink. The rail under them is keyed by those plates, with no word row. The Brief's right-hand rangefinders become the Jobs head's rail and filter, under the figures rather than beside them. At 1280 the head stands about 390 px of 800, down from 430. Folded, it is the Brief's 48 px bar with "Jobs" and the rail in small, each stage counted beside its plate.
+- **Row rhythm.** Identical to the Brief's: the 44 px designator column, the pin number in corner ticks in its stage's ink (ice proposed, amber bidding, green running, warm waiting), a meta line in the mono (repo in amber, then source, then age in ice), a 22 px Big Shoulders headline, and a line of readouts with the keys at the right. Under that come the board's own instruments. The quieter ledgers step down as the Brief's do.
+- **Key shape.** The Brief's four weights, nothing else: Accept and Repost spend with their sum, Dismiss decides, Withdraw and Open PR look, and Withdraw's yes decides. The audit tier is the segmented radios, each with its sum, the checked one locked in its ticks.
+- **Type.** Big Shoulders and Azeret Mono only. No IBM Plex and no Newsreader anywhere on the screen.
+- **Signature and live.** The rail is a conveyor of notched plates, each as long as its count. Bidding and running carry a light that runs down the plate. Each round is a gauge line draining toward its close, over a ranked ladder whose lead is locked in amber. A fresh bid sweeps onto its rung with one scan across it. The hover still holds the lock and the leader on the hovered round. The waiting job's pin now stands on its floor ("13 kumo review"), apart from kumo's district pin ("04 +1 kumo 20 cr").
+
+Left, below the anti-goal level:
+
+- `jobs-bidding-live.webp` catches the head mid-fold: the scroll comes just before the shot, so the figures show faintly through the slim bar. `jobs-scrolled.webp` (1.5 s later) shows the fold finished. The Brief's fold has the same 140 ms fade.
+- Running jobs stand on their district, not a floor. The engine gives a job its floor only when its run passes (ship.ts sets `floorId` as the job goes to waiting), so there is no floor to pin while a job runs. The waiting job's floor is pinned.
+- The six seeded rounds have closed before the stills are taken, so their gauges read 0:04 or closing and their runs are nearly empty. The draining run shows only on a fresh round.
+- Two small fixes after this round, too small to need a fourth capture: the post form's details field gets a one-line placeholder (the full hint is on hover) and short repo names in its select, and a halted repo reads "halted 16 hours ago", without "since".

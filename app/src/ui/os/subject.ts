@@ -23,8 +23,9 @@ export function subjectKey(s: Subject): string {
 }
 
 /**
- * The subject a key names, or null for anything malformed: an unknown kind, an empty name, or a floor key without
- * exactly one '#' (a repo name holding a '#' cannot be told from its floor's, so it is refused there).
+ * The subject a key names, or null for anything malformed: an unknown kind, an empty name, or a floor key with no
+ * repo or no floor around its first '#'. The floor's id is everything after that '#', so the city's own ids, which
+ * carry their repo and a '#' of their own, round-trip (stage 4 Task 6 found every real floor key refused before).
  */
 export function parseSubject(key: string): Subject | null {
   const colon = key.indexOf(':');
@@ -36,9 +37,11 @@ export function parseSubject(key: string): Subject | null {
     case 'repo':
       return { kind, repo: rest };
     case 'floor': {
-      const parts = rest.split('#');
-      if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-      return { kind, repo: parts[0], floorId: parts[1] };
+      // The repo ends at the first '#': a GitHub owner or name never holds one, and the city's own floor ids do
+      // ('hoshi/kumo#job-…', 'acme/widgets#founding'), so everything after it is the floor's id, whole.
+      const at = rest.indexOf('#');
+      if (at <= 0 || at === rest.length - 1) return null;
+      return { kind, repo: rest.slice(0, at), floorId: rest.slice(at + 1) };
     }
     case 'firm':
       return { kind, firmId: rest };

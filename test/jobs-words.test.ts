@@ -13,11 +13,18 @@ import {
   boardFigures,
   jobPinFigure,
   jobReadouts,
+  ladderHead,
+  RAIL,
+  railAria,
+  railSegAria,
   roundWords,
+  satOutKey,
+  sourceWord,
   SECTION_TITLES,
   sourceWords,
   streamWords,
   withdrawAsk,
+  WORDS,
   type Detail,
 } from '../app/src/ui/jobs-words.js';
 import { boardSections } from '../app/src/ui/board.js';
@@ -259,7 +266,21 @@ test('no word on the board carries an em dash, a double hyphen or an emoji', () 
     said.push(jobPinFigure(job('j', status)));
   }
   for (const f of boardFigures([job('w', 'waiting')], NOW)) said.push(f.value, f.label);
+  // The rebuilt screen's own words (Task 6), and the fixed words it still sets.
+  said.push(...RAIL.map((r) => r.word), railAria([1, 2, 3, 4, 5]), railSegAria(2, 'bidding'), satOutKey(2), ...ladderHead('tip').flat(), ...Object.values(WORDS));
+  for (const src of ['issue', 'manual', 'proposal', 'harness', 'brief'] as const) said.push(sourceWord(src));
   for (const w of said) {
     assert.ok(!w.includes('—') && !w.includes('--') && !EMOJI.test(w), w);
   }
+});
+
+test('the rebuilt board names its stages, its sources and its sit-outs in a word or two (Task 6)', () => {
+  assert.deepEqual(RAIL.map((r) => r.key), ['proposed', 'bidding', 'running', 'waiting', 'done']);
+  assert.equal(railAria([3, 6, 2, 1, 0]), 'The pipeline: 3 proposed, 6 bidding, 2 running, 1 waiting on you, 0 done today');
+  assert.equal(sourceWord('issue'), 'issue');
+  assert.equal(sourceWord('manual'), 'posted');
+  assert.equal(sourceWord('proposal'), 'proposed');
+  assert.equal(satOutKey(2), 'sat out 2');
+  assert.deepEqual(ladderHead('x').map(([h]) => h), ['Firm', 'Price', 'Conf', 'Est', 'EV']);
+  assert.equal(WORDS.title, 'Jobs');
 });

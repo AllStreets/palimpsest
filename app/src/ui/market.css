@@ -1,14 +1,8 @@
 /* The market's screens (Task 36 on): the job board first. Same sheet, type and rules as Repos and Settings. */
 
-/* ---------------------------------------------------------------- the head */
-
-.jobs-how {
-  margin-top: 6px;
-  max-width: 74ch;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-3);
-}
+/* ---------------------------------------------------------------- shared with the job, firm, treasury and agent pages
+ * The job board moved to jobs.css on the screens layer (stage 4 Task 6); these are the rules of its old sheet
+ * that other pages still draw with. */
 .jobs-filter {
   display: flex;
   flex-wrap: wrap;
@@ -47,7 +41,6 @@
   outline: 1px solid var(--focus);
   outline-offset: 3px;
 }
-
 .jobs-key {
   margin-top: 10px;
   max-width: 66ch;
@@ -55,136 +48,17 @@
   line-height: 1.5;
   color: var(--ink-3);
 }
-/* The school's key to its scores stands above the ledger it explains, a step louder than a foot note. */
 .jobs-key.school-score-key {
   margin: 2px 0 18px;
   font-size: 13px;
   color: var(--ink-2);
 }
-/* Where the jobs come from: one quiet line at the board's foot, above Post a job. */
-.jobs-sources {
-  margin: 40px 0 4px;
-  max-width: 66ch;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-3);
-}
-.jobs-empty {
-  margin-top: 26px;
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 15px;
-  color: var(--ink-3);
-}
-.jobs-empty[hidden],
 .repos-trouble[hidden] {
   display: none;
 }
-
-/* ---------------------------------------------------------------- a job */
-
-.job-list {
-  list-style: none;
-}
-.job-row {
-  position: relative;
-  padding: 15px 0 15px;
-  border-bottom: 1px solid var(--rule);
-}
-.job-row[aria-busy='true'] {
-  cursor: progress;
-}
-.job-row[aria-busy='true'] .btn,
-.job-row[aria-busy='true'] .textbtn {
-  opacity: 0.55;
-  pointer-events: none;
-}
-/* The job the address names: a bronze rule in the margin. */
-.job-row.focus::before {
-  content: '';
-  position: absolute;
-  left: -16px;
-  top: 16px;
-  bottom: 16px;
-  width: 2px;
-  background: var(--bronze);
-}
-.job-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 18px;
-}
-.job-title {
-  min-width: 0;
-  font-family: var(--serif);
-  font-size: 18.5px;
-  line-height: 1.25;
-  color: var(--ink);
-  text-decoration: none;
-  overflow-wrap: anywhere;
-}
-a.job-title:hover {
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-decoration-color: var(--ink-3);
-  text-underline-offset: 3px;
-}
-.job-title:focus-visible,
-.job-ref:focus-visible,
 .job-pr-link:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 3px;
-}
-.job-meta {
-  flex-shrink: 0;
-  font-size: 12px;
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-.job-num {
-  font-family: var(--mono);
-  font-size: 13px;
-  color: var(--ink-2);
-}
-.job-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 10px;
-  margin-top: 3px;
-  font-size: 12.5px;
-  color: var(--ink-3);
-}
-.job-repo {
-  color: var(--ink-2);
-}
-.job-ref {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--ink-2);
-  text-decoration: none;
-}
-a.job-ref:hover {
-  color: var(--ink);
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.job-excerpt {
-  margin-top: 8px;
-  max-width: 64ch;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
-.job-note {
-  margin-top: 6px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-3);
-}
-.job-note.inline {
-  margin-top: 0;
 }
 .job-error {
   margin-top: 8px;
@@ -193,106 +67,12 @@ a.job-ref:hover {
   color: var(--err);
   overflow-wrap: anywhere;
 }
-.job-actions {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  margin-top: 12px;
-}
-.job-withdraw {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 14px;
-  margin-left: auto;
-  font-size: 12.5px;
-}
-.job-withdraw .textbtn {
-  font-size: 12.5px;
-  color: var(--ink-3);
-}
-.job-withdraw .textbtn:hover {
-  color: var(--ink);
-}
-.job-ask {
-  color: var(--ink-2);
-}
-.job-withdraw .job-yes {
-  color: var(--err);
-  text-decoration-color: rgba(223, 138, 114, 0.4);
-}
-
-/* ---------------------------------------------------------------- the round */
-
-.round-line {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 11px;
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
-.round-wait {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 14.5px;
-  color: var(--ink-3);
-}
-/* One lamp per agent that may answer, as the exchange's tote board lights them: lit for a bid, struck for a sit-out. */
-.round-lamps {
-  display: inline-flex;
-  gap: 3px;
-}
-.round-lamps i {
-  width: 7px;
-  height: 7px;
-  box-sizing: border-box;
-  border: 1px solid rgba(236, 230, 218, 0.28);
-}
-.round-lamps i.bid {
-  border-color: var(--bronze);
-  background: var(--bronze);
-}
-.round-lamps i.sat {
-  background: linear-gradient(to top right, transparent calc(50% - 0.6px), rgba(236, 230, 218, 0.45) 50%, transparent calc(50% + 0.6px));
-}
-.round-clock {
-  margin-left: auto;
-  font-size: 12.5px;
-  color: var(--ink-2);
-  white-space: nowrap;
-}
-.round-clock-num {
-  font-family: var(--mono);
-  font-size: 13px;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-
 .bids {
   width: 100%;
   margin-top: 10px;
   border-collapse: collapse;
   table-layout: fixed;
   font-size: 13px;
-}
-/* The same columns on every job, so the bids of one round read against another's. */
-.bids .col-firm {
-  width: 25%;
-}
-.bids .col-agent {
-  width: 23%;
-}
-.bids .col-price {
-  width: 11%;
-}
-.bids .col-conf {
-  width: 14%;
-}
-.bids .col-est {
-  width: 16%;
-}
-.bids .col-ev {
-  width: 11%;
 }
 .bids-cap {
   position: absolute;
@@ -361,24 +141,14 @@ a.job-ref:hover {
   margin-right: 9px;
   transform: translateY(-1px);
 }
-/* The bid the award would choose now. */
 .bids tr.lead .bid-lamp {
   background: var(--bronze);
 }
 .bids tr.lead td.c-num:last-child {
   color: #e2c39c;
 }
-/* A bid that has just come in: its row warms for a moment, then settles. */
 .bids tr.fresh td {
   animation: bid-in 2.4s ease-out;
-}
-@keyframes bid-in {
-  from {
-    background: rgba(185, 140, 90, 0.16);
-  }
-  to {
-    background: transparent;
-  }
 }
 .bids-none td {
   font-family: var(--serif);
@@ -386,7 +156,6 @@ a.job-ref:hover {
   font-size: 14px;
   color: var(--ink-3);
 }
-
 .sat-out {
   list-style: none;
   margin-top: 6px;
@@ -400,149 +169,12 @@ a.job-ref:hover {
 .sat-who {
   color: var(--ink-2);
 }
-
-/* ---------------------------------------------------------------- a run */
-
-.run-line {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-  margin-top: 10px;
-}
-.job-ticks {
-  align-self: center;
-  transform: none;
-}
-.run-stage {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 15px;
-  color: var(--ink);
-}
-.run-by {
-  margin-left: auto;
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
-.run-progress {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 14px;
-  margin-top: 5px;
-  font-size: 13px;
-  color: var(--ink-2);
-}
-.run-counts {
-  color: var(--ink);
-}
-.run-spent {
-  color: var(--ink-3);
-}
-
-.job-pr {
-  margin-top: 9px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
 .job-pr-link {
   color: var(--ink);
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-decoration-color: var(--bronze);
   text-underline-offset: 3px;
-}
-.job-done,
-.job-failed {
-  margin-top: 7px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
-.job-done::before,
-.job-failed::before {
-  content: '';
-  display: inline-block;
-  width: 8px;
-  height: 5px;
-  margin-right: 8px;
-  transform: translateY(-1px);
-}
-/* Merged: the bronze foundation stone, as Repos marks a standing tower. Closed: an empty course. Failed: rust. */
-.job-done.merged::before {
-  background: var(--bronze);
-}
-.job-done.closed::before {
-  box-sizing: border-box;
-  border: 1px solid var(--ink-3);
-}
-.job-failed::before {
-  background: var(--err);
-}
-.halted-repo .job-title.plain {
-  font-size: 18.5px;
-}
-
-/* ---------------------------------------------------------------- post a job */
-
-.post-job {
-  margin-top: 8px;
-}
-.post-row {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr);
-  column-gap: 20px;
-  align-items: baseline;
-  padding: 13px 0 12px;
-  border-bottom: 1px solid var(--rule);
-}
-.post-label {
-  font-size: 13.5px;
-  color: var(--ink);
-}
-.post-hint {
-  grid-column: 2;
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.post-hint:empty {
-  display: none;
-}
-.post-input,
-.post-repo {
-  all: unset;
-  box-sizing: border-box;
-  width: 100%;
-  padding: 2px 0 5px;
-  border-bottom: 1px solid var(--rule-strong);
-  font-family: var(--sans);
-  font-size: 14px;
-  line-height: 1.45;
-  color: var(--ink);
-}
-.post-input::placeholder {
-  color: var(--ink-3);
-}
-.post-input:focus,
-.post-repo:focus {
-  border-bottom-color: var(--bronze);
-}
-.post-body {
-  min-height: 72px;
-  resize: vertical;
-  white-space: pre-wrap;
-}
-.post-repo {
-  appearance: none;
-  cursor: pointer;
-  padding-right: 22px;
-  background: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%) right 6px center / 5px 5px no-repeat,
-    linear-gradient(-45deg, transparent 50%, var(--ink-3) 50%) right 1px center / 5px 5px no-repeat;
-}
-.post-repo option {
-  background: #121318;
-  color: var(--ink);
 }
 .post-tiers {
   display: flex;
@@ -552,20 +184,15 @@ a.job-ref:hover {
 .post-tier .quality-name {
   min-width: 0;
 }
-.post-foot {
-  display: flex;
-  align-items: baseline;
-  gap: 16px;
-  margin-top: 18px;
+/* A bid that has just come in on the job page's table: its row warms for a moment, then settles. */
+@keyframes bid-in {
+  from {
+    background: rgba(185, 140, 90, 0.16);
+  }
+  to {
+    background: transparent;
+  }
 }
-.post-said {
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
-.post-said.err {
-  color: var(--err);
-}
-
 @media (prefers-reduced-motion: reduce) {
   .bids tr.fresh td {
     animation: none;
@@ -1984,47 +1611,7 @@ a.job-issue-link:hover {
   padding-top: 22px;
 }
 
-/* One proposal the city made for several repos: one row, a line per repo. */
-.prop-lines {
-  list-style: none;
-  margin-top: 10px;
-  border-top: 1px solid var(--rule);
-}
-.prop-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: 16px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--rule);
-}
-.prop-line[aria-busy='true'] .btn,
-.prop-line[aria-busy='true'] .textbtn {
-  opacity: 0.55;
-  pointer-events: none;
-}
-.prop-repo {
-  min-width: 140px;
-  font-size: 13.5px;
-  color: var(--ink);
-  text-decoration: none;
-}
-.prop-repo:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.prop-repo:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: 3px;
-}
-.prop-age {
-  margin-right: auto;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.prop-line .job-error {
-  flex-basis: 100%;
-}
+/* The shared proposal lines moved to jobs.css with the board (stage 4 Task 6). */
 
 /* ================================================================ the firms, a firm and an agent (Task 38) */
 
@@ -4392,13 +3979,14 @@ a.prop-title:hover {
   color: var(--ink-2);
 }
 
-/* Three tiers as a ruled choice: the chosen one in ink over a bronze hairline, each with what the city would pay. */
-.prop-tier {
+/* Three tiers as a ruled choice: the chosen one in ink over a bronze hairline, each with what the city would pay.
+   Not the job board's, whose tiers are the screens' segmented radios (os-radio) under the same classes. */
+.prop-tier:not(.os-radios) {
   display: inline-flex;
   align-items: baseline;
   gap: 2px;
 }
-.prop-tier-choice {
+.prop-tier-choice:not(.os-radio) {
   all: unset;
   position: relative;
   display: inline-flex;
@@ -4409,7 +3997,7 @@ a.prop-title:hover {
   color: var(--ink-3);
   cursor: pointer;
 }
-.prop-tier-choice:hover {
+.prop-tier-choice:not(.os-radio):hover {
   color: var(--ink-2);
 }
 .prop-tier-value {
@@ -4419,13 +4007,13 @@ a.prop-title:hover {
   color: var(--ink-2);
   font-variant-numeric: lining-nums tabular-nums;
 }
-.prop-tier-choice[aria-checked='true'] {
+.prop-tier-choice:not(.os-radio)[aria-checked='true'] {
   color: var(--ink);
 }
-.prop-tier-choice[aria-checked='true'] .prop-tier-value {
+.prop-tier-choice:not(.os-radio)[aria-checked='true'] .prop-tier-value {
   color: var(--ink);
 }
-.prop-tier-choice[aria-checked='true']::after {
+.prop-tier-choice:not(.os-radio)[aria-checked='true']::after {
   content: '';
   position: absolute;
   left: 6px;
@@ -4434,7 +4022,7 @@ a.prop-title:hover {
   height: 1px;
   background: var(--bronze);
 }
-.prop-tier-choice:focus-visible {
+.prop-tier-choice:not(.os-radio):focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 1px;
 }
@@ -4514,78 +4102,7 @@ a.prop-title:hover {
   font-size: 12.5px;
 }
 
-/* ---------------------------------------------------------------- on the board */
-
-.audit-group-head .job-title {
-  font-style: italic;
-}
-.audit-group-link {
-  flex-shrink: 0;
-  font-size: 12.5px;
-  color: var(--ink-2);
-  text-decoration: underline;
-  text-decoration-color: rgba(236, 230, 218, 0.25);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
-.audit-group-link:hover {
-  color: var(--ink);
-}
-.prop-line.audit-line {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  column-gap: 28px;
-  align-items: start;
-  padding: 11px 0 12px;
-}
-.audit-line-title {
-  font-family: var(--serif);
-  font-size: 16px;
-  line-height: 1.3;
-  color: var(--ink);
-  text-decoration: none;
-}
-.audit-line-title:hover {
-  text-decoration: underline;
-  text-decoration-color: var(--ink-3);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
-.prop-claim {
-  margin-top: 4px;
-  max-width: 60ch;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-3);
-}
-.prop-claim-text {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 13.5px;
-  color: var(--ink-2);
-  quotes: '\201C' '\201D';
-}
-.audit-line-act {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding-top: 1px;
-}
-.audit-line-act .btn {
-  height: 26px;
-  padding: 0 12px;
-  font-size: 12.5px;
-}
-.audit-line-act .textbtn {
-  font-size: 12.5px;
-}
-.audit-line .job-error {
-  grid-column: 1 / -1;
-}
-.prop-line.audit-line[aria-busy='true'] .prop-tier {
-  opacity: 0.55;
-  pointer-events: none;
-}
+/* The board's audit groups moved to jobs.css with the board (stage 4 Task 6). */
 
 /* ---------------------------------------------------------------- on the job page */
 

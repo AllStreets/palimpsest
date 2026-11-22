@@ -212,11 +212,45 @@ export function streamWords(jobs: Job[], names: Names, now: number = Date.now())
     .slice(0, STREAM_MAX);
 }
 
+/** Where a job came from, as one word on its meta line. */
+export function sourceWord(s: JobSource): string {
+  return s === 'issue' ? 'issue' : s === 'manual' ? 'posted' : 'proposed';
+}
+
+/** The sections the pipeline rail runs through, in the order work moves. */
+export const RAIL: Array<{ key: 'proposed' | 'bidding' | 'running' | 'waiting' | 'done'; word: string }> = [
+  { key: 'proposed', word: 'proposed' },
+  { key: 'bidding', word: 'bidding' },
+  { key: 'running', word: 'running' },
+  { key: 'waiting', word: 'waiting on you' },
+  { key: 'done', word: 'done today' },
+];
+
+/** The rail for the reader, whole: "The pipeline: 3 proposed, 6 bidding, 2 running, 1 waiting on you, 0 done today". */
+export const railAria = (counts: number[]): string => `The pipeline: ${RAIL.map((r, i) => `${counts[i] ?? 0} ${r.word}`).join(', ')}`;
+
+/** One rail segment's name for the reader: "6 bidding, go to the section". */
+export const railSegAria = (n: number, word: string): string => `${n} ${word}, go to the section`;
+
+/** The bid ladder's columns: the short head, and the tooltip that says it in full. */
+export function ladderHead(estimateTip: string): Array<[string, string]> {
+  return [
+    ['Firm', 'The firm, and its agent on hover'],
+    ['Price', 'What the firm asks, in credits'],
+    ['Conf', 'How sure the firm says it is that the work will pass'],
+    ['Est', estimateTip],
+    ['EV', 'Expected value: the job’s worth times the calibrated chance of passing, less the price'],
+  ];
+}
+
+/** The look key the sit-outs wait behind: "sat out 2". */
+export const satOutKey = (n: number): string => `sat out ${n}`;
+
 // ---------------------------------------------------------------- the words today's screen says in full
 
 /** The board's fixed words: titles, labels, notes and the post form's. */
 export const WORDS = {
-  title: 'Job board',
+  title: 'Jobs',
   filterLabel: 'Show jobs on',
   allRepos: 'All repos',
   tryAgain: 'Try again',
@@ -255,6 +289,7 @@ export const WORDS = {
   postTierHint: 'The most the city pays for it; firms bid at or under it.',
   postTitleHint: 'What should change, in a line',
   postBodyHint: 'Where it is, how to tell it is done. Name files in backticks to keep the change inside them.',
+  postBodyShort: 'Where, and how to tell it is done',
   post: 'Post',
   posting: 'Posting',
   postAction: 'Posting',

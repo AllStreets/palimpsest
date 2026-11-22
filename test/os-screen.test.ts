@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { targetsInView } from '../app/src/ui/os/screen.js';
+import { capScheduler, targetsInView } from '../app/src/ui/os/screen.js';
 
 const ROW = 30;
 const rows = (n: number): Array<{ id: string }> => Array.from({ length: n }, (_, i) => ({ id: `r${i}` }));
@@ -40,4 +40,42 @@ test('max is honoured', () => {
   assert.deepEqual(targetsInView(rows(40), topOf, over(0, 3), 5).map((t) => t.id), ['r0', 'r1', 'r2', 'r3', 'r4']);
   assert.equal(targetsInView(rows(3), topOf, over(0, 3)).length, 3);
   assert.deepEqual(targetsInView(rows(10), topOf, over(0, 9), 0), []);
+});
+
+test('a capped screen pins the rows nearest the window, again on scroll, once a frame (ScreenOptions.cap)', () => {
+  let scroll = 0;
+  const HEIGHT = 10 * ROW;
+  const applied: string[][] = [];
+  const frames: Array<() => void> = [];
+  const cap = capScheduler<{ id: string }>({
+    cap: 20,
+    rowTop: topOf,
+    view: () => ({ top: scroll, bottom: scroll + HEIGHT }),
+    apply: (t) => applied.push(t.map((x) => x.id)),
+    frame: (fn) => frames.push(fn),
+  });
+  // The targets change: applied at once, capped to 20, the window's rows in them.
+  cap.set(rows(40));
+  assert.equal(applied.length, 1);
+  assert.equal(applied[0].length, 20);
+  assert.deepEqual(applied[0].slice(0, 3), ['r0', 'r1', 'r2']);
+  // Three scrolls in one frame ask for one frame, and nothing is applied until it runs.
+  scroll = 28 * ROW;
+  cap.scrolled();
+  cap.scrolled();
+  cap.scrolled();
+  assert.equal(frames.length, 1);
+  assert.equal(applied.length, 1);
+  frames.shift()!();
+  assert.equal(applied.length, 2);
+  const now = applied[1];
+  assert.equal(now.length, 20);
+  for (let i = 28; i <= 38; i++) assert.ok(now.includes(`r${i}`), `row ${i}, in the window, is pinned`);
+  assert.ok(!now.includes('r0'), 'the top of the list, far from the window, is not');
+  // A later scroll asks for a frame again.
+  cap.scrolled();
+  assert.equal(frames.length, 1);
+  // A short list is never capped below itself.
+  cap.set(rows(5));
+  assert.deepEqual(applied.at(-1), ['r0', 'r1', 'r2', 'r3', 'r4']);
 });

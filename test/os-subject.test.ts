@@ -24,9 +24,16 @@ test('anything malformed is null', () => {
   for (const bad of ['repo:', 'floor:a/b', 'floor:a/b#', 'floor:#f-1', 'firm:', 'agent:', 'ship:x', '', 'repo', 'a/b']) assert.equal(parseSubject(bad), null, JSON.stringify(bad));
 });
 
-test('a repo name with a # is refused in a floor key and kept whole in a repo key', () => {
-  assert.equal(parseSubject(subjectKey({ kind: 'floor', repo: 'a/b#c', floorId: 'f-1' })), null);
-  assert.equal(parseSubject('floor:a/b#c#f-1'), null);
+test("a floor's id is everything after the repo's first #, so the city's own floor ids round-trip (stage 4 Task 6)", () => {
+  // The city names a floor by its repo and its own id: 'hoshi/kumo#job-…' (ship.ts), 'acme/widgets#founding'.
+  for (const floorId of ['hoshi/kumo#job-job-33d6eab20c86', 'acme/widgets#founding', 'f-12']) {
+    const s = { kind: 'floor' as const, repo: 'hoshi/kumo', floorId };
+    assert.deepEqual(parseSubject(subjectKey(s)), s);
+  }
+  assert.deepEqual(parseSubject('floor:a/b#c#f-1'), { kind: 'floor', repo: 'a/b', floorId: 'c#f-1' });
+});
+
+test('a repo name with a # is kept whole in a repo key (GitHub names never hold one, so a floor key splits at the first)', () => {
   assert.deepEqual(parseSubject('repo:a/b#c'), { kind: 'repo', repo: 'a/b#c' });
   assert.equal(subjectKey({ kind: 'repo', repo: 'a/b#c' }), 'repo:a/b#c');
 });

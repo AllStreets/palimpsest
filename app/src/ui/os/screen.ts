@@ -25,6 +25,12 @@ export interface ScreenOptions {
   city?: OsCity;
   /** Whether every standing district without a target gets a quiet pin (the pins' default, true). */
   quietPins?: boolean;
+  /**
+   * At most this many targets go to the pins, those nearest the list's visible window (targetsInView). With it
+   * set, the shell takes them again whenever the list scrolls (once a frame) and whenever the targets change, so a
+   * long list pins the rows he is looking at. Without it every target is pinned.
+   */
+  cap?: number;
 }
 
 export interface OsScreen {
@@ -63,6 +69,7 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
   list.addEventListener('scroll', () => {
     const on = list.scrollTop > 4;
     if ((sheet.root.dataset.scrolled === 'true') !== on) sheet.root.dataset.scrolled = String(on);
+    capper?.scrolled();
   }, { passive: true });
 
   // The pins over the city. The screen stands for the app's life, so the pins' scroll listener and observer on
@@ -76,6 +83,35 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
   let hoverId: string | null = null;
   let focusId: string | null = null;
   let activeWas: { id: string | null; row: HTMLElement | null } = { id: null, row: null };
+
+  /** Gives the pins a changed list only, and re-aims the lock. */
+  function pinThese(t: PinTarget[]): void {
+    const key = JSON.stringify(t);
+    if (key !== pinKey) {
+      pinKey = key;
+      targets = t;
+      pins.setTargets(t);
+    }
+  }
+  // A capped screen pins the rows nearest what the list shows: a row's top within the list's scrolled content,
+  // against the list's scroll window; a row not drawn (hidden, or not in the list) cannot be placed.
+  const capper =
+    o.cap === undefined
+      ? null
+      : capScheduler<PinTarget>({
+          cap: o.cap,
+          rowTop: (id) => {
+            const r = rowOf(list, id);
+            if (!r || !r.getClientRects().length) return null;
+            return r.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+          },
+          view: () => ({ top: list.scrollTop, bottom: list.scrollTop + list.clientHeight }),
+          apply: (t) => {
+            pinThese(t);
+            aim();
+          },
+          frame: (fn) => requestAnimationFrame(fn),
+        });
 
   const has = (id: string | null | undefined): id is string => !!id && targets.some((t) => t.id === id);
 
@@ -99,12 +135,26 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
 
   // The lock follows the row under the pointer, then the one holding focus. One listener of each on the list
   // serves every row, the rows drawn later and the rows redrawn.
+  // A live screen redraws and its rows move under a pointer that has not (a round awarded, a ladder grown), and the
+  // browser then sends over and out events of its own. Only a pointer that moved moves the lock: the lock stays on
+  // the row he aimed at until he aims again (Review Focus 2).
+  let pointerAt = { x: NaN, y: NaN };
+  const aimed = (e: PointerEvent): boolean => {
+    const moved = e.clientX !== pointerAt.x || e.clientY !== pointerAt.y;
+    pointerAt = { x: e.clientX, y: e.clientY };
+    return moved || hoverId === null;
+  };
+  list.addEventListener('pointermove', (e) => {
+    pointerAt = { x: e.clientX, y: e.clientY };
+  }, { passive: true });
   list.addEventListener('pointerover', (e) => {
+    if (!aimed(e)) return;
     const r = rowAt(list, e.target);
     if (r) hoverId = r.dataset.target ?? null;
     aim();
   });
   list.addEventListener('pointerout', (e) => {
+    if (e.clientX === pointerAt.x && e.clientY === pointerAt.y && hoverId !== null && list.contains(e.relatedTarget as Node | null)) return;
     const r = rowAt(list, e.target);
     if (r && hoverId === r.dataset.target && !r.contains(e.relatedTarget as Node | null)) hoverId = null;
     aim();
@@ -127,12 +177,8 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
     list,
     setTargets(t, fallback) {
       fallbackId = fallback;
-      const key = JSON.stringify(t);
-      if (key !== pinKey) {
-        pinKey = key;
-        targets = t;
-        pins.setTargets(t);
-      }
+      if (capper) capper.set(t);
+      else pinThese(t);
       aim();
     },
     setStream: (words) => panel.setStream(words),
@@ -170,4 +216,35 @@ export function targetsInView<T extends { id: string }>(ts: T[], rowTop: (id: st
   });
   const taken = [...ranked].sort((a, b) => a.d - b.d || a.i - b.i).slice(0, Math.max(0, max));
   return taken.sort((a, b) => Number(a.d === Infinity) - Number(b.d === Infinity) || a.i - b.i).map((x) => x.t);
+}
+
+/**
+ * The shell's cap on what is pinned (ScreenOptions.cap), kept apart from the DOM so it can be tested: `set` takes a
+ * screen's targets and applies the capped list at once; `scrolled` asks for one frame, however many scrolls land in
+ * it, and that frame takes the targets nearest the window again.
+ */
+export function capScheduler<T extends { id: string }>(o: {
+  cap: number;
+  rowTop(id: string): number | null;
+  view(): { top: number; bottom: number };
+  apply(t: T[]): void;
+  frame(fn: () => void): void;
+}): { set(t: T[]): void; scrolled(): void } {
+  let all: T[] = [];
+  let pending = false;
+  const run = (): void => o.apply(targetsInView(all, o.rowTop, o.view(), o.cap));
+  return {
+    set(t) {
+      all = t;
+      run();
+    },
+    scrolled() {
+      if (pending) return;
+      pending = true;
+      o.frame(() => {
+        pending = false;
+        run();
+      });
+    },
+  };
 }
