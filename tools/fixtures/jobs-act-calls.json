@@ -1,0 +1,32 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/jobs/*/accept",
+    "body": {}
+  },
+  {
+    "method": "POST",
+    "path": "/api/jobs",
+    "body": {
+      "repo": "lantern/assay-kit",
+      "title": "Name the custody columns ‮in the header <img src=x onerror=\"window.__pwned=1\">",
+      "body": "The export header should name `assay/custody/export.py` columns.",
+      "tier": "low"
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/jobs/*/withdraw",
+    "body": {}
+  },
+  {
+    "method": "POST",
+    "path": "/api/jobs/*/withdraw",
+    "body": {}
+  },
+  {
+    "method": "POST",
+    "path": "/api/repos/kestrel/fieldnotes/resume",
+    "body": {}
+  }
+]

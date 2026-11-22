@@ -8,10 +8,18 @@
  *
  * Saves jobs.png, jobs-bidding.png, jobs-lower.png and jobs-post.png at
  * 1600 x 1000 for the quality rounds.
+ *
+ * The writes the run's clicks make (POST, PATCH and DELETE to /api/jobs and
+ * /api/repos, with their bodies) are recorded in order and held to
+ * tools/fixtures/jobs-act-calls.json, the contract the Jobs screen's rebuild
+ * must reproduce (screens redesign stage 4, Tasks 5 and 6). The fixture is
+ * written when it is missing, or with JOBS_ACT_CALLS=record.
  */
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import type { Page } from 'playwright';
+import type { Page, Request } from 'playwright';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -24,6 +32,46 @@ async function within(page: Page, ms: number, ok: () => Promise<boolean>): Promi
     await page.waitForTimeout(80);
   }
   return false;
+}
+
+/** One write the board made: its method, its path and its JSON body ({} when it sent none). */
+export interface JobsCall {
+  method: string;
+  path: string;
+  body: Record<string, unknown>;
+}
+
+export const JOBS_ACT_CALLS = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'jobs-act-calls.json');
+
+/**
+ * A call as the fixture keeps it. A job's id differs from run to run (it is
+ * minted when the seed or the post makes the job), so the path segment after
+ * /api/jobs/ is starred: /api/jobs/x7k2/accept is kept as /api/jobs/*\/accept.
+ * Everything else is kept whole: the method, a repo's owner and name (the
+ * seed's halted repo is the same every run), the action, and the body (the
+ * post's repo, title, body and tier are the script's own words). No body
+ * carries a timestamp or an id, so nothing in a body is starred. The run
+ * also checks the exact ids against the ones it meant to act on.
+ */
+export const jobsCallShape = (c: JobsCall): JobsCall => ({ method: c.method, path: c.path.replace(/^\/api\/jobs\/[^/]+/, '/api/jobs/*'), body: c.body });
+
+/** Collects the writes a page sends to the board's routes, by listening to its requests, not by asking the page. */
+function jobsRecorder(page: Page): { calls: JobsCall[]; stop: () => void } {
+  const calls: JobsCall[] = [];
+  const on = (r: Request): void => {
+    if (!['POST', 'PATCH', 'DELETE'].includes(r.method())) return;
+    const path = new URL(r.url()).pathname;
+    if (!/^\/api\/(jobs|repos)(\/|$)/.test(path)) return;
+    let body: Record<string, unknown> = {};
+    try {
+      body = (r.postDataJSON() as Record<string, unknown> | null) ?? {};
+    } catch {
+      body = { unread: r.postData() };
+    }
+    calls.push({ method: r.method(), path, body });
+  };
+  page.on('request', on);
+  return { calls, stop: () => page.off('request', on) };
 }
 
 /**
@@ -57,6 +105,12 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
   const tick = async (): Promise<void> => {
     clock.tick(250);
     await clock.idle();
+  };
+  // Every write the script's clicks make, and the ones it means to make, in order (the Jobs contract).
+  const recorder = jobsRecorder(page);
+  const meant: JobsCall[] = [];
+  const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path, body });
   };
   try {
     await page.evaluate(() => {
@@ -133,6 +187,7 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     const proposed = page.locator(`.sec-proposed [data-job="${harness}"]`);
     const proposedTitle = harnesses.length > 1 ? await groupRow.locator('.job-title').textContent() : await proposed.locator('.job-title').textContent();
     check(!!harness && (await proposed.count()) === 1 && proposedTitle === 'Add a baseline test and build harness', 'the harness job waits under Proposed');
+    if (harness) mean('POST', `/api/jobs/${encodeURIComponent(harness)}/accept`);
     await proposed.locator('.job-accept').click();
     const accepted = await within(page, 4000, async () => (await page.locator(`.sec-bidding .job-row[data-job="${harness}"]`).count()) === 1);
     check(accepted, 'Accept moves the harness job under Bidding');
@@ -163,6 +218,7 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     await page.locator('.post-input[name="body"]').fill('The export header should name `assay/custody/export.py` columns.');
     await page.locator('.post-tier[data-tier="low"]').click();
     await page.screenshot({ path: join(shots, 'jobs-post.png') });
+    mean('POST', '/api/jobs', { repo: 'lantern/assay-kit', title: hostile, body: 'The export header should name `assay/custody/export.py` columns.', tier: 'low' });
     await page.locator('.post-submit').click();
     const postedOk = await within(page, 4000, async () => /^Posted\./.test((await page.locator('.post-said').textContent()) ?? ''));
     check(postedOk, `Post a job answers (${await page.locator('.post-said').textContent()})`);
@@ -182,7 +238,9 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
       header = route.request().headers()['x-palimpsest'] ?? '';
       await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'the job moved on; look again' }) });
     });
+    const mineId = (await mine.getAttribute('data-job')) ?? '';
     await mine.locator('.job-withdraw-btn').click();
+    mean('POST', `/api/jobs/${encodeURIComponent(mineId)}/withdraw`);
     await mine.locator('.job-yes').click();
     refusals++;
     const refused = await within(page, 4000, async () => ((await mine.locator('.job-error').textContent()) ?? '') === 'Withdraw refused: the job moved on; look again');
@@ -191,6 +249,7 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     await page.unroute(withdrawUrl);
     // And a real withdraw takes it off the board.
     await mine.locator('.job-withdraw-btn').click();
+    mean('POST', `/api/jobs/${encodeURIComponent(mineId)}/withdraw`);
     await mine.locator('.job-yes').click();
     const gone = await within(page, 4000, async () => (await page.locator('.job-row', { hasText: 'Name the custody columns' }).count()) === 0);
     check(gone, 'a withdrawn job leaves the board');
@@ -205,6 +264,7 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'jobs-lower.png') });
     const which = await haltedRepo.getAttribute('data-repo');
+    if (which) mean('POST', `/api/repos/${which.split('/').map(encodeURIComponent).join('/')}/resume`);
     await haltedRepo.locator('.repo-resume').click();
     const resumed = await within(page, 5000, async () => (await page.locator(`.sec-halted .halted-repo[data-repo="${which}"]`).count()) === 0);
     check(resumed, `Resume clears the halt on ${which}`);
@@ -224,11 +284,28 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     check((await page.evaluate(() => (window as unknown as { __noReload?: boolean }).__noReload)) === true, 'nothing on the board reloaded the page');
     await page.keyboard.press('Escape');
     check(await within(page, 3000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'city'), 'Escape returns to the city');
+
+    // The writes: what was meant, and the contract the rebuild must keep (the filter, the links and Keep it send none).
+    await page.waitForTimeout(300);
+    recorder.stop();
+    const made = recorder.calls;
+    check(JSON.stringify(made) === JSON.stringify(meant), `every click made exactly its write, in order (${made.map((c) => `${c.method} ${c.path}`).join(', ')})`);
+    const shape = made.map(jobsCallShape);
+    writeFileSync(join(shots, 'jobs-act-calls.json'), `${JSON.stringify(shape, null, 2)}\n`);
+    if (!existsSync(JOBS_ACT_CALLS) || process.env.JOBS_ACT_CALLS === 'record') {
+      mkdirSync(dirname(JOBS_ACT_CALLS), { recursive: true });
+      writeFileSync(JOBS_ACT_CALLS, `${JSON.stringify(shape, null, 2)}\n`);
+      check(made.length > 0, `the board's writes are recorded as the contract (${JOBS_ACT_CALLS})`);
+    } else {
+      const want = JSON.parse(readFileSync(JOBS_ACT_CALLS, 'utf8')) as JobsCall[];
+      check(JSON.stringify(shape) === JSON.stringify(want), `the board's writes are main's contract (${shape.length} against ${want.length})`);
+    }
     // Rounds close by their time now, so this board's ticks award rounds a later check's clock would start runs
     // for, beside runs those checks watch (a second site on kumo beside Ola's waiting run). Withdrawn here, as he
     // could, so the later checks find the runs where the seed left them.
     await withdrawAwardedSince(page, started);
   } finally {
+    recorder.stop();
     clock.stop();
     if (before) await page.setViewportSize(before);
   }

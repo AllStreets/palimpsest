@@ -1,6 +1,6 @@
 import type { AuditView, Bid, FirmView, Job, JobDetail, Repo, RunView, Tier } from '../../../shared/types';
 import { estimateCellTip, estimateHeaderTip, estimateSource } from './bid-words';
-import { TIER_VALUE } from '../../../shared/market-rules';
+import { MAX_ATTEMPTS } from '../../../shared/market-rules';
 import { api, ApiError, type EngineEvent } from '../api';
 import { placeHref } from '../router';
 import {
@@ -21,7 +21,43 @@ import {
   sectionOf,
   stageOf,
 } from './board';
-import { ago, button, checkRadio, createSheet, el, plural, rovingRadios, textButton } from './controls';
+import {
+  attemptsWords,
+  auditLink,
+  auditTip,
+  awardedNote,
+  bidColumns,
+  bidsCaption,
+  boardEmpty,
+  boardFacts,
+  builtBy,
+  byWords,
+  type Detail,
+  doneWords,
+  failedWords,
+  gapsWords,
+  groupWords,
+  haltedWords,
+  keyAria,
+  marketOff,
+  prLink,
+  refusalWords,
+  repoStopped,
+  roundSaid,
+  runOf as runOfDetail,
+  satOutWords,
+  shortName,
+  sourceWords,
+  spentWords,
+  TIER_NAMES,
+  tierAria,
+  tierWorth,
+  troubleWords,
+  valueTip,
+  withdrawAsk,
+  WORDS,
+} from './jobs-words';
+import { ago, button, checkRadio, createSheet, el, rovingRadios, textButton } from './controls';
 import { tierPicker } from './audit';
 import { longDate } from './story';
 import './market.css';
@@ -33,31 +69,14 @@ export interface JobsScreen {
   hide(): void;
 }
 
-interface Detail {
-  /** The round the bids belong to (the job's bidsCloseAt when they were read). */
-  round: string | null;
-  bids: Bid[];
-  satOut: JobDetail['satOut'];
-  runs: RunView[];
-}
-
-const TIERS: Array<[Tier, string]> = [
-  ['low', 'Low'],
-  ['normal', 'Normal'],
-  ['high', 'High'],
-];
-
 /** How long a bid that just arrived keeps its mark. */
 const FRESH_MS = 2400;
 
 /** What one action is called in a refusal: "Accept refused: only a proposed job can be accepted." */
 function refusal(what: string, err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
-  if (err instanceof ApiError && err.status >= 500) return `${what} failed: ${msg}`;
-  return `${what} refused: ${msg.charAt(0).toLowerCase()}${msg.slice(1)}`;
+  return refusalWords(what, msg, err instanceof ApiError && err.status >= 500);
 }
-
-const shortName = (fullName: string): string => fullName.split('/')[1] ?? fullName;
 
 /**
  * The job board: the exchange's own ledger. Jobs stand in the sections he
@@ -67,12 +86,12 @@ const shortName = (fullName: string): string => fullName.split('/')[1] ?? fullNa
  * action is a call to the engine, and a refusal says the engine's reason.
  */
 export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEvent) => void): () => void; onDismiss(): void }): JobsScreen {
-  const sheet = createSheet(parent, 'jobs', 'Job board', opts.onDismiss);
+  const sheet = createSheet(parent, 'jobs', WORDS.title, opts.onDismiss);
   const head = sheet.root.querySelector('.sheet-head')!;
   const facts = el('p', 'sheet-facts');
   const filter = el('div', 'jobs-filter');
   filter.setAttribute('role', 'radiogroup');
-  filter.setAttribute('aria-label', 'Show jobs on');
+  filter.setAttribute('aria-label', WORDS.filterLabel);
   head.append(facts, filter);
 
   const boardEl = el('div', 'jobs-board');
@@ -110,11 +129,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
   const agentName = (id: string): string => firms.flatMap((f) => f.agents).find((a) => a.id === id)?.name ?? id;
   const firmName = (id: string): string => firms.find((f) => f.id === id)?.name ?? id;
   const repoOf = (fullName: string): Repo | undefined => repos.find((r) => r.fullName === fullName);
-  const runOf = (j: Job): RunView | null => {
-    const d = details.get(j.id);
-    if (!d) return null;
-    return d.runs.find((r) => r.id === j.runId) ?? d.runs.at(-1) ?? null;
-  };
+  const runOf = (j: Job): RunView | null => runOfDetail(j, details.get(j.id));
 
   // ---------------------------------------------------------------- data
 
@@ -161,7 +176,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
       trouble.hidden = true;
     } catch (err) {
       if (heard === since) heard = null;
-      trouble.replaceChildren(el('p', 'repos-trouble-text', `The engine did not answer. ${err instanceof Error ? err.message : String(err)}`), button('jobs-retry', 'Try again', () => void load()));
+      trouble.replaceChildren(el('p', 'repos-trouble-text', troubleWords(err instanceof Error ? err.message : String(err))), button('jobs-retry', WORDS.tryAgain, () => void load()));
       trouble.hidden = false;
       return;
     }
@@ -342,13 +357,13 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
 
   function jobHead(j: Job): HTMLElement {
     const h = el('div', 'job-head');
-    const title = el('a', 'job-title', cleanText(j.title, 160) || 'Untitled');
+    const title = el('a', 'job-title', cleanText(j.title, 160) || WORDS.untitled);
     title.href = placeHref('job', j.id);
     h.append(title);
     const meta = el('div', 'job-meta');
     const value = el('span', 'job-value');
-    value.append(el('span', 'job-num', money(j.value)), document.createTextNode(' credits'));
-    value.title = `${j.tier.charAt(0).toUpperCase()}${j.tier.slice(1)} tier: the most the city pays for it`;
+    value.append(el('span', 'job-num', money(j.value)), document.createTextNode(WORDS.credits));
+    value.title = valueTip(j.tier);
     meta.append(value);
     h.append(meta);
     return h;
@@ -362,12 +377,11 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
       const ref = url ? el('a', 'job-ref', `#${j.issue}`) : el('span', 'job-ref', `#${j.issue}`);
       if (ref instanceof HTMLAnchorElement) {
         externalLink(ref, url!);
-        ref.title = 'The issue on GitHub';
+        ref.title = WORDS.issueTip;
       }
       line.append(ref);
     }
-    const by = j.source === 'issue' ? 'from an issue' : j.source === 'manual' ? 'posted by you' : 'proposed by the city';
-    line.append(el('span', 'job-by', `${by}, ${ago(Date.parse(j.postedAt))}`));
+    line.append(el('span', 'job-by', `${sourceWords(j.source)}, ${ago(Date.parse(j.postedAt))}`));
     if (sec === 'bidding' || sec === 'running') line.append(withdrawControl(j));
     return line;
   }
@@ -386,16 +400,16 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     if (confirming.has(j.id)) {
       const live = j.status === 'running' || j.status === 'inspecting' || (j.status === 'awarded' && !!j.runId);
       wrap.append(
-        el('span', 'job-ask', live ? 'Withdraw it and stop the run?' : 'Withdraw this job?'),
-        textButton('job-yes', 'Withdraw', () => void act(j.id, 'Withdraw', () => api.withdrawJob(j.id), takeJob)),
-        textButton('job-no', 'Keep it', () => {
+        el('span', 'job-ask', withdrawAsk(live)),
+        textButton('job-yes', WORDS.withdraw, () => void act(j.id, WORDS.withdraw, () => api.withdrawJob(j.id), takeJob)),
+        textButton('job-no', WORDS.keepIt, () => {
           confirming.delete(j.id);
           render();
         }),
       );
     } else {
       wrap.append(
-        textButton('job-withdraw-btn', 'Withdraw', () => {
+        textButton('job-withdraw-btn', WORDS.withdraw, () => {
           confirming.add(j.id);
           render();
           rows.get(j.id)?.el.querySelector<HTMLElement>('.job-no')?.focus({ preventScroll: true });
@@ -410,7 +424,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     const line = el('div', 'round-line');
     if (j.status !== 'bidding') {
       const market = repoOf(j.repo)?.market;
-      line.append(el('span', 'round-wait', market === false ? `The market is off on ${shortName(j.repo)}, so no firm bids on it yet.` : 'Waiting for its round to open.'));
+      line.append(el('span', 'round-wait', market === false ? marketOff(j.repo) : WORDS.roundWaiting));
       return line;
     }
     const can = eligible(j, firms);
@@ -420,7 +434,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     const lamps = el('span', 'round-lamps');
     lamps.setAttribute('aria-hidden', 'true');
     for (let i = 0; i < total; i++) lamps.append(el('i', i < bids ? 'bid' : i < bids + sat ? 'sat' : ''));
-    const said = el('span', 'round-said', `${bids + sat} of ${plural(total, 'agent')} answered`);
+    const said = el('span', 'round-said', roundSaid(bids + sat, total));
     const clock = el('span', 'round-clock');
     clock.dataset.close = j.bidsCloseAt ?? '';
     setClock(clock, Date.now());
@@ -438,18 +452,11 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
 
   function bidTable(j: Job, d: Detail): HTMLElement {
     const t = el('table', 'bids');
-    const cap = el('caption', 'bids-cap', `Bids on ${cleanText(j.title, 80)}`);
+    const cap = el('caption', 'bids-cap', bidsCaption(j.title));
     t.append(cap);
     const thead = el('thead');
     const hr = el('tr');
-    for (const [text, cls, tip] of [
-      ['Firm', 'c-firm', ''],
-      ['Agent', 'c-agent', ''],
-      ['Price', 'c-num', 'What the firm asks, in credits'],
-      ['Confidence', 'c-num', 'How sure the firm says it is that the work will pass'],
-      ["City's estimate", 'c-num', estimateHeaderTip(d.bids)],
-      ['EV', 'c-num', 'Expected value: the job’s worth times the calibrated chance of passing, less the price'],
-    ] as Array<[string, string, string]>) {
+    for (const [text, cls, tip] of bidColumns(estimateHeaderTip(d.bids))) {
       const th = el('th', cls, text);
       th.scope = 'col';
       if (tip) th.title = tip;
@@ -480,7 +487,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     t.append(thead, tbody);
     if (ranked.length === 0) {
       const tr = el('tr', 'bids-none');
-      const td = el('td', '', 'No bids yet.');
+      const td = el('td', '', WORDS.noBids);
       td.colSpan = 6;
       tr.append(td);
       tbody.append(tr);
@@ -493,7 +500,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     const ul = el('ul', 'sat-out');
     for (const s of d.satOut) {
       const li = el('li');
-      li.append(el('span', 'sat-who', `${agentName(s.agentId)} of ${firmName(s.firmId)}`), document.createTextNode(` sat out: ${cleanText(s.reason, 200)}`));
+      li.append(el('span', 'sat-who', byWords(agentName(s.agentId), firmName(s.firmId))), document.createTextNode(satOutWords(s.reason)));
       ul.append(li);
     }
     return ul;
@@ -508,7 +515,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
   }
 
   function byLine(r: RunView): string {
-    return `${agentName(r.agentId)} of ${firmName(r.firmId)}`;
+    return byWords(agentName(r.agentId), firmName(r.firmId));
   }
 
   function body(sec: Section['key'], j: Job): HTMLElement[] {
@@ -520,9 +527,9 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
       case 'proposed': {
         const ex = excerpt(j.body, 220);
         if (ex) out.push(el('p', 'job-excerpt', ex));
-        const accept = button('job-accept', 'Accept', () => void act(j.id, 'Accept', () => api.acceptJob(j.id), takeJob));
-        const dismiss = textButton('job-dismiss', 'Dismiss', () => void act(j.id, 'Dismiss', () => api.dismissJob(j.id), takeJob));
-        actions.append(accept, dismiss, el('span', 'job-note inline', 'No firm bids on it until you accept it.'));
+        const accept = button('job-accept', WORDS.accept, () => void act(j.id, WORDS.accept, () => api.acceptJob(j.id), takeJob));
+        const dismiss = textButton('job-dismiss', WORDS.dismiss, () => void act(j.id, WORDS.dismiss, () => api.dismissJob(j.id), takeJob));
+        actions.append(accept, dismiss, el('span', 'job-note inline', WORDS.acceptFirst));
         break;
       }
       case 'bidding': {
@@ -543,11 +550,11 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
           const p = el('p', 'run-progress');
           p.append(el('span', 'run-counts', progressWords(r.progress)));
           const bid = d?.bids.find((b) => b.id === j.awardedBid);
-          p.append(el('span', 'run-spent', `${money(Math.round(r.progress.credits * 100) / 100)}${bid ? ` of ${money(bid.price)}` : ''} credits spent, started ${ago(Date.parse(r.startedAt))}`));
+          p.append(el('span', 'run-spent', spentWords(r.progress.credits, bid ? bid.price : null, ago(Date.parse(r.startedAt)))));
           out.push(p);
         } else if (j.status === 'awarded') {
           const won = d?.bids.find((b) => b.id === j.awardedBid);
-          if (won) out.push(el('p', 'job-note', `${agentName(won.agentId)} of ${firmName(won.firmId)} won it at ${money(won.price)} credits. The run starts once a work slot and the site on ${shortName(j.repo)} are free.`));
+          if (won) out.push(el('p', 'job-note', awardedNote(byWords(agentName(won.agentId), firmName(won.firmId)), won.price, j.repo)));
         }
         break;
       }
@@ -555,34 +562,34 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
         const p = el('p', 'job-pr');
         const url = githubUrl(r?.prUrl);
         if (r?.prNumber && url) {
-          const a = externalLink(el('a', 'job-pr-link', `Pull request #${r.prNumber}`), url);
-          p.append(document.createTextNode('Passed inspection. '), a, document.createTextNode(' is open on GitHub: merge or close it there.'));
+          const a = externalLink(el('a', 'job-pr-link', prLink(r.prNumber)), url);
+          p.append(document.createTextNode(WORDS.passed), a, document.createTextNode(WORDS.prOpenTail));
         } else {
-          p.append(document.createTextNode('Passed inspection. Its pull request is open on GitHub: merge or close it there.'));
+          p.append(document.createTextNode(WORDS.prOpenAlone));
         }
         out.push(p);
-        if (r) out.push(el('p', 'job-note', `Built by ${byLine(r)}.`));
+        if (r) out.push(el('p', 'job-note', builtBy(byLine(r))));
         break;
       }
       case 'done': {
         const when = j.closedAt ? ago(Date.parse(j.closedAt)) : '';
-        const text = j.status === 'merged' ? `Merged ${when}${r ? `, built by ${byLine(r)}` : ''}.` : `Closed without merging ${when}. Nothing was paid.`;
+        const text = doneWords(j.status === 'merged', when, r ? byLine(r) : null);
         out.push(el('p', `job-done ${j.status}`, text));
         break;
       }
       case 'failed': {
         const why = cleanText(r?.endedReason ?? '', 240);
-        out.push(el('p', 'job-failed', why ? `Failed: ${why}` : 'Failed.'));
-        const left = 2 - j.attempts;
-        out.push(el('p', 'job-note', left > 0 ? `${plural(j.attempts, 'attempt')} of 2 used. The firm that failed it may not bid again.` : 'Both attempts used. The issue is labelled palimpsest:failed.'));
-        if (left > 0) actions.append(button('job-repost', 'Repost', () => void act(j.id, 'Repost', () => api.repostJob(j.id), takeJob)));
+        out.push(el('p', 'job-failed', failedWords(why)));
+        const left = MAX_ATTEMPTS - j.attempts;
+        out.push(el('p', 'job-note', attemptsWords(j.attempts)));
+        if (left > 0) actions.append(button('job-repost', WORDS.repost, () => void act(j.id, WORDS.repost, () => api.repostJob(j.id), takeJob)));
         break;
       }
       case 'halted': {
         const note = cleanText(j.haltNote ?? '', 240);
         const repoHalted = !!repoOf(j.repo)?.halted;
-        out.push(el('p', 'job-note', note || (repoHalted ? `Halted with the market on ${shortName(j.repo)}.` : 'Halted.')));
-        if (!repoHalted) actions.append(button('job-resume', 'Resume', () => void act(j.id, 'Resume', () => api.resumeJob(j.id), takeJob)));
+        out.push(el('p', 'job-note', note || haltedWords(repoHalted, j.repo)));
+        if (!repoHalted) actions.append(button('job-resume', WORDS.resume, () => void act(j.id, WORDS.resume, () => api.resumeJob(j.id), takeJob)));
         break;
       }
     }
@@ -678,39 +685,39 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     li.dataset.audit = auditId;
     const head = el('div', 'job-head audit-group-head');
     head.append(el('span', 'job-title plain', shortName(repo)));
-    const link = el('a', 'audit-group-link', audit?.endedAt ? `README audit of ${longDate(audit.endedAt)}` : 'its README audit');
+    const link = el('a', 'audit-group-link', auditLink(audit?.endedAt ? longDate(audit.endedAt) : null));
     link.href = placeHref('audit', auditId);
-    link.title = `What ${repo}'s README promises against what its code does`;
+    link.title = auditTip(repo);
     head.append(link);
     li.append(head);
-    li.append(el('div', 'job-line', `${plural(js.length, 'gap')} the city found between the README and the code, proposed ${ago(Math.min(...js.map((j) => Date.parse(j.postedAt))))}`));
+    li.append(el('div', 'job-line', gapsWords(js.length, ago(Math.min(...js.map((j) => Date.parse(j.postedAt)))))));
     const ul = el('ul', 'prop-lines audit-lines');
     for (const j of js) {
       const row = el('li', 'prop-line audit-line');
       row.dataset.job = j.id;
       if (busy.has(j.id)) row.setAttribute('aria-busy', 'true');
       const main = el('div', 'audit-line-main');
-      const title = el('a', 'audit-line-title', cleanText(j.title, 160) || 'Untitled');
+      const title = el('a', 'audit-line-title', cleanText(j.title, 160) || WORDS.untitled);
       title.href = placeHref('job', j.id);
       main.append(title);
       const claim = claimOf(j);
       if (claim) {
         const p = el('p', 'prop-claim');
-        p.append(el('span', 'prop-claim-word', 'The README says '), el('q', 'prop-claim-text', claim));
+        p.append(el('span', 'prop-claim-word', WORDS.claimWord), el('q', 'prop-claim-text', claim));
         main.append(p);
       }
       const act = el('div', 'audit-line-act');
-      const accept = button('job-accept', 'Accept', () => void act2(j.id, 'Accept', () => api.acceptJob(j.id)));
-      accept.setAttribute('aria-label', `Accept: ${cleanText(j.title, 120)}`);
-      const dismiss = textButton('job-dismiss', 'Dismiss', () => void act2(j.id, 'Dismiss', () => api.dismissJob(j.id)));
-      dismiss.setAttribute('aria-label', `Dismiss: ${cleanText(j.title, 120)}`);
-      act.append(accept, tierPicker(j.tier, `Tier for ${cleanText(j.title, 120)}`, (t) => void act2(j.id, 'Changing the tier', () => api.setJobTier(j.id, t)), busy.has(j.id)), dismiss);
+      const accept = button('job-accept', WORDS.accept, () => void act2(j.id, WORDS.accept, () => api.acceptJob(j.id)));
+      accept.setAttribute('aria-label', keyAria(WORDS.accept, j.title));
+      const dismiss = textButton('job-dismiss', WORDS.dismiss, () => void act2(j.id, WORDS.dismiss, () => api.dismissJob(j.id)));
+      dismiss.setAttribute('aria-label', keyAria(WORDS.dismiss, j.title));
+      act.append(accept, tierPicker(j.tier, tierAria(j.title), (t) => void act2(j.id, WORDS.changingTier, () => api.setJobTier(j.id, t)), busy.has(j.id)), dismiss);
       row.append(main, act);
       const err = errorLine(j.id);
       if (err) row.append(err);
       ul.append(row);
     }
-    li.append(ul, el('p', 'job-note', 'No firm bids on any of them until you accept it.'));
+    li.append(ul, el('p', 'job-note', WORDS.acceptEach));
     const had = cached?.el.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const hadJob = had?.closest<HTMLElement>('.prop-line')?.dataset.job;
     const hadClass = had?.className ?? '';
@@ -731,14 +738,14 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     const li = el('li', 'job-row proposed group');
     li.dataset.group = cleanText(first.title, 160);
     const h = el('div', 'job-head');
-    h.append(el('span', 'job-title plain', cleanText(first.title, 160) || 'Untitled'));
+    h.append(el('span', 'job-title plain', cleanText(first.title, 160) || WORDS.untitled));
     const meta = el('div', 'job-meta');
     const value = el('span', 'job-value');
-    value.append(el('span', 'job-num', money(first.value)), document.createTextNode(' credits each'));
+    value.append(el('span', 'job-num', money(first.value)), document.createTextNode(WORDS.creditsEach));
     meta.append(value);
     h.append(meta);
     li.append(h);
-    li.append(el('div', 'job-line', `proposed by the city for ${plural(js.length, 'repo')}`));
+    li.append(el('div', 'job-line', groupWords(js.length)));
     const ex = excerpt(first.body, 220);
     if (ex) li.append(el('p', 'job-excerpt', ex));
     const ul = el('ul', 'prop-lines');
@@ -752,14 +759,14 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
       row.append(
         name,
         el('span', 'prop-age', ago(Date.parse(j.postedAt))),
-        button('job-accept', 'Accept', () => void act(j.id, 'Accept', () => api.acceptJob(j.id), takeJob)),
-        textButton('job-dismiss', 'Dismiss', () => void act(j.id, 'Dismiss', () => api.dismissJob(j.id), takeJob)),
+        button('job-accept', WORDS.accept, () => void act(j.id, WORDS.accept, () => api.acceptJob(j.id), takeJob)),
+        textButton('job-dismiss', WORDS.dismiss, () => void act(j.id, WORDS.dismiss, () => api.dismissJob(j.id), takeJob)),
       );
       const err = errorLine(j.id);
       if (err) row.append(err);
       ul.append(row);
     }
-    li.append(ul, el('p', 'job-note', 'No firm bids on any of them until you accept it for that repo.'));
+    li.append(ul, el('p', 'job-note', WORDS.acceptEachRepo));
     const had = cached?.el.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
     const hadJob = had?.closest<HTMLElement>('.prop-line')?.dataset.job;
     const hadClass = had?.className ?? '';
@@ -776,14 +783,14 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     h.append(el('span', 'job-title plain', shortName(r.fullName)), el('span', 'job-meta', r.fullName.split('/')[0]));
     li.append(h);
     const since = r.halted ? ago(Date.parse(r.halted.at)) : '';
-    li.append(el('p', 'job-failed', `The market stopped here ${since}. ${cleanText(r.halted?.reason ?? '', 240)}`.trim()));
-    li.append(el('p', 'job-note', 'No job on this repo bids or runs until you resume it. A job whose pull request is still open goes back to waiting on you.'));
+    li.append(el('p', 'job-failed', repoStopped(since, r.halted?.reason ?? '')));
+    li.append(el('p', 'job-note', WORDS.haltedRepoNote));
     const err = errorLine(r.fullName);
     if (err) li.append(err);
     const actions = el('div', 'job-actions');
     actions.append(
-      button('repo-resume', 'Resume the market here', () =>
-        void act(r.fullName, 'Resume', () => api.resumeRepo(r.fullName), (v) => {
+      button('repo-resume', WORDS.resumeRepo, () =>
+        void act(r.fullName, WORDS.resume, () => api.resumeRepo(r.fullName), (v) => {
           const next = v as Repo | null;
           if (next?.fullName) repos = repos.map((x) => (x.fullName === next.fullName ? next : x));
           void load();
@@ -810,7 +817,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
       h.append(name, count);
       wrap.append(h);
       if (s.key === 'bidding') {
-        wrap.append(el('p', 'jobs-key', 'A job goes to the bid with the highest expected value (EV): what the job is worth, times the chance it passes as the city reckons it from the firm’s record, less the price.'));
+        wrap.append(el('p', 'jobs-key', WORDS.evKey));
       }
       const list = el('ol', 'job-list');
       wrap.append(list);
@@ -830,7 +837,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     if (JSON.stringify(want) !== JSON.stringify(have)) {
       filter.replaceChildren();
       for (const n of want) {
-        const b = el('button', 'jobs-pick', n ? shortName(n) : 'All repos');
+        const b = el('button', 'jobs-pick', n ? shortName(n) : WORDS.allRepos);
         b.type = 'button';
         b.setAttribute('role', 'radio');
         b.dataset.repo = n;
@@ -881,19 +888,9 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     const atWork = sections.find((s) => s.key === 'running')?.jobs ?? [];
     const running = atWork.filter((j) => !!j.runId).length;
     const starting = atWork.length - running;
-    const parts = [
-      count('proposed') && `${count('proposed')} proposed`,
-      taking && `${taking} taking bids`,
-      count('bidding') - taking && `${count('bidding') - taking} waiting for a round`,
-      running && `${running} running`,
-      starting && `${starting} awarded, starting`,
-      count('waiting') && `${count('waiting')} waiting on you`,
-    ].filter(Boolean);
-    facts.textContent = parts.length ? `${parts.join(', ')}.` : 'Nothing under way.';
+    facts.textContent = boardFacts({ proposed: count('proposed'), taking, waitingRound: count('bidding') - taking, running, starting, waiting: count('waiting') });
     empty.hidden = sections.length > 0;
-    empty.textContent = only
-      ? `Nothing on ${shortName(only)} today.`
-      : 'No jobs yet. Label an issue palimpsest on a connected repo with its market on, or post one below.';
+    empty.textContent = boardEmpty(only);
     renderForm();
   }
 
@@ -930,7 +927,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
   const form = el('form', 'post-job');
   form.noValidate = true;
   const formHead = el('h2', 'repos-sec');
-  const formName = el('span', 'repos-sec-name', 'Post a job');
+  const formName = el('span', 'repos-sec-name', WORDS.postTitle);
   formName.id = 'post-job-title';
   formHead.append(formName);
   form.setAttribute('aria-labelledby', 'post-job-title');
@@ -944,28 +941,28 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
   const repoSel = el('select', 'post-repo');
   repoSel.name = 'repo';
   const repoNote = el('span', 'post-hint');
-  const repoRow = field('Repo', repoSel);
+  const repoRow = field(WORDS.postRepo, repoSel);
   repoRow.append(repoNote);
   const titleIn = el('input', 'post-input');
   titleIn.name = 'title';
   titleIn.maxLength = 200;
-  titleIn.placeholder = 'What should change, in a line';
+  titleIn.placeholder = WORDS.postTitleHint;
   titleIn.autocomplete = 'off';
   const bodyIn = el('textarea', 'post-input post-body');
   bodyIn.name = 'body';
   bodyIn.rows = 4;
   bodyIn.maxLength = 20_000;
-  bodyIn.placeholder = 'Where it is, how to tell it is done. Name files in backticks to keep the change inside them.';
+  bodyIn.placeholder = WORDS.postBodyHint;
   const tierGroup = el('div', 'post-tiers');
   tierGroup.setAttribute('role', 'radiogroup');
-  tierGroup.setAttribute('aria-label', 'Tier');
+  tierGroup.setAttribute('aria-label', WORDS.postTier);
   let tier: Tier = 'normal';
-  for (const [t, name] of TIERS) {
+  for (const [t, name] of TIER_NAMES) {
     const b = el('button', 'quality-choice post-tier');
     b.type = 'button';
     b.setAttribute('role', 'radio');
     b.dataset.tier = t;
-    b.append(el('span', 'quality-mark'), el('span', 'quality-name', name), el('span', 'quality-what', `${TIER_VALUE[t]} credits`));
+    b.append(el('span', 'quality-mark'), el('span', 'quality-name', name), el('span', 'quality-what', tierWorth(t)));
     b.addEventListener('click', () => chooseTier(b));
     tierGroup.append(b);
   }
@@ -976,14 +973,14 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
   rovingRadios(tierGroup, chooseTier);
   checkRadio(tierGroup, tierGroup.querySelector('[data-tier="normal"]'));
   const tierRow = el('div', 'post-row');
-  tierRow.append(el('span', 'post-label', 'Tier'), tierGroup, el('span', 'post-hint', 'The most the city pays for it; firms bid at or under it.'));
-  const postBtn = el('button', 'btn post-submit', 'Post');
+  tierRow.append(el('span', 'post-label', WORDS.postTier), tierGroup, el('span', 'post-hint', WORDS.postTierHint));
+  const postBtn = el('button', 'btn post-submit', WORDS.post);
   postBtn.type = 'submit';
   const postSaid = el('p', 'post-said');
   postSaid.setAttribute('aria-live', 'polite');
   const postFoot = el('div', 'post-foot');
   postFoot.append(postBtn, postSaid);
-  form.append(formHead, repoRow, field('Title', titleIn), field('Details', bodyIn, 'Optional.'), tierRow, postFoot);
+  form.append(formHead, repoRow, field(WORDS.postTitleLabel, titleIn), field(WORDS.postDetails, bodyIn, WORDS.postOptional), tierRow, postFoot);
   // Where the jobs come from, once, at the board's foot above the form that posts one.
   const sources = el('p', 'jobs-sources', BOARD_SOURCES);
   sheet.body.append(sources, form);
@@ -1003,7 +1000,7 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
       else if (only && want.includes(only)) repoSel.value = only;
     }
     const r = repoOf(repoSel.value);
-    repoNote.textContent = !r ? 'Connect a repo in Repos first.' : r.halted ? 'The market is halted here: the job waits until you resume it.' : !r.market ? 'The market is off here: the job waits until you turn it on.' : '';
+    repoNote.textContent = !r ? WORDS.connectFirst : r.halted ? WORDS.haltedHere : !r.market ? WORDS.marketOffHere : '';
     postBtn.disabled = open.length === 0;
   }
   repoSel.addEventListener('change', renderForm);
@@ -1014,19 +1011,19 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
     const title = titleIn.value.trim();
     if (!repo) {
       postSaid.className = 'post-said err';
-      postSaid.textContent = 'Choose a repo.';
+      postSaid.textContent = WORDS.chooseRepo;
       repoSel.focus();
       return;
     }
     if (!title) {
       postSaid.className = 'post-said err';
-      postSaid.textContent = 'A job needs a title.';
+      postSaid.textContent = WORDS.needsTitle;
       titleIn.focus();
       return;
     }
     postBtn.disabled = true;
     postSaid.className = 'post-said';
-    postSaid.textContent = 'Posting';
+    postSaid.textContent = WORDS.posting;
     const bodyText = bodyIn.value.trim();
     api
       .postJob({ repo, title, ...(bodyText ? { body: bodyText } : {}), tier })
@@ -1036,12 +1033,12 @@ export function createJobs(parent: HTMLElement, opts: { listen(fn: (e: EngineEve
         bodyIn.value = '';
         postSaid.className = 'post-said ok';
         const r = repoOf(repo);
-        postSaid.textContent = r?.market && !r.halted ? 'Posted. It opens for bids on the next round.' : 'Posted. It waits on the board until the market runs on this repo.';
+        postSaid.textContent = r?.market && !r.halted ? WORDS.postedOpen : WORDS.postedWaits;
         render();
       })
       .catch((err: unknown) => {
         postSaid.className = 'post-said err';
-        postSaid.textContent = refusal('Posting', err);
+        postSaid.textContent = refusal(WORDS.postAction, err);
       })
       .finally(() => {
         postBtn.disabled = false;
