@@ -1,0 +1,81 @@
+{
+  "screens": [
+    {
+      "method": "POST",
+      "path": "/api/repos/marlow/tidepool-notes/connect",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/marlow/locked-vault/connect",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/marlow/locked-vault/analyze",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/marlow/locked-vault/disconnect",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/marlow/locked-vault/connect",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/quill/marginalia/connect",
+      "body": {}
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/marlow/tidepool-notes",
+      "body": {
+        "pushMode": true
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "root": "pagoda"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "root": "beauxarts"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/marlow/tidepool-notes/disconnect",
+      "body": {}
+    }
+  ],
+  "market": [
+    {
+      "method": "PATCH",
+      "path": "/api/repos/alder/blank-slate",
+      "body": {
+        "market": true
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/alder/blank-slate",
+      "body": {
+        "market": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/ferro/quarry/resume",
+      "body": {}
+    }
+  ]
+}

@@ -18,6 +18,7 @@ import type { Page, Response } from 'playwright';
 import { SAMPLE_USED } from '../engine/sample.js';
 import { PUSH_MODE_NEEDS } from '../shared/market-rules.js';
 import type { Job, ProviderUsage, Repo } from '../shared/types.js';
+import { holdReposContract, type ReposCall, reposRecorder } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -116,6 +117,33 @@ async function repoChecks(
   check((await repoOf(page, assay))?.checks?.build === null && !!(await repoOf(page, assay))?.checks?.test, 'assay-kit has a test command and no build command');
   haltRepo(quarry, 'Three failed inspections in a row');
 
+  // Every write the script's clicks make on the Repos screen, and the ones it means to make (the Repos contract, Task 7).
+  const recorder = reposRecorder(page);
+  const meant: ReposCall[] = [];
+  const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path, body });
+  };
+  try {
+    await repoScreenChecks(page, check, shots, mean, { harbor, assay, quarry });
+    await page.waitForTimeout(300);
+    recorder.stop();
+    holdReposContract('market', recorder.calls, meant, check, shots);
+  } finally {
+    recorder.stop();
+  }
+
+  // The row name opens the district page (a look: no write, and past the recorded part).
+  await page.locator(`${rowSel(harbor)} a.repo-name`).click();
+  check(await within(page, 5000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'repo'), 'clicking the name opens the district page');
+}
+
+async function repoScreenChecks(
+  page: Page,
+  check: Check,
+  shots: string,
+  mean: (method: string, path: string, body?: Record<string, unknown>) => void,
+  { harbor, assay, quarry }: { harbor: string; assay: string; quarry: string },
+): Promise<void> {
   await go(page, '#/repos');
   const shown = await within(page, 8000, async () => (await page.locator(`${rowSel(harbor)} [role="switch"].market`).count()) === 1);
   check(shown, 'every connected repo carries a Market switch');
@@ -136,11 +164,13 @@ async function repoChecks(
   page.on('request', onReq);
   const target = off?.fullName ?? harbor;
   await page.locator(`${rowSel(target)} [role="switch"].market`).click();
+  mean('PATCH', `/api/repos/${target}`, { market: true });
   check(await within(page, 4000, async () => (await repoOf(page, target))?.market === true), `the Market switch turns the market on for ${target}`);
   page.off('request', onReq);
   check(patches.length === 1 && JSON.stringify(JSON.parse(patches[0] || '{}')) === '{"market":true}', `as one PATCH of market alone (${patches.join(' | ')})`);
   check((await page.locator(`${rowSel(target)} [role="switch"].market`).getAttribute('aria-checked')) === 'true', 'and the switch shows on');
   await page.locator(`${rowSel(target)} [role="switch"].market`).click();
+  mean('PATCH', `/api/repos/${target}`, { market: false });
   check(await within(page, 4000, async () => (await repoOf(page, target))?.market === false), 'and off again');
 
   // Each ready row says when its README was last audited, or that it never was; the word links to the district page.
@@ -195,11 +225,9 @@ async function repoChecks(
   await page.screenshot({ path: join(shots, 'market-repos.png') });
 
   await resume.click();
+  mean('POST', `/api/repos/${quarry}/resume`);
   check(await within(page, 5000, async () => (await repoOf(page, quarry))?.halted === null), 'Resume clears the halt');
   check(await within(page, 4000, async () => (await halt.count()) === 0), 'and the halted line goes');
-
-  await name.click();
-  check(await within(page, 5000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'repo'), 'clicking the name opens the district page');
 }
 
 // ---------------------------------------------------------------- the district page

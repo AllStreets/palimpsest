@@ -19,7 +19,7 @@ import {
 } from './controls';
 import { ROOT_NAMES } from './inspector';
 import { coalesce } from './pages';
-import { forgetPushWhy, ROOT_LABEL, ROOT_NOTE, rootChoiceName } from './repos-words';
+import { forgetPushWhy, marketNote, PUSH_NOTE, ROOT_LABEL, ROOT_NOTE, rootChoiceName, STEPS } from './repos-words';
 
 const ROOTS: RootStyle[] = ['beauxarts', 'roman', 'gothic', 'pagoda', 'chicago'];
 
@@ -49,22 +49,6 @@ const KEYHOLE =
 
 const SEARCH_ICON =
   '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m10.3 10.3 4 4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
-
-/** The engine's analysis steps, in order, as the Repos screen says them. */
-const STEPS: Array<[string, string]> = [
-  ['mirror', 'Cloning history'],
-  ['log', 'Reading history'],
-  ['prs', 'Reading pull requests'],
-  ['floors', 'Laying out floors'],
-];
-
-/** What push mode does, beside its switch. */
-export const PUSH_NOTE = 'merges to main after inspection; needs a test and a build command';
-
-/** What the market switch does on a repo, with its label. */
-export function marketNote(label: string): string {
-  return `issues labelled ${label} post jobs`;
-}
 
 /** gh's not-found text quotes GraphQL; say what it means instead. Every other engine message is already plain. */
 function plainError(message: string): string {

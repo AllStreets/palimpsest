@@ -10,7 +10,7 @@ import { isRoute, sourceOf } from './district-words';
 import { coalesce, detailSheet, keyedSlot, namesOf, outLink, refusal, secHead, setTrail } from './pages';
 import { renderAuditBlock, touchesAudit, type AuditBlockOptions } from './audit';
 import { auditHeld, canProposeAgain, OPEN_STATUSES } from './audit-words';
-import { marketNote, PUSH_NOTE } from './repos';
+import { marketNote, PUSH_NOTE } from './repos-words';
 import { longDate, shortDate } from './story';
 import { grantsAside, grantsBlock } from './autonomy';
 import { arenaCount, sealedLine } from './school-words';

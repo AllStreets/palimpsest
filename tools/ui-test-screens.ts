@@ -7,11 +7,11 @@
  * address, and the command palette (Phase 5). tools/ui-test.ts hands over its check, its shots folder and its
  * viewport through screensHarness() before it calls any of them.
  */
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import type { Browser, Page } from 'playwright';
+import type { Browser, Page, Request } from 'playwright';
 
 import type { District, FirmView, Repo } from '../shared/types.js';
 import { SAMPLE, SAMPLE_OTHERS, SAMPLE_UNREADABLE } from './sample.js';
@@ -71,9 +71,76 @@ async function setView(page: Page, eye: number[], target: number[]): Promise<voi
 const AVAILABLE = [...SAMPLE.map((s) => ({ fullName: s.fullName })), ...SAMPLE_OTHERS];
 const UNREADABLE = SAMPLE_UNREADABLE;
 
+// ---------------------------------------------------------------- the Repos contract
+
+/** One write the Repos screen made: its method, its path and its JSON body ({} when it sent none). */
+export interface ReposCall {
+  method: string;
+  path: string;
+  body: Record<string, unknown>;
+}
+
+/**
+ * The Repos screen's action contract (screens redesign stage 4, Tasks 7 and
+ * 8): the writes its ui-test clicks make, in order, recorded from the screen
+ * before the rebuild. Two keys: `screens` (reposChecks below) and `market`
+ * (the Repos part of tools/ui-test-market.ts). A repo's path names it by
+ * owner and name, the same every run, and no body carries an id or a time,
+ * so the calls are kept whole. A key is written when it is missing, or with
+ * REPOS_ACT_CALLS=record; otherwise the run's calls must deep-equal it.
+ */
+export const REPOS_ACT_CALLS = join(ROOT, 'tools', 'fixtures', 'repos-act-calls.json');
+
+/** Collects the writes a page sends to /api/repos and /api/jobs, by listening to its requests, not by asking the page. */
+export function reposRecorder(page: Page): { calls: ReposCall[]; stop: () => void } {
+  const calls: ReposCall[] = [];
+  const on = (r: Request): void => {
+    if (!['POST', 'PATCH', 'PUT', 'DELETE'].includes(r.method())) return;
+    const path = new URL(r.url()).pathname;
+    if (!/^\/api\/(repos|jobs)(\/|$)/.test(path)) return;
+    let body: Record<string, unknown> = {};
+    try {
+      body = (r.postDataJSON() as Record<string, unknown> | null) ?? {};
+    } catch {
+      body = { unread: r.postData() };
+    }
+    calls.push({ method: r.method(), path, body });
+  };
+  page.on('request', on);
+  return { calls, stop: () => page.off('request', on) };
+}
+
+/**
+ * Holds one key's calls to what the script meant to send, and to the
+ * contract: written when the key is missing or REPOS_ACT_CALLS=record, else
+ * deep-equalled. A copy goes to the shots folder each run.
+ */
+export function holdReposContract(key: 'screens' | 'market', made: ReposCall[], meant: ReposCall[], hold: Check, shots: string): void {
+  hold(JSON.stringify(made) === JSON.stringify(meant), `every Repos click made exactly its write, in order (${key}: ${made.map((c) => `${c.method} ${c.path} ${JSON.stringify(c.body)}`).join(', ')})`);
+  writeFileSync(join(shots, `repos-act-calls-${key}.json`), `${JSON.stringify(made, null, 2)}\n`);
+  const all = (existsSync(REPOS_ACT_CALLS) ? JSON.parse(readFileSync(REPOS_ACT_CALLS, 'utf8')) : {}) as Record<string, ReposCall[]>;
+  if (!(key in all) || process.env.REPOS_ACT_CALLS === 'record') {
+    all[key] = made;
+    mkdirSync(dirname(REPOS_ACT_CALLS), { recursive: true });
+    writeFileSync(REPOS_ACT_CALLS, `${JSON.stringify({ screens: all.screens, market: all.market }, null, 2)}\n`);
+    hold(made.length > 0, `the Repos screen's writes are recorded as the contract (${key}, ${made.length} calls)`);
+  } else {
+    hold(JSON.stringify(made) === JSON.stringify(all[key]), `the Repos screen's writes are main's contract (${key}: ${made.length} against ${all[key].length})`);
+  }
+}
+
 // ---------------------------------------------------------------- repos
 
 const rowSel = (fullName: string): string => `.repo-row[data-repo="${fullName}"]`;
+
+async function within(page: Page, ms: number, ok: () => Promise<boolean>): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (await ok().catch(() => false)) return true;
+    await page.waitForTimeout(80);
+  }
+  return false;
+}
 
 async function waitStatus(page: Page, fullName: string, want: string, seen: Set<string>, timeoutMs = 15_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
@@ -87,6 +154,23 @@ async function waitStatus(page: Page, fullName: string, want: string, seen: Set<
 }
 
 export async function reposChecks(page: Page): Promise<void> {
+  // Every write the script's clicks make, and the ones it means to make, in order (the Repos contract, Task 7).
+  const recorder = reposRecorder(page);
+  const meant: ReposCall[] = [];
+  const mean = (method: string, fullName: string, action: string | null, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path: `/api/repos/${fullName}${action ? `/${action}` : ''}`, body });
+  };
+  try {
+    await reposScreenChecks(page, mean);
+    await page.waitForTimeout(300);
+    recorder.stop();
+    holdReposContract('screens', recorder.calls, meant, check, SHOTS);
+  } finally {
+    recorder.stop();
+  }
+}
+
+async function reposScreenChecks(page: Page, mean: (method: string, fullName: string, action: string | null, body?: Record<string, unknown>) => void): Promise<void> {
   await page.locator('.runhead a[data-route="repos"]').click();
   const shown = await page
     .waitForSelector(`${rowSel('marlow/tidepool-notes')}`, { timeout: 8000 })
@@ -127,6 +211,7 @@ export async function reposChecks(page: Page): Promise<void> {
   const before = await debug(page, (d) => d.districts);
   const seen = new Set<string>();
   await page.locator(`${rowSel('marlow/tidepool-notes')} [role="switch"].connect`).click();
+  mean('POST', 'marlow/tidepool-notes', 'connect');
   const analyzing = await waitStatus(page, 'marlow/tidepool-notes', 'analyzing', seen, 4000);
   check(analyzing, 'connecting shows the analysis under way');
   await page.waitForTimeout(500);
@@ -146,6 +231,7 @@ export async function reposChecks(page: Page): Promise<void> {
   // An unreadable repo: a readable error and a Retry.
   const errSeen = new Set<string>();
   await page.locator(`${rowSel(UNREADABLE)} [role="switch"].connect`).click();
+  mean('POST', UNREADABLE, 'connect');
   const failed = await waitStatus(page, UNREADABLE, 'error', errSeen);
   check(failed, 'an unreadable repo ends in an error, not a hang');
   const msg = (await page.locator(`${rowSel(UNREADABLE)} .repo-error`).textContent()) ?? '';
@@ -154,17 +240,52 @@ export async function reposChecks(page: Page): Promise<void> {
   await page.waitForTimeout(300);
   await page.screenshot({ path: join(SHOTS, 'repos-states.png') });
 
+  // Retry analysis (the contract, Task 7): Retry asks the engine to read the repo again, which fails again here.
+  const retrySeen = new Set<string>();
+  await page.locator(`${rowSel(UNREADABLE)} .repo-retry`).click();
+  mean('POST', UNREADABLE, 'analyze');
+  const reread = (await waitStatus(page, UNREADABLE, 'analyzing', retrySeen, 4000)) && (await waitStatus(page, UNREADABLE, 'error', retrySeen));
+  check(reread, `Retry reads the repo again, and it ends in its error again (${[...retrySeen].join(' > ')})`);
+
+  // The connect switch off and on again (the contract, Task 7): a disconnect, then a connect, each its own request.
+  const unreadableSw = page.locator(`${rowSel(UNREADABLE)} [role="switch"].connect`);
+  await unreadableSw.click();
+  mean('POST', UNREADABLE, 'disconnect');
+  const offSeen = new Set<string>();
+  const switchedOff = await waitStatus(page, UNREADABLE, 'off', offSeen);
+  check(switchedOff && (await within(page, 4000, async () => (await repoRow(page, UNREADABLE))?.connected === false)), 'the connect switch turned off disconnects the repo');
+  check(await within(page, 4000, async () => (await unreadableSw.getAttribute('aria-busy')) === null), 'and the switch is no longer busy');
+  await unreadableSw.click();
+  mean('POST', UNREADABLE, 'connect');
+  const backSeen = new Set<string>();
+  check(await waitStatus(page, UNREADABLE, 'error', backSeen), `and turned on again connects it, to its error again (${[...backSeen].join(' > ')})`);
+  check(await within(page, 4000, async () => (await unreadableSw.getAttribute('aria-busy')) === null), 'and the switch settles');
+
   // Rapid on, off, on while the first connect is in flight: the last choice wins.
   const quick = 'quill/marginalia';
   const sw = page.locator(`${rowSel(quick)} [role="switch"].connect`);
+  // The first connect is held until the third click, so it is in flight for all three on any machine:
+  // latestWins then sends that connect alone, and the contract does not hang on how fast the engine answers.
+  let release: () => void = () => {};
+  const held = new Promise<void>((r) => {
+    release = r;
+  });
+  const quickConnect = `**/api/repos/${quick}/connect`;
+  await page.route(quickConnect, async (route) => {
+    await held;
+    await route.continue();
+  });
   await sw.click();
   await sw.click();
   await sw.click();
+  mean('POST', quick, 'connect');
+  release();
   const quickSeen = new Set<string>();
   const quickReady = await waitStatus(page, quick, 'ready', quickSeen);
   const quickRepo = ((await page.evaluate(() => fetch('/api/repos').then((r) => r.json()))) as Repo[]).find((r) => r.fullName === quick);
   check(quickReady && quickRepo?.connected === true, `a rapid on, off, on ends connected and ready (${[...quickSeen].join(' > ')})`);
   check((await sw.getAttribute('aria-checked')) === 'true', 'and the switch shows on');
+  await page.unroute(quickConnect);
 
   // The running head and the facts line count the same thing.
   const head = (await page.locator('.runhead-count').textContent())?.trim();
@@ -175,6 +296,7 @@ export async function reposChecks(page: Page): Promise<void> {
   const push = page.locator(`${rowSel('marlow/tidepool-notes')} [role="switch"].push`);
   await push.focus();
   await page.keyboard.press('Space');
+  mean('PATCH', 'marlow/tidepool-notes', null, { pushMode: true });
   await page.waitForTimeout(400);
   const repos = (await page.evaluate(() => fetch('/api/repos').then((r) => r.json()))) as Repo[];
   check(repos.find((r) => r.fullName === 'marlow/tidepool-notes')?.pushMode === true, 'Space on the push mode switch stores push mode');
@@ -205,6 +327,7 @@ export async function reposChecks(page: Page): Promise<void> {
   check(rootSaid.names.length === 5 && rootSaid.names.every((n) => / root$/.test(n)), `each root glyph has an accessible name (${rootSaid.names.join(', ')})`);
   check(await page.locator(`${rowSel(target)} .repo-root-note`).isVisible(), 'and the words stand on the screen, not only for a screen reader');
   await page.locator(`${rowSel(target)} [role="radio"][data-root="pagoda"]`).click();
+  mean('PATCH', target, null, { root: 'pagoda' });
   const restyled = await page
     .waitForFunction(
       (t) => fetch('/api/city').then((r) => r.json()).then((ds: Array<{ repo: string; tower: { root: string } }>) => ds.find((d) => d.repo === t)?.tower.root === 'pagoda'),
@@ -215,10 +338,12 @@ export async function reposChecks(page: Page): Promise<void> {
     .catch(() => false);
   check(restyled, 'picking a root restyles the tower');
   await page.locator(`${rowSel(target)} [role="radio"][data-root="beauxarts"]`).click();
+  mean('PATCH', target, null, { root: 'beauxarts' });
 
   // Disconnect from the screen: the district leaves the city.
   const n = await debug(page, (d) => d.districts);
   await page.locator(`${rowSel('marlow/tidepool-notes')} .repo-disconnect`).click();
+  mean('POST', 'marlow/tidepool-notes', 'disconnect');
   const left = await page
     .waitForFunction((k) => (window as unknown as { __palimpsest: { districts: number } }).__palimpsest.districts === k, n - 1, { timeout: 5000 })
     .then(() => true)
