@@ -18,7 +18,7 @@ import type { Page, Response } from 'playwright';
 import { SAMPLE_USED } from '../engine/sample.js';
 import { PUSH_MODE_NEEDS } from '../shared/market-rules.js';
 import type { Job, ProviderUsage, Repo } from '../shared/types.js';
-import { holdReposContract, type ReposCall, reposRecorder } from './ui-test-screens.js';
+import { holdReposContract, pushRefusedByEngine, type ReposCall, reposRecorder } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -84,15 +84,17 @@ export async function installKeychainStandIn(): Promise<void> {
   setSpawner((cmd, args, opts) => (/(^|\/)caffeinate$/.test(cmd) ? sampleSpawner(cmd, args, opts) : next(cmd, args, opts)));
 }
 
-export async function marketChecks(page: Page, check: Check, shots: string): Promise<void> {
+/** Returns how many refusals (409s) it provoked on purpose, which show in the console and are excused by the caller. */
+export async function marketChecks(page: Page, check: Check, shots: string): Promise<number> {
   const before = page.viewportSize();
   await page.setViewportSize(SIZE);
   const { haltRepo } = await import('../engine/market/runs.js');
   const { patchSettings, getSettings } = await import('../engine/settings.js');
   const { sampleKeychain } = await import('../engine/sample.js');
   const savedSettings = getSettings();
+  let refusals = 0;
   try {
-    await repoChecks(page, check, shots, haltRepo);
+    refusals += await repoChecks(page, check, shots, haltRepo);
     await districtChecks(page, check, shots);
     await settingsChecks(page, check, shots, sampleKeychain.isSet);
   } finally {
@@ -100,6 +102,7 @@ export async function marketChecks(page: Page, check: Check, shots: string): Pro
     sampleKeychain.reset();
     if (before) await page.setViewportSize(before);
   }
+  return refusals;
 }
 
 // ---------------------------------------------------------------- the Repos screen
@@ -109,7 +112,7 @@ async function repoChecks(
   check: Check,
   shots: string,
   haltRepo: (fullName: string, reason: string) => unknown,
-): Promise<void> {
+): Promise<number> {
   const harbor = 'tidewater/harbor-ledger';
   const assay = 'lantern/assay-kit';
   const quarry = 'ferro/quarry';
@@ -132,9 +135,13 @@ async function repoChecks(
     recorder.stop();
   }
 
+  // The engine's own refusal of push mode (a stubbed 409), past the recorded part so the contract stays main's (Task 8).
+  const refused = await pushRefusedByEngine(page, check, shots);
+
   // The row name opens the district page (a look: no write, and past the recorded part).
   await page.locator(`${rowSel(harbor)} a.repo-name`).click();
   check(await within(page, 5000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'repo'), 'clicking the name opens the district page');
+  return refused;
 }
 
 async function repoScreenChecks(
@@ -201,9 +208,13 @@ async function repoScreenChecks(
   // A halted repo says so, with Resume.
   const halt = page.locator(`${rowSel(quarry)} .repo-halt`);
   check(await within(page, 5000, async () => (await halt.count()) === 1), 'a halted repo shows a halted line');
-  check(/halted/i.test((await halt.textContent()) ?? '') && /Three failed inspections/.test((await halt.textContent()) ?? ''), `with its reason (${((await halt.textContent()) ?? '').trim()})`);
+  // Screens redesign stage 4 Task 8: the row's first readout is halted, in the fail ink; the line holds the reason and Resume.
+  const haltOut = page.locator(`${rowSel(quarry)} .repo-status .os-readout-v`).first();
+  const haltInk = await haltOut.evaluate((v) => v.getAttribute('style') ?? '').catch(() => '');
+  check(((await haltOut.textContent()) ?? '').trim() === 'halted' && /--os-fail/.test(haltInk), `the row reads halted first, in the fail ink (${haltInk})`);
+  check(/Three failed inspections/.test((await halt.textContent()) ?? ''), `with its reason (${((await halt.textContent()) ?? '').trim()})`);
   const resume = halt.locator('button.repo-resume');
-  check((await resume.count()) === 1, 'and a Resume button');
+  check((await resume.count()) === 1 && (await resume.getAttribute('data-weight')) === 'spend', 'and a Resume key, a spend');
 
   // A harness proposal waiting on him (the job board's checks may have accepted assay-kit's): a line links to its job.
   const harness = await proposedHarness(page);
@@ -213,6 +224,7 @@ async function repoScreenChecks(
   const harnessLine = page.locator(`${rowSel(harnessRepo)} .repo-harness a`);
   check((await harnessLine.count()) === 1 && (await harnessLine.getAttribute('href')) === `#/jobs/${harness?.id}`, `a "harness proposed" line links to the job (${await harnessLine.getAttribute('href').catch(() => null)})`);
   check(/harness proposed/i.test((await page.locator(`${rowSel(harnessRepo)} .repo-harness`).textContent()) ?? ''), 'and says a harness is proposed');
+  check((await harnessLine.getAttribute('data-weight')) === 'look', 'as a look key');
 
   // The row name opens the district page.
   const name = page.locator(`${rowSel(harbor)} a.repo-name`);

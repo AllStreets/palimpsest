@@ -101,3 +101,49 @@ Left, below the anti-goal level:
 - Running jobs stand on their district, not a floor. The engine gives a job its floor only when its run passes (ship.ts sets `floorId` as the job goes to waiting), so there is no floor to pin while a job runs. The waiting job's floor is pinned.
 - The six seeded rounds have closed before the stills are taken, so their gauges read 0:04 or closing and their runs are nearly empty. The draining run shows only on a fresh round.
 - Two small fixes after this round, too small to need a fourth capture: the post form's details field gets a one-line placeholder (the full hint is on hover) and short repo names in its select, and a halted repo reads "halted 16 hours ago", without "since".
+
+## Task 8: Repos on the shell
+
+Each round sets the Repos stills beside the Brief's (`redesign-stage2-3/stills/task-17/brief.webp`) and Jobs' (`stills/task-6/jobs.webp`), and names every difference in the head, the row rhythm, the key and switch shapes, and the type. The stills are under `stills/task-8/`, the before stills under `stills/before/repos*.webp`.
+
+### Round 1 (`repos-round1.webp`, `repos-1280-round1.webp`, `repos-scrolled-round1.webp`)
+
+Beside the Brief and Jobs:
+
+- **Head.** The same plate, the same 54 px title, the figures at 32 px as on Jobs. It is short: about 245 px of 1000 at 1600, against Jobs' 390 of 800 at 1280, because the roster needs no rail. Folded, it is the Brief's 48 px bar with "Repos" and the four figures in small. But the first figure's label read "Of 12 in the city": the figure sets its label in sentence case, so a label starting with "of" reads as a typo. At 1280 Find wrapped onto a line of its own under the figures and the head grew to about 307 of 800.
+- **Row rhythm.** Jobs' rhythm, value for value: the 44 px designator column with the pin's number in corner ticks, the meta line in the mono (owner in amber, then the language, then private in ice), a 22 px Big Shoulders headline, then a line of readouts with the keys at the right. The quiet rows below are the back pane's: no number, a 17 px ink2 name, the language under it, and the description fades in over the meta line on hover without moving a row.
+- **Switches.** The signature's second half failed: the switches' column was 156 px, too narrow for a word and a switch side by side, so every word wrapped onto its own line over its switch. The column still lined up down the roster, but it read as a stack of captions, not one line of settings.
+- **Red.** The lock fell on the halted repo (its fallback), and the active designator filled in the row's ink, which for a halted row is the fail ink: a filled red plate. That breaks "red is the lock's and the grant's alone".
+- **Words.** Push mode held for lack of commands said its full sentence in two lines under the row, on most rows. Before this round's capture it was already cut to a few words under the switch ("needs a build"), with the sentence kept as the switch's description; the still shows that.
+- **Signature.** The floor strips read well: a tick a floor, one pitch on every row, the newest lit, so 115-floor harbor-ledger is a long strip and blank-slate (root only) has none. Every district is pinned, numbered in slot order, and the halted one's pin says halted.
+
+Changes: the label is "In the city, of 11". The switches' column is 172 px and its lines never wrap, the held note under the push switch stands as its own line in the column. The active designator lights in the lock's amber whatever the row's tone (the halted row keeps its fail ink on its ticks only). Find is 180 px and its count takes no room until there is a search, so the head stays one line of figures and Find at 1280.
+
+### Round 2 (`repos-1280-round2.webp`, `repos-search-round2.webp`)
+
+Beside the Brief and Jobs:
+
+- **Head.** One line of figures and Find at 1280 now, the head about 243 of 800 px, under the Brief's 340 and Jobs' 390. The first label reads "In the city, of 11". Typed, Find's count stands beside its well ("07 matches"), the section counts say "04 of 06", and the pins follow the search: only the matching districts keep a pin.
+- **Switches.** The signature reads: Connect, Market and Push, a word and a switch on each line, and on every row the three switches stand on the same vertical line, so the city's settings read down the roster. But at 4 px apart the on-switches' corner ticks touched the next switch's, so the column read as one long ladder of brackets rather than three switches.
+- **Red.** Gone from everything but the push switch's on state, which no seeded repo has. The lock on the halted repo lights its designator in amber, the fail ink stays on its readout, its halt bar and its ticks.
+- **Row rhythm.** At 1280 the main column is about 455 px. Disconnect, shown on the row the lock is on, could not fit beside the readouts ("halted 45 floors never audited") and wrapped onto a line of its own, so the row the pointer is on grew taller than its neighbours. Jobs keeps its keys on the readouts line; here the readouts are longer than a job's.
+- **Halt.** The halt's time was in the fail ink beside the fail-ink "halted" readout and the fail bar: three marks of one state on one row. The reason clips at "A city merg…" at 1280, its full text on hover, which is the voice rule.
+
+Changes: the switches' lines are 9 px apart, so each switch's ticks stand clear of the next. Disconnect moves to the end of the root line, which has room at every width, and stands back until the row is aimed at, so no row changes height under the pointer. The halt's time is in ice, as Jobs' ages are.
+
+### Round 3 (`repos-1280-round3.webp`, then final: `repos.webp`, `repos-hover.webp`, `repos-scrolled.webp`, `repos-1280.webp`, `repos-overview.webp`, `repos-search.webp`, `repos-reduced-motion.webp`, `repos-closed.webp`)
+
+Beside the Brief and Jobs:
+
+- **Head.** The Brief's plate and title, Jobs' 32 px figures, Find on the same line at both widths. About 245 px of 1000 at 1600 and 243 of 800 at 1280. Folded (`repos-scrolled.webp`, shot after the fold settled), the 48 px bar holds "Repos" and the four figures in small, nothing showing through.
+- **Row rhythm.** Unchanged from round 2 and matching Jobs line for line. The hover (`repos-hover.webp`) locks assay-kit: its designator lit in amber, the warm wash, the rail bar at the panel's edge and the lock round its tower with its tag; Disconnect comes forward at the root line's end and nothing else on the row moves.
+- **The root line at 1280** (`repos-1280-round3.webp`) failed: with Disconnect on it, the row was too narrow for "Tower root", the five glyphs and the key, so the label broke onto two lines and Disconnect lay over the last glyph. Fixed: the line may wrap, and where the row's main column is 520 px or less the visible label steps out (the group is still named "Tower root" through aria-labelledby, and what a root is stands in the plate on hover). At 1600 the column is also under 520 px, so the glyphs stand alone there too. That is one word fewer on every row; the five drawn elevations read as a choice of style without it, and the hover plate says the rest.
+- **Switches.** One column of switches at 9 px pitch, words right-aligned against them, the held note ("needs a build", "needs test, build") under the push switch. The on-ink is the decide weight's plain ink; no seeded repo has push on, so the grant's red never shows in the stills. It is pinned by the ui-test (`data-weight="grant"`) and by Task 3's gallery stills.
+- **Type and colour.** Big Shoulders and Azeret Mono only. No IBM Plex or Newsreader on the screen (screens.css's old repo rules are gone). Nothing red: the halt is a fail-ink readout and bar, its time in ice.
+- **Signature.** The roster: towers laid on their sides as floor strips, one pitch on every row, the newest floor lit; root-only blank-slate has none and says so quietly; the switches read down one line. Every district pinned in slot order, the halted one's pin saying halted; the search narrows the pins with the rows (`repos-search.webp`).
+
+Left, below the anti-goal level:
+
+- The overview (`repos-overview.webp`) pins only the three districts its framing shows; the rest stand behind the eye or off the pane, as the pins rule (Review Focus 1).
+- The lock rests on the halted repo when nothing is hovered (the screen's fallback, as Jobs rests on the job waiting on him). Scrolled, its row can leave the view while the lock stays; the leader goes and the lock stays, as on the Brief.
+- The quiet rows' descriptions show only on hover or focus, as asked; the sample's quiet rows have none long enough to clip in the stills.

@@ -877,7 +877,7 @@ async function main(): Promise<void> {
     return () => listeners.delete(fn);
   };
   const toCity = (): void => navigate('city');
-  const repos = createRepos(document.body, { listen, onDismiss: toCity });
+  const repos = createRepos(document.body, { listen, onDismiss: toCity, city: osCity });
   /** The kill switch, shown in the running head and as still water in the exchange's fountain. */
   const setStopped = (s: boolean): void => {
     runhead.setStopped(s);

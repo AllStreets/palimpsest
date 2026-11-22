@@ -4652,6 +4652,7 @@ async function main(): Promise<void> {
     // UI_ONLY=campus: the university's checks and shots on high, then on medium after the step down (Task 34's rounds).
     // UI_ONLY=school: the school towers' checks and shots on high, then on medium (Task 38's rounds).
     // UI_ONLY=schoolscreen: the school screen's checks and shots on the economy, then on the empty home (Task 30's rounds).
+    // UI_ONLY=repos: the Repos screen's checks, its contract and its market part (screens redesign stage 4 Task 8's rounds).
     // UI_ONLY=jobs: the job board's checks and its act-call contract (screens redesign stage 4 Task 6's rounds).
     // UI_ONLY=brief: the Brief's checks and its act-call contract, then autonomy in it (screens redesign Task 17).
     // UI_ONLY=autonomy: his autonomy in the brief, Settings, the district page and a job page (Task 31's rounds).
@@ -4684,6 +4685,18 @@ async function main(): Promise<void> {
       await everyScreenChecks(page, consoleErrors);
     } else if (process.env.UI_ONLY === 'textures' && ready) {
       await textureChecks(browser, page);
+    } else if (process.env.UI_ONLY === 'repos' && ready) {
+      // The Repos screen alone (screens redesign stage 4 Task 8's rounds): the site its scaffold check leaves, the
+      // screen's checks and their contract, then the economy and the market's part of the screen. Run alone, the
+      // market's contract may name another repo than the full run's; the full run is the contract's judge.
+      await siteChecks(page);
+      await reposChecks(page);
+      await earnedChecks(page);
+      const marketRefusals = await marketChecks(page, check, SHOTS);
+      for (let i = 0; i < marketRefusals; i++) {
+        const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
+        if (k >= 0) consoleErrors.splice(k, 1);
+      }
     } else if (spireOnly && ready) {
       await measureFps(page);
       await earnedChecks(page);
@@ -4918,7 +4931,12 @@ async function main(): Promise<void> {
         // The notice stack: one Dismiss each, keyed replacement, recall, the keyboard, and clear of an open sheet (Phase 3 Task 12).
         await noticeChecks(page, check, SHOTS);
         // The market switches on Repos, the district page and the provider settings (Task 40).
-        await marketChecks(page, check, SHOTS);
+        // The Repos screen's stubbed push refusal (Task 8) is a 409 on purpose, excused here.
+        const marketRefusals = await marketChecks(page, check, SHOTS);
+        for (let i = 0; i < marketRefusals; i++) {
+          const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
+          if (k >= 0) consoleErrors.splice(k, 1);
+        }
         // The README audit on the district page, its own page, proposals with their claims and the scope editor (Phase 3 Task 10).
         const scopeRefusals = await auditChecks(page, check, SHOTS);
         for (let i = 0; i < scopeRefusals; i++) {

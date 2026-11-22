@@ -1,0 +1,698 @@
+/*
+ * The Repos screen on the screens' layer (screens redesign stage 4, Task 8).
+ * The panel, the keys, the switches, the fields, the readouts and the pins
+ * are the os layer's (os/index.css). The head, its fold and a row's rhythm
+ * are the Brief's and the job board's, value for value. What is the screen's
+ * own is its signature, the district roster: each connected repo's tower as
+ * a strip of floor ticks with the newest lit, and the city's settings as one
+ * column of switches that lines up down the whole roster.
+ *
+ * Every colour comes from the --os-* tokens and black for shadows. Only the
+ * two faces. Red is the lock's and the grant's alone: the push switch takes
+ * it from the os layer's grant weight, only while on, and nothing here is red.
+ * Motion is transform and opacity only, and still under reduced motion.
+ */
+
+.sheet.repos [hidden] {
+  display: none !important;
+}
+
+/* ---------------------------------------------------------------- the head: the near plate (the Brief's) */
+
+.sheet.repos .sheet-title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 22px rgba(var(--os-amber-rgb), 0.18);
+}
+/* The figures, and Find at their right on the same line: the head stays short. */
+.repos-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 24px;
+  margin-top: 18px;
+}
+.repos-figs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px clamp(16px, 1.9vw, 26px);
+}
+.repos-figs .os-figure-v {
+  font-size: 32px;
+}
+.repos-tools {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  padding-bottom: 2px;
+}
+.sheet.repos .repos-find {
+  width: 180px;
+  margin: 0;
+}
+.repos-find-count:empty {
+  display: none;
+}
+.repos-find-count {
+  padding-bottom: 9px;
+  font-size: 12px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+}
+.sheet.repos .repos-search::-webkit-search-cancel-button {
+  display: none;
+}
+
+/*
+ * The fold, the Brief's: the head stands over the top of the list; scrolled, the full head fades and lifts away and
+ * the slim bar (the title and the figures in small) fades in. Opacity and transform only. Find keeps the head open
+ * while it holds focus.
+ */
+.sheet.repos.os-panel .sheet-head {
+  position: absolute;
+  top: 14px;
+  left: -14px;
+  right: 22px;
+  margin: 0;
+}
+.sheet.repos.os-panel .sheet-head::after {
+  transform-origin: top;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.repos .sheet-head > :is(.sheet-title, .repos-top) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.repos-slim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 0 26px 0 40px;
+  background:
+    linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
+    linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
+    rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.4),
+    0 14px 22px -12px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.repos-slim-title {
+  flex: none;
+  font-family: var(--os-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.repos-slim-figs {
+  display: flex;
+  gap: 18px;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.repos-slim-fig b {
+  font-weight: 500;
+  color: var(--os-ink);
+}
+.repos-slim-fig.hot b {
+  color: var(--os-amber-hi);
+}
+.sheet.repos[data-scrolled='true'] .sheet-head:not(:has(.repos-search:focus)) {
+  pointer-events: none;
+}
+.sheet.repos[data-scrolled='true'] .sheet-head:not(:has(.repos-search:focus))::after {
+  opacity: 0;
+  transform: scaleY(0.6);
+}
+.sheet.repos[data-scrolled='true'] .sheet-head:not(:has(.repos-search:focus)) > :is(.sheet-title, .repos-top) {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+.sheet.repos[data-scrolled='true'] .sheet-head:not(:has(.repos-search:focus)) > .repos-slim {
+  opacity: 1;
+  transform: none;
+}
+.sheet.repos.os-panel .sheet-body {
+  margin-top: 62px;
+  padding-top: calc(var(--os-head, 240px) - 62px + 18px);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
+}
+
+/* ---------------------------------------------------------------- the sections */
+
+.roster-sec {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 26px 0 6px;
+}
+.roster-sec:first-child {
+  padding-top: 8px;
+}
+.roster-sec-name {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.roster-sec::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.4), rgba(var(--os-amber-rgb), 0.06));
+}
+.roster-sec-count {
+  order: 2;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+#repos-sec-rest .roster-sec-name {
+  color: var(--os-ink2);
+}
+.repo-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.repos-waiting {
+  margin: 22px 0 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.repos-trouble {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin: 14px 0 0;
+}
+.repos-trouble-text {
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-fail);
+}
+
+/* ---------------------------------------------------------------- a row: the designator, the repo, the switches' column */
+
+.repo-row {
+  --ink: var(--os-amber);
+  position: relative;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 172px;
+  column-gap: 12px;
+  padding: 14px 6px 14px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.repo-row[data-tone='warn'] {
+  --ink: var(--os-warn);
+}
+.repo-row[data-tone='fail'] {
+  --ink: var(--os-fail);
+}
+.repo-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The designator: the pin's number in four corner ticks; a short hairline for a repo not in the city. */
+.repo-des {
+  align-self: start;
+  justify-self: start;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 1px 5px no-repeat;
+}
+.repo-des:empty {
+  width: 12px;
+  height: 1px;
+  margin: 10px 0 0 8px;
+  background: var(--os-dim);
+  opacity: 0.55;
+}
+
+/* The row the lock is on: its designator lit, a warm wash, and a lit bar at the rail where the leader leaves. */
+.repo-row.is-active {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.075), rgba(var(--os-amber-rgb), 0.02) 80%, rgba(var(--os-amber-rgb), 0.08));
+}
+/* Lit in the lock's amber whatever the row's state: a halted row's fail ink stays on its ticks, never a filled plate. */
+.repo-row.is-active > .repo-des:not(:empty) {
+  color: var(--os-ground);
+  background-color: var(--os-amber);
+  box-shadow: 0 0 14px rgba(var(--os-amber-rgb), 0.5);
+}
+.repo-row.is-active::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -34px;
+  width: 24px;
+  background: linear-gradient(to right, transparent, rgba(var(--os-amber-rgb), 0.12));
+  border-right: 2px solid var(--os-amber);
+  pointer-events: none;
+}
+
+/* Who, in what, and private, over the name. */
+.repo-sub {
+  display: grid;
+  min-width: 0;
+}
+.repo-sub > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.repo-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.repo-owner {
+  color: var(--os-amber);
+}
+.repo-lang {
+  color: var(--os-ink2);
+}
+.repo-private {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: var(--os-ice);
+}
+.repo-private svg {
+  align-self: center;
+}
+.repo-desc {
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+  pointer-events: none;
+}
+.repo-roster .repo-desc {
+  display: none;
+}
+.repo-meta {
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+.repo-title {
+  margin: 0;
+  font-family: var(--os-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.repo-name {
+  color: inherit;
+  text-decoration: none;
+}
+a.repo-name[href]:hover {
+  color: var(--os-amber-hi);
+}
+a.repo-name:focus-visible,
+a.repo-audited:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+
+/*
+ * The signature: the tower's floors as ticks, a tick a floor, the newest lit. The strip is as long as the tower is
+ * tall, at one pitch on every row, so the roster reads as a row of towers laid on their sides.
+ */
+.repo-strip {
+  margin-top: 9px;
+}
+.os-ticks.repo-floors {
+  width: min(100%, calc(var(--os-ticks, 0) * 4px));
+  height: 12px;
+}
+.os-ticks.repo-floors rect.on {
+  fill: rgba(var(--os-amber-rgb), 0.38);
+}
+.os-ticks.repo-floors rect.on:last-of-type {
+  fill: var(--os-amber-hi);
+}
+.repo-row.is-active .os-ticks.repo-floors rect.on {
+  fill: rgba(var(--os-amber-rgb), 0.55);
+}
+.repo-row.is-active .os-ticks.repo-floors rect.on:last-of-type {
+  fill: var(--os-amber-hi);
+}
+/* While the repo is read: its four steps, laid as each finishes, in the warn ink. */
+.os-ticks.repo-steps {
+  width: calc(var(--os-ticks, 0) * 10px);
+  height: 12px;
+}
+.os-ticks.repo-steps rect.on {
+  fill: var(--os-warn);
+}
+.os-ticks.repo-steps rect.off {
+  stroke: var(--os-dim);
+}
+
+/* The readouts, then the keys at the right, lightest to heaviest. */
+.repo-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 18px;
+  margin-top: 8px;
+}
+.repo-status {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+a.repo-audited {
+  color: inherit;
+  text-decoration: none;
+}
+a.repo-audited .os-readout-v {
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--os-amber-rgb), 0.3);
+  text-underline-offset: 3px;
+}
+a.repo-audited:hover .os-readout-v {
+  color: var(--os-ink);
+}
+.repo-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  margin-left: auto;
+  padding: 2px 4px 2px 0;
+}
+.repo-keys:empty {
+  display: none;
+}
+.sheet.repos .os-key[data-weight] {
+  font-size: 15px;
+}
+/* Disconnect is the switch's twin: it stands back until the row is aimed at. */
+.repo-row .repo-disconnect {
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+.repo-row:is(:hover, :focus-within, .is-active) .repo-disconnect {
+  opacity: 1;
+}
+.repo-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--os-fail);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+
+/* A halt with Resume, a harness job waiting on him: a line each, the words held to a line, in full on hover. */
+.repo-alerts {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+.repo-halt,
+.repo-harness {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-width: 0;
+}
+.repo-halt {
+  padding: 6px 4px 6px 10px;
+  box-shadow: inset 2px 0 0 var(--os-fail);
+  background: linear-gradient(to right, rgba(var(--os-ground-rgb), 0.6), transparent);
+}
+.repo-halt-reason {
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.repo-halt-when {
+  margin-right: 4px;
+  color: var(--os-ice);
+}
+.repo-harness {
+  justify-content: flex-start;
+}
+.repo-harness-title {
+  min-width: 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.repo-push-why {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.repo-push-why:empty {
+  display: none;
+}
+
+/* The root: five glyphs in segments, the chosen one locked in its ticks; what a root is waits behind a hover. */
+.repo-root {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-top: 10px;
+}
+.repo-root > .repo-roots {
+  flex: none;
+}
+.repo-root > .repo-disconnect {
+  margin-left: auto;
+}
+.repo-roots .os-radios-label {
+  white-space: nowrap;
+}
+/* Where the row is narrow (1280), the glyphs say it alone, so Disconnect keeps its place on the line; the group is
+   still named by the label, which aria-labelledby reads hidden or not. */
+.repo-main {
+  container-type: inline-size;
+}
+@container (max-width: 520px) {
+  .repo-roots .os-radios-label {
+    display: none;
+  }
+}
+.sheet.repos .repo-roots.os-radios {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.repo-roots .os-radio {
+  height: 28px;
+  padding: 0 9px;
+  color: var(--os-ink2);
+}
+.repo-roots .os-radio[aria-checked='true'] {
+  color: var(--os-amber-hi);
+}
+.repo-roots .os-radio:hover {
+  color: var(--os-ink);
+}
+.root-glyph {
+  display: grid;
+}
+.root-glyph svg {
+  width: 18px;
+  height: 18px;
+}
+.root-picker[aria-busy='true'] {
+  cursor: progress;
+}
+.root-picker[aria-busy='true'] .os-radio {
+  opacity: 0.7;
+}
+.repo-root-note {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  top: calc(100% + 6px);
+  max-width: 360px;
+  padding: 8px 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--os-ink);
+  background: rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 0 0 1px rgba(var(--os-amber-rgb), 0.35),
+    0 12px 22px -10px rgba(0, 0, 0, 0.9);
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-fast) var(--os-ease);
+}
+.repo-root:has(.root-picker:hover, .root-picker:focus-within) .repo-root-note {
+  opacity: 1;
+  transform: none;
+}
+
+/*
+ * The switches' column: Connect, Market, Push, one under another, each word before its switch, so on every row the
+ * switches stand on one vertical line and the whole city's settings read down it.
+ */
+.repo-switches {
+  grid-column: 3;
+  grid-row: 1;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 9px;
+  padding-left: 12px;
+  box-shadow: inset 1px 0 0 rgba(var(--os-amber-rgb), 0.1);
+}
+.repo-sw {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  white-space: nowrap;
+}
+/* Under a held push switch, what it lacks: a few words, right under the switch. */
+.repo-sw-held {
+  margin-top: -3px;
+  padding-right: 8px;
+  font-size: 10.5px;
+  text-align: right;
+  color: var(--os-ink2);
+}
+.repo-sw-held:empty {
+  display: none;
+}
+.repo-sw-label {
+  min-width: 56px;
+  font-family: var(--os-display);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-align: right;
+  color: var(--os-ink2);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.repo-sw:has([aria-checked='true']) .repo-sw-label {
+  color: var(--os-ink);
+}
+.repo-sw:has([aria-disabled='true']) .repo-sw-label {
+  cursor: default;
+}
+
+/* ---------------------------------------------------------------- the repos not in the city: the back pane's quiet */
+
+.repo-rest .repo-row {
+  padding: 8px 6px 8px 0;
+  border-bottom-color: rgba(var(--os-amber-rgb), 0.05);
+}
+.repo-rest .repo-title {
+  order: -1;
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--os-ink2);
+}
+.repo-rest .repo-meta,
+.repo-rest .repo-desc {
+  margin: 3px 0 0;
+}
+.repo-rest .repo-owner {
+  color: var(--os-ink2);
+}
+.repo-rest .repo-row:is(:hover, :focus-within) .repo-title {
+  color: var(--os-ink);
+}
+.repo-rest .repo-row:is(:hover, :focus-within) .repo-desc {
+  opacity: 1;
+}
+.repo-rest .repo-row:is(:hover, :focus-within) .repo-sub:has(.repo-desc) .repo-meta {
+  opacity: 0;
+}
+.repo-rest .repo-switches {
+  box-shadow: none;
+}
+
+/* ---------------------------------------------------------------- still */
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.repos.os-panel .sheet-head::after,
+  .sheet.repos .sheet-head > :is(.sheet-title, .repos-top),
+  .repos-slim,
+  .repo-desc,
+  .repo-meta,
+  .repo-row .repo-disconnect,
+  .repo-root-note {
+    transition: none;
+  }
+}

@@ -18,7 +18,9 @@ const walk = (dir: string): string[] => readdirSync(dir).flatMap((f) => (statSyn
 const BRIEF_CSS = join(UI, 'brief.css');
 /** The job board's sheet (stage 4 Task 6), on the same layer and held to the same rules. */
 const JOBS_CSS = join(UI, 'jobs.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS];
+/** The Repos screen's sheet (stage 4 Task 8), on the same layer and held to the same rules. */
+const REPOS_CSS = join(UI, 'repos.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));
@@ -363,4 +365,29 @@ test("the job board's sheet takes every colour from the tokens, only the two fac
     assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `jobs.css ${sel} names an old face`);
     assert.ok(!RED.test(body), `jobs.css ${sel} is red: red is the lock's and the grant's alone`);
   }
+});
+
+// ---------------------------------------------------------------- the Repos screen's own sheet (stage 4 Task 8)
+
+test("the Repos screen's sheet takes every colour from the tokens, only the two faces, and red only on the push grant", () => {
+  assert.ok(css.includes(REPOS_CSS), 'repos.css is in the motion and reduced-motion lints');
+  const sheet = uncomment(read(REPOS_CSS));
+  for (const [sel, body] of rules(sheet)) {
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(body), `repos.css ${sel} sets a colour by hex`);
+    for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) {
+      assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `repos.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
+    }
+    assert.ok(!/(?<![-\w])(white|black)(?![-\w])/.test(body.replace(/mask-image:[^;]*;/g, '')), `repos.css ${sel} names a colour by hand`);
+    for (const m of body.matchAll(/var\(--([\w-]+)/g)) assert.ok(m[1].startsWith('os-') || ['ink', 'arm', 'th', 'tick'].includes(m[1]), `repos.css ${sel} reads --${m[1]}, not a token`);
+    assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `repos.css ${sel} names an old face`);
+    assert.ok(!RED.test(body), `repos.css ${sel} is red: the push switch takes its red from the os layer's grant weight alone`);
+  }
+});
+
+test('the Repos screen parses HTML only for its own static drawings, never for a word', () => {
+  const src = read(join(UI, 'repos.ts'));
+  const uses = [...src.matchAll(/\.innerHTML\s*=\s*([^;]+);/g)].map((m) => m[1].trim());
+  assert.ok(uses.length > 0, 'the root glyphs are drawn');
+  for (const u of uses) assert.ok(/^(icon\(r\)|KEYHOLE)$/.test(u), `repos.ts sets innerHTML from ${u}`);
+  assert.ok(!/\b(outerHTML|insertAdjacentHTML)\b/.test(src), 'repos.ts parses HTML another way');
 });

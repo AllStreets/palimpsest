@@ -2,24 +2,29 @@ import type { District, Job, Repo, RootStyle } from '../../../shared/types';
 import { pushModeRefusal } from '../../../shared/market-rules';
 import { api, ApiError, type AvailableRepo, type EngineEvent } from '../api';
 import { placeHref } from '../router';
-import {
-  ago,
-  button,
-  checkRadio,
-  createSheet,
-  createSwitch,
-  el,
-  latestWins,
-  type LatestWins,
-  markBusy,
-  plural,
-  rovingRadios,
-  type Switch,
-  textButton,
-} from './controls';
+import { cleanText } from './board';
+import { ago, el, latestWins, type LatestWins, markBusy } from './controls';
 import { ROOT_NAMES } from './inspector';
+import { osField, osKey, osRadios, osSwitch, type Switch, type Weight, weighKey } from './os/control';
+import type { OsCity, PinTarget } from './os/pins';
+import { figure, readoutRow, tickStrip, type Readout } from './os/readout';
+import { mountScreen } from './os/screen';
+import { subjectKey } from './os/subject';
 import { coalesce } from './pages';
-import { forgetPushWhy, marketNote, PUSH_NOTE, ROOT_LABEL, ROOT_NOTE, rootChoiceName, STEPS } from './repos-words';
+import {
+  forgetPushWhy,
+  marketNote,
+  PUSH_NOTE,
+  repoPinFigure,
+  repoReadouts,
+  reposFigures,
+  ROOT_LABEL,
+  ROOT_NOTE,
+  rootChoiceName,
+  STEPS,
+  streamWords,
+} from './repos-words';
+import './repos.css';
 
 const ROOTS: RootStyle[] = ['beauxarts', 'roman', 'gothic', 'pagoda', 'chicago'];
 
@@ -47,82 +52,144 @@ const icon = (root: RootStyle): string =>
 const KEYHOLE =
   '<svg viewBox="0 0 8 11" width="7" height="10" aria-hidden="true" fill="currentColor"><circle cx="4" cy="3.4" r="2.6"/><path d="M2.6 5h2.8l.9 5.4H1.7z"/></svg>';
 
-const SEARCH_ICON =
-  '<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><circle cx="6.8" cy="6.8" r="4.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="m10.3 10.3 4 4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>';
-
 /** gh's not-found text quotes GraphQL; say what it means instead. Every other engine message is already plain. */
 function plainError(message: string): string {
   if (/^Repository not found/i.test(message)) return 'GitHub could not find this repo, or your gh login cannot read it.';
   return message;
 }
 
+/** At most this many districts are pinned, those nearest what the list shows (Review Focus 4). */
+const PIN_CAP = 20;
+/** The most floors the strip draws one tick each; a taller tower's strip keeps its newest floors. */
+const STRIP_MAX = 120;
+
 export interface ReposScreen {
   show(): void;
   hide(): void;
+}
+
+export interface ReposOptions {
+  listen(fn: (e: EngineEvent) => void): () => void;
+  onDismiss(): void;
+  /** The city under the pins: with it, every connected district is pinned. */
+  city?: OsCity;
 }
 
 interface Row {
   fullName: string;
   el: HTMLElement;
   connect: Switch;
-  /** One request at a time per control, the user's last choice winning: connect, push mode, root. */
+  /** One request at a time per control, the user's last choice winning: connect, push mode, market, root. */
   connectSync: LatestWins<boolean>;
   pushSync: LatestWins<boolean> | null;
   marketSync: LatestWins<boolean> | null;
   rootSync: LatestWins<RootStyle> | null;
-  /** The status line: what the analysis says (rebuilt only when it changes), then Disconnect at the right. */
-  status: HTMLElement;
-  statusBody: HTMLElement;
-  statusKey: string;
-  disconnect: HTMLButtonElement;
-  controls: HTMLElement | null;
-  push: Switch | null;
-  market: Switch | null;
+  des: HTMLElement;
   /** The name: a link to the district page while the repo is in the city. */
   name: HTMLAnchorElement;
-  /** A halt with Resume, or a harness job waiting on him; rebuilt only when what it says changes. */
+  /** The tower's floors as ticks (or the analysis's steps while it reads the repo). */
+  strip: HTMLElement;
+  /** The readouts, then the row's keys (Retry, Disconnect). */
+  line: HTMLElement;
+  status: HTMLElement;
+  keys: HTMLElement;
+  /** A refusal or the analysis's error, in words. */
+  error: HTMLElement;
+  /** A halt (with Resume) or a harness job waiting on him. */
   alerts: HTMLElement;
-  alertsKey: string;
-  roots: HTMLElement | null;
+  /** Why push mode is held off or was refused. */
+  why: HTMLElement;
+  /** The switches' column: Connect always, Market and Push while connected. */
+  switches: HTMLElement;
+  /** The connected repo's own controls, made once and taken off while it is not connected. */
+  controls: { market: HTMLElement; push: HTMLElement; held: HTMLElement; root: HTMLElement } | null;
+  push: Switch | null;
+  market: Switch | null;
+  roots: ReturnType<typeof osRadios<RootStyle>> | null;
   /** Text the search matches against. */
   haystack: string;
 }
 
-/**
- * Every repo gh can see, one hairline row each, with a connect switch.
- * Connected repos stand first, under "In the city", each with its status
- * (the analysis step, ready with its floor count, or an error and Retry),
- * a halt (with Resume) or a harness job waiting on him, its market and push
- * mode switches, its root and Disconnect. A connected repo's name opens its
- * district page.
- */
-export function createRepos(
-  parent: HTMLElement,
-  opts: { listen(fn: (e: EngineEvent) => void): () => void; onDismiss(): void },
-): ReposScreen {
-  const sheet = createSheet(parent, 'repos', 'Repos', opts.onDismiss);
-  const facts = el('p', 'sheet-facts');
-  sheet.root.querySelector('.sheet-head')?.append(facts);
+/** What each drawn part last showed, so a part is drawn again only when what it says changes. */
+const drawn = new WeakMap<HTMLElement, string>();
 
-  const searchWrap = el('label', 'repos-find');
-  searchWrap.innerHTML = SEARCH_ICON;
+/**
+ * Sets `host`'s children from `build` when `key` changed since it was last drawn. A key that held focus inside it
+ * (marked data-focus) gets it back in the new drawing, so an event for another repo never pulls focus off Retry.
+ */
+function draw(host: HTMLElement, key: string, build: () => Array<Node | null>): void {
+  if (drawn.get(host) === key) return;
+  drawn.set(host, key);
+  const a = document.activeElement as HTMLElement | null;
+  const mark = a && host.contains(a) ? a.closest<HTMLElement>('[data-focus]')?.dataset.focus : undefined;
+  host.replaceChildren(...build().filter((n): n is Node => n !== null));
+  if (mark) host.querySelector<HTMLElement>(`[data-focus="${CSS.escape(mark)}"]`)?.focus({ preventScroll: true });
+}
+
+/** A key with a focus mark, so a redraw gives focus back to it. */
+function key(label: string, weight: Weight, focus: string, onClick: () => void, className: string, aria?: string): HTMLButtonElement {
+  const b = osKey(label, weight, onClick, { className });
+  b.dataset.focus = focus;
+  if (aria) b.setAttribute('aria-label', aria);
+  return b;
+}
+
+/** What a repo lacks for push mode, in a few words: needs a build, needs a test, needs both (read while unknown). */
+function heldWords(r: Repo): string {
+  const c = r.checks;
+  if (!c) return r.status === 'analyzing' ? 'reading' : 'needs test, build';
+  if (!c.test && !c.build) return 'needs test, build';
+  return c.build ? 'needs a test' : 'needs a build';
+}
+
+const shortName = (fullName: string): string => fullName.split('/')[1] ?? fullName;
+const idOf = (fullName: string): string => fullName.replace(/[^A-Za-z0-9_-]/g, '-');
+
+/**
+ * Every repo gh can see, on the screens' shell. The signature is the district
+ * roster: each connected repo a row in slot order, its tower's floors as a
+ * strip of ticks with the newest lit, its figures, and its settings in one
+ * column of switches (Connect, Market, Push) that lines up down the whole
+ * city; its root as five glyphs. Every connected district is pinned in the
+ * city. The repos not connected stand below, quieter: a name, a language and
+ * a Connect switch, the description only on hover or focus.
+ */
+export function createRepos(parent: HTMLElement, opts: ReposOptions): ReposScreen {
+  const screen = mountScreen(parent, 'repos', { title: 'Repos', onDismiss: opts.onDismiss, city: opts.city, quietPins: false, cap: PIN_CAP });
+  const { sheet, head, list: body } = screen;
+
+  // ---------------------------------------------------------------- the head: the figures, then Find
+
+  const figs = el('div', 'repos-figs');
   const search = el('input', 'repos-search');
   search.type = 'search';
   search.placeholder = 'Find a repo';
   search.setAttribute('aria-label', 'Find a repo by name or description');
   search.autocomplete = 'off';
   search.spellcheck = false;
-  const findCount = el('span', 'repos-find-count');
+  const find = osField(search, 'Find');
+  find.classList.add('repos-find');
+  const findCount = el('span', 'repos-find-count os-figs');
   findCount.setAttribute('aria-live', 'polite');
-  searchWrap.append(search, findCount);
-  sheet.root.querySelector('.sheet-head')?.append(searchWrap);
+  const tools = el('div', 'repos-tools');
+  tools.append(find, findCount);
+  // The slim bar the head folds to once the list scrolls: the title and the figures in small, for the eye.
+  const slim = el('div', 'repos-slim');
+  slim.setAttribute('aria-hidden', 'true');
+  const slimFigs = el('span', 'repos-slim-figs os-figs');
+  slim.append(el('span', 'repos-slim-title', 'Repos'), slimFigs);
+  const top = el('div', 'repos-top');
+  top.append(figs, tools);
+  head.append(top, slim);
 
-  const cityHead = sectionHead('In the city');
-  const cityList = el('ol', 'repo-list');
-  const restHead = sectionHead('On GitHub, not connected');
-  const restList = el('ol', 'repo-list');
+  const cityHead = sectionHead('In the city', 'city');
+  const cityList = el('ol', 'repo-list repo-roster');
+  cityList.setAttribute('aria-labelledby', cityHead.el.id);
+  const restHead = sectionHead('On GitHub', 'rest');
+  const restList = el('ol', 'repo-list repo-rest');
+  restList.setAttribute('aria-labelledby', restHead.el.id);
   const notice = el('div', 'repos-notice');
-  sheet.body.append(cityHead.el, cityList, restHead.el, restList, notice);
+  body.append(cityHead.el, cityList, restHead.el, restList, notice);
 
   let available: AvailableRepo[] | null = null;
   let availableError: string | null = null;
@@ -138,10 +205,11 @@ export function createRepos(
   const rows = new Map<string, Row>();
   let unlisten: (() => void) | null = null;
 
-  function sectionHead(title: string): { el: HTMLElement; count: HTMLElement } {
-    const h = el('h2', 'repos-sec');
-    const count = el('span', 'repos-sec-count');
-    h.append(el('span', 'repos-sec-name', title), count);
+  function sectionHead(title: string, k: string): { el: HTMLElement; count: HTMLElement } {
+    const h = el('h2', 'roster-sec');
+    h.id = `repos-sec-${k}`;
+    const count = el('span', 'roster-sec-count os-figs');
+    h.append(el('span', 'roster-sec-name', title), count);
     return { el: h, count };
   }
 
@@ -213,7 +281,7 @@ export function createRepos(
     } else if (e.type === 'repo.error') {
       stored.set(repo.fullName, { ...repo, status: 'error', error: data?.error ?? repo.error });
     } else if (e.type === 'repo.analyzed') {
-      // Ready and its floor count arrive together: the row never says a bare "Ready" first.
+      // Ready and its floor count arrive together: the row never says a bare "ready" first.
       // A disconnect or patch may land while the city is fetched: the toggles come from the latest
       // state this screen holds, only the analysis result (status, checks) from the event.
       void api.city().then(readFloors, () => {}).finally(() => {
@@ -245,7 +313,7 @@ export function createRepos(
       callErrors.set(fullName, err instanceof Error ? err.message : String(err));
     }
     render();
-    // Disconnect removes the button that was pressed: focus lands on the row's switch, not the page.
+    // Disconnect removes the key that was pressed: focus lands on the row's switch, not the page.
     if (!sheet.root.contains(document.activeElement)) rows.get(fullName)?.connect.el.focus({ preventScroll: true });
   }
 
@@ -266,8 +334,8 @@ export function createRepos(
   /**
    * Push mode (ruling 23): refused here, before any request, when the repo
    * has no test or no build command; and if the engine still refuses it
-   * (409), its reason. Either way the reason shows quietly beside the
-   * switch and the switch goes back to what is stored.
+   * (409), its reason. Either way the reason shows quietly under the row
+   * and the switch goes back to what is stored.
    */
   async function patchPush(fullName: string, on: boolean): Promise<void> {
     const refusal = on ? pushModeRefusal(stored.get(fullName)?.checks ?? null) : null;
@@ -294,7 +362,7 @@ export function createRepos(
       callErrors.set(fullName, err instanceof Error ? err.message : String(err));
     }
     render();
-    // Resume removes the button that was pressed: focus goes to the row's market switch.
+    // Resume removes the key that was pressed: focus goes to the row's market switch.
     if (!sheet.root.contains(document.activeElement)) rows.get(fullName)?.market?.el.focus({ preventScroll: true });
   }
 
@@ -309,39 +377,68 @@ export function createRepos(
 
   // ---------------------------------------------------------------- rows
 
+  /** One line of the switches' column: its word, then its switch, so every switch stands on one vertical line. */
+  function switchLine(cls: string, word: string, sw: Switch, note?: HTMLElement): HTMLElement {
+    const line = el('div', `repo-sw ${cls}`);
+    const label = el('span', 'repo-sw-label', word);
+    // The word flips its switch, as a label would.
+    label.addEventListener('click', () => sw.el.click());
+    line.append(label);
+    if (note) line.append(note);
+    line.append(sw.el);
+    return line;
+  }
+
   function rowFor(fullName: string, meta: AvailableRepo | Repo): Row {
     const existing = rows.get(fullName);
     if (existing) return existing;
     const [owner, name] = fullName.split('/');
     const li = el('li', 'repo-row');
     li.dataset.repo = fullName;
-    const connect = createSwitch('connect', `Connect ${fullName}`, (on) => row.connectSync.set(on));
+    const connect = osSwitch('connect', `Connect ${fullName}`, 'decide', (on) => row.connectSync.set(on));
 
-    const head = el('div', 'repo-head');
-    const title = el('a', 'repo-name', name ?? fullName);
-    head.append(title, el('span', 'repo-owner', owner ?? ''));
+    const des = el('span', 'repo-des os-figs');
+    des.setAttribute('aria-hidden', 'true');
+    const main = el('div', 'repo-main');
+    const metaLine = el('p', 'repo-meta os-figs');
+    metaLine.append(el('span', 'repo-owner', cleanText(owner ?? '', 80)));
+    if (meta.language) metaLine.append(el('span', 'repo-lang', cleanText(meta.language, 40)));
     if (meta.private) {
       const p = el('span', 'repo-private');
       p.innerHTML = KEYHOLE;
       p.append(document.createTextNode('private'));
-      head.append(p);
+      metaLine.append(p);
     }
-    const lang = el('span', 'repo-lang', meta.language ?? '');
+    // The description waits behind a hover or focus: over the meta line on a repo not connected, never pushing a row.
+    const descText = cleanText(meta.description ?? '', 240);
+    const sub = el('div', 'repo-sub');
+    sub.append(metaLine);
+    if (descText) {
+      const desc = el('p', 'repo-desc', descText);
+      desc.title = descText;
+      sub.append(desc);
+    }
+    const title = el('h3', 'repo-title');
+    const link = el('a', 'repo-name', cleanText(name ?? fullName, 120));
+    if (descText) link.title = descText;
+    title.append(link);
+    const strip = el('div', 'repo-strip');
     const status = el('div', 'repo-status');
-    const statusBody = el('p', 'repo-status-body');
-    statusBody.setAttribute('aria-live', 'polite');
-    status.append(statusBody);
-    const disconnect = textButton('repo-disconnect', 'Disconnect', () => {
-      row.connect.set(false);
-      row.connectSync.set(false);
-    });
-    disconnect.setAttribute('aria-label', `Disconnect ${fullName}`);
-    const desc = el('p', 'repo-desc', meta.description ?? '');
-    if (!meta.description) desc.hidden = true;
+    status.setAttribute('aria-live', 'polite');
+    const keys = el('span', 'repo-keys');
+    const line = el('div', 'repo-line');
+    line.append(status, keys);
+    const error = el('p', 'repo-error');
+    error.setAttribute('role', 'alert');
     const alerts = el('div', 'repo-alerts');
     alerts.setAttribute('aria-live', 'polite');
-    alerts.hidden = true;
-    li.append(connect.el, head, lang, desc, status, alerts);
+    const why = el('p', 'repo-push-why');
+    why.id = `push-why-${idOf(fullName)}`;
+    why.setAttribute('aria-live', 'polite');
+    main.append(sub, title, strip, line, error, alerts, why);
+    const switches = el('div', 'repo-switches');
+    switches.append(switchLine('repo-connect', 'Connect', connect));
+    li.append(des, main, switches);
 
     const row: Row = {
       fullName,
@@ -357,16 +454,19 @@ export function createRepos(
       pushSync: null,
       marketSync: null,
       rootSync: null,
+      des,
+      name: link,
+      strip,
+      line,
       status,
-      statusBody,
-      statusKey: '',
-      disconnect,
+      keys,
+      error,
+      alerts,
+      why,
+      switches,
       controls: null,
       push: null,
       market: null,
-      name: title,
-      alerts,
-      alertsKey: '',
       roots: null,
       haystack: `${fullName} ${meta.description ?? ''} ${meta.language ?? ''}`.toLowerCase(),
     };
@@ -374,49 +474,10 @@ export function createRepos(
     return row;
   }
 
-  function controlsFor(row: Row): HTMLElement {
+  /** A connected repo's Market and Push switches and its root, made once. */
+  function controlsFor(row: Row, repo: Repo): NonNullable<Row['controls']> {
     if (row.controls) return row.controls;
-    const c = el('div', 'repo-controls');
-
-    // The root, said in plain words (audit 2026-11-17): what it is, and that choosing one changes the tower.
-    const rootWrap = el('div', 'repo-root');
-    const rootId = `root-${row.fullName.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-    const rootText = el('span', 'repo-push-text repo-root-text');
-    const rootLabel = el('span', 'repo-ctl-label', ROOT_LABEL);
-    rootLabel.id = `${rootId}-label`;
-    const rootNote = el('span', 'repo-push-note repo-root-note', ROOT_NOTE);
-    rootNote.id = `${rootId}-note`;
-    rootText.append(rootLabel, rootNote);
-    const group = el('div', 'root-picker');
-    group.setAttribute('role', 'radiogroup');
-    group.setAttribute('aria-labelledby', rootLabel.id);
-    group.setAttribute('aria-describedby', rootNote.id);
-    for (const r of ROOTS) {
-      const b = el('button', 'root-choice');
-      b.type = 'button';
-      b.setAttribute('role', 'radio');
-      b.dataset.root = r;
-      b.title = rootChoiceName(ROOT_NAMES[r]);
-      b.setAttribute('aria-label', rootChoiceName(ROOT_NAMES[r]));
-      b.innerHTML = icon(r);
-      b.addEventListener('click', () => choose(b));
-      group.append(b);
-    }
-    const rootName = el('span', 'root-name');
-    const choose = (b: HTMLElement): void => {
-      const r = b.dataset.root as RootStyle;
-      checkRadio(group, b);
-      rootName.textContent = ROOT_NAMES[r];
-      row.rootSync?.set(r);
-    };
-    rovingRadios(group, choose);
-    const rootPick = el('div', 'repo-root-pick');
-    rootPick.append(group, rootName);
-    rootWrap.append(rootText, rootPick);
-
-    const switches = el('div', 'repo-switches');
-    const marketWrap = el('div', 'repo-market');
-    const market = createSwitch('market', `Market for ${row.fullName}`, (on) => row.marketSync?.set(on));
+    const market = osSwitch('market', `Market for ${row.fullName}`, 'decide', (on) => row.marketSync?.set(on));
     row.marketSync = latestWins<boolean>(
       (on) => (stored.get(row.fullName)?.market === on ? Promise.resolve() : patch(row.fullName, { market: on })),
       (busy) => {
@@ -424,13 +485,11 @@ export function createRepos(
         if (!busy) render();
       },
     );
-    const marketText = el('span', 'repo-push-text');
-    marketText.append(el('span', 'repo-ctl-label', 'Market'), el('span', 'repo-push-note repo-market-note', marketNote(stored.get(row.fullName)?.label ?? 'palimpsest')));
-    marketText.addEventListener('click', () => market.el.click());
-    marketWrap.append(market.el, marketText);
+    const marketNoteEl = el('span', 'repo-market-note os-sr', marketNote(repo.label));
+    const marketLine = switchLine('repo-market', 'Market', market, marketNoteEl);
 
-    const pushWrap = el('div', 'repo-push');
-    const push = createSwitch('push', `Push mode for ${row.fullName}`, (on) => row.pushSync?.set(on));
+    // Push mode lets the city merge to main with no review: authority, so the grant's weight, red only while on.
+    const push = osSwitch('push', `Push mode for ${row.fullName}`, 'grant', (on) => row.pushSync?.set(on));
     row.pushSync = latestWins<boolean>(
       (on) => patchPush(row.fullName, on),
       (busy) => {
@@ -438,6 +497,42 @@ export function createRepos(
         if (!busy) render();
       },
     );
+    push.el.setAttribute('aria-describedby', row.why.id);
+    const pushLine = switchLine('repo-push', 'Push', push, el('span', 'repo-push-note os-sr', PUSH_NOTE));
+    pushLine.title = `Push mode ${PUSH_NOTE}`;
+    // What a held push switch lacks, in a few words under it (the full sentence is its description).
+    const held = el('span', 'repo-sw-held os-figs');
+    held.setAttribute('aria-hidden', 'true');
+
+    // The root (audit 2026-11-17): five glyphs, named and described; what a root is waits behind a hover.
+    const rootId = `root-${idOf(row.fullName)}`;
+    const radios = osRadios<RootStyle>(
+      ROOT_LABEL,
+      ROOTS.map((r) => ({ value: r, text: ROOT_NAMES[r] })),
+      repo.root,
+      (r) => row.rootSync?.set(r),
+      'repo-roots',
+    );
+    const label = radios.root.querySelector<HTMLElement>('.os-radios-label')!;
+    label.id = `${rootId}-label`;
+    const note = el('span', 'repo-root-note', ROOT_NOTE);
+    note.id = `${rootId}-note`;
+    const group = radios.root.querySelector<HTMLElement>('.os-radios-row')!;
+    group.classList.add('root-picker');
+    group.removeAttribute('aria-label');
+    group.setAttribute('aria-labelledby', label.id);
+    group.setAttribute('aria-describedby', note.id);
+    for (const b of group.querySelectorAll<HTMLElement>('[role="radio"]')) {
+      const r = b.dataset.value as RootStyle;
+      b.classList.add('root-choice');
+      b.dataset.root = r;
+      b.dataset.focus = `root:${r}`;
+      b.title = rootChoiceName(ROOT_NAMES[r]);
+      b.setAttribute('aria-label', rootChoiceName(ROOT_NAMES[r]));
+      const glyph = b.querySelector<HTMLElement>('.os-radio-text')!;
+      glyph.classList.add('root-glyph');
+      glyph.innerHTML = icon(r);
+    }
     row.rootSync = latestWins<RootStyle>(
       (r) => (stored.get(row.fullName)?.root === r ? Promise.resolve() : patch(row.fullName, { root: r })),
       (busy) => {
@@ -445,70 +540,84 @@ export function createRepos(
         if (!busy) render();
       },
     );
-    const pushText = el('span', 'repo-push-text');
-    pushText.append(el('span', 'repo-ctl-label', 'Push mode'), el('span', 'repo-push-note', PUSH_NOTE));
-    pushText.addEventListener('click', () => push.el.click());
-    const why = el('span', 'repo-push-why');
-    why.id = `push-why-${row.fullName.replace(/[^A-Za-z0-9_-]/g, '-')}`;
-    why.setAttribute('aria-live', 'polite');
-    push.el.setAttribute('aria-describedby', why.id);
-    pushWrap.append(push.el, pushText, why);
-    switches.append(marketWrap, pushWrap);
+    // Disconnect, the switch's twin, stands at the root line's end, back until the row is aimed at.
+    const cut = key('Disconnect', 'decide', 'disconnect', () => {
+      row.connect.set(false);
+      row.connectSync.set(false);
+    }, 'repo-disconnect', `Disconnect ${row.fullName}`);
+    const rootBox = el('div', 'repo-root');
+    rootBox.append(radios.root, note, cut);
 
-    c.append(switches, rootWrap);
-    row.controls = c;
+    row.controls = { market: marketLine, push: pushLine, held, root: rootBox };
     row.push = push;
     row.market = market;
-    row.roots = group;
-    return c;
+    row.roots = radios;
+    return row.controls;
   }
 
   /**
-   * The status line. Its text is rebuilt only when what it says changes, so
-   * an event for another repo never pulls keyboard focus off this row's Retry.
+   * The strip, the readouts and the row's keys. Each part is drawn again only when what it says changes, so an
+   * event for another repo never pulls keyboard focus off this row's Retry.
    */
   function fillStatus(row: Row, repo: Repo | undefined): void {
-    const callError = callErrors.get(row.fullName);
+    const callError = callErrors.get(row.fullName) ?? null;
     const on = !!repo?.connected;
     const state = callError ? 'error' : on ? repo!.status : 'off';
     row.el.dataset.status = state;
     const step = steps.get(row.fullName) ?? '';
     const n = floors.get(row.fullName);
-    const audited = repo?.auditedAt ? `audited ${ago(Date.parse(repo.auditedAt))}` : 'never audited';
-    const key = [state, callError ?? '', step, n ?? '', repo?.error ?? '', on, audited].join('|');
-    if (on && row.disconnect.parentElement !== row.status) row.status.append(row.disconnect);
-    if (!on && row.disconnect.parentElement) row.disconnect.remove();
-    if (key === row.statusKey) return;
-    row.statusKey = key;
+    const at = STEPS.findIndex(([k]) => k === step);
 
-    const s = row.statusBody;
-    s.replaceChildren();
-    if (callError) {
-      s.append(el('span', 'repo-error', callError));
-    } else if (!on) {
-      // Nothing to say for a repo that is off.
-    } else if (state === 'analyzing') {
-      const at = STEPS.findIndex(([k]) => k === step);
-      const ticks = el('span', 'repo-ticks');
-      ticks.setAttribute('aria-hidden', 'true');
-      STEPS.forEach((_, i) => ticks.append(el('i', i <= at ? 'done' : '')));
-      s.append(ticks, el('span', 'repo-step', at >= 0 ? `${STEPS[at][1]}, step ${at + 1} of ${STEPS.length}` : 'Surveying the site'));
-    } else if (state === 'ready') {
-      s.append(el('span', 'repo-ready', n === undefined ? 'Ready' : n === 0 ? 'Ready, root only: no merged changes yet' : `Ready, ${plural(n, 'floor')}`));
-      // When the README was last read against the code: the district page holds the audit.
-      const audit = el('a', `repo-audited${repo?.auditedAt ? '' : ' never'}`, audited);
-      audit.href = placeHref('repo', row.fullName);
-      audit.title = repo?.auditedAt ? 'The README against the code, on the district page' : 'Audit the README from the district page';
-      s.append(audit);
-    } else if (state === 'error') {
-      const raw = repo?.error ?? 'The analysis failed.';
-      const msg = el('span', 'repo-error', plainError(raw));
-      msg.title = raw;
-      s.append(msg, textButton('repo-retry', 'Retry', () => void retry(row.fullName)));
-    } else {
-      s.append(el('span', 'repo-step', 'Waiting to be read'));
-    }
-    row.status.hidden = !on && !callError;
+    // The strip: the tower's floors as ticks, the newest lit; while the repo is read, its four steps.
+    const stripKey = on ? (state === 'analyzing' ? `steps|${at}` : state === 'ready' && n ? `floors|${n}` : '') : '';
+    draw(row.strip, stripKey, () => {
+      if (stripKey.startsWith('steps')) {
+        const s = tickStrip(at + 1, STEPS.length, 'repo-steps');
+        s.setAttribute('aria-label', at >= 0 ? `step ${at + 1} of ${STEPS.length}` : `step 0 of ${STEPS.length}`);
+        return [s];
+      }
+      if (stripKey.startsWith('floors') && n) {
+        const shown = Math.min(n, STRIP_MAX);
+        const s = tickStrip(shown, shown, 'repo-floors');
+        s.setAttribute('aria-label', `${n} ${n === 1 ? 'floor' : 'floors'}, the newest lit`);
+        return [s];
+      }
+      return [];
+    });
+    row.strip.hidden = stripKey === '';
+
+    // The readouts: the repo's own figures (repos-words). The audit's figure links to the district page.
+    const outs: Readout[] = on && repo && !callError ? repoReadouts(repo, n ?? null, step) : callError ? [{ v: 'refused', tone: 'fail' }] : [];
+    const tip = state === 'analyzing' ? (at >= 0 ? `${STEPS[at][1]}, step ${at + 1} of ${STEPS.length}` : 'Surveying the site') : '';
+    if (tip) row.status.title = tip;
+    else row.status.removeAttribute('title');
+    draw(row.status, JSON.stringify([outs, row.fullName]), () => {
+      const line = readoutRow(outs);
+      if (!line) return [];
+      for (const cell of line.querySelectorAll<HTMLElement>('.os-readout')) {
+        const said = cell.textContent ?? '';
+        if (!/^(audited |never audited)/.test(said)) continue;
+        const a = el('a', `repo-audited${repo?.auditedAt ? '' : ' never'}`);
+        a.href = placeHref('repo', row.fullName);
+        a.title = repo?.auditedAt ? 'The README against the code, on the district page' : 'Audit the README from the district page';
+        a.dataset.focus = 'audited';
+        cell.replaceWith(a);
+        a.append(cell);
+      }
+      return [line];
+    });
+
+    // The key: Retry where the analysis failed (Disconnect stands on the root line).
+    const retrying = on && state === 'error' && !callError;
+    draw(row.keys, JSON.stringify([retrying]), () => [retrying ? key('Retry', 'decide', 'retry', () => void retry(row.fullName), 'repo-retry', `Retry reading ${row.fullName}`) : null]);
+    row.line.hidden = !on && !callError;
+
+    // The error in words: the engine's refusal, or why the analysis failed.
+    const raw = callError ?? (on && state === 'error' ? (repo?.error ?? 'The analysis failed.') : '');
+    const said = raw ? plainError(raw) : '';
+    if (row.error.textContent !== said) row.error.textContent = said;
+    row.error.title = raw;
+    row.error.hidden = !said;
   }
 
   /** The halt (with Resume) and the harness job waiting on him, each a line of its own. */
@@ -516,38 +625,52 @@ export function createRepos(
     const on = !!repo?.connected;
     const halted = on ? repo!.halted : null;
     const proposal = on ? harness.get(row.fullName) : undefined;
-    const key = JSON.stringify([halted, proposal?.id ?? null, proposal?.title ?? null]);
-    if (key === row.alertsKey) return;
-    row.alertsKey = key;
-    row.alerts.replaceChildren();
-    if (halted) {
-      const block = el('div', 'repo-halt');
-      const head = el('p', 'repo-halt-head');
-      head.append(el('span', 'repo-halt-word', `Halted ${ago(Date.parse(halted.at))}`));
-      const b = textButton('repo-resume', 'Resume', () => void resume(row.fullName));
-      b.setAttribute('aria-label', `Resume the market on ${row.fullName}`);
-      head.append(b);
-      block.append(head, el('p', 'repo-halt-reason', `${halted.reason.replace(/\.?$/, '.')} No jobs open here until you resume.`));
-      row.alerts.append(block);
-    }
-    if (proposal) {
-      const line = el('p', 'repo-harness');
-      const a = el('a', 'repo-harness-link', proposal.title);
-      a.href = placeHref('job', proposal.id);
-      line.append(el('span', 'repo-harness-word', 'Harness proposed'), document.createTextNode(' '), a);
-      row.alerts.append(line);
-    }
+    const k = JSON.stringify([halted, proposal?.id ?? null, proposal?.title ?? null]);
+    draw(row.alerts, k, () => {
+      const out: HTMLElement[] = [];
+      if (halted) {
+        const line = el('div', 'repo-halt');
+        const reason = cleanText(halted.reason, 240).replace(/\.?$/, '.');
+        const words = el('p', 'repo-halt-reason');
+        words.append(el('span', 'repo-halt-when os-figs', ago(Date.parse(halted.at))), document.createTextNode(` ${reason}`));
+        words.title = `${reason} No jobs open here until you resume.`;
+        line.append(words, key('Resume', 'spend', 'resume', () => void resume(row.fullName), 'repo-resume', `Resume the market on ${row.fullName}`));
+        out.push(line);
+      }
+      if (proposal) {
+        const line = el('div', 'repo-harness');
+        const a = el('a', 'repo-harness-link');
+        a.href = placeHref('job', proposal.id);
+        a.append(el('span', 'os-key-label', 'Harness proposed'));
+        a.dataset.focus = 'harness';
+        weighKey(a, 'look');
+        const t = cleanText(proposal.title, 160);
+        const title = el('span', 'repo-harness-title', t);
+        title.title = t;
+        line.append(a, title);
+        out.push(line);
+      }
+      return out;
+    });
     row.alerts.hidden = !halted && !proposal;
   }
 
-  /** Push mode needs a test and a build command (ruling 23): without them the switch is held off, and says why. */
+  /**
+   * Push mode needs a test and a build command (ruling 23): without them the switch is held off. What is missing
+   * stands in a few words under the switch, the full sentence is the switch's description. A reason the engine
+   * gave (a 409) stands under the row, held to a line, in full on hover.
+   */
   function fillPush(row: Row, repo: Repo): void {
     const refusal = repo.pushMode ? null : pushModeRefusal(repo.checks);
     row.push?.setDisabled(refusal !== null);
     row.push?.set(refusal ? false : (row.pushSync?.want ?? repo.pushMode));
-    const why = row.controls?.querySelector('.repo-push-why');
     const text = refusal ?? pushWhy.get(row.fullName) ?? '';
-    if (why && why.textContent !== text) why.textContent = text;
+    if (row.why.textContent !== text) row.why.textContent = text;
+    row.why.title = text;
+    row.why.classList.toggle('os-sr', refusal !== null);
+    const held = refusal ? heldWords(repo) : '';
+    const note = row.controls?.held;
+    if (note && note.textContent !== held) note.textContent = held;
   }
 
   // ---------------------------------------------------------------- render
@@ -560,8 +683,8 @@ export function createRepos(
     const connected: Repo[] = [...stored.values()].filter((r) => r.connected).sort((a, b) => a.slot - b.slot);
     const rest = (available ?? []).filter((a) => !stored.get(a.fullName)?.connected);
     const q = search.value.trim().toLowerCase();
-    let shownCity = 0;
-    let shownRest = 0;
+    const numbers = new Map<string, number>();
+    connected.forEach((r, i) => numbers.set(r.fullName, i + 1));
 
     const place = (list: HTMLElement, names: string[]): number => {
       let shown = 0;
@@ -572,24 +695,37 @@ export function createRepos(
         // While a request is in flight the switch shows what the user asked for, not the stale stored state.
         row.connect.set(row.connectSync.want ?? on);
         row.el.classList.toggle('on', on);
+        const n = numbers.get(fullName) ?? null;
+        const des = on && n !== null ? String(n).padStart(2, '0') : '';
+        if (row.des.textContent !== des) row.des.textContent = des;
         if (on) {
-          const c = controlsFor(row);
-          if (c.parentElement !== row.el) row.el.append(c);
+          const c = controlsFor(row, repo);
+          if (c.market.parentElement !== row.switches) row.switches.append(c.market, c.push, c.held);
+          if (c.root.parentElement !== row.line.parentElement) row.line.after(c.root);
           fillPush(row, repo);
           row.market?.set(row.marketSync?.want ?? repo.market);
-          const note = row.controls?.querySelector('.repo-market-note');
+          const note = c.market.querySelector('.repo-market-note');
           if (note && note.textContent !== marketNote(repo.label)) note.textContent = marketNote(repo.label);
+          c.market.title = `Market: ${marketNote(repo.label)}`;
           const href = placeHref('repo', fullName);
           if (row.name.getAttribute('href') !== href) row.name.setAttribute('href', href);
           const root = row.rootSync?.want ?? repo.root;
-          const chosen = row.roots?.querySelector<HTMLElement>(`[data-root="${root}"]`) ?? null;
-          // Re-checking moves the tab stop; leave a radio the user is on alone.
-          if (row.roots && chosen?.getAttribute('aria-checked') !== 'true') checkRadio(row.roots, chosen);
-          const nameEl = row.controls?.querySelector('.root-name');
-          if (nameEl) nameEl.textContent = ROOT_NAMES[root];
+          // Re-checking moves the tab stop; leave a glyph the user is on alone.
+          const checked = row.roots?.root.querySelector<HTMLElement>('[aria-checked="true"]')?.dataset.value;
+          if (row.roots && checked !== root) row.roots.set(root);
+          row.el.dataset.target = fullName;
+          row.el.dataset.tone = repo.halted || repo.status === 'error' ? 'fail' : repo.status === 'analyzing' ? 'warn' : 'amber';
         } else {
-          if (row.controls?.parentElement === row.el) row.controls.remove();
+          if (row.controls) {
+            row.controls.market.remove();
+            row.controls.push.remove();
+            row.controls.held.remove();
+            row.controls.root.remove();
+          }
           row.name.removeAttribute('href');
+          delete row.el.dataset.target;
+          delete row.el.dataset.tone;
+          row.why.textContent = '';
         }
         fillStatus(row, repo);
         fillAlerts(row, repo);
@@ -607,34 +743,63 @@ export function createRepos(
       while (list.children.length > names.length) list.lastElementChild?.remove();
       return shown;
     };
-    shownCity = place(cityList, connected.map((r) => r.fullName));
-    shownRest = place(restList, rest.map((a) => a.fullName));
+    const shownCity = place(cityList, connected.map((r) => r.fullName));
+    const shownRest = place(restList, rest.map((a) => a.fullName));
 
-    cityHead.count.textContent = q ? `${shownCity} of ${connected.length}` : plural(connected.length, 'repo');
-    restHead.count.textContent = available ? (q ? `${shownRest} of ${rest.length}` : plural(rest.length, 'repo')) : '';
+    const pad = (k: number): string => String(k).padStart(2, '0');
+    const cityCount = q ? `${pad(shownCity)} of ${pad(connected.length)}` : pad(connected.length);
+    if (cityHead.count.textContent !== cityCount) cityHead.count.textContent = cityCount;
+    const restCount = available ? (q ? `${pad(shownRest)} of ${pad(rest.length)}` : pad(rest.length)) : '';
+    if (restHead.count.textContent !== restCount) restHead.count.textContent = restCount;
     cityHead.el.hidden = connected.length === 0 && !!q;
     cityList.hidden = connected.length === 0;
-    if (connected.length === 0 && !q) {
-      cityHead.count.textContent = 'none yet';
-    }
     restHead.el.hidden = !available || rest.length === 0;
 
+    // The head: the figures, counted over the connected repos, of every repo gh and the engine know.
     const total = new Set([...(available ?? []).map((a) => a.fullName), ...connected.map((r) => r.fullName)]).size;
-    facts.textContent = available
-      ? `${connected.length} of ${plural(total, 'repo')} in the city. Nothing connects until you turn it on.`
-      : `${plural(connected.length, 'repo')} in the city`;
-    findCount.textContent = q ? plural(shownCity + shownRest, 'match').replace('matchs', 'matches') : '';
+    const figures = reposFigures(connected, available ? total : 0);
+    const fk = JSON.stringify(figures);
+    if (drawn.get(figs) !== fk) {
+      drawn.set(figs, fk);
+      figs.replaceChildren(...figures.map((f) => figure(f.value, f.label, f.tone)));
+      slimFigs.replaceChildren(
+        ...figures.map((f) => {
+          const s = el('span', `repos-slim-fig${f.tone === 'hot' ? ' hot' : ''}`);
+          s.append(el('b', '', f.value), document.createTextNode(` ${f.label}`));
+          return s;
+        }),
+      );
+    }
+    const matched = shownCity + shownRest;
+    const findSaid = q ? `${pad(matched)} ${matched === 1 ? 'match' : 'matches'}` : '';
+    if (findCount.textContent !== findSaid) findCount.textContent = findSaid;
 
     notice.replaceChildren();
     if (availableError) {
       const p = el('div', 'repos-trouble');
-      p.append(el('p', 'repos-trouble-text', `GitHub could not be read. ${availableError}`), button('repos-retry-list', 'Try again', () => void load()));
+      p.append(el('p', 'repos-trouble-text', `GitHub could not be read. ${cleanText(availableError, 240)}`), osKey('Try again', 'look', () => void load(), { className: 'repos-retry-list' }));
       notice.append(p);
     } else if (!available) {
       notice.append(el('p', 'repos-waiting', 'Asking GitHub for your repos'));
-    } else if (q && shownCity + shownRest === 0) {
+    } else if (q && matched === 0) {
       notice.append(el('p', 'repos-waiting', `Nothing matches “${search.value.trim()}”.`));
     }
+
+    // Every connected district is a target, numbered in slot order; a halted one in the fail ink. The rows the search
+    // hides are not pinned.
+    const targets: PinTarget[] = connected
+      .filter((r) => !q || rows.get(r.fullName)?.haystack.includes(q))
+      .map((r) => ({
+        id: r.fullName,
+        n: numbers.get(r.fullName)!,
+        at: subjectKey({ kind: 'repo', repo: r.fullName }),
+        name: cleanText(shortName(r.fullName), 80),
+        figure: repoPinFigure(r, floors.get(r.fullName) ?? null),
+        tone: r.halted || r.status === 'error' ? 'fail' : r.status === 'analyzing' ? 'warn' : 'quiet',
+      }));
+    const halted = targets.find((t) => stored.get(t.id)?.halted)?.id;
+    screen.setTargets(targets, halted);
+    screen.setStream(streamWords(connected, floors));
   }
 
   search.addEventListener('input', render);
@@ -647,8 +812,9 @@ export function createRepos(
     }
   });
 
+  // '/' finds, while the screen is open: the listener stands only while it is shown.
   const onKey = (e: KeyboardEvent): void => {
-    if (!sheet.shown || e.defaultPrevented) return;
+    if (!screen.shown || e.defaultPrevented) return;
     const t = e.target as HTMLElement | null;
     const typing = t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
     if (e.key === '/' && !typing) {
@@ -657,17 +823,18 @@ export function createRepos(
       search.select();
     }
   };
-  document.addEventListener('keydown', onKey);
 
   return {
     show() {
-      if (sheet.shown) return;
-      sheet.show();
+      if (screen.shown) return;
+      screen.show();
+      document.addEventListener('keydown', onKey);
       unlisten = opts.listen(onEvent);
       void load();
     },
     hide() {
-      sheet.hide();
+      screen.hide();
+      document.removeEventListener('keydown', onKey);
       unlisten?.();
       unlisten = null;
     },

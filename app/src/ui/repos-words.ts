@@ -77,6 +77,8 @@ export function marketNote(label: string): string {
 const readout = (v: string, k?: string, tone?: Tone): Readout => ({ v, ...(k ? { k } : {}), ...(tone ? { tone } : {}) });
 const pad2 = (n: number): string => String(Math.max(0, Math.round(n))).padStart(2, '0');
 const floorsKey = (n: number): string => (n === 1 ? 'floor' : 'floors');
+/** A ready tower with no merged changes yet: its root alone (Task 8 ruling). */
+const ROOT_ONLY = 'root only';
 const counted = (n: number | null | undefined): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0;
 
 /** How long ago, as a figure: now, 5m, 3h, 3d. */
@@ -111,7 +113,9 @@ export function repoReadouts(r: Repo, floors: number | null, step = '', now: num
   } else if (r.status === 'error') {
     out.push(readout('error', undefined, 'fail'));
   } else if (r.status === 'ready') {
-    if (counted(floors)) out.push(readout(String(floors), floorsKey(floors)));
+    // A tower with no floors yet stands on its root alone: that is normal, so it says so quietly, never "0 floors".
+    if (floors === 0) out.push(readout(ROOT_ONLY, undefined, 'quiet'));
+    else if (counted(floors)) out.push(readout(String(floors), floorsKey(floors)));
     const at = r.auditedAt ? Date.parse(r.auditedAt) : NaN;
     const when = Number.isFinite(at) ? shortAgo(at, now) : '';
     out.push(when ? readout(`audited ${when}`) : readout('never audited', undefined, 'quiet'));
@@ -131,7 +135,7 @@ export function reposFigures(repos: Repo[], available: number): Array<{ value: s
   const halted = on.filter((r) => r.halted).length;
   const seen = Math.max(available, on.length);
   return [
-    { value: pad2(on.length), label: available > 0 ? `of ${seen} in the city` : 'in the city' },
+    { value: pad2(on.length), label: available > 0 ? `in the city, of ${seen}` : 'in the city' },
     { value: pad2(on.filter((r) => r.market).length), label: 'market on' },
     { value: pad2(on.filter((r) => r.pushMode).length), label: 'push on' },
     { value: pad2(halted), label: 'halted', ...(halted > 0 ? { tone: 'hot' as const } : {}) },
@@ -143,6 +147,7 @@ export function repoPinFigure(r: Repo, floors: number | null): string {
   if (!r.connected) return '';
   if (r.halted) return 'halted';
   if (r.status !== 'ready') return r.status === 'idle' ? 'waiting' : r.status;
+  if (floors === 0) return ROOT_ONLY;
   return counted(floors) ? `${floors} ${floorsKey(floors)}` : 'ready';
 }
 

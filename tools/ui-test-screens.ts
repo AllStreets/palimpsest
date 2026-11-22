@@ -142,6 +142,14 @@ async function within(page: Page, ms: number, ok: () => Promise<boolean>): Promi
   return false;
 }
 
+/** A row's readouts as "figure key" words, in order (os/readout.ts: each figure and its key are spans side by side). */
+async function readoutsOf(page: Page, fullName: string): Promise<string[]> {
+  return page
+    .locator(`${rowSel(fullName)} .repo-status .os-readout`)
+    .evaluateAll((cells) => cells.map((c) => [...c.children].map((n) => n.textContent ?? '').join(' ').trim()))
+    .catch(() => [] as string[]);
+}
+
 async function waitStatus(page: Page, fullName: string, want: string, seen: Set<string>, timeoutMs = 15_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -170,6 +178,48 @@ export async function reposChecks(page: Page): Promise<void> {
   }
 }
 
+/**
+ * The engine refuses push mode (a 409 with its reason) on a repo the screen itself would allow: the reason stands
+ * beside the switch as the switch's description, the switch goes back off, and nothing is stored (Task 8 ruling). The
+ * PATCH is answered by a stub, so the engine is never asked; it runs past the recorded span of the market's part of
+ * the Repos checks (ui-test-market.ts), where a repo carries both commands, so the contract is untouched. Returns
+ * how many 409s it provoked, for the caller to excuse from the console check.
+ */
+export async function pushRefusedByEngine(page: Page, hold: Check, shots: string): Promise<number> {
+  const check = hold;
+  const repos = (await page.evaluate(() => fetch('/api/repos').then((r) => r.json()))) as Repo[];
+  const open = repos.find((r) => r.connected && r.status === 'ready' && !r.pushMode && r.checks?.test && r.checks?.build);
+  check(!!open, `a connected repo can take push mode for the engine's refusal (${open?.fullName ?? 'none'})`);
+  if (!open) return 0;
+  const reason = 'Push mode is refused here: the engine says the build command failed on main.';
+  const at = `**/api/repos/${open.fullName}`;
+  let asked = 0;
+  await page.route(at, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    asked++;
+    await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: reason }) });
+  });
+  try {
+    await page.locator('.runhead a[data-route="repos"]').click();
+    const sw = page.locator(`${rowSel(open.fullName)} [role="switch"].push`);
+    await sw.waitFor({ timeout: 8000 });
+    await sw.scrollIntoViewIfNeeded();
+    await sw.click();
+    const said = await within(page, 4000, async () => ((await page.locator(`${rowSel(open.fullName)} .repo-push-why`).textContent()) ?? '').trim() === reason);
+    const describedBy = (await sw.getAttribute('aria-describedby')) ?? '';
+    const described = describedBy !== '' && ((await page.locator(`[id="${describedBy}"]`).textContent()) ?? '').trim() === reason;
+    check(asked === 1 && said && described, `the engine's 409 reason for push mode stands beside the switch as its description (${asked} asked)`);
+    check(await within(page, 4000, async () => (await sw.getAttribute('aria-checked')) === 'false'), 'and the switch goes back off');
+    const after = ((await page.evaluate(() => fetch('/api/repos').then((r) => r.json()))) as Repo[]).find((r) => r.fullName === open.fullName);
+    check(after?.pushMode === false, 'and push mode is not stored');
+    await page.screenshot({ path: join(shots, 'repos-push-refused.png') });
+  } finally {
+    await page.unroute(at);
+  }
+  // Each stubbed refusal shows in the console as a failed 409; the caller excuses that many.
+  return asked;
+}
+
 async function reposScreenChecks(page: Page, mean: (method: string, fullName: string, action: string | null, body?: Record<string, unknown>) => void): Promise<void> {
   await page.locator('.runhead a[data-route="repos"]').click();
   const shown = await page
@@ -192,6 +242,47 @@ async function reposScreenChecks(page: Page, mean: (method: string, fullName: st
     (await page.locator(`${rowSel('quill/marginalia')} [role="switch"].connect`).getAttribute('aria-checked')) === 'false',
     'an unconnected repo is off by default',
   );
+  // Screens redesign stage 4 Task 8: the screen stands on the screens' shell, its title then its figures.
+  check(((await page.locator('.sheet.repos .sheet-title').textContent()) ?? '').trim() === 'Repos', 'the screen is titled Repos');
+  const figLabels = await page.locator('.sheet.repos .repos-figs .os-label').allTextContents();
+  check(figLabels.length === 4 && /^In the city(, of \d+)?$/.test(figLabels[0]) && figLabels.slice(1).join('|') === 'Market on|Push on|Halted', `the head's figures: in the city, market on, push on, halted (${figLabels.join(', ')})`);
+  check((await page.locator('.sheet.repos .os-field .repos-search').count()) === 1, 'Find is a field of the screens');
+  // An unconnected repo is quiet: its name, its language and its Connect switch, its description only on hover or focus.
+  const quiet = page.locator(rowSel('quill/marginalia'));
+  check((await quiet.locator('[role="switch"]').count()) === 1, 'an unconnected repo has its Connect switch alone');
+  const descShown = async (): Promise<number> => Number(await quiet.locator('.repo-desc').evaluate((d) => getComputedStyle(d).opacity).catch(() => '1'));
+  check((await descShown()) < 0.1, 'and its description waits for a hover');
+  await quiet.hover();
+  await page.waitForTimeout(350);
+  check((await descShown()) > 0.9, 'and shows on hover');
+  await page.mouse.move(5, 5);
+  // The weights: Connect and Market decide, Push mode is the grant (red only while on).
+  // (No named function inside the page: tsx's __name helper is absent there.)
+  const weights = await page.evaluate(() => {
+    const out: Record<string, string[]> = {};
+    for (const k of ['connect', 'market', 'push']) out[k] = [...new Set([...document.querySelectorAll<HTMLElement>(`.sheet.repos [role="switch"].${k}`)].map((b) => b.dataset.weight ?? ''))];
+    return out;
+  });
+  check(weights.connect.join() === 'decide' && weights.market.join() === 'decide' && weights.push.join() === 'grant', `Connect and Market decide, Push is the grant (${JSON.stringify(weights)})`);
+  // The switches of every connected repo stand in one column, so the city's settings read down a single line.
+  const columns = await page.evaluate(() => {
+    const out: Record<string, number[]> = {};
+    for (const k of ['connect', 'market', 'push']) out[k] = [...new Set([...document.querySelectorAll<HTMLElement>(`.sheet.repos .repo-row.on [role="switch"].${k}`)].map((b) => Math.round(b.getBoundingClientRect().left)))];
+    return out;
+  });
+  check(columns.connect.length === 1 && columns.connect[0] === columns.market[0] && columns.market.length === 1 && columns.push.length === 1 && columns.push[0] === columns.connect[0], `every connected repo's switches stand in one column (${JSON.stringify(columns)})`);
+  // Every connected repo standing in the city is pinned on its district, by the Repos screen's own pins.
+  const pinned = await page.evaluate(async () => {
+    const repos = (await fetch('/api/repos').then((r) => r.json())) as Array<{ fullName: string; connected: boolean }>;
+    const city = (await fetch('/api/city').then((r) => r.json())) as Array<{ repo: string }>;
+    const want = repos.filter((r) => r.connected && city.some((d) => d.repo === r.fullName)).map((r) => `repo:${r.fullName}`);
+    const layer = [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden])')];
+    const pins = layer.flatMap((l) => [...l.querySelectorAll<HTMLElement>('.os-pin')]).filter((p) => !p.classList.contains('quiet')).map((p) => p.dataset.at ?? '');
+    const rows = [...document.querySelectorAll<HTMLElement>('.sheet.repos .repo-row[data-target]')].map((r) => r.dataset.target);
+    return { want, pins, rows, layers: layer.length, connected: repos.filter((r) => r.connected).length };
+  });
+  check(pinned.layers === 1 && pinned.want.length > 0 && pinned.want.every((k) => pinned.pins.includes(k)), `a pin stands on every connected district (${pinned.want.length} wanted; ${pinned.pins.length} pinned)`);
+  check(pinned.rows.length === pinned.connected, `and every connected row is a pin's target (${pinned.rows.length} rows of ${pinned.connected})`);
   await page.waitForTimeout(400);
   await page.screenshot({ path: join(SHOTS, 'repos.png') });
 
@@ -215,13 +306,22 @@ async function reposScreenChecks(page: Page, mean: (method: string, fullName: st
   const analyzing = await waitStatus(page, 'marlow/tidepool-notes', 'analyzing', seen, 4000);
   check(analyzing, 'connecting shows the analysis under way');
   await page.waitForTimeout(500);
-  const step = (await page.locator(`${rowSel('marlow/tidepool-notes')} .repo-status`).textContent()) ?? '';
-  check(/Cloning|Reading|Laying|Surveying/.test(step), `the analyzing row names its step (${step.trim()})`);
+  // The row reads its step of four as a figure; the step's name waits behind a hover.
+  const stepSaid = await readoutsOf(page, 'marlow/tidepool-notes');
+  const stepTip = (await page.locator(`${rowSel('marlow/tidepool-notes')} .repo-status`).getAttribute('title')) ?? '';
+  check(stepSaid.some((w) => /^analyzing( \d\/4)?$/.test(w)) && /Cloning|Reading|Laying|Surveying/.test(stepTip), `the analyzing row reads its step and names it on hover (${stepSaid.join(', ')}; ${stepTip})`);
   await page.screenshot({ path: join(SHOTS, 'repos-analyzing.png') });
   const ready = await waitStatus(page, 'marlow/tidepool-notes', 'ready', seen);
   check(ready && seen.has('analyzing'), `the status passes through analyzing to ready (${[...seen].join(' > ')})`);
-  const readyText = (await page.locator(`${rowSel('marlow/tidepool-notes')} .repo-status`).textContent()) ?? '';
-  check(/18 floors/.test(readyText), `ready shows the floor count (${readyText.trim()})`);
+  const readySaid = await readoutsOf(page, 'marlow/tidepool-notes');
+  check(readySaid[0] === '18 floors', `ready shows the floor count (${readySaid.join(', ')})`);
+  // The roster's signature: the tower's floors as ticks, one each, the newest lit.
+  const strip = await page.locator(`${rowSel('marlow/tidepool-notes')} svg.repo-floors`).evaluate((s) => {
+    const rects = [...s.querySelectorAll('rect')];
+    const fills = rects.map((r) => getComputedStyle(r).fill);
+    return { n: rects.length, last: fills[fills.length - 1], first: fills[0] };
+  }).catch(() => null);
+  check(!!strip && strip.n === 18 && strip.last !== strip.first, `the floors strip has a tick a floor, the newest lit (${JSON.stringify(strip)})`);
   const grew = await page
     .waitForFunction((n) => (window as unknown as { __palimpsest: { districts: number } }).__palimpsest.districts === n, before + 1, { timeout: 8000 })
     .then(() => true)
@@ -287,10 +387,10 @@ async function reposScreenChecks(page: Page, mean: (method: string, fullName: st
   check((await sw.getAttribute('aria-checked')) === 'true', 'and the switch shows on');
   await page.unroute(quickConnect);
 
-  // The running head and the facts line count the same thing.
+  // The running head and the head's first figure count the same thing.
   const head = (await page.locator('.runhead-count').textContent())?.trim();
-  const facts = (await page.locator('.sheet.repos .sheet-facts').textContent()) ?? '';
-  check(facts.startsWith(`${head} of`), `the running head count matches the facts line (${head}; ${facts.split('.')[0]})`);
+  const inCity = ((await page.locator('.sheet.repos .repos-figs .os-figure-v').first().textContent()) ?? '').trim();
+  check(Number(inCity) === Number(head), `the running head count matches the head's figure (${head}; ${inCity})`);
 
   // Push mode by keyboard: focus the switch, Space flips it, and it persists.
   const push = page.locator(`${rowSel('marlow/tidepool-notes')} [role="switch"].push`);
@@ -325,7 +425,12 @@ async function reposScreenChecks(page: Page, mean: (method: string, fullName: st
   }));
   check(rootSaid.label === 'Tower root' && /base style of this repo's tower/.test(rootSaid.note) && /rebuilds the tower/.test(rootSaid.note), `the Root control says what a root is and that it changes the tower (${rootSaid.label}: ${rootSaid.note})`);
   check(rootSaid.names.length === 5 && rootSaid.names.every((n) => / root$/.test(n)), `each root glyph has an accessible name (${rootSaid.names.join(', ')})`);
-  check(await page.locator(`${rowSel(target)} .repo-root-note`).isVisible(), 'and the words stand on the screen, not only for a screen reader');
+  // The note waits behind a hover on the picker, and stands on the screen then, not only for a screen reader.
+  await rootGroup.hover();
+  await page.waitForTimeout(350);
+  const noteShown = await page.locator(`${rowSel(target)} .repo-root-note`).evaluate((n) => n.checkVisibility() && Number(getComputedStyle(n).opacity) > 0.9).catch(() => false);
+  check(noteShown, 'and the words stand on the screen on hover, not only for a screen reader');
+  check((await page.locator(`${rowSel(target)} .root-choice[data-root]`).count()) === 5, 'the picker is five root glyphs');
   await page.locator(`${rowSel(target)} [role="radio"][data-root="pagoda"]`).click();
   mean('PATCH', target, null, { root: 'pagoda' });
   const restyled = await page

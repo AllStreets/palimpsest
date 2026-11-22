@@ -227,7 +227,7 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     await harnessRow.locator('.job-withdraw-btn').focus();
     await page.waitForTimeout(300);
     const lockOf = (): Promise<{ row: string | null; pin: string | null }> =>
-      page.evaluate(() => ({ row: document.querySelector<HTMLElement>('.sheet.jobs .is-active')?.dataset.target ?? null, pin: document.querySelector<HTMLElement>('.os-pin.locked')?.dataset.at ?? null }));
+      page.evaluate(() => ({ row: document.querySelector<HTMLElement>('.sheet.jobs .is-active')?.dataset.target ?? null, pin: document.querySelector<HTMLElement>('.os-pins:not([hidden]) .os-pin.locked')?.dataset.at ?? null }));
     const lockWas = await lockOf();
     await page.evaluate(() => {
       (window as unknown as { __jobsFocus: Element | null }).__jobsFocus = document.activeElement;
@@ -314,7 +314,7 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
       const jobs = (await fetch('/api/jobs').then((r) => r.json())) as Array<{ id: string; status: string; repo: string; floorId: string | null }>;
       const placed = jobs.filter((j) => j.status === 'waiting' && j.floorId);
       const running = jobs.filter((j) => ['running', 'inspecting', 'shipping', 'awarded'].includes(j.status));
-      const pins = [...document.querySelectorAll<HTMLElement>('.os-pin')];
+      const pins = [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden]) .os-pin')];
       return {
         keys: placed.map((j) => `floor:${j.repo}#${j.floorId}`),
         runningRepos: running.filter((j) => !j.floorId).map((j) => `repo:${j.repo}`),

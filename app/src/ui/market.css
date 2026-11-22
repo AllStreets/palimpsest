@@ -53,8 +53,27 @@
   font-size: 13px;
   color: var(--ink-2);
 }
-.repos-trouble[hidden] {
+/* A section head on the detail pages (pages.ts, the district, agent, run and treasury pages): moved from screens.css when the Repos screen left it (stage 4 Task 8). */
+.repos-sec {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  padding: 30px 0 8px;
+  border-bottom: 1px solid var(--rule-strong);
+  font-weight: 400;
+}
+.repos-sec[hidden] {
   display: none;
+}
+.repos-sec-name {
+  font-family: var(--serif);
+  font-style: italic;
+  font-size: 19px;
+}
+.repos-sec-count {
+  font-size: 12px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
 }
 .job-pr-link:focus-visible {
   outline: 1px solid var(--focus);
@@ -3863,8 +3882,7 @@ a.claim-evidence:focus-visible,
 .audit-page-link:focus-visible,
 .audit-group-link:focus-visible,
 .audit-line-title:focus-visible,
-.why-audit-link:focus-visible,
-.repo-audited:focus-visible {
+.why-audit-link:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 3px;
 }
@@ -4282,19 +4300,6 @@ li:focus-within > .term-remove,
   display: none;
 }
 
-/* ---------------------------------------------------------------- on Repos */
-
-.repo-audited {
-  font-size: 12.5px;
-  color: var(--ink-3);
-  text-decoration: underline;
-  text-decoration-color: rgba(236, 230, 218, 0.16);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
-.repo-audited:hover {
-  color: var(--ink-2);
-}
 .job-again {
   margin-top: 10px;
   font-family: var(--serif);

@@ -133,7 +133,7 @@ test('the head figures: in the city, market on, push on, halted (lit above 0)', 
     aRepo('a/off', { connected: false, market: true, pushMode: true }),
   ];
   assert.deepEqual(reposFigures(repos, 11), [
-    { value: '03', label: 'of 11 in the city' },
+    { value: '03', label: 'in the city, of 11' },
     { value: '02', label: 'market on' },
     { value: '01', label: 'push on' },
     { value: '01', label: 'halted', tone: 'hot' },
@@ -196,4 +196,16 @@ test('no word on the Repos screen carries an em dash, a double hyphen or an emoj
   for (const f of w.reposFigures(states.map((s, i) => aRepo(`a/r${i}`, s)), 20)) said.push(f.value, f.label);
   said.push(...w.streamWords(states.map((s, i) => aRepo(`a/r${i}`, { ...s, slot: i })), new Map(), NOW));
   for (const x of said) assert.ok(!x.includes('—') && !x.includes('--') && !EMOJI.test(x), x);
+});
+
+// ---------------------------------------------------------------- screens redesign stage 4, Task 8
+
+test('a ready repo with no floors yet reads root only, quietly, never a bare 0 floors', async () => {
+  const { repoReadouts, repoPinFigure, streamWords } = await import('../app/src/ui/repos-words.js');
+  const r = aRepo('a/fresh', { auditedAt: null });
+  assert.deepEqual(repoReadouts(r, 0, '', NOW), [{ v: 'root only', tone: 'quiet' }, { v: 'never audited', tone: 'quiet' }]);
+  assert.equal(repoPinFigure(r, 0), 'root only');
+  assert.equal(streamWords([r], new Map([['a/fresh', 0]]), NOW).includes('0'), false);
+  // One floor is a floor, as before.
+  assert.deepEqual(repoReadouts(r, 1, '', NOW)[0], { v: '1', k: 'floor' });
 });
