@@ -241,14 +241,15 @@ export async function briefChecks(page: Page, check: Check, shots: string): Prom
     // and the lock on the autonomy ask while one is open, else on the first target.
     await page.waitForTimeout(900);
     const pinsShown = await page.evaluate(() => {
-      const root = document.querySelector<HTMLElement>('.os-pins');
+      // Every screen on the shell has its own pins layer (the Brief's, the job board's): the one standing is the Brief's.
+      const root = document.querySelector<HTMLElement>('.os-pins:not([hidden])');
       const plates = document.querySelector('.plates');
       return {
         shown: !!root && !root.hidden,
         numbered: document.querySelectorAll('.os-pin.on:not(.quiet)').length,
         plates: plates ? getComputedStyle(plates).opacity : 'none',
-        lockGrant: !!document.querySelector('.os-lock.on.grant'),
-        lockOn: !!document.querySelector('.os-lock.on'),
+        lockGrant: !!document.querySelector('.os-pins:not([hidden]) .os-lock.on.grant'),
+        lockOn: !!document.querySelector('.os-pins:not([hidden]) .os-lock.on'),
       };
     });
     check(pinsShown.shown && pinsShown.numbered > 0 && pinsShown.plates === '0', `the brief pins what waits on the city's towers, its plates gone (${JSON.stringify(pinsShown)})`);
@@ -264,8 +265,8 @@ export async function briefChecks(page: Page, check: Check, shots: string): Prom
       await post.scrollIntoViewIfNeeded();
       await post.hover();
       const sum = ((await post.locator('.brief-act[data-action="accept"] .os-sum').textContent()) ?? '').trim();
-      const tag = await within(page, 2000, async () => ((await page.locator('.os-lock-fig').textContent()) ?? '').trim() === sum);
-      check(tag && / cr$/.test(sum), `a proposal's pin carries its cost (${sum} against ${((await page.locator('.os-lock-fig').textContent()) ?? '').trim()})`);
+      const tag = await within(page, 2000, async () => ((await page.locator('.os-pins:not([hidden]) .os-lock-fig').textContent()) ?? '').trim() === sum);
+      check(tag && / cr$/.test(sum), `a proposal's pin carries its cost (${sum} against ${((await page.locator('.os-pins:not([hidden]) .os-lock-fig').textContent()) ?? '').trim()})`);
       await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
       await sheet.locator('.sheet-body').evaluate((b) => {
         b.scrollTop = 0;
