@@ -22,7 +22,9 @@ const JOBS_CSS = join(UI, 'jobs.css');
 const REPOS_CSS = join(UI, 'repos.css');
 /** The Firms screen's sheet (stage 4 Task 9), on the same layer and held to the same rules. */
 const FIRMS_CSS = join(UI, 'firms.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS];
+/** The Cmd+K palette's sheet (stage 4 Task 10), on the same layer and held to the same rules. */
+const PALETTE_CSS = join(UI, 'palette.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));
@@ -409,4 +411,28 @@ test("the Firms screen's sheet takes every colour from the tokens, only the two 
     assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `firms.css ${sel} names an old face`);
     assert.ok(!RED.test(body), `firms.css ${sel} is red: a bankrupt firm is the fail tone, never red`);
   }
+});
+
+// ---------------------------------------------------------------- the Cmd+K palette's own sheet (stage 4 Task 10)
+
+test("the palette's sheet takes every colour from the tokens, only the two faces, no red and no blur", () => {
+  assert.ok(css.includes(PALETTE_CSS), 'palette.css is in the motion and reduced-motion lints');
+  const sheet = uncomment(read(PALETTE_CSS));
+  for (const [sel, body] of rules(sheet)) {
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(body), `palette.css ${sel} sets a colour by hex`);
+    for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) {
+      assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `palette.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
+    }
+    for (const m of body.matchAll(/var\(--([\w-]+)/g)) assert.ok(m[1].startsWith('os-'), `palette.css ${sel} reads --${m[1]}, not a token`);
+    assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `palette.css ${sel} names an old face`);
+    assert.ok(!RED.test(body), `palette.css ${sel} is red`);
+  }
+  assert.ok(!/backdrop-filter|filter\s*:\s*blur/.test(sheet), 'the scrim darkens and never blurs');
+  // The old palette left screens.css whole.
+  assert.ok(!/\.palette/.test(read(join(UI, 'screens.css'))), 'screens.css keeps no palette rule');
+});
+
+test('the palette parses no HTML: every word is set as text', () => {
+  const src = read(join(UI, 'palette.ts'));
+  assert.ok(!/\b(innerHTML|outerHTML|insertAdjacentHTML)\b/.test(src), 'palette.ts parses HTML');
 });

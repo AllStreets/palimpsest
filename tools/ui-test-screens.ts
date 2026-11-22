@@ -1068,6 +1068,114 @@ const camera = (page: Page): Promise<number[]> => page.evaluate(() => (window as
 const moved = (a: number[], b: number[]): boolean => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) > 1;
 
 /** Opens the palette with the keyboard and waits for its first read. */
+/** The hostile title the job board posts (ui-test-jobs.ts), shown only as cleaned text wherever it goes. */
+const HOSTILE = 'Name the custody columns \u202ein the header <img src=x onerror="window.__pwned=1">';
+
+/** Posts the hostile job unless one stands already; its id when planted here (to withdraw after), else null. */
+async function plantHostileJob(page: Page): Promise<string | null> {
+  const jobs = await page.evaluate(() => fetch('/api/jobs').then((r) => r.json())) as Array<{ id: string; title: string; status: string }>;
+  if (jobs.some((j) => j.title.includes('Name the custody columns') && j.status !== 'withdrawn')) return null;
+  const made = await page.evaluate(
+    (title) => fetch('/api/jobs', { method: 'POST', headers: { 'content-type': 'application/json', 'x-palimpsest': '1' }, body: JSON.stringify({ repo: 'lantern/assay-kit', title, body: 'The export header should name the custody columns.', tier: 'low' }) }).then((r) => r.json()),
+    HOSTILE,
+  ) as { id?: string; job?: { id: string } };
+  return made.job?.id ?? made.id ?? null;
+}
+
+/** The pins layers showing now: the palette's (os-pins-over) and any screen's. */
+const pinLayers = (page: Page): Promise<{ palette: number; screens: number; locked: string[] }> =>
+  page.evaluate(() => {
+    const shown = [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden])')];
+    return {
+      palette: shown.filter((p) => p.classList.contains('os-pins-over')).length,
+      screens: shown.filter((p) => !p.classList.contains('os-pins-over')).length,
+      locked: shown.flatMap((p) => [...p.querySelectorAll<HTMLElement>('.os-pin.locked')].map((x) => x.dataset.at ?? '')),
+    };
+  });
+
+/**
+ * The palette's lock (stage 4 Task 10): over the city from home, the row highlighted on a firm locks its tower, one
+ * locked pin in the one visible layer; a page has no lock; Escape takes it down. Over the job board, the board's pins
+ * step back while the palette is open and come back on Escape, the hostile title shows as text in the row and in the
+ * pin's tag, and focus returns where it was.
+ */
+async function paletteLockChecks(page: Page, firms: FirmView[]): Promise<void> {
+  await page.evaluate(() => {
+    location.hash = '#/';
+  });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => (window as unknown as { __palimpsest: { home(): void } }).__palimpsest.home());
+  await page.waitForTimeout(2500);
+  let locked: { id: string; layers: Awaited<ReturnType<typeof pinLayers>> } | null = null;
+  for (const f of firms.filter((x) => x.status === 'active')) {
+    await openPalette(page);
+    await page.keyboard.type(f.name);
+    await page.waitForTimeout(250);
+    // Down off the firm and back up onto it: the lock follows the highlight.
+    await page.keyboard.press('ArrowDown');
+    await page.waitForTimeout(150);
+    const off = await pinLayers(page);
+    await page.keyboard.press('ArrowUp');
+    await page.waitForTimeout(700);
+    const layers = await pinLayers(page);
+    const rows = await paletteRows(page);
+    if (rows[0]?.selected && rows[0].name === f.name && layers.locked.includes(`firm:${f.id}`)) {
+      check(!off.locked.includes(`firm:${f.id}`), `ArrowDown off ${f.name} takes its lock off (${off.locked.join(', ') || 'none'})`);
+      locked = { id: f.id, layers };
+      if (process.env.UI_SHOTS !== '0') await page.screenshot({ path: join(SHOTS, 'palette-lock.png') });
+      break;
+    }
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+  }
+  check(!!locked, `the row highlighted on a firm locks its tower over the city (${locked?.id ?? 'no firm locked from home'})`);
+  if (locked) {
+    check(locked.layers.palette === 1 && locked.layers.screens === 0 && locked.layers.locked.length === 1 && locked.layers.locked[0] === `firm:${locked.id}`, `one visible pins layer, the palette's, with one locked pin: ${JSON.stringify(locked.layers)}`);
+    check(await page.evaluate(() => document.querySelectorAll('.os-pins-over .os-lock.on').length === 1), 'the lock is drawn round it');
+    // A page has no subject: no lock.
+    await page.locator('.palette-input').fill('Treasury');
+    await page.waitForTimeout(400);
+    const page0 = await pinLayers(page);
+    check(page0.locked.length === 0 && (await page.evaluate(() => document.querySelectorAll('.os-pins-over .os-lock.on').length === 0)), `a page highlighted locks nothing (${page0.locked.join(', ') || 'none'})`);
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(300);
+    const after = await pinLayers(page);
+    check(after.palette === 0 && after.locked.length === 0, `Escape takes the palette's lock down: ${JSON.stringify(after)}`);
+  }
+
+  // Over the job board: its pins step back, the hostile title is text, Escape brings them back and focus with them.
+  await page.evaluate(() => {
+    location.hash = '#/jobs';
+  });
+  await page.waitForSelector('.sheet.jobs .job-row', { timeout: 8000 }).catch(() => {});
+  await page.waitForTimeout(900);
+  const board = await pinLayers(page);
+  check(board.screens === 1 && board.palette === 0, `the job board shows its own pins: ${JSON.stringify(board)}`);
+  const focusSel = '.runhead a[data-route="jobs"]';
+  await page.focus(focusSel);
+  await openPalette(page);
+  const under = await pinLayers(page);
+  check(under.screens === 0 && under.palette === 1, `the board's pins step back while the palette is open: ${JSON.stringify(under)}`);
+  await page.keyboard.type('custody columns');
+  await page.waitForTimeout(700);
+  const rows = await paletteRows(page);
+  const shownTitle = rows[0]?.name ?? '';
+  const tag = await page.evaluate(() => ({
+    pin: [...document.querySelectorAll<HTMLElement>('.os-pins-over .os-pin .os-pin-name')].map((n) => n.textContent ?? ''),
+    lock: document.querySelector('.os-pins-over .os-lock-name')?.textContent ?? '',
+    imgs: document.querySelectorAll('.palette img, .os-pins-over img').length,
+    pwned: (window as unknown as { __pwned?: number }).__pwned,
+  }));
+  check(rows[0]?.kind === 'Job' && shownTitle.startsWith('Name the custody columns') && !shownTitle.includes('\u202e') && tag.imgs === 0 && tag.pwned === undefined, `the hostile title shows as cleaned text in the row: "${shownTitle}"`);
+  check(tag.pin.length === 1 && tag.pin[0] === shownTitle && tag.lock === shownTitle, `and as the same text in the pin's tag and the lock's: ${JSON.stringify(tag)}`);
+  if (process.env.UI_SHOTS !== '0') await page.screenshot({ path: join(SHOTS, 'palette-over-jobs-lock.png') });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+  const back = await pinLayers(page);
+  check(back.palette === 0 && back.screens === 1, `Escape brings the board's pins back: ${JSON.stringify(back)}`);
+  check(await activeIs(page, focusSel), 'and focus returns where it was');
+}
+
 async function openPalette(page: Page): Promise<void> {
   await page.keyboard.press('Meta+k');
   await page.waitForSelector('.palette:not([hidden])', { timeout: 4000 });
@@ -1084,6 +1192,15 @@ async function openPalette(page: Page): Promise<void> {
  */
 export async function paletteChecks(page: Page, errors: string[]): Promise<void> {
   const before = errors.length;
+  // The hostile title (Review Focus 5): the job board's checks post it in the full run; alone, it is planted here, and
+  // withdrawn after. Neither write is the palette's.
+  const planted = await plantHostileJob(page);
+  // The palette itself sends no write: every request it makes from here on is a GET.
+  const writes: string[] = [];
+  const onRequest = (r: Request): void => {
+    if (r.method() !== 'GET' && new URL(r.url()).pathname.startsWith('/api/')) writes.push(`${r.method()} ${new URL(r.url()).pathname}`);
+  };
+  page.on('request', onRequest);
   const api = <T>(path: string): Promise<T> => page.evaluate((p) => fetch(p).then((r) => r.json()), path) as Promise<T>;
   const repos = await api<Repo[]>('/api/repos');
   const firms = await api<FirmView[]>('/api/firms');
@@ -1190,6 +1307,12 @@ export async function paletteChecks(page: Page, errors: string[]): Promise<void>
   check(await paletteOpen(page) && rows[0]?.kind === 'Net' && rows[0].name === 'Triage', `Find in the running head opens the palette, the last pick first: ${JSON.stringify(rows[0])}`);
   await page.keyboard.press('Escape');
   await page.waitForTimeout(200);
+
+  // The signature (stage 4 Task 10): the highlighted row's subject locks in the city, through the palette's own pins.
+  await paletteLockChecks(page, firms);
+  page.off('request', onRequest);
+  check(writes.length === 0, `the palette sends no write (${writes.join(', ') || 'none'})`);
+  if (planted) await page.evaluate((id) => fetch(`/api/jobs/${id}/withdraw`, { method: 'POST', headers: { 'x-palimpsest': '1' } }), planted);
   const fresh = errors.slice(before);
   check(fresh.length === 0, `the palette raised no console error${fresh.length ? `: ${fresh.join(' | ')}` : ''}`);
   await page.evaluate(() => {

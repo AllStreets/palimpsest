@@ -192,3 +192,50 @@ Left, below the anti-goal level:
 - A firm far below the bench line holds its needle at the scale's foot, as one at -155 does: the figure tells them apart, the rangefinder does not (it marks the bench, as asked).
 - Fly there is invisible until a row is aimed at; keyboard focus lights it at once (`:focus-within`), as Repos' Disconnect.
 - With one firm far richer than the rest, every other firm's run is short; the scale is the best balance on screen, by design.
+
+## Task 10: the Cmd+K palette in the language
+
+Each round sets the palette beside the Brief (`redesign-stage2-3/stills/task-17/brief.webp`), Jobs (`stills/task-6/jobs.webp`), Repos (`stills/task-8/repos.webp`) and Firms (`stills/task-9/firms.webp`), since Connor asked that the find share the Brief's uniform UI, and judges the signature: the highlighted row's subject locks in the city through the palette's own pins, with a leader from the row. The stills are under `stills/task-10/`, the old palette's under `stills/before/palette*.webp`. `palette-lock` and `palette-over-jobs` with a lock come from the ui-test's own shots (a firm from home, the hostile job over the board) in rounds 1 and 2, and from the capture tool after.
+
+### Round 1 (`palette-round1.webp`, `palette-query-round1.webp`, `palette-1280-round1.webp`, `palette-lock-round1.webp`, `palette-over-jobs-round1.webp`)
+
+Beside the Brief, Jobs, Repos and Firms:
+
+- **Parts.** The warm black ground, the four amber brackets and the range rail are the screens' own, and Newsreader and Plex are gone: the command line and the readouts are Azeret Mono, the names Big Shoulders. But it read as a flat box next to the screens. Every screen has a near plate for its head (proud of the panel at the left, lit along its top and left edge, with two ticks at the proud corner) and a back pane set 16 px back. The palette had neither, so it looked like a cousin of the Brief, not one of its family.
+- **Rows.** The corner-ticked designators are the Brief's and Jobs' numbered designators with a kind in place of a number, and the highlighted row's lit designator, warm wash and lit bars at the edges match Jobs' active row. But the empty query is twelve pages, so it showed "SC" twelve times down the column. That is noise, and Connor asked for less text.
+- **Signature.** From home (`palette-lock-round1.webp`) it works: Ashlar & Vane highlighted, the lock closing on its tower, the leader leaving the row's lit bar at the right edge, running down and back to the ring from above. The tag repeated the row's whole state, and the 200 px tag clipped it ("237.08 credits, 3 age...").
+- **Over a screen** (`palette-over-jobs-round1.webp`). This was a real bug. The board's pins stepped back as intended, but the palette's pane was the whole window, so the hostile job's district (assay-kit, standing behind the Jobs panel) locked on top of the Jobs head: brackets, ring and tag drawn over the figures. The title itself showed as cleaned text everywhere ("Name the custody columns in the header <img ...>" as letters, no bidi, no image).
+- **Query over the screens framing** (`palette-query-round1.webp`). Quickset's quarter is off the view in that framing, so it has no lock. That is right by the pins' rule, but the capture had no still that showed the signature at all.
+- **Fit.** At 1280 x 800 (`palette-1280-round1.webp`) the twelfth row was cut by the list's 52vh limit, so the list looked broken off.
+- **Caret.** The block caret blinks at an even duty, so a still can catch it off; at rest it should read as on.
+
+Changes: the command line is the near plate (proud 12 px at the left, lit edges, the two ticks) and the back pane stands behind, both from the screens' panel. A run of one kind names its kind once; the rows after it carry a hairline, and the highlighted row always shows its designator. The lock's figure is the state's first clause ("237.08 credits", "115 floors", a job's repo). Over a screen the palette's pane starts at that screen's panel edge (`PinsOptions.paneLeft`), so nothing locks on the panel under it, with a unit test. The list's height fits twelve rows at 800 px. The caret is on for 62% of its beat. The capture tool gains `palette-lock` ("harbor-ledger" typed, a district standing in the screens framing).
+
+### Round 2 (`palette-round2.webp`, `palette-lock-round2.webp`, `palette-over-jobs-round2.webp`, `palette-1280-round2.webp`)
+
+Beside the Brief, Jobs, Repos and Firms:
+
+- **Parts.** It now reads as one of the family. The command line is a near plate proud at the left with its two ticks, the back pane's thin brackets echo at the right and the foot, and the brackets and rail are the panel's own. Set beside `brief.webp`, the plate, the ground and the amber marks are the same values.
+- **Signature** (`palette-lock-round2.webp`, "harbor-ledger" typed over the screens framing). The district's spire locks: brackets from head to foot, the ring at its head, the tag "RP tidewater/harbor-ledger 115 floors" whole in its 200 px. The leader leaves the highlighted row's lit bar at the right edge, steps out, climbs to a channel, runs along it and comes down onto the ring from above. It reads as the Brief's lock pointing from a row.
+- **Rows.** A run of one kind names it once: "SC" on City, then hairlines down the pages. Over a query of mixed kinds (VY, GT, BR, JB) the column now marks where each kind starts, as section heads would, without the room they take.
+- **Over a screen** (`palette-over-jobs-round2.webp`). The board's pins are gone while the palette is open, and nothing is drawn on the Jobs panel.
+- **Two faults.** The near plate's long cast (the screens' `--os-shadow-near`, 80 px) fell across the first rows and dulled the highlighted designator to a brown; on a screen the head casts onto the list's padding, here it lands on the selected row. And the caret did not show in any still: it was turned off whenever the field was not the active element at the moment it was placed, which the capture's settle caught.
+- **Fit.** At 1280 x 800 all twelve rows and the foot stand whole.
+
+Changes: the plate casts the short mid shadow, so the first row keeps its full amber. The caret is off only while a range is selected (the field holds focus the whole time the palette is open), and blur no longer hides it.
+
+### Round 3 (`palette-lock-round3.webp`, `palette-reduced-motion-round3.webp`, then final: `palette.webp`, `palette-query.webp`, `palette-lock.webp`, `palette-over-jobs.webp`, `palette-over-jobs-lock.webp`, `palette-hover.webp`, `palette-overview.webp`, `palette-1280.webp`, `palette-reduced-motion.webp`, `palette-closed.webp`)
+
+Beside the Brief, Jobs, Repos and Firms:
+
+- **Parts.** Uniform: the plate, the back pane, the brackets, the rail, the two faces and the tokens are the screens' own, value for value, and nothing on it is red. What is the palette's own is its command line and its lock.
+- **Signature** (`palette-lock-round3.webp`). It holds: the highlighted designator is full amber again under the shorter cast, the leader leaves its row's lit bar and comes down onto the spire's ring, and the lock's tag reads "RP tidewater/harbor-ledger 115 floors" whole. Over the board (`palette-over-jobs-lock`, the ui-test's shot) the hostile job's district stands behind the Jobs panel, so it has no lock, and nothing is drawn on the panel. The row shows the title as cleaned letters.
+- **Caret.** It shows now, but the reduced-motion still (`palette-reduced-motion-round3.webp`, where it does not blink) shows the block at the line's start sitting on the placeholder's first letter: "> █ district, firm, ...". The "a" was hidden under it.
+- **Rows and words.** No accidental wrap at either width. Names clip with an ellipsis where they must ("May the city accept its own README proposals on tidewater/harb..."), and the state column stays one line.
+
+Change: while the field is empty its words stand two letters in, so the caret at the start of the line covers none of them. Final stills taken after.
+
+Left, below the anti-goal level:
+
+- The capture's own over-the-board still rests on "City", a page, so it shows no lock. The lock over a screen is shown by the ui-test's hostile-job shot, where the tower stands behind the panel and so is rightly not locked. No still shows a lock right of a screen's panel. The rule is held by a unit test (`over a screen: a pane that starts at the screen's panel keeps the lock off it`).
+- A tower whose head stands under the palette's own box locks with its brackets partly behind the panel, and its tag drops below the panel whole.

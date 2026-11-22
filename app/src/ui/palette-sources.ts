@@ -10,6 +10,7 @@ import type { api as client, SchoolView } from '../api.js';
 import type { Route } from '../router.js';
 import { SCHOOL_SECTIONS, SCREENS } from '../router.js';
 import { cleanText, money } from './board.js';
+import { subjectKey } from './os/subject.js';
 import { plural } from './controls.js';
 import type { PaletteEntry } from './palette-rank.js';
 import { fixed, KIND_LABEL, NET_LABEL, signed, STATUS_WORD } from './school-words.js';
@@ -29,8 +30,10 @@ export interface PaletteWays {
 export interface PaletteSource {
   /** The kind every entry of this source carries, and the palette's tie-break order. */
   kind: string;
-  /** The kind's word beside each row. */
+  /** The kind's word, for a screen reader beside each row. */
   label: string;
+  /** The kind's two-letter designator, set in the mono at the head of each row ('RP', 'FM'). */
+  mark: string;
   /** Whether an engine event of this type changes what this source would read. */
   stale(type: string): boolean;
   read(): Promise<PaletteEntry[]>;
@@ -101,6 +104,7 @@ function netState(c: NetCard): string {
 export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSource[] {
   const screens: PaletteSource = {
     kind: 'screen',
+    mark: 'SC',
     label: 'Page',
     stale: () => false,
     async read() {
@@ -116,6 +120,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const repos: PaletteSource = {
     kind: 'repo',
+    mark: 'RP',
     label: 'District',
     stale: startsWithAny(['repo.', 'floor.', 'site.', 'merge.', 'engine.reconnected']),
     async read() {
@@ -132,6 +137,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
           name: r.fullName,
           state: repoState(r, d),
           keys: [shortRepo(r.fullName), ownerOf(r.fullName)],
+          at: subjectKey({ kind: 'repo', repo: r.fullName }),
           go: () => {
             if (!ways.flyToTower(r.fullName)) ways.navigate('repo', r.fullName);
           },
@@ -144,6 +150,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const firms: PaletteSource = {
     kind: 'firm',
+    mark: 'FM',
     label: 'Firm',
     stale: startsWithAny(['firm.', 'agent.', 'tower.', 'run.ended', 'engine.reconnected']),
     async read() {
@@ -155,6 +162,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
         name: f.name,
         state: f.status === 'bankrupt' ? 'Bankrupt' : `${credits(f.balance)}, ${plural(f.agents.filter((a) => !a.retired).length, 'agent')}`,
         keys: f.motto ? [f.motto] : [],
+        at: subjectKey({ kind: 'firm', firmId: f.id }),
         go: () => {
           if (!ways.flyToQuarter(f.id)) ways.navigate('firm', f.id);
         },
@@ -164,6 +172,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const agents: PaletteSource = {
     kind: 'agent',
+    mark: 'AG',
     label: 'Agent',
     stale: startsWithAny(['agent.', 'firm.', 'tower.', 'graduate.', 'engine.reconnected']),
     async read() {
@@ -180,6 +189,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
             name: a.name,
             state: a.retired ? `${f.name}, retired` : `${f.name}, ${model}`,
             keys: [f.name, model],
+            at: subjectKey({ kind: 'agent', agentId: a.id }),
             go: () => ways.navigate('agent', a.id),
           });
         }
@@ -191,6 +201,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const jobs: PaletteSource = {
     kind: 'job',
+    mark: 'JB',
     label: 'Job',
     stale: startsWithAny(['job.', 'run.', 'bid.', 'inspection.', 'engine.reconnected']),
     async read() {
@@ -203,6 +214,9 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
           name: cleanText(j.title, 120) || `Job ${j.id}`,
           state: `${shortRepo(j.repo)}${j.issue ? ` #${j.issue}` : ''}, ${JOB_STAGE[j.status] ?? j.status}`,
           keys: [j.repo, shortRepo(j.repo), ...(j.issue ? [`#${j.issue}`] : [])],
+          // Its floor once it has one (waiting), else its repo's district: the palette falls back to the district
+          // when the floor does not stand (Task 6's rule).
+          at: j.floorId ? subjectKey({ kind: 'floor', repo: j.repo, floorId: j.floorId }) : subjectKey({ kind: 'repo', repo: j.repo }),
           go: () => ways.navigate('job', j.id),
         }));
     },
@@ -225,6 +239,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const nets: PaletteSource = {
     kind: 'net',
+    mark: 'NT',
     label: 'Net',
     stale: schoolStale,
     async read() {
@@ -243,6 +258,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const voyages: PaletteSource = {
     kind: 'voyage',
+    mark: 'VY',
     label: 'Voyage',
     stale: schoolStale,
     async read() {
@@ -260,6 +276,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const graduates: PaletteSource = {
     kind: 'graduate',
+    mark: 'GR',
     label: 'Graduate',
     stale: schoolStale,
     async read() {
@@ -277,6 +294,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const grants: PaletteSource = {
     kind: 'grant',
+    mark: 'GT',
     label: 'Grant',
     stale: schoolStale,
     async read() {
@@ -290,6 +308,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
           name: `${KIND_LABEL[g.kind] ?? g.kind} on ${shortRepo(g.repo)}`,
           state: grantState(g),
           keys: [g.repo, 'autonomy'],
+          at: subjectKey({ kind: 'repo', repo: g.repo }),
           go: () => ways.navigate('repo', g.repo),
         }));
     },
@@ -297,6 +316,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
 
   const brief: PaletteSource = {
     kind: 'brief',
+    mark: 'BR',
     label: 'Brief',
     stale: startsWithAny(['brief.', 'job.changed', 'inspection.done', 'engine.reconnected']),
     async read() {

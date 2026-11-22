@@ -21,7 +21,8 @@
  * the screen has closed). And each screen's extras: jobs-bidding-live.png
  * (one second after a seeded bid lands), repos-search.png ("or" typed),
  * firms-benched.png (a firm planted at -155), palette-query.png ("quick"
- * typed) and palette-over-jobs.png.
+ * typed), palette-lock.png ("harbor-ledger" typed: its lock and leader)
+ * and palette-over-jobs.png.
  *
  * frames, at perf's 1512 x 890 window and 2x, on high and on medium with the
  * governor held: the city alone from home, then the screen open over the
@@ -74,6 +75,8 @@ async function openScreen(page: Page, s: Screen, f: Frame, wait = 4500): Promise
     await page.keyboard.press(s.key);
   }
   await page.waitForSelector(s.open, { timeout: 15_000 });
+  // Its rows drawn, not just its frame: the palette reads its sources after it opens (Task 4's frames wait did not prove it).
+  await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, s.row, { timeout: 15_000 }).catch(() => console.log(`  no ${s.row} drawn`));
   await park(page);
   // Long enough for any type-in or entrance to finish.
   await page.waitForTimeout(wait);
@@ -245,14 +248,22 @@ async function extras(name: ScreenName, s: Screen, page: Page, f: { screens: Fra
   } else {
     await openScreen(page, s, f.screens);
     await page.locator(s.search!).fill('quick');
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, s.row, { timeout: 15_000 });
     await park(page);
     await page.waitForTimeout(1200);
     await shot(page, 'palette-query');
+    // A district that stands in the screens framing: the highlighted row's lock and its leader (stage 4 Task 10).
+    await page.locator(s.search!).fill('harbor-ledger');
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, s.row, { timeout: 15_000 });
+    await park(page);
+    await page.waitForTimeout(1500);
+    await shot(page, 'palette-lock');
     await closeScreen(page, s);
     // Over the Job board: the palette over a screen, not the city alone.
     await openScreen(page, SCREENS.jobs, f.screens);
     await page.keyboard.press(s.key!);
     await page.waitForSelector(s.open, { timeout: 10_000 });
+    await page.waitForFunction((sel) => document.querySelectorAll(sel).length > 0, s.row, { timeout: 15_000 });
     await park(page);
     await page.waitForTimeout(1500);
     await shot(page, 'palette-over-jobs');

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import * as THREE from 'three';
 
 import { tagCustomProperties } from '../app/src/ui/os/pin-layout.js';
-import { createPins, type OsCity, type PinTarget } from '../app/src/ui/os/pins.js';
+import { createPins, suspendPins, type OsCity, type PinTarget } from '../app/src/ui/os/pins.js';
 import { parseSubject } from '../app/src/ui/os/subject.js';
 
 type Listener = (e?: unknown) => void;
@@ -221,10 +221,11 @@ const S = (id: string, n: number, at: string, name: string, tone: PinTarget['ton
 
 const TOWERS = { 'a/one': -60, 'a/two': 120, 'a/three': 260, 'a/rebuilding': null };
 
-function setup(towers: Record<string, number | null> = TOWERS, opts?: { quiet?: boolean; extra?: Record<string, number | null> }) {
+function setup(towers: Record<string, number | null> = TOWERS, opts?: { quiet?: boolean; over?: boolean; paneLeft?: () => number; extra?: Record<string, number | null> }) {
   const city = makeCity(towers, opts?.extra);
   const host = makeHost();
-  const pins = createPins(host.parent as unknown as HTMLElement, host.panel as unknown as HTMLElement, host.scroller as unknown as HTMLElement, city, opts?.quiet === undefined ? undefined : { quiet: opts.quiet });
+  const o = opts?.quiet === undefined && opts?.over === undefined ? undefined : { ...(opts?.quiet === undefined ? {} : { quiet: opts.quiet }), ...(opts?.over ? { over: true } : {}), ...(opts?.paneLeft ? { paneLeft: opts.paneLeft } : {}) };
+  const pins = createPins(host.parent as unknown as HTMLElement, host.panel as unknown as HTMLElement, host.scroller as unknown as HTMLElement, city, o);
   const root = host.parent.find('os-pins')[0];
   /** A pin by its subject's key. */
   const pinAt = (at: string): Fake | undefined => root.find('os-pin').find((p) => p.dataset.at === at);
@@ -500,4 +501,101 @@ test('quiet: false draws no quiet pin for a standing district without a target',
   const d = setup();
   d.pins.setTargets([T('i1', 1, 'a/one')]);
   assert.ok(d.pinOf('a/three')!.classList.contains('quiet'));
+});
+
+// ---------------------------------------------------------------- the palette's pins (stage 4 Task 10)
+
+test('suspend: a screen\'s pins step back while the palette\'s show, and come back after; a screen closed meanwhile stays closed', () => {
+  const screen = setup();
+  const other = setup();
+  const palette = setup(TOWERS, { quiet: false, over: true });
+  screen.pins.setTargets([T('i1', 1, 'a/one')]);
+  screen.pins.show();
+  other.pins.show();
+  assert.equal(screen.root.hidden, false);
+  suspendPins(palette.pins);
+  palette.pins.show();
+  assert.equal(screen.root.hidden, true, 'the open screen\'s pins step back');
+  assert.equal(screen.city.hooks.size, 0, 'and their frame hook goes with them');
+  assert.equal(palette.root.hidden, false, 'the palette\'s own pins show');
+  assert.equal(html.dataset.osPins, 'on', 'the plates stay faded under the palette\'s pins');
+  // A screen shown while the palette is open waits too; one hidden meanwhile does not come back.
+  other.pins.hide();
+  const late = setup();
+  late.pins.show();
+  assert.equal(late.root.hidden, true, 'a screen shown under the open palette waits');
+  palette.pins.hide();
+  suspendPins(null);
+  assert.equal(screen.root.hidden, false, 'the screen\'s pins return on close');
+  assert.equal(screen.city.hooks.size, 1);
+  assert.equal(late.root.hidden, false);
+  assert.equal(other.root.hidden, true, 'a screen closed under the palette stays closed');
+  screen.pins.hide();
+  late.pins.hide();
+});
+
+test('a target\'s mark stands in its number on the lock and its pin (the palette\'s kind designator)', () => {
+  const { city, host, pins, root, pinOf } = setup(TOWERS, { quiet: false });
+  pins.setTargets([{ ...T('i1', 1, 'a/one'), mark: 'RP' }]);
+  pins.show();
+  pins.setActive('i1', row(200, host.scroller) as unknown as HTMLElement);
+  city.frame(3);
+  assert.equal(root.find('os-lock-n')[0].textContent, 'RP');
+  assert.equal(pinOf('a/one')!.find('os-pin-n')[0].textContent, 'RP');
+});
+
+test('over: the panel floats over the pane (the palette): the pane is the whole window, the leader leaves the panel\'s nearer edge and keeps clear of it', () => {
+  // a/left's head projects at about (506, 387), left of the panel; a/right's at about (977, 387), under its right half.
+  const { city, host, pins, root } = setup({ 'a/left': -200, 'a/right': 240 }, { quiet: false, over: true });
+  host.panel.rect = { left: 560, top: 84, right: 1000, bottom: 300, width: 440, height: 216 };
+  host.scroller.rect = { left: 560, top: 140, right: 1000, bottom: 290, width: 440, height: 150 };
+  pins.setTargets([{ ...T('i1', 1, 'a/left'), mark: 'RP' }, { ...T('i2', 2, 'a/right'), mark: 'RP' }]);
+  pins.show();
+  const r = new Fake('li');
+  r.rect = { left: 560, top: 200, right: 1000, bottom: 236, width: 440, height: 36 };
+  host.scroller.append(r);
+  const leaderOf = (): number[][] => {
+    const d = root.find('os-leader')[0].getAttribute('d') ?? '';
+    assert.ok(root.find('os-pins-lines')[0].classList.contains('on'), `the leader shows (${d})`);
+    const pts = [...d.matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map((m) => [Number(m[1]), Number(m[2])]);
+    // No run of it crosses the panel's box (its edges' own few pixels aside).
+    for (let i = 1; i < pts.length; i++) {
+      const [a, b] = [pts[i - 1], pts[i]];
+      assert.ok(!(Math.max(a[0], b[0]) > 566 && Math.min(a[0], b[0]) < 994 && Math.max(a[1], b[1]) > 84 && Math.min(a[1], b[1]) < 300), `run ${JSON.stringify([a, b])} crosses the panel`);
+    }
+    return pts;
+  };
+  pins.setActive('i1', r as unknown as HTMLElement);
+  city.frame(4);
+  assert.equal(root.props.get('--os-pane-left'), '0px', 'the pane starts at the window\'s left');
+  assert.ok(root.find('os-lock')[0].classList.contains('on'), 'a tower left of the panel still locks');
+  let pts = leaderOf();
+  assert.ok(pts[0][0] === 558 && Math.abs(pts[0][1] - 218) <= 1, `a tower to the left is led to from the panel's left edge, at the row's middle (${JSON.stringify(pts[0])})`);
+  pins.setActive('i2', r as unknown as HTMLElement);
+  city.frame(4);
+  pts = leaderOf();
+  assert.ok(pts[0][0] === 1002, `a tower under the panel's right half from its right edge, running back under it (${JSON.stringify(pts)})`);
+});
+
+test('over a screen: a pane that starts at the screen\'s panel keeps the lock off it (round 1)', () => {
+  let left = 700;
+  const { city, host, pins, root } = setup({ 'a/left': -200, 'a/right': 240 }, { quiet: false, over: true, paneLeft: () => left });
+  host.panel.rect = { left: 560, top: 84, right: 1000, bottom: 300, width: 440, height: 216 };
+  host.scroller.rect = { left: 560, top: 140, right: 1000, bottom: 290, width: 440, height: 150 };
+  pins.setTargets([{ ...T('i1', 1, 'a/left'), mark: 'RP' }]);
+  pins.show();
+  const r = new Fake('li');
+  r.rect = { left: 560, top: 200, right: 1000, bottom: 236, width: 440, height: 36 };
+  host.scroller.append(r);
+  pins.setActive('i1', r as unknown as HTMLElement);
+  city.frame(4);
+  assert.equal(root.props.get('--os-pane-left'), '700px');
+  assert.ok(!root.find('os-lock')[0].classList.contains('on'), 'a tower standing behind the screen under the palette is not locked');
+  assert.ok(!root.find('os-pins-lines')[0].classList.contains('on'), 'and no leader runs to it');
+  // The screen closes: on the next show the whole window is the pane again.
+  left = 0;
+  pins.hide();
+  pins.show();
+  city.frame(4);
+  assert.ok(root.find('os-lock')[0].classList.contains('on'));
 });

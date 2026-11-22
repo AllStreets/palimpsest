@@ -1,0 +1,315 @@
+/*
+ * The command palette in the screens' language (stage 4 Task 10). A compact
+ * panel at the top centre, made of the screens' parts: the warm black
+ * ground, the four brackets and the range rail (os/panel.css .os-marks), the
+ * two faces. No stream: it is too small. The scrim only darkens the city;
+ * nothing is blurred. The palette's own pins (pins.ts `over`) stand between
+ * the two, so the lock reads bright on the darkened city.
+ *
+ * Every colour comes from the --os-* tokens and black for shadows. Red is
+ * the lock's and the grant's alone, so nothing here is red. Motion is
+ * transform and opacity only, and still under reduced motion.
+ */
+
+.palette-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  background: rgba(var(--os-ground-rgb), 0.42);
+  opacity: 0;
+  transition: opacity var(--os-base) var(--os-ease);
+}
+.palette-scrim.open {
+  opacity: 1;
+}
+.palette-scrim[hidden],
+.palette[hidden] {
+  display: none;
+}
+
+/* The palette's pins: over the scrim, under the panel. Its one lock needs no telemetry. */
+.os-pins.os-pins-over {
+  z-index: 8;
+}
+.os-pins-over .os-pins-frame {
+  visibility: hidden;
+}
+
+/* ---------------------------------------------------------------- the panel */
+
+.palette {
+  position: fixed;
+  top: 84px;
+  left: 0;
+  right: 0;
+  z-index: 9;
+  box-sizing: border-box;
+  width: min(680px, calc(100vw - 32px));
+  margin: 0 auto;
+  color: var(--os-ink);
+  font-family: var(--os-mono);
+  isolation: isolate;
+  opacity: 0;
+  transform: translateY(-6px);
+  transition: opacity var(--os-base) var(--os-ease), transform var(--os-base) var(--os-ease);
+}
+.palette.open {
+  opacity: 1;
+  transform: none;
+}
+/* The ground: the screens' warm black, a low amber light at the head, casting onto the city. */
+.palette::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    radial-gradient(70% 60% at 0% 0%, rgba(var(--os-amber-rgb), 0.08), transparent 70%),
+    linear-gradient(to right, rgba(var(--os-ground-rgb), 0.96), rgba(var(--os-ground-rgb), 0.93));
+  box-shadow: var(--os-shadow-near);
+}
+
+.palette-vh {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------- the command line */
+
+/* The near plate, as a screen's head: proud of the panel at the left, lit along its top and left, casting down. */
+.palette-find {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 20px 0 -12px;
+  padding: 16px 22px 14px 36px;
+}
+.palette-find::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    linear-gradient(to right, rgba(var(--os-amber-rgb), 0.8), rgba(var(--os-amber-rgb), 0.3) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
+    linear-gradient(to bottom, rgba(var(--os-amber-rgb), 0.65), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
+    radial-gradient(80% 120% at 0% 0%, rgba(var(--os-amber-rgb), 0.09), transparent 60%),
+    linear-gradient(to bottom, rgba(var(--os-ground-rgb), 0.98), rgba(var(--os-ground-rgb), 0.97));
+  /* A short cast only: the near plate's long shadow would dim the first rows (round 2). */
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.28),
+    var(--os-shadow-mid);
+}
+/* Two ticks at the plate's proud corner. */
+.palette-find::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  width: 14px;
+  height: 14px;
+  border-top: 2px solid var(--os-amber-hi);
+  border-left: 2px solid var(--os-amber-hi);
+  pointer-events: none;
+}
+.palette-prompt {
+  flex: 0 0 auto;
+  color: var(--os-amber);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 28px;
+}
+.palette-line {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+.palette-input {
+  all: unset;
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  font-family: var(--os-mono);
+  font-size: 18px;
+  line-height: 28px;
+  letter-spacing: 0;
+  color: var(--os-ink);
+  caret-color: transparent;
+}
+.palette-input::placeholder {
+  color: var(--os-dim);
+  opacity: 1;
+}
+/* Empty, the words stand two letters in, so the block caret at the line's start covers none of them (round 3). */
+.palette-input:placeholder-shown {
+  text-indent: 2ch;
+}
+/* The block caret: one letter of the mono wide, placed by transform (palette.ts placeCaret). */
+.palette-caret {
+  position: absolute;
+  left: 0;
+  top: 3px;
+  width: 1ch;
+  height: 22px;
+  font-family: var(--os-mono);
+  font-size: 18px;
+  background: var(--os-amber);
+  box-shadow: 0 0 10px rgba(var(--os-amber-rgb), 0.45);
+  pointer-events: none;
+  will-change: transform;
+}
+.palette-caret.off {
+  opacity: 0;
+}
+.palette-caret.blink:not(.off) {
+  animation: palette-blink 1.06s steps(1) infinite;
+}
+@keyframes palette-blink {
+  62% {
+    opacity: 0;
+  }
+}
+.palette-esc {
+  flex: 0 0 auto;
+  padding: 2px 6px 3px;
+  font-size: 10.5px;
+  color: var(--os-dim);
+  box-shadow: inset 0 0 0 1px rgba(var(--os-amber-rgb), 0.3);
+}
+
+/* ---------------------------------------------------------------- the rows */
+
+.palette-list {
+  list-style: none;
+  margin: 0;
+  padding: 10px 0 6px;
+  /* Twelve rows whole at 800 px tall; a longer list scrolls, never cut by accident. */
+  max-height: min(calc(100vh - 290px), 470px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--os-amber-rgb), 0.25) transparent;
+}
+.palette-list:empty {
+  padding: 0;
+}
+/* A row: the kind's designator, the name in the display face, its state as a quiet readout at the right. */
+.palette-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 16px;
+  padding: 6px 28px 6px 26px;
+  cursor: pointer;
+}
+.palette-des {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 20px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--os-ink2);
+  background:
+    linear-gradient(var(--os-dim), var(--os-dim)) top left / 5px 1px no-repeat,
+    linear-gradient(var(--os-dim), var(--os-dim)) top left / 1px 5px no-repeat,
+    linear-gradient(var(--os-dim), var(--os-dim)) top right / 5px 1px no-repeat,
+    linear-gradient(var(--os-dim), var(--os-dim)) top right / 1px 5px no-repeat,
+    linear-gradient(var(--os-dim), var(--os-dim)) bottom left / 5px 1px no-repeat,
+    linear-gradient(var(--os-dim), var(--os-dim)) bottom left / 1px 5px no-repeat,
+    linear-gradient(var(--os-dim), var(--os-dim)) bottom right / 5px 1px no-repeat,
+    linear-gradient(var(--os-dim), var(--os-dim)) bottom right / 1px 5px no-repeat;
+}
+.palette-name {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--os-display);
+  font-size: 19px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.palette-state {
+  max-width: 34ch;
+  overflow: hidden;
+  font-size: 11px;
+  color: var(--os-dim);
+  text-align: right;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+/* A row after the first of its kind: the designator is a hairline, the kind already named above. */
+.palette-row.cont .palette-des {
+  font-size: 0;
+  background: linear-gradient(var(--os-dim), var(--os-dim)) center / 9px 1px no-repeat;
+}
+.palette-row.cont[aria-selected='true'] .palette-des {
+  font-size: 10px;
+}
+/* The highlighted row: its designator lit, a warm wash, and a lit bar at each edge, where the leader leaves. */
+.palette-row[aria-selected='true'] {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.09), rgba(var(--os-amber-rgb), 0.02) 70%, rgba(var(--os-amber-rgb), 0.09));
+}
+.palette-row[aria-selected='true'] .palette-des {
+  color: var(--os-ground);
+  background-color: var(--os-amber);
+  box-shadow: 0 0 14px rgba(var(--os-amber-rgb), 0.5);
+}
+.palette-row[aria-selected='true'] .palette-state {
+  color: var(--os-ink2);
+}
+.palette-row[aria-selected='true']::before,
+.palette-row[aria-selected='true']::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background: var(--os-amber);
+  box-shadow: 0 0 8px rgba(var(--os-amber-rgb), 0.6);
+}
+.palette-row[aria-selected='true']::before {
+  left: 0;
+}
+.palette-row[aria-selected='true']::after {
+  right: 0;
+}
+
+/* ---------------------------------------------------------------- the foot */
+
+/* What the city holds on an empty query; a count or a plain no otherwise. */
+.palette-foot {
+  margin: 0;
+  padding: 10px 28px 12px 26px;
+  border-top: 1px solid rgba(var(--os-amber-rgb), 0.16);
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--os-dim);
+  font-variant-numeric: tabular-nums;
+}
+.palette-foot:empty {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .palette,
+  .palette-scrim {
+    transition: none;
+  }
+  .palette-caret.blink:not(.off) {
+    animation: none;
+  }
+}

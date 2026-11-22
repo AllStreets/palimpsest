@@ -14,6 +14,8 @@ export interface PaletteEntry {
   state: string;
   /** Other words it answers to (a repo's short name, a firm's name on its agents), ranked a step under the name. */
   keys?: string[];
+  /** Where it stands in the city, as a subject key (os/subject.ts), for the palette's lock: none for a page or a net. */
+  at?: string;
   go(): void;
 }
 

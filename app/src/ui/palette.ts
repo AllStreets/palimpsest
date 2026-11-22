@@ -1,10 +1,17 @@
 /**
- * The command palette (Phase 5): Cmd+K or Ctrl+K opens one centred popup
- * over the city or any screen, with one ranked list across everything the
- * app knows (palette-sources.ts), graded by palette-rank.ts. Enter or a
- * click goes there; Escape or a click outside closes it; focus is held
- * inside while it is open and goes back where it was after. The running
- * head mounts it (runhead.ts), so main.ts stays as it is.
+ * The command palette (Phase 5), in the screens' language (stage 4 Task 10):
+ * Cmd+K or Ctrl+K opens one compact panel at the top centre, over the city
+ * or any screen, with one ranked list across everything the app knows
+ * (palette-sources.ts), graded by palette-rank.ts. Enter or a click goes
+ * there; Escape or a click outside closes it; focus is held inside while it
+ * is open and goes back where it was after. The running head mounts it
+ * (runhead.ts) and main.ts hands it the city once the city stands.
+ *
+ * Its signature: the highlighted row's subject locks in the city, through
+ * the palette's own pins (one target, no quiet pins, os/pins.ts `over`),
+ * with a leader from the row. A page or a net has no subject, so no lock.
+ * While it is open the pins of the screen under it step back (suspendPins)
+ * and return as it closes. Every word reaches the page as text.
  */
 import { api } from '../api';
 import { navigate } from '../router';
@@ -12,11 +19,16 @@ import { el } from './controls';
 import { handoffs } from './handoffs';
 import { rank, rememberPick, tallyLine, type PaletteEntry, type RecentPick } from './palette-rank';
 import { paletteSources, type PaletteSource } from './palette-sources';
+import { createPins, suspendPins, type OsCity, type OsPins, type PinTarget } from './os/pins';
+import { parseSubject, subjectKey } from './os/subject';
+import './palette.css';
 
 export interface Palette {
   el: HTMLElement;
   open(): void;
   close(): void;
+  /** The city under the palette, once it stands: from then the highlighted row's subject locks in it. */
+  setCity(city: OsCity): void;
   readonly shown: boolean;
 }
 
@@ -64,6 +76,7 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
     });
   const kinds = sources.map((s) => s.kind);
   const labels = new Map(sources.map((s) => [s.kind, s.label]));
+  const marks = new Map(sources.map((s) => [s.kind, s.mark]));
 
   const scrim = el('div', 'palette-scrim');
   scrim.hidden = true;
@@ -72,28 +85,100 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-label', 'Find anything in the city');
+  // The back pane, one step deeper, and the panel's marks: four brackets and the range rail, as every screen has
+  // them (os/panel.css). The command line is the near plate, proud of the panel at its left, as a screen's head.
+  const back = el('div', 'os-back');
+  back.setAttribute('aria-hidden', 'true');
+  const frame = el('div', 'os-marks');
+  frame.setAttribute('aria-hidden', 'true');
+  for (const c of ['tl', 'tr', 'bl', 'br']) frame.append(el('span', `os-corner ${c}`));
+  frame.append(el('span', 'os-rail'));
+  // The command line: its label hidden, a prompt, the field in the mono with a block caret drawn over it.
   const find = el('div', 'palette-find');
+  const label = el('label', 'palette-vh', 'Find');
+  label.htmlFor = 'palette-input';
+  const prompt = el('span', 'palette-prompt', '>');
+  prompt.setAttribute('aria-hidden', 'true');
+  const line = el('span', 'palette-line');
   const input = el('input', 'palette-input');
+  input.id = 'palette-input';
   input.type = 'text';
-  input.placeholder = 'Find a district, a firm, an agent, a job, a page';
+  input.placeholder = 'a district, firm, agent, job or page';
   input.autocomplete = 'off';
   input.spellcheck = false;
   input.setAttribute('role', 'combobox');
-  input.setAttribute('aria-label', 'Find anything in the city');
   input.setAttribute('aria-autocomplete', 'list');
   input.setAttribute('aria-expanded', 'true');
   input.setAttribute('aria-controls', 'palette-list');
-  const esc = el('span', 'palette-esc', 'Esc closes');
+  const caret = el('span', 'palette-caret');
+  caret.setAttribute('aria-hidden', 'true');
+  line.append(input, caret);
+  const esc = el('span', 'palette-esc', 'Esc');
   esc.setAttribute('aria-hidden', 'true');
-  find.append(input, esc);
+  find.append(label, prompt, line, esc);
   const list = el('ul', 'palette-list');
   list.id = 'palette-list';
   list.setAttribute('role', 'listbox');
   list.setAttribute('aria-label', 'Results');
   const foot = el('p', 'palette-foot');
   foot.setAttribute('aria-live', 'polite');
-  root.append(find, list, foot);
+  root.append(back, frame, find, list, foot);
   parent.append(scrim, root);
+
+  /** The block caret: the mono's every letter one `ch` wide, so it stands at the selection's start, less the scroll. */
+  function placeCaret(): void {
+    const at = input.selectionStart ?? input.value.length;
+    const ranged = (input.selectionEnd ?? at) !== at;
+    // Off only while a range is selected: the field holds focus the whole time the palette is open (round 2 found
+    // a check on the active element left it off in every still).
+    caret.classList.toggle('off', ranged);
+    caret.style.transform = `translateX(calc(${at}ch - ${input.scrollLeft}px))`;
+    // Typing holds it lit; it blinks again once he pauses.
+    caret.classList.remove('blink');
+    if (caretTimer) clearTimeout(caretTimer);
+    caretTimer = setTimeout(() => caret.classList.add('blink'), 500);
+  }
+  let caretTimer: ReturnType<typeof setTimeout> | null = null;
+
+  // The lock: the palette's own pins, given the city once it stands (setCity).
+  let city: OsCity | null = null;
+  let pins: OsPins | null = null;
+  /** What the pins were last given, so an unchanged highlight sets nothing. */
+  let lockKey = '';
+
+  /** The right edge of a screen open under the palette (its os panel), or 0 over the city alone: the lock keeps right of it. */
+  const screenEdge = (): number => {
+    let edge = 0;
+    for (const sheet of document.querySelectorAll<HTMLElement>('.sheet.os-panel')) {
+      if (sheet.checkVisibility()) edge = Math.max(edge, sheet.offsetLeft + sheet.offsetWidth);
+    }
+    return edge;
+  };
+
+  /** A subject the city can place: a job's floor that does not stand falls back to its district (Task 6's rule). */
+  function placed(at: string | undefined): string | null {
+    if (!at) return null;
+    const s = parseSubject(at);
+    if (!s) return null;
+    if (s.kind === 'floor' && !city?.frameOf(at)) return subjectKey({ kind: 'repo', repo: s.repo });
+    return at;
+  }
+
+  /** Locks the highlighted row's subject, or takes the lock down when it has none. */
+  function aimLock(): void {
+    if (!pins) return;
+    const e = open ? shown[selected] : undefined;
+    const at = placed(e?.at);
+    const row = e && at ? list.children[selected] as HTMLElement | undefined : undefined;
+    // The tag is narrow: its figure is the state's first clause ('115 floors', '237.08 credits', a job's repo).
+    const t: PinTarget | null = e && at && row ? { id: e.key, n: selected + 1, at, name: e.name, figure: e.state.split(', ')[0], tone: 'quiet', mark: marks.get(e.kind) ?? e.kind.slice(0, 2).toUpperCase() } : null;
+    const key = t ? JSON.stringify(t) : '';
+    if (key !== lockKey) {
+      lockKey = key;
+      pins.setTargets(t ? [t] : []);
+    }
+    pins.setActive(t ? t.id : null, t ? row! : null);
+  }
 
   /** Each source's last read, by kind, in the sources' order when flattened. */
   const byKind = new Map<string, PaletteEntry[]>();
@@ -127,7 +212,13 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
         li.setAttribute('aria-selected', String(i === selected));
         li.dataset.key = e.key;
         li.dataset.kind = e.kind;
-        li.append(el('span', 'palette-kind', labels.get(e.kind) ?? e.kind), el('span', 'palette-name', e.name), el('span', 'palette-state', e.state));
+        if (e.at) li.dataset.at = e.at;
+        // A run of one kind names it once, on its first row: twelve pages are not twelve "SC" (round 1).
+        if (i > 0 && shown[i - 1].kind === e.kind) li.classList.add('cont');
+        // The designator for the eye, the kind's word for a screen reader; the name, then its state as a quiet readout.
+        const des = el('span', 'palette-des', marks.get(e.kind) ?? e.kind.slice(0, 2).toUpperCase());
+        des.setAttribute('aria-hidden', 'true');
+        li.append(des, el('span', 'palette-kind palette-vh', labels.get(e.kind) ?? e.kind), el('span', 'palette-name', e.name), el('span', 'palette-state', e.state));
         li.addEventListener('mousemove', () => {
           if (selected !== i) select(i);
         });
@@ -137,10 +228,10 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
     );
     if (shown.length) input.setAttribute('aria-activedescendant', `palette-opt-${selected}`);
     else input.removeAttribute('aria-activedescendant');
-    foot.classList.toggle('palette-foot-tally', !q.trim());
     if (!q.trim()) foot.textContent = byKind.size ? tally() : '';
     else if (!ranked.length) foot.textContent = `Nothing in the city answers to “${q.trim()}”.`;
     else foot.textContent = ranked.length > shown.length ? `${shown.length} of ${ranked.length} shown. Keep typing to narrow it.` : '';
+    aimLock();
   }
 
   function select(i: number): void {
@@ -149,6 +240,7 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
     list.querySelectorAll<HTMLElement>('.palette-row').forEach((row, k) => row.setAttribute('aria-selected', String(k === selected)));
     input.setAttribute('aria-activedescendant', `palette-opt-${selected}`);
     list.children[selected]?.scrollIntoView({ block: 'nearest' });
+    aimLock();
   }
 
   async function read(which: PaletteSource[]): Promise<void> {
@@ -179,8 +271,14 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
     input.value = '';
     selected = 0;
     shown = [];
+    // The screen's pins under it step back while its own show.
+    if (pins) {
+      suspendPins(pins);
+      pins.show();
+    }
     render();
     input.focus({ preventScroll: true });
+    placeCaret();
     requestAnimationFrame(() => {
       if (!open) return;
       scrim.classList.add('open');
@@ -209,6 +307,15 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
     if (staleTimer) clearTimeout(staleTimer);
     staleTimer = null;
     stale.clear();
+    if (pins) {
+      lockKey = '';
+      pins.setActive(null, null);
+      pins.setTargets([]);
+      pins.hide();
+      suspendPins(null);
+    }
+    if (caretTimer) clearTimeout(caretTimer);
+    caretTimer = null;
     scrim.classList.remove('open');
     root.classList.remove('open');
     scrim.hidden = true;
@@ -222,7 +329,9 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
   input.addEventListener('input', () => {
     selected = 0;
     render();
+    placeCaret();
   });
+  for (const type of ['keyup', 'pointerup', 'select', 'scroll', 'focus']) input.addEventListener(type, placeCaret);
   root.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -270,6 +379,12 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
     el: root,
     open: show,
     close,
+    setCity(c) {
+      if (city) return;
+      city = c;
+      // After the palette in the page, so it stands over the scrim and under the panel (palette.css).
+      pins = createPins(parent, root, list, c, { quiet: false, over: true, paneLeft: screenEdge });
+    },
     get shown() {
       return open;
     },

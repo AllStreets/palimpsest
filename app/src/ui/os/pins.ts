@@ -48,11 +48,24 @@ export interface PinTarget {
   name: string;
   figure: string;
   tone: Tone | 'ask' | 'grant';
+  /** What the tag and the lock show in place of the number: the palette's kind designator ('RP', 'FM'). */
+  mark?: string;
 }
 
 export interface PinsOptions {
   /** Whether every standing district without a target gets a quiet pin (default true). */
   quiet?: boolean;
+  /**
+   * The panel floats over the pane instead of standing at its left (the Cmd+K palette, stage 4 Task 10): the pane
+   * is the whole window, the leader leaves the panel's right edge, and the leader and the lock's tag keep clear of
+   * the panel's box, read from layout.
+   */
+  over?: boolean;
+  /**
+   * Over only: where the pane starts, read on each show and resize. A screen open under the palette keeps its own
+   * panel: no pin or lock stands on it (stage 4 Task 10, round 1). Without it, the pane is the whole window.
+   */
+  paneLeft?: () => number;
 }
 
 export interface OsPins {
@@ -86,11 +99,31 @@ const ROW_MID_MAX = 34;
 const ROW_EDGE = 8;
 /** The leader's channels keep this far below the pane top and above the window's foot. */
 const CHANNEL = Object.freeze({ top: 18, foot: 30 });
+/** Over a floating panel the leader may run back under it, to a tower below it. */
+const OVER_LIMITS = Object.freeze({ ...ROUTE_LIMITS, back: true });
 /** The leader leaves from the panel's rail, this far right of its edge. */
 const RAIL = 2;
+/** A floating panel's right edge, this wide, is left out of what the leader avoids, so it can leave from there (past CLEAR less RAIL). */
+const PANEL_EDGE = 6;
+/** A lock tag that would stand under a floating panel drops this far below it. */
+const PANEL_GAP = 10;
 
 /** How many pin sets are showing: the plates come back only when none is. */
 let showing = 0;
+
+/**
+ * The pins that step back for another (stage 4 Task 10): while the palette is open, the screen's pins under it
+ * hide, and come back as it closes. Each set is shown or hidden by the screen that owns it; this only holds the
+ * showing back. Every set made registers its own sync here.
+ */
+let suspendedFor: OsPins | null = null;
+const syncs = new Set<() => void>();
+
+/** Every pin set but `owner` steps back until this is called again with null. */
+export function suspendPins(owner: OsPins | null): void {
+  suspendedFor = owner;
+  for (const sync of [...syncs]) sync();
+}
 
 interface Pin {
   /** Its subject's key. */
@@ -148,7 +181,8 @@ const tenth = (v: number): number => Math.round(v * 10) / 10;
 
 export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HTMLElement, city: OsCity | undefined, opts: PinsOptions = {}): OsPins {
   const quietOn = opts.quiet ?? true;
-  const root = el('div', 'os-pins');
+  const over = opts.over ?? false;
+  const root = el('div', over ? 'os-pins os-pins-over' : 'os-pins');
   root.setAttribute('aria-hidden', 'true');
   root.hidden = true;
   for (const [k, v] of Object.entries(tagCustomProperties())) root.style.setProperty(k, v);
@@ -215,6 +249,12 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
   let buildDirty = false;
 
   const view: View = { w: 0, h: 0, left: 0 };
+  /** Where the leader leaves: the panel's right edge (the pane's left, unless the panel floats over it). */
+  let railX = 0;
+  /** The floating panel's box, kept clear of the leader and the lock's tag (over only). */
+  let panelBox: Box | null = null;
+  /** The floating panel's left edge: a tower left of its middle is led to from there, the route mirrored. */
+  let panelLeft = 0;
   let paneTop = 0;
   let paneLeftWritten = -1;
   let teleBox: Box | null = null;
@@ -257,7 +297,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     if (pin.quiet) tag.append(el('span', 'os-pin-name', quietName(pin.at)));
     else {
       const lead = pin.targets[0];
-      tag.append(el('span', 'os-pin-n os-figs', pinLabel(pin.targets.map((t) => t.n))), el('span', 'os-pin-name', lead.name), el('span', 'os-pin-fig os-figs', lead.figure));
+      tag.append(el('span', 'os-pin-n os-figs', lead.mark ?? pinLabel(pin.targets.map((t) => t.n))), el('span', 'os-pin-name', lead.name), el('span', 'os-pin-fig os-figs', lead.figure));
     }
     // The plumb: a hairline from the mark down the tower's own line to a tick at its foot, with the number there,
     // so two pinned towers standing together on screen are told apart by where each one's line lands.
@@ -267,7 +307,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       pin.el.replaceChildren(el('span', 'os-pin-mark'), tag);
     } else {
       pin.plumb = el('span', 'os-pin-plumb');
-      pin.footTick = el('span', 'os-pin-foot os-figs', pinLabel(pin.targets.map((t) => t.n)).split(' ')[0]);
+      pin.footTick = el('span', 'os-pin-foot os-figs', pin.targets[0].mark ?? pinLabel(pin.targets.map((t) => t.n)).split(' ')[0]);
       pin.el.replaceChildren(pin.plumb, pin.footTick, el('span', 'os-pin-mark'), tag);
     }
     pin.plumbLen = NaN;
@@ -311,7 +351,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       pin.targets = ts;
       pin.quiet = ts.length === 0;
       pin.cand.quiet = pin.quiet;
-      const sig = pin.quiet ? '' : ts.map((t) => `${t.id}\u0001${t.n}\u0001${t.name}\u0001${t.figure}\u0001${t.tone}`).join('\u0002');
+      const sig = pin.quiet ? '' : ts.map((t) => `${t.id}\u0001${t.n}\u0001${t.name}\u0001${t.figure}\u0001${t.tone}\u0001${t.mark ?? ''}`).join('\u0002');
       if (sig !== pin.sig) {
         pin.sig = sig;
         draw(pin);
@@ -334,7 +374,8 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
   function drawActive(): void {
     const on = !!active && byAt.has(active.at);
     const shared = on ? byAt.get(active!.at)!.targets.map((t) => t.n) : [];
-    const key = on ? `${active!.id}\u0001${lockLabel(active!.n, shared)}\u0001${active!.name}\u0001${active!.figure}\u0001${active!.tone}` : '';
+    const label = on ? active!.mark ?? lockLabel(active!.n, shared) : '';
+    const key = on ? `${active!.id}\u0001${label}\u0001${active!.name}\u0001${active!.figure}\u0001${active!.tone}` : '';
     if (key === activeKey) return;
     activeKey = key;
     const newLock = on && active!.id !== activeId;
@@ -342,7 +383,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     const grant = on && active!.tone === 'grant';
     lock.classList.toggle('grant', grant);
     lines.classList.toggle('grant', grant);
-    lockN.textContent = on ? lockLabel(active!.n, shared) : '';
+    lockN.textContent = label;
     lockName.textContent = on ? active!.name : '';
     lockFig.textContent = on ? active!.figure : '';
     if (newLock) {
@@ -360,7 +401,13 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     if (measureDirty) {
       measureDirty = false;
       // offsetLeft and offsetWidth ignore transforms, so the panel's slide and lean do not move the pane's edge.
-      view.left = Math.round(panel.offsetLeft + panel.offsetWidth);
+      if (over) {
+        view.left = Math.max(0, Math.round(opts.paneLeft?.() ?? 0));
+        readPanel();
+      } else {
+        view.left = Math.round(panel.offsetLeft + panel.offsetWidth);
+        railX = view.left;
+      }
       view.w = window.innerWidth;
       view.h = window.innerHeight;
       paneTop = frameEl.offsetTop;
@@ -398,12 +445,22 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     }
     if (rowDirty) {
       rowDirty = false;
+      // A floating panel grows and shrinks with its rows, which is what marks the row dirty: read its box again.
+      if (over) readPanel();
       const r = activeRow?.isConnected ? activeRow.getBoundingClientRect() : null;
       const list = scroller.getBoundingClientRect();
       const y = r ? r.top + Math.min(r.height / 2, ROW_MID_MAX) : null;
       // A row scrolled out of the list has no leader: the lock stays, the line waits for the row.
       rowY = y !== null && y > list.top + ROW_EDGE && y < list.bottom - ROW_EDGE ? y : null;
     }
+  }
+
+  /** The floating panel's box from layout; its own right edge's few pixels are left out, where the leader leaves. */
+  function readPanel(): void {
+    const r = panel.getBoundingClientRect();
+    railX = Math.round(r.right);
+    panelLeft = Math.round(r.left);
+    panelBox = r.width > 0 ? { x0: r.left + PANEL_EDGE, y0: r.top, x1: r.right - PANEL_EDGE, y1: r.bottom } : null;
   }
 
   const project = (f: Frame, dy: number, out: Projected): Projected => {
@@ -435,6 +492,11 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       const t = lockTagBox(at, view, paneTop);
       tagBox = t.box;
       flip = t.flip;
+      // Over the palette, a tag that would stand under it drops below it whole.
+      if (panelBox && tagBox.x0 < panelBox.x1 + PANEL_EDGE && tagBox.x1 > panelBox.x0 && tagBox.y0 < panelBox.y1 && tagBox.y1 > panelBox.y0) {
+        const h = tagBox.y1 - tagBox.y0;
+        tagBox = { ...tagBox, y0: panelBox.y1 + PANEL_GAP, y1: panelBox.y1 + PANEL_GAP + h };
+      }
       reserved.push(tagBox, { x0: at.x - RING_KEEP, x1: at.x + RING_KEEP, y0: at.top - RING_KEEP, y1: at.top + RING_KEEP });
     }
 
@@ -460,6 +522,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
 
     avoid.length = 0;
     if (teleBox) avoid.push(teleBox);
+    if (panelBox) avoid.push(panelBox);
     if (tagBox) avoid.push(tagBox);
     for (const p of placed) if (p.box) avoid.push(p.box);
 
@@ -468,7 +531,10 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     let pts: ReturnType<typeof routeLeader> = null;
     const leaderWanted = !!at && rowY !== null;
     if (at && rowY !== null) {
-      const x0 = view.left + RAIL;
+      // Over the palette, a tower left of its middle is led to from its left edge: the same route, mirrored.
+      // Not when the panel's left edge stands over a screen's (the pane starts right of it): then from the right, back under.
+      const mirror = over && at.x < (panelLeft + railX) / 2 && panelLeft > view.left;
+      const x0 = mirror ? panelLeft - RAIL : railX + RAIL;
       const y0 = Math.round(Math.min(Math.max(rowY, paneTop + CHANNEL.top), view.h - CHANNEL.foot));
       keyNow.length = 0;
       keyNow.push(x0, y0, Math.round(at.x), Math.round(at.top), view.h);
@@ -476,7 +542,14 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       if (keyNow.length !== routeKey.length || keyNow.some((v, i) => v !== routeKey[i])) {
         routeKey = keyNow.slice();
         route = true;
-        pts = routeLeader({ x: x0, y: y0 }, { x: Math.round(at.x), y: Math.round(at.top), r: RING.reach }, avoid, paneTop + CHANNEL.top, view.h - CHANNEL.foot, ROUTE_LIMITS);
+        const ring = { x: Math.round(at.x), y: Math.round(at.top), r: RING.reach };
+        const lo = paneTop + CHANNEL.top;
+        const hi = view.h - CHANNEL.foot;
+        if (mirror) {
+          const W = view.w;
+          const flipped = routeLeader({ x: W - x0, y: y0 }, { ...ring, x: W - ring.x }, avoid.map((b) => ({ x0: W - b.x1, x1: W - b.x0, y0: b.y0, y1: b.y1 })), lo, hi, OVER_LIMITS);
+          pts = flipped ? flipped.map(([x, y]): [number, number] => [W - x, y]) : null;
+        } else pts = routeLeader({ x: x0, y: y0 }, ring, avoid, lo, hi, over ? OVER_LIMITS : ROUTE_LIMITS);
       }
     }
 
@@ -583,43 +656,62 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     rowDirty = true;
   };
 
-  return {
+  /** Whether the screen that owns these pins wants them shown; whether they do also depends on suspendPins. */
+  let wanted = false;
+
+  function doShow(): void {
+    if (shown) return;
+    shown = true;
+    root.hidden = false;
+    measureDirty = true;
+    framesDirty = true;
+    sizesDirty = true;
+    rowDirty = true;
+    routeKey = [];
+    window.addEventListener('resize', onResize);
+    fonts?.addEventListener('loadingdone', rowMoved);
+    if (!city) return;
+    // One set of labels: the city's own plates fade while the pins name the towers (pins.css).
+    if (showing++ === 0) document.documentElement.dataset.osPins = 'on';
+    unhook = city.onFrame(tick);
+  }
+
+  function doHide(): void {
+    if (!shown) return;
+    shown = false;
+    root.hidden = true;
+    window.removeEventListener('resize', onResize);
+    fonts?.removeEventListener('loadingdone', rowMoved);
+    if (unhook) {
+      unhook();
+      unhook = null;
+      if (--showing === 0) delete document.documentElement.dataset.osPins;
+    }
+    // Nothing stays drawn to flash at its old place when they show again.
+    for (const pin of pins) {
+      pin.shown = false;
+      pin.el.classList.remove('on');
+    }
+    lockOn = false;
+    lock.classList.remove('on');
+    linesOn = false;
+    lines.classList.remove('on');
+  }
+
+  const sync = (): void => {
+    if (wanted && (suspendedFor === null || suspendedFor === api)) doShow();
+    else doHide();
+  };
+  syncs.add(sync);
+
+  const api: OsPins = {
     show() {
-      if (shown) return;
-      shown = true;
-      root.hidden = false;
-      measureDirty = true;
-      framesDirty = true;
-      sizesDirty = true;
-      rowDirty = true;
-      routeKey = [];
-      window.addEventListener('resize', onResize);
-      fonts?.addEventListener('loadingdone', rowMoved);
-      if (!city) return;
-      // One set of labels: the city's own plates fade while the pins name the towers (pins.css).
-      if (showing++ === 0) document.documentElement.dataset.osPins = 'on';
-      unhook = city.onFrame(tick);
+      wanted = true;
+      sync();
     },
     hide() {
-      if (!shown) return;
-      shown = false;
-      root.hidden = true;
-      window.removeEventListener('resize', onResize);
-      fonts?.removeEventListener('loadingdone', rowMoved);
-      if (unhook) {
-        unhook();
-        unhook = null;
-        if (--showing === 0) delete document.documentElement.dataset.osPins;
-      }
-      // Nothing stays drawn to flash at its old place when they show again.
-      for (const pin of pins) {
-        pin.shown = false;
-        pin.el.classList.remove('on');
-      }
-      lockOn = false;
-      lock.classList.remove('on');
-      linesOn = false;
-      lines.classList.remove('on');
+      wanted = false;
+      sync();
     },
     setTargets(t) {
       targets = t.slice();
@@ -642,4 +734,5 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
       drawActive();
     },
   };
+  return api;
 }

@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import type { PaletteApi, PaletteWays } from '../app/src/ui/palette-sources.js';
 import { paletteSources, readAll } from '../app/src/ui/palette-sources.js';
 import { SCHOOL_SECTIONS, SCREENS } from '../app/src/router.js';
+import { parseSubject } from '../app/src/ui/os/subject.js';
 
 type Any = Record<string, unknown>;
 
@@ -215,4 +216,38 @@ test('readAll reads every source at once and a source that fails leaves the othe
   assert.ok(entries.some((e) => e.kind === 'firm'));
   assert.ok(entries.some((e) => e.kind === 'screen'));
   assert.equal(entries.some((e) => e.kind === 'job'), false);
+});
+
+// ---------------------------------------------------------------- where each entry stands in the city (stage 4 Task 10)
+
+test('every repo, firm and agent entry names its subject in the city; a job its floor once it has one, else its repo; screens and nets none', async () => {
+  const data = {
+    repos: [repo('acme/harbor-ledger'), repo('acme/quay')],
+    city: [district('acme/harbor-ledger', [floor('lit')])],
+    firms: [firm('quickset', 'Quickset', { agents: [agent('ola', 'Ola Bergstrom', 'quickset')] }), firm('kiln', 'Kiln', { status: 'bankrupt' })],
+    jobs: [job('j1', 'Fix the quay lights', { status: 'running' }), job('j2', 'Name the piers', { status: 'waiting', floorId: 'acme/harbor-ledger#job-j2' })],
+    school: { nets: [{ net: 'triage', status: 'thin', current: null }], voyages: [], graduates: [], grants: [] },
+  };
+  const { api, ways } = world(data);
+  const sources = paletteSources(api, ways);
+  const all = await readAll(sources);
+  const at = (key: string) => all.find((e) => e.key === key)?.at;
+  for (const e of all.filter((x) => ['repo', 'firm', 'agent', 'job'].includes(x.kind))) {
+    const s = e.at ? parseSubject(e.at) : null;
+    assert.ok(s, `${e.key} has a parseable subject (${e.at})`);
+  }
+  assert.equal(at('repo:acme/harbor-ledger'), 'repo:acme/harbor-ledger');
+  assert.equal(at('repo:acme/quay'), 'repo:acme/quay');
+  assert.equal(at('firm:quickset'), 'firm:quickset');
+  assert.equal(at('firm:kiln'), 'firm:kiln', 'a bankrupt firm keeps its key; the city decides whether it stands');
+  assert.equal(at('agent:ola'), 'agent:ola');
+  assert.equal(at('job:j1'), 'repo:acme/harbor-ledger', 'a job with no floor yet stands on its repo');
+  assert.deepEqual(parseSubject(at('job:j2')!), { kind: 'floor', repo: 'acme/harbor-ledger', floorId: 'acme/harbor-ledger#job-j2' }, 'a waiting job stands on its floor');
+  for (const e of all.filter((x) => x.kind === 'screen' || x.kind === 'net')) assert.equal(e.at, undefined, `${e.key} has no subject`);
+});
+
+test('each source carries a two-letter designator for its rows', () => {
+  const { api, ways } = world();
+  const marks = Object.fromEntries(paletteSources(api, ways).map((s) => [s.kind, s.mark]));
+  assert.deepEqual(marks, { screen: 'SC', repo: 'RP', firm: 'FM', agent: 'AG', job: 'JB', net: 'NT', voyage: 'VY', graduate: 'GR', grant: 'GT', brief: 'BR' });
 });

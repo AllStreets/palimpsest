@@ -75,6 +75,11 @@ export interface RouteLimits {
   maxConsiders?: number;
   /** The most points a route may have; a longer one is no route. */
   maxPoints?: number;
+  /**
+   * Whether the tower may stand left of the first stub, the leader running back under what it leaves from (a panel
+   * floating over the city, the palette's, stage 4 Task 10). Without it such a tower has no route.
+   */
+  back?: boolean;
 }
 
 /**
@@ -90,7 +95,7 @@ export function routeLeader(
   bottom: number,
   limits: RouteLimits = {},
 ): Point[] | null {
-  if (to.x < from.x + STUBS[0]) return null;
+  if (!limits.back && to.x < from.x + STUBS[0]) return null;
   const start: Point = [from.x, from.y];
   const maxPoints = limits.maxPoints ?? Infinity;
   let budget = limits.maxConsiders ?? Infinity;

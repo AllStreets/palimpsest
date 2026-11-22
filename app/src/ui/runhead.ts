@@ -5,6 +5,7 @@ import { repoCount } from './repos-words';
 import { createPalette, shortcutLabel } from './palette';
 import { guardPlates } from './plate-guard';
 import { weighKey } from './os/control';
+import type { OsCity } from './os/pins';
 
 export interface Runhead {
   /** The head itself, for the city's one-line notices to stand in. */
@@ -12,6 +13,8 @@ export interface Runhead {
   setRoute(route: Route): void;
   setConnected(n: number): void;
   setStopped(stopped: boolean): void;
+  /** The city once it stands, for the palette's lock (stage 4 Task 10). */
+  setCity(city: OsCity): void;
 }
 
 /**
@@ -88,5 +91,6 @@ export function createRunhead(parent: HTMLElement): Runhead {
     setStopped(on) {
       stopped.hidden = !on;
     },
+    setCity: (city) => palette.setCity(city),
   };
 }

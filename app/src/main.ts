@@ -487,6 +487,8 @@ async function main(): Promise<void> {
     standing: () => city.districts().map((repo) => subjectKey({ kind: 'repo', repo })),
     hold: (on) => city.hold(on),
   };
+  // The palette's lock (stage 4 Task 10): the highlighted row's subject in this same city.
+  runhead.setCity(osCity);
 
   /**
    * A log of frame times, one requestAnimationFrame callback to the next, for
