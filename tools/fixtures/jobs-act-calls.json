@@ -28,5 +28,27 @@
     "method": "POST",
     "path": "/api/repos/kestrel/fieldnotes/resume",
     "body": {}
+  },
+  {
+    "method": "POST",
+    "path": "/api/jobs/*/dismiss",
+    "body": {}
+  },
+  {
+    "method": "POST",
+    "path": "/api/jobs/*/repost",
+    "body": {}
+  },
+  {
+    "method": "POST",
+    "path": "/api/jobs/*/resume",
+    "body": {}
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/jobs/*",
+    "body": {
+      "tier": "low"
+    }
   }
 ]

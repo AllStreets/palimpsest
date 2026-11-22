@@ -21,6 +21,8 @@ import { fileURLToPath } from 'node:url';
 
 import type { Page, Request } from 'playwright';
 
+import type { Job } from '../shared/types.js';
+
 type Check = (ok: boolean, what: string) => void;
 
 const SIZE = { width: 1600, height: 1000 };
@@ -112,6 +114,8 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
   const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
     meant.push({ method, path, body });
   };
+  /** Undoes what the planted checks left, once the recorder has stopped. */
+  let restore: (() => Promise<void>) | null = null;
   try {
     await page.evaluate(() => {
       (window as unknown as { __noReload: boolean }).__noReload = true;
@@ -269,6 +273,56 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     const resumed = await within(page, 5000, async () => (await page.locator(`.sec-halted .halted-repo[data-repo="${which}"]`).count()) === 0);
     check(resumed, `Resume clears the halt on ${which}`);
 
+    // The four keys the seed cannot reach as he left it (Task 5, fix round 1): Dismiss and Tier on proposals,
+    // Repost on a failed job with an attempt left, Resume on a job halted on a repo that is not. Dismiss, Repost
+    // and Resume act on jobs planted here in the test's own home, so the seed's proposals and failures stay as
+    // the later checks expect; Tier acts on a seeded audit line and is set back once the writes are recorded.
+    const { openDb } = await import('../engine/db.js');
+    const { emit } = await import('../engine/events.js');
+    const planted: string[] = [];
+    const plant = (id: string, status: Job['status'], patch: Partial<Job>): void => {
+      const at = new Date().toISOString();
+      const j: Job = { id, repo: 'lantern/assay-kit', source: 'manual', issue: null, url: null, title: id, body: '', scope: [], acceptance: [], tier: 'low', value: 20, status, attempts: 0, postedAt: at, bidsCloseAt: null, awardedBid: null, runId: null, floorId: null, closedAt: null, excludedFirms: [], haltedFrom: null, ...patch };
+      openDb().prepare('INSERT OR REPLACE INTO jobs (id, repo, status, json, key) VALUES (?, ?, ?, ?, NULL)').run(j.id, j.repo, j.status, JSON.stringify(j));
+      emit('job.changed', { job: j, from: status });
+      planted.push(id);
+    };
+    plant('job-uitest-dismiss', 'proposed', { source: 'proposal', title: 'Planted proposal to dismiss' });
+    plant('job-uitest-repost', 'failed', { attempts: 1, title: 'Planted failure to repost' });
+    plant('job-uitest-resume', 'halted', { haltedFrom: 'open', haltNote: 'Planted halt to resume', title: 'Planted halt to resume' });
+    const rowOf = (id: string) => page.locator(`.job-row[data-job="${id}"]`);
+    const leaves = async (id: string, sec: string): Promise<boolean> => within(page, 4000, async () => (await page.locator(`.sec-${sec} .job-row[data-job="${id}"]`).count()) === 0);
+    check(await within(page, 4000, async () => (await rowOf('job-uitest-dismiss').locator('.job-dismiss').count()) === 1), 'a planted proposal stands with Dismiss');
+    mean('POST', '/api/jobs/job-uitest-dismiss/dismiss');
+    await rowOf('job-uitest-dismiss').locator('.job-dismiss').click();
+    check(await leaves('job-uitest-dismiss', 'proposed'), 'Dismiss takes the proposal off the board');
+    check(await within(page, 4000, async () => (await rowOf('job-uitest-repost').locator('.job-repost').count()) === 1), 'a failed job with an attempt left offers Repost');
+    mean('POST', '/api/jobs/job-uitest-repost/repost');
+    await rowOf('job-uitest-repost').locator('.job-repost').click();
+    check(await leaves('job-uitest-repost', 'failed'), 'Repost puts it back up for bids');
+    check(await within(page, 4000, async () => (await rowOf('job-uitest-resume').locator('.job-resume').count()) === 1), 'a job halted on a running repo offers Resume');
+    mean('POST', '/api/jobs/job-uitest-resume/resume');
+    await rowOf('job-uitest-resume').locator('.job-resume').click();
+    check(await leaves('job-uitest-resume', 'halted'), 'Resume puts the halted job back');
+    // Tier on an audit line: a tier it does not have, so the PATCH goes out.
+    const line = page.locator('.sec-proposed .audit-group .prop-line[data-job]').first();
+    const lineId = (await line.getAttribute('data-job').catch(() => null)) ?? '';
+    const lineTier = lineId ? ((await page.evaluate((x) => fetch(`/api/jobs/${encodeURIComponent(x)}`).then((r) => r.json()), lineId)) as { job: Job }).job.tier : null;
+    check(!!lineId && !!lineTier, `an audit line stands on the board with its tier (${lineId}, ${lineTier})`);
+    if (lineId && lineTier) {
+      const to = lineTier === 'low' ? 'high' : 'low';
+      mean('PATCH', `/api/jobs/${encodeURIComponent(lineId)}`, { tier: to });
+      await line.locator(`.prop-tier-choice[data-tier="${to}"]`).click();
+      const moved = await within(page, 4000, async () => ((await page.evaluate((x) => fetch(`/api/jobs/${encodeURIComponent(x)}`).then((r) => r.json()), lineId)) as { job: Job }).job.tier === to);
+      check(moved, `Tier on an audit line changes the proposal's tier (${lineTier} to ${to})`);
+    }
+    restore = async () => {
+      // After the writes are recorded: the seeded line's tier back, the planted jobs off the board for the later checks.
+      if (lineId && lineTier) await page.evaluate(([x, t]) => fetch(`/api/jobs/${encodeURIComponent(x)}`, { method: 'PATCH', headers: { 'x-palimpsest': '1', 'content-type': 'application/json' }, body: JSON.stringify({ tier: t }) }), [lineId, lineTier] as const);
+      // The dismissed proposal is already off the board (withdrawn by him); the reposted and resumed jobs are open.
+      for (const id of planted.filter((x) => x !== 'job-uitest-dismiss')) await page.evaluate((x) => fetch(`/api/jobs/${encodeURIComponent(x)}/withdraw`, { method: 'POST', headers: { 'x-palimpsest': '1' } }), id);
+    };
+
     // Filter by repo.
     await page.locator('.jobs-filter [data-repo="hoshi/kumo"]').click();
     const onlyKumo = await page.locator('.job-row[data-job]').evaluateAll((els) => els.every((e) => e.querySelector('.job-repo')?.textContent === 'kumo'));
@@ -300,12 +354,15 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
       const want = JSON.parse(readFileSync(JOBS_ACT_CALLS, 'utf8')) as JobsCall[];
       check(JSON.stringify(shape) === JSON.stringify(want), `the board's writes are main's contract (${shape.length} against ${want.length})`);
     }
+    await restore?.();
+    restore = null;
     // Rounds close by their time now, so this board's ticks award rounds a later check's clock would start runs
     // for, beside runs those checks watch (a second site on kumo beside Ola's waiting run). Withdrawn here, as he
     // could, so the later checks find the runs where the seed left them.
     await withdrawAwardedSince(page, started);
   } finally {
     recorder.stop();
+    await restore?.().catch(() => {});
     clock.stop();
     if (before) await page.setViewportSize(before);
   }
