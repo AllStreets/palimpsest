@@ -4653,6 +4653,7 @@ async function main(): Promise<void> {
     // UI_ONLY=school: the school towers' checks and shots on high, then on medium (Task 38's rounds).
     // UI_ONLY=schoolscreen: the school screen's checks and shots on the economy, then on the empty home (Task 30's rounds).
     // UI_ONLY=repos: the Repos screen's checks, its contract and its market part (screens redesign stage 4 Task 8's rounds).
+    // UI_ONLY=firms: the firms list, a firm's page and the agent page (screens redesign stage 4 Task 9's rounds).
     // UI_ONLY=jobs: the job board's checks and its act-call contract (screens redesign stage 4 Task 6's rounds).
     // UI_ONLY=brief: the Brief's checks and its act-call contract, then autonomy in it (screens redesign Task 17).
     // UI_ONLY=autonomy: his autonomy in the brief, Settings, the district page and a job page (Task 31's rounds).
@@ -4674,7 +4675,7 @@ async function main(): Promise<void> {
     // UI_ONLY=perfpass: the home guard on both tiers and a step down to medium in the middle of a ride (Phase 5 Task 15).
     // UI_ONLY=textures: the first city frame within 4 s over five cold loads, and SSIM 0.98 against the original textures (UI_TEXTURE_BASE) at four views (Task 14).
     const brandOnly = process.env.UI_ONLY === 'brand';
-    const spireOnly = ['brief', 'jobs', 'spire', 'revival', 'ribbon', 'tour', 'dossier', 'budget', 'campus', 'school', 'schoolscreen', 'autonomy', 'schoolsettings', 'lineage', 'street', 'people', 'traffic', 'close', 'haze', 'far', 'market', 'trees', 'lens', 'cull', 'hitches', 'textures', 'plates', 'perfpass'].includes(process.env.UI_ONLY ?? '');
+    const spireOnly = ['brief', 'jobs', 'firms', 'spire', 'revival', 'ribbon', 'tour', 'dossier', 'budget', 'campus', 'school', 'schoolscreen', 'autonomy', 'schoolsettings', 'lineage', 'street', 'people', 'traffic', 'close', 'haze', 'far', 'market', 'trees', 'lens', 'cull', 'hitches', 'textures', 'plates', 'perfpass'].includes(process.env.UI_ONLY ?? '');
     if (brandOnly && ready) {
       await brandChecks(page);
       // The every-screen and palette checks expect firms and agents (the firms screen's rows, the palette's tally and firm), so the economy is laid over the city first, as the full run has it by then.
@@ -4717,6 +4718,12 @@ async function main(): Promise<void> {
           const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
           if (k >= 0) consoleErrors.splice(k, 1);
         }
+      } else if (process.env.UI_ONLY === 'firms') {
+        // The Firms list, a firm's page and the agent page alone (screens redesign stage 4 Task 9's rounds). Lodestar's
+        // dark tower is sold first, as darkTowerChecks sells it in the full run, so the list meets it sold.
+        const { sellDarkTowers } = await import('../engine/market/treasury.js');
+        sellDarkTowers(Date.now());
+        await firmChecks(page, check, SHOTS);
       } else if (process.env.UI_ONLY === 'brief') {
         // The Brief alone (screens redesign Task 17's rounds): its checks and the act-call contract, then autonomy in it.
         await briefChecks(page, check, SHOTS);

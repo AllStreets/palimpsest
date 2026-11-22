@@ -1603,17 +1603,19 @@ async function main(): Promise<void> {
     const center = box.getCenter(new THREE.Vector3());
     return { center: center.setY(Math.min(center.y, 40)), size: Math.max(size.x, size.z, size.y * 0.8) };
   }
-  const firmsList = createFirms(document.body, { listen, onDismiss: toCity });
+  /** Back to the city over a firm's quarter: the firm page's flight, and the firms list's Fly there (stage 4 Task 9). */
+  const flyToQuarter = (firmId: string): void => {
+    navigate('city');
+    const f = quarterFrame(firmId);
+    // The same glide the inspector and a picked tower use.
+    if (f) city.flyTo(f.center, Math.max(160, f.size * 2.6));
+  };
+  const firmsList = createFirms(document.body, { listen, onDismiss: toCity, city: osCity, flyToQuarter });
   const firmPage = createFirmPage(document.body, {
     listen,
     onDismiss: toCity,
     quarterStands: (firmId) => servedQuarters.some((q) => q.firmId === firmId),
-    flyToQuarter(firmId) {
-      navigate('city');
-      const f = quarterFrame(firmId);
-      // The same glide the inspector and a picked tower use.
-      if (f) city.flyTo(f.center, Math.max(160, f.size * 2.6));
-    },
+    flyToQuarter,
   });
   const agentPage = createAgentPage(document.body, {
     listen,

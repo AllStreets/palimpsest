@@ -147,3 +147,48 @@ Left, below the anti-goal level:
 - The overview (`repos-overview.webp`) pins only the three districts its framing shows; the rest stand behind the eye or off the pane, as the pins rule (Review Focus 1).
 - The lock rests on the halted repo when nothing is hovered (the screen's fallback, as Jobs rests on the job waiting on him). Scrolled, its row can leave the view while the lock stays; the leader goes and the lock stays, as on the Brief.
 - The quiet rows' descriptions show only on hover or focus, as asked; the sample's quiet rows have none long enough to clip in the stills.
+
+## Task 9: Firms on the shell
+
+Each round sets the Firms stills beside Jobs' (`stills/task-6/jobs.webp`) and Repos' (`stills/task-8/repos.webp`) and names every difference in the head, the row rhythm, the keys and the type, then judges the signature: the wide balance rangefinder on every row, the bench line at -150 and zero marked, so the city's solvency reads down one column. The stills are under `stills/task-9/`, the before stills under `stills/before/firms*.webp`. The benched still plants a firm at -155 in the capture's own scratch home (`plantBenched`), never the real data home.
+
+### Round 1 (`firms-round1.webp`, `firms-1280-round1.webp`, `firms-hover-round1.webp`, `firms-scrolled-round1.webp`)
+
+Beside Jobs and Repos:
+
+- **Head.** The Brief's plate and 54 px title, the figures at 32 px as on Jobs and Repos: active, benched (in the bench's ink), bankrupt (in the fail ink, coral) and credits held. No rail and no field, so it is the shortest head of the three: about 234 px of 1000 at 1600 and about 233 of 800 at 1280 (Repos 243, Jobs 390). Folded, the 48 px bar with "Firms" and the four figures in small. The old screen's sentence of facts and its footer paragraph are gone; the footer's explanation of the measures stands as the figures' hover title.
+- **Row rhythm.** Repos' row, value for value: the 44 px designator column with the pin's number in corner ticks, a mono meta line (the quarter's root in amber), the 22 px Big Shoulders name, the readouts. The motto waits behind a hover over the meta line, as Repos' descriptions do (`firms-hover-round1.webp`). Lodestar's designator is its dark tower, every window out.
+- **Signature.** The rangefinders work: one scale on every row, the dashed bench line and the zero line in the same two columns down the list, the balance in a mono column at the right (237.08, 505.74, 285.30, -175.40, 203.28), so the city's solvency reads down the screen. The benched firm's run fills the space from zero back to the bench line in the bench's grey. But the run was a plain gradient bar, closer to a progress bar than an instrument, and the scale was ticked every tenth of its length, a ruling that meant nothing in credits.
+- **Words.** The benched row said bench three times: a "benched" readout, "72 h clock held" as another readout, and "benched, clock paused" under its balance. Every active row's meta line said "since 13 Nov", the same date on all five (the city seeded them together), so it said nothing. Lodestar's meta said "failed 19 Nov" beside "bankrupt 19 Nov" under its balance.
+- **Width.** The readouts sat in the name's column, short of the key column, so at 1280 every row's "30 floors" wrapped to a second line and the benched row's stipend wrapped too.
+- **Keys.** "Fly there" stood on every row in the look ink: five ice words in a column, louder than the names.
+
+Changes: the readouts run the full row (name column and key column). The bench readouts say only the state and the stipend ("benched", "+15 cr a day"); the clock stands once, under the balance ("clock held, 72 h", "bankrupt in 72 h", "bankrupt 19 Nov"), from one `balanceNote`. The meta line is the quarter alone. Fly there stands back until the row is aimed at, as Repos' Disconnect does (the lock's fallback row always shows it). The run is engraved, a strip of 2 px ticks at a 4 px pitch, in the family of Repos' floor strips and Jobs' rail. The list has Jobs' and Repos' section heads, "In the market" and "Bankrupt", each with its count.
+
+### Round 2 (`firms-round2.webp`, `firms-1280-round2.webp`, `firms-benched-round2.webp`)
+
+Beside Jobs and Repos:
+
+- **Head and sections.** Uniform: the section head is Jobs' and Repos' (amber name, rule, mono count), and the bankrupt firm stands under its own.
+- **Signature.** The engraved runs read as instruments now, and as kin of Repos' strips. One measure still meant nothing: the scale's ticks fell at tenths of a length that changes with the best balance on screen.
+- **Width.** Every active row fits one line of readouts at both widths. The benched row at 1280 still wrapped ("3 agents 11 floors" fell to a second line under "benched +15 cr a day"), so that row's height changed by accident with the window.
+
+Changes: the scale is ruled every 100 credits, counted from zero (`balanceModel().tick`), so a hundred credits is one length on every row and the ticks stand in columns down the list as the marks do. A benched firm's bench and stipend stand on a line of their own above its measures, inset in the bench's ink, as Repos sets a halt on its own line: deliberate at every width, never a wrap.
+
+### Round 3 (`firms-1280-round3.webp`, `firms-scrolled-round3.webp`, `firms-overview-round3.webp`, then final: `firms.webp`, `firms-hover.webp`, `firms-scrolled.webp`, `firms-1280.webp`, `firms-overview.webp`, `firms-benched.webp`, `firms-reduced-motion.webp`, `firms-closed.webp`)
+
+Beside Jobs and Repos:
+
+- **Head.** The Brief's plate and title, the 32 px figures, about 234 px of 1000 at 1600 and 233 of 800 at 1280. Folded (`firms-scrolled.webp`), the slim bar: "Firms 04 active 01 benched 01 bankrupt 1,056 credits held".
+- **Signature.** Down the column: the bench lines in one dashed line, zero in one solid line, the 100-credit ticks in columns, the runs to the right of zero for the four firms above it, back to the bench line for the benched, and Lodestar's coral needle on a dimmed scale. The balances read down the right edge. The marks are named ("bench", "0") on the first row and on the row aimed at, never on all six.
+- **Pins** (`firms-overview.webp`). Over the overview all five standing firms are pinned on their tallest towers, numbered in list order, each tag the balance ("237 cr", "-175 cr"); the lock and its leader stand on Kiln, the benched firm the fallback rests on. Lodestar, its tower sold to Quickset, has no pin and no number; its designator is the dark tower. In the screens framing only two quarters stand clear of the panel, so two pins show (`firms.webp`), as the pins rule.
+- **Benched** (`firms-benched.webp`, Ashlar & Vane planted at -155). Its row has the bench line, its run filling zero back to the bench line, -155.00 in the bench's grey and "clock held, 72 h" under it; the head counts two benched, and its pin says -155 cr with the lock and leader on its tower.
+- **Words.** The 1280 still has no accidental wrap. One repetition was left: Lodestar said "bankrupt" in its section head, in a coral readout, and under its balance. The readout went; the section and the dated note say it.
+- **Type and colour.** Big Shoulders and Azeret Mono only: market.css's old list rules (Newsreader names and mottos, the IBM Plex table heads) are removed by selector, and the balance figure is set in the mono under `.sheet.firms`. Nothing red: below zero is the warn ink, the bench its own grey, bankrupt the coral fail tone.
+- **Reduced motion** (`firms-reduced-motion.webp`, shot 0.7 s after opening) reads whole at once. **Closed** (`firms-closed.webp`): the pins are gone and the city's own plates are back.
+
+Left, below the anti-goal level:
+
+- A firm far below the bench line holds its needle at the scale's foot, as one at -155 does: the figure tells them apart, the rangefinder does not (it marks the bench, as asked).
+- Fly there is invisible until a row is aimed at; keyboard focus lights it at once (`:focus-within`), as Repos' Disconnect.
+- With one firm far richer than the rest, every other firm's run is short; the scale is the best balance on screen, by design.

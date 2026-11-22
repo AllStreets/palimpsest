@@ -3,15 +3,32 @@ import type { Firm, FirmView, Quarter, Reputation, Silhouette } from '../../../s
 import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
 import { cleanText, money, pct } from './board';
-import { button, createSheet, el, plural } from './controls';
+import { el, plural } from './controls';
+import { balanceAria, balanceModel, balanceNote, benchReadouts, FLY_THERE, firmPinFigure, firmReadouts, firmsFigures, streamWords } from './firms-words';
+import { ROOT_NAMES } from './inspector';
+import { osKey } from './os/control';
+import type { OsCity, PinTarget } from './os/pins';
+import { figure as headFigure, readoutRow } from './os/readout';
+import { mountScreen } from './os/screen';
+import { subjectKey } from './os/subject';
 import { coalesce, namesOf } from './pages';
-import { bankruptIn, benchMark, benchNote, benchWords, figure, firmsKey, firmsFacts, floorsBuilt, shortDate, soldTowers } from './story';
+import { bankruptIn, benchNote, benchWords, figure, firmsKey, floorsBuilt, shortDate, soldTowers } from './story';
 import './market.css';
+import './firms.css';
 import { clock } from './time-words';
 
 export interface FirmsScreen {
   show(): void;
   hide(): void;
+}
+
+export interface FirmsOptions {
+  listen(fn: (e: EngineEvent) => void): () => void;
+  onDismiss(): void;
+  /** The city under the pins: with it, every firm whose tower stands is pinned on it. */
+  city?: OsCity;
+  /** Back to the city over a firm's quarter: the firm page's own flight (main.ts). */
+  flyToQuarter?(firmId: string): void;
 }
 
 // ---------------------------------------------------------------- drawings shared by the firm and agent pages
@@ -117,32 +134,110 @@ export function grouped(n: number): string {
   return money(n);
 }
 
-// ---------------------------------------------------------------- the list
+// ---------------------------------------------------------------- the list (screens redesign stage 4, Task 9)
+
+/** At most this many firms are pinned, those nearest what the list shows (Review Focus 4). */
+const PIN_CAP = 20;
+
+/** What each drawn part last showed, so a part is drawn again only when what it says changes. */
+const drawn = new WeakMap<HTMLElement, string>();
 
 /**
- * Every firm of the market as a ledger row (#/firms): its name and motto,
- * its balance (set in rust below zero, with the hours it has left), its
- * reputation as three small engraved scales, its people and the floors it
- * has built. A bankrupt firm carries a dark marker and says who bought its
- * towers. Updates from the event stream.
+ * Sets `host`'s children from `build` when `key` changed since it was last drawn. A key or link that held focus
+ * inside it (marked data-focus) gets it back in the new drawing, so a balance moving never pulls focus off Fly there.
  */
-export function createFirms(parent: HTMLElement, opts: { listen(fn: (e: EngineEvent) => void): () => void; onDismiss(): void }): FirmsScreen {
-  const sheet = createSheet(parent, 'firms', 'Firms', opts.onDismiss);
-  const head = sheet.root.querySelector('.sheet-head')!;
-  const facts = el('p', 'sheet-facts');
-  head.append(facts);
-  const trouble = el('p', 'detail-trouble');
+function draw(host: HTMLElement, key: string, build: () => Array<Node | null>): void {
+  if (drawn.get(host) === key) return;
+  drawn.set(host, key);
+  const a = document.activeElement as HTMLElement | null;
+  const mark = a && host.contains(a) ? a.closest<HTMLElement>('[data-focus]')?.dataset.focus : undefined;
+  host.replaceChildren(...build().filter((n): n is Node => n !== null));
+  if (mark) host.querySelector<HTMLElement>(`[data-focus="${CSS.escape(mark)}"]`)?.focus({ preventScroll: true });
+}
+
+/** Whether any tower of the firm's quarter still stands in its name (not sold to another firm). */
+function towerStands(quarters: Quarter[], firmId: string): boolean {
+  return quarters.some((q) => q.firmId === firmId && q.towers.some((t) => (t.firmId ?? q.firmId) === firmId));
+}
+
+/**
+ * The signature: the firm's balance on one rangefinder shared by every row, from the bench line to the best balance
+ * on screen, the bench line and zero marked, so the city's solvency reads down one column. The run is drawn from
+ * zero to the balance. Bankrupt, it is hatched and dark. role=img, its reading in words.
+ */
+function balanceRange(f: FirmView, best: number): HTMLElement {
+  const m = balanceModel(f.balance, { best, bankrupt: f.status === 'bankrupt' });
+  const box = el('div', 'firm-range');
+  box.setAttribute('role', 'img');
+  box.setAttribute('aria-label', balanceAria(f));
+  box.dataset.tone = m.tone;
+  if (m.below) box.dataset.below = 'true';
+  box.style.setProperty('--at', `${m.pct}%`);
+  box.style.setProperty('--zero', `${m.zero}%`);
+  box.style.setProperty('--from', `${Math.min(m.pct, m.zero)}%`);
+  box.style.setProperty('--span', `${Math.abs(m.pct - m.zero)}%`);
+  box.style.setProperty('--tick', `${m.tick}%`);
+  const scale = el('div', 'firm-range-scale');
+  for (const mk of m.marks) {
+    const tick = el('span', 'firm-range-mark');
+    tick.dataset.mark = mk.label;
+    tick.style.setProperty('--x', `${mk.at}%`);
+    tick.append(el('span', 'firm-range-label os-figs', mk.label === 'bench' ? 'bench' : '0'));
+    scale.append(tick);
+  }
+  scale.append(el('span', 'firm-range-run'), el('span', 'firm-range-head'));
+  box.append(scale);
+  return box;
+}
+
+/**
+ * Every firm of the market on the screens' shell (#/firms). The signature is
+ * the balance instruments: each firm a row with its name (the motto behind a
+ * hover), its readouts and a wide balance rangefinder, every rangefinder on
+ * one scale with the bench line and zero marked, so the whole city's solvency
+ * reads down one column, the balance itself in the column at the right. A
+ * bankrupt firm goes dark: hatched, its towers' sale in one line. A benched
+ * firm carries the bench readout and its stipend clock. Every firm whose
+ * tower stands is pinned on it in the city, with Fly there to go to it. The
+ * screen only reads: its one write is none. Updates from the event stream.
+ */
+export function createFirms(parent: HTMLElement, opts: FirmsOptions): FirmsScreen {
+  const screen = mountScreen(parent, 'firms', { title: 'Firms', onDismiss: opts.onDismiss, city: opts.city, quietPins: false, cap: PIN_CAP });
+  const { head, list: body } = screen;
+
+  const figs = el('div', 'firms-figs');
+  figs.title = firmsKey();
+  // The slim bar the head folds to once the list scrolls: the title and the figures in small, for the eye.
+  const slim = el('div', 'firms-slim');
+  slim.setAttribute('aria-hidden', 'true');
+  const slimFigs = el('span', 'firms-slim-figs os-figs');
+  slim.append(el('span', 'firms-slim-title', 'Firms'), slimFigs);
+  head.append(figs, slim);
+
+  const trouble = el('p', 'firms-trouble');
   trouble.hidden = true;
-  const ledger = el('div', 'firm-ledger');
-  ledger.setAttribute('role', 'table');
-  ledger.setAttribute('aria-label', 'The firms');
-  const key = el('p', 'jobs-key firms-key', firmsKey());
-  sheet.body.append(trouble, ledger, key);
+  // Two sections, as Jobs and Repos have theirs: the firms still trading, and the bankrupt below them.
+  const openHead = sectionHead('In the market', 'open');
+  const roster = el('ol', 'firm-roster');
+  roster.setAttribute('aria-labelledby', openHead.el.id);
+  const goneHead = sectionHead('Bankrupt', 'gone');
+  const goneRoster = el('ol', 'firm-roster firm-gone');
+  goneRoster.setAttribute('aria-labelledby', goneHead.el.id);
+  body.append(trouble, openHead.el, roster, goneHead.el, goneRoster);
+
+  function sectionHead(text: string, k: string): { el: HTMLElement; count: HTMLElement } {
+    const h = el('h2', 'firms-sec');
+    h.id = `firms-sec-${k}`;
+    const count = el('span', 'firms-sec-count os-figs');
+    h.append(el('span', 'firms-sec-name', text), count);
+    return { el: h, count };
+  }
 
   let firms: FirmView[] = [];
   let quarters: Quarter[] = [];
   let unlisten: (() => void) | null = null;
   let timer: ReturnType<typeof setInterval> | null = null;
+  const rows = new Map<string, HTMLElement>();
 
   const read = coalesce(async () => {
     try {
@@ -160,109 +255,174 @@ export function createFirms(parent: HTMLElement, opts: { listen(fn: (e: EngineEv
     if (/^(credits\.moved|firm\.|agent\.|tower\.|floor\.|job\.awarded|merge\.|run\.ended|inspection\.done)/.test(e.type)) read();
   }
 
-  function headRow(): HTMLElement {
-    const r = el('div', 'firm-head');
-    r.setAttribute('role', 'row');
-    for (const [cls, text] of [
-      ['c-name', 'Firm'],
-      ['c-g', 'Pass rate'],
-      ['c-g', 'Calibration'],
-      ['c-g', 'Durability'],
-      ['c-n', 'Agents'],
-      ['c-n', 'Floors'],
-      ['c-bal', 'Balance, credits'],
-    ]) {
-      const c = el('span', `firm-th ${cls}`, text);
-      c.setAttribute('role', 'columnheader');
-      r.append(c);
+  function rowFor(id: string): HTMLElement {
+    let li = rows.get(id);
+    if (!li) {
+      li = el('li', 'firm-row');
+      li.dataset.firm = id;
+      rows.set(id, li);
     }
-    return r;
+    return li;
   }
 
-  function row(f: FirmView, names: ReturnType<typeof namesOf>, now: number): HTMLElement {
+  function fill(li: HTMLElement, f: FirmView, n: number | null, stands: boolean, best: number, names: ReturnType<typeof namesOf>, now: number): void {
     const gone = f.status === 'bankrupt';
     const onBench = benched(f);
-    const r = el('div', `firm-row${gone ? ' bankrupt' : ''}${onBench ? ' benched' : ''}${f.balance < 0 ? ' below' : ''}`);
-    r.setAttribute('role', 'row');
-    r.dataset.firm = f.id;
+    const floors = floorsBuilt(quarters, f.id);
+    const sold = gone ? soldTowers(quarters, f.id) : [];
+    const darkLeft = gone ? (quarters.find((q) => q.firmId === f.id)?.towers.length ?? 0) - sold.length : 0;
+    const said = [...benchReadouts(f), ...firmReadouts(f, floors)];
+    const hour = Math.floor(now / 3_600_000);
+    li.classList.toggle('bankrupt', gone);
+    li.classList.toggle('benched', onBench);
+    li.classList.toggle('below', f.balance < 0);
+    li.dataset.tone = balanceModel(f.balance, { bankrupt: gone }).tone;
+    if (n !== null) li.dataset.target = f.id;
+    else delete li.dataset.target;
+    const key = JSON.stringify([f, n, stands, best, floors, sold, darkLeft, hour, said, sold.map((s) => [names.agent(s.agentId), names.firm(s.buyer)])]);
+    draw(li, key, () => {
+      // The designator: the pin's number in corner ticks; a bankrupt firm's dark tower; a hairline for a firm not pinned.
+      const des = el('span', 'firm-des os-figs', n !== null ? String(n).padStart(2, '0') : '');
+      if (gone) {
+        des.classList.add('firm-dark');
+        des.title = 'Bankrupt: its towers went dark';
+        des.append(silhouetteGlyph('plain', { dark: true }));
+      }
+      des.setAttribute('aria-hidden', 'true');
 
-    const name = el('div', 'firm-cell c-name');
-    name.setAttribute('role', 'cell');
-    const line = el('div', 'firm-name-line');
-    if (gone) {
-      // The dark marker: its quarter's towers as they stood the night it failed, every window out.
-      const dark = el('span', 'firm-dark');
-      dark.title = 'Bankrupt: its towers went dark';
-      dark.append(silhouetteGlyph('plain', { dark: true }));
-      line.append(dark);
-    }
-    const a = el('a', 'firm-name', cleanText(f.name, 80));
-    a.href = placeHref('firm', f.id);
-    line.append(a);
-    if (onBench) {
-      const mark = el('span', 'firm-bench', benchMark());
-      mark.title = benchWords(f.balance, bankruptIn(f.negativeSince, Date.now(), f.benchedSince ?? new Date().toISOString()));
-      line.append(mark);
-    }
-    name.append(line, el('p', 'firm-motto', cleanText(f.motto, 160)));
-    const sold = soldTowers(quarters, f.id);
-    if (gone) {
-      const t = el('p', 'firm-towers');
-      const dark = (quarters.find((q) => q.firmId === f.id)?.towers.length ?? 0) - sold.length;
-      const parts = sold.map((s) => `${names.agent(s.agentId)}’s tower bought by ${names.firm(s.buyer)}`);
-      if (dark > 0) parts.push(`${plural(dark, 'tower')} dark, for sale`);
-      t.textContent = parts.length ? `${parts.join('; ')}.` : 'No towers stood.';
-      name.append(t);
-    }
-    r.append(name);
+      const main = el('div', 'firm-main');
+      const sub = el('div', 'firm-sub');
+      const meta = el('p', 'firm-meta os-figs');
+      meta.append(el('span', 'firm-root', `${ROOT_NAMES[f.root] ?? f.root} quarter`));
+      const motto = cleanText(f.motto, 160);
+      sub.append(meta);
+      if (motto) sub.append(el('p', 'firm-motto', motto));
+      const title = el('h3', 'firm-title');
+      const a = el('a', 'firm-name', cleanText(f.name, 80));
+      a.href = placeHref('firm', f.id);
+      a.dataset.focus = 'name';
+      if (motto) a.title = motto;
+      title.append(a);
+      main.append(sub, title);
+      // The readouts run the row's width, under the name and its key. A benched firm's bench and stipend stand on a
+      // line of their own above them, marked in the bench's ink, as Repos marks a halt.
+      const figs = readoutRow(firmReadouts(f, floors));
+      figs?.classList.add('firm-reads');
+      const benchLine = readoutRow(benchReadouts(f));
+      benchLine?.classList.add('firm-bench-line');
+      let towers: HTMLElement | null = null;
+      if (gone) {
+        const parts = sold.map((x) => `${names.agent(x.agentId)}’s tower bought by ${names.firm(x.buyer)}`);
+        if (darkLeft > 0) parts.push(`${plural(darkLeft, 'tower')} dark, for sale`);
+        towers = el('p', 'firm-towers', parts.length ? `${parts.join('; ')}.` : 'No towers stood.');
+        towers.title = towers.textContent ?? '';
+      }
 
-    for (const m of measures(f.reputation)) {
-      const c = el('div', `firm-cell c-g g-${m.key}`);
-      c.setAttribute('role', 'cell');
-      c.append(el('span', 'firm-g-num', m.said), gauge(m.value, m.label));
-      r.append(c);
-    }
-    const working = f.agents.filter((x) => !x.retired).length;
-    const people = el('div', 'firm-cell c-n', String(gone ? f.agents.length : working));
-    people.setAttribute('role', 'cell');
-    people.title = gone ? `${plural(f.agents.length, 'agent')}, all retired` : `${plural(working, 'working agent')}${f.agents.length > working ? `, ${f.agents.length - working} retired` : ''}`;
-    const built = el('div', 'firm-cell c-n', String(floorsBuilt(quarters, f.id)));
-    built.setAttribute('role', 'cell');
-    built.title = 'Floors its agents built: merged work, and work waiting on your review';
-    const bal = balanceCell(f, now);
-    bal.classList.add('firm-cell', 'c-bal');
-    bal.setAttribute('role', 'cell');
-    r.append(people, built, bal);
-    return r;
+      const keys = el('div', 'firm-keys');
+      if (stands && opts.flyToQuarter) {
+        const fly = osKey(FLY_THERE, 'look', () => opts.flyToQuarter?.(f.id), { className: 'firms-fly' });
+        fly.dataset.focus = 'fly';
+        fly.setAttribute('aria-label', `${FLY_THERE}: ${cleanText(f.name, 80)}’s quarter`);
+        keys.append(fly);
+      }
+
+      const range = balanceRange(f, best);
+      // The balance as the books have it, its clock under it (the title keeps the full sentence).
+      const bal = balanceCell(f, now);
+      bal.querySelector('.firm-bal-note')?.remove();
+      const note = balanceNote(f, now);
+      if (note) bal.append(el('span', 'firm-bal-note', note));
+      return [des, main, keys, benchLine, figs, towers, range, bal];
+    });
   }
 
-  let lastKey = '';
   function render(): void {
-    if (!sheet.shown) return;
+    if (!screen.shown) return;
     const now = Date.now();
-    const hour = Math.floor(now / 3_600_000);
-    const k = JSON.stringify([firms, quarters.map((q) => q.towers.map((t) => [t.firmId, t.floors.length])), hour]);
-    if (k === lastKey) return;
-    lastKey = k;
     const names = namesOf(firms);
-    facts.textContent = firmsFacts(firms);
-    ledger.replaceChildren(headRow(), ...firms.map((f) => row(f, names, now)));
+    // The open firms in the engine's order, then the bankrupt below them.
+    const ordered = [...firms.filter((f) => f.status !== 'bankrupt'), ...firms.filter((f) => f.status === 'bankrupt')];
+    const best = Math.max(0, ...ordered.filter((f) => f.status !== 'bankrupt').map((f) => f.balance).filter(Number.isFinite));
+    const numbers = new Map<string, number>();
+    const stands = new Map<string, boolean>();
+    for (const f of ordered) {
+      const s = towerStands(quarters, f.id);
+      stands.set(f.id, s);
+      if (s) numbers.set(f.id, numbers.size + 1);
+    }
+
+    const place = (list: HTMLElement, fs: FirmView[]): void => {
+      fs.forEach((f, i) => {
+        const li = rowFor(f.id);
+        fill(li, f, numbers.get(f.id) ?? null, stands.get(f.id) ?? false, best, names, now);
+        // Keep the order without moving rows already in place: moving a node drops its focus.
+        if (list.children[i] !== li) {
+          const focused = li.contains(document.activeElement) ? (document.activeElement as HTMLElement) : null;
+          list.insertBefore(li, list.children[i] ?? null);
+          focused?.focus({ preventScroll: true });
+        }
+      });
+    };
+    const open = ordered.filter((f) => f.status !== 'bankrupt');
+    const gone = ordered.filter((f) => f.status === 'bankrupt');
+    place(roster, open);
+    place(goneRoster, gone);
+    for (const [id, li] of rows) {
+      const f = ordered.find((x) => x.id === id);
+      if (f && li.parentElement === (f.status === 'bankrupt' ? goneRoster : roster)) continue;
+      if (!f) rows.delete(id);
+      li.remove();
+    }
+    const pad = (k: number): string => String(k).padStart(2, '0');
+    openHead.count.textContent = pad(open.length);
+    goneHead.count.textContent = pad(gone.length);
+    openHead.el.hidden = open.length === 0;
+    goneHead.el.hidden = gone.length === 0;
+
+    const figures = firmsFigures(firms);
+    const fk = JSON.stringify(figures);
+    if (drawn.get(figs) !== fk) {
+      drawn.set(figs, fk);
+      figs.replaceChildren(...figures.map((x) => headFigure(x.value, x.label, x.tone)));
+      slimFigs.replaceChildren(
+        ...figures.map((x) => {
+          const s = el('span', `firms-slim-fig${x.tone ? ` tone-${x.tone}` : ''}`);
+          s.append(el('b', '', x.value), document.createTextNode(` ${x.label}`));
+          return s;
+        }),
+      );
+    }
+
+    // Every firm whose tower stands is a target, numbered in list order, toned by its balance.
+    const targets: PinTarget[] = ordered
+      .filter((f) => numbers.has(f.id))
+      .map((f) => ({
+        id: f.id,
+        n: numbers.get(f.id)!,
+        at: subjectKey({ kind: 'firm', firmId: f.id }),
+        name: cleanText(f.name, 40),
+        figure: f.status === 'bankrupt' ? 'bankrupt' : firmPinFigure(f),
+        tone: balanceModel(f.balance, { bankrupt: f.status === 'bankrupt' }).tone,
+      }));
+    // The lock rests first on a firm in trouble: benched, else below zero.
+    const trouble1 = targets.find((t) => ordered.find((f) => f.id === t.id && benched(f))) ?? targets.find((t) => ordered.find((f) => f.id === t.id && f.status === 'active' && f.balance < 0));
+    screen.setTargets(targets, trouble1?.id);
+    screen.setStream(streamWords(ordered));
   }
 
   return {
     show() {
-      if (!sheet.shown) {
-        sheet.show();
+      if (!screen.shown) {
+        screen.show();
         unlisten = opts.listen(onEvent);
-        // "bankrupt in 31 h" counts down by itself.
+        // "72 h to bankrupt" counts down by itself.
         timer = setInterval(render, 60_000);
       }
-      lastKey = '';
       render();
       read();
     },
     hide() {
-      sheet.hide();
+      screen.hide();
       unlisten?.();
       unlisten = null;
       if (timer) clearInterval(timer);

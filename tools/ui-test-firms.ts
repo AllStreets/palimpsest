@@ -8,6 +8,12 @@
  * workflow shape and the hired specialist's lineage, and Follow points at
  * the persona. A firm below zero reads its hours left in rust.
  *
+ * The list is on the screens' shell (screens redesign stage 4, Task 9): its
+ * head's figures, a balance rangefinder on every row with the bench line and
+ * zero in one column, a pin on every firm's tower that stands and none for
+ * Lodestar's sold one, Fly there as a look key, a benched firm's readouts,
+ * and no request but a GET from the list.
+ *
  * Saves firms.png, firms-negative.png, firm.png, firm-books.png,
  * firm-bankrupt.png, agent.png, agent-persona.png and agent-tower.png at 1600 x 1000 for the quality rounds.
  */
@@ -49,25 +55,81 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
   try {
     const firms = await api<FirmView[]>(page, '/api/firms');
 
-    // ------------------------------------------------------------ the firms list
+    // ------------------------------------------------------------ the firms list (screens redesign stage 4, Task 9)
+    // The list only reads: from its opening to the end of its own checks, no request but a GET leaves it.
+    const written: string[] = [];
+    const onRequest = (r: { method(): string; url(): string }): void => {
+      if (r.method() !== 'GET' && /\/api\//.test(r.url())) written.push(`${r.method()} ${new URL(r.url()).pathname}`);
+    };
+    page.on('request', onRequest);
     await go(page, '#/firms');
     const rows = page.locator('.sheet.firms .firm-row');
     check(await within(page, 6000, async () => (await rows.count()) === 6), `the firms list shows six firms (${await rows.count()})`);
     check((await page.evaluate(() => document.body.dataset.route)) === 'firms', 'the route is the firms list');
     check((await page.locator('.runhead-link[data-route="firms"]').getAttribute('aria-current')) === 'page', 'the running head marks Firms');
+    // The head: the title, then the figures, on the screens' shell.
+    check((await page.locator('.sheet.firms.os-panel h1.sheet-title').textContent()) === 'Firms', `the title is Firms (${await page.locator('.sheet.firms .sheet-title').textContent()})`);
+    const labels = await page.locator('.sheet.firms .sheet-head .os-figure .os-label').allTextContents();
+    check(JSON.stringify(labels) === JSON.stringify(['Active', 'Benched', 'Bankrupt', 'Credits held']), `the head's figures: active, benched, bankrupt, credits held (${labels.join(', ')})`);
+    check((await page.locator('.sheet.firms .firm-row svg.gauge').count()) === 0 && (await page.locator('.sheet.firms .firm-row[data-firm="quickset"] .os-readouts').count()) === 1, 'the gauges became readouts');
+    const qsRead = ((await page.locator('.sheet.firms .firm-row[data-firm="quickset"] .os-readouts').textContent()) ?? '').replace(/\s+/g, ' ');
+    check(/pass/.test(qsRead) && /calibrated/.test(qsRead) && /durable/.test(qsRead) && /agents?/.test(qsRead) && /floors?/.test(qsRead) && !/NaN|null|undefined/.test(qsRead), `a firm reads its pass rate, calibration, durability, agents and floors (${qsRead})`);
     const bankrupt = page.locator('.sheet.firms .firm-row.bankrupt');
     check((await bankrupt.count()) === 1 && /Lodestar/.test((await bankrupt.locator('.firm-name').textContent()) ?? ''), 'one firm is bankrupt: Lodestar, with its dark marker');
     check((await bankrupt.locator('.firm-dark').count()) === 1, 'the bankrupt row carries the dark marker');
     check(/bought by Quickset/.test((await bankrupt.textContent()) ?? ''), `its sold tower says bought by Quickset (${((await bankrupt.locator('.firm-towers').textContent()) ?? '').trim()})`);
-    check((await page.locator('.sheet.firms .firm-row').first().locator('svg.gauge').count()) === 3, 'each firm shows three hand-drawn gauges: pass rate, calibration, durability');
+    const dark = await bankrupt.evaluate((r) => ({ hatch: getComputedStyle(r).backgroundImage, ink: getComputedStyle(r.querySelector('.firm-bal-num')!).color, tone: r.querySelector<HTMLElement>('.firm-range')?.dataset.tone }));
+    check(/repeating-linear-gradient/.test(dark.hatch) && dark.tone === 'fail', `Lodestar's row is dark: hatched, its balance in the fail tone (${dark.tone})`);
+    // The signature: a balance rangefinder on every row, its bench line and its zero standing in one column down the list.
+    // No named function inside the page: tsx's __name helper is not there.
+    const scale = await page.evaluate(() => {
+      const at: Record<string, number[]> = { bench: [], zero: [] };
+      for (const m of document.querySelectorAll<HTMLElement>('.sheet.firms .firm-row .firm-range [data-mark]')) {
+        const x = Math.round(m.getBoundingClientRect().left);
+        const list = at[m.dataset.mark ?? ''];
+        if (list && !list.includes(x)) list.push(x);
+      }
+      const ranges = [...document.querySelectorAll<HTMLElement>('.sheet.firms .firm-row .firm-range')];
+      return { bench: at.bench, zero: at.zero, ranges: ranges.length, labelled: ranges.every((r) => r.getAttribute('role') === 'img' && /bench line at −150/.test(r.getAttribute('aria-label') ?? '')) };
+    });
+    check(scale.ranges === 6 && scale.bench.length === 1 && scale.zero.length === 1 && scale.zero[0] > scale.bench[0], `every row's balance rangefinder marks the bench line and zero in one column (${JSON.stringify(scale)})`);
+    check(scale.labelled, 'and each says its reading in words');
     const qs = firms.find((f) => f.id === 'quickset')!;
     const qrow = page.locator('.sheet.firms .firm-row[data-firm="quickset"]');
     // The balance as the engine has it now, read beside the page's figure.
     const [shownBal, nowBal] = await Promise.all([qrow.locator('.firm-bal-num').textContent(), api<FirmView[]>(page, '/api/firms').then((fs) => fs.find((f) => f.id === 'quickset')!.balance)]);
     check(num(shownBal) === nowBal, `a firm's balance reads as its books do (${shownBal} against ${nowBal})`);
     check((await qrow.locator('.firm-motto').textContent()) === qs.motto, 'and its motto');
+    check((await qrow.locator('.firm-motto').evaluate((m) => Number(getComputedStyle(m).opacity))) < 0.1, 'which waits behind a hover');
+    await qrow.hover();
+    check(await within(page, 1500, async () => (await qrow.locator('.firm-motto').evaluate((m) => Number(getComputedStyle(m).opacity))) > 0.9), 'and shows on hover');
+    // The pins: every firm with a tower standing, on its tower, and none for a firm whose towers are gone.
+    const pinned = await page.evaluate(async () => {
+      const fs = (await fetch('/api/firms').then((r) => r.json())) as Array<{ id: string }>;
+      const qs = (await fetch('/api/quarters').then((r) => r.json())) as Array<{ firmId: string; towers: Array<{ firmId?: string }> }>;
+      const want = fs.filter((f) => qs.some((q) => q.firmId === f.id && q.towers.some((t) => (t.firmId ?? q.firmId) === f.id))).map((f) => `firm:${f.id}`);
+      const layer = [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden])')];
+      const pins = layer.flatMap((l) => [...l.querySelectorAll<HTMLElement>('.os-pin')]).filter((p) => !p.classList.contains('quiet'));
+      return { want, at: pins.map((p) => p.dataset.at ?? ''), on: pins.filter((p) => p.classList.contains('on')).length, layers: layer.length };
+    });
+    check(pinned.layers === 1 && pinned.want.length > 0 && pinned.want.every((k) => pinned.at.includes(k)) && pinned.at.every((k) => pinned.want.includes(k)), `a pin stands on every firm's tower that stands (${pinned.want.length} wanted; ${pinned.at.join(', ')})`);
+    // Over the city's home framing, where the quarters stand in view, the pins show on their towers.
+    await page.evaluate(() => (window as unknown as { __palimpsest: { home(): void } }).__palimpsest.home());
+    const shown = async (): Promise<number> => page.locator('.os-pins:not([hidden]) .os-pin.on:not(.quiet)').count();
+    check(await within(page, 6000, async () => (await shown()) > 0), `and they show over the city from home (${await shown()} shown; ${pinned.on} where the camera stood)`);
+    check(!pinned.at.includes('firm:lodestar') && (await bankrupt.getAttribute('data-target')) === null, 'Lodestar, its tower sold, has no pin and its row no target');
+    // Fly there: a look key on each row with a tower standing, none on Lodestar's.
+    const flies = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.sheet.firms .firm-row')].map((r) => ({ id: r.dataset.firm, w: r.querySelector<HTMLElement>('.firms-fly')?.dataset.weight ?? null })));
+    check(flies.filter((f) => f.id !== 'lodestar').every((f) => f.w === 'look') && flies.find((f) => f.id === 'lodestar')?.w === null, `each standing firm's row has Fly there as a look key, Lodestar's none (${JSON.stringify(flies)})`);
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'firms.png') });
+    await rows.nth(2).hover();
+    await page.locator('.sheet.firms .firm-row[data-firm="kiln"] .firms-fly').click();
+    check(await within(page, 4000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'city'), 'Fly there from the list returns to the city, over its quarter');
+    page.off('request', onRequest);
+    check(written.length === 0, `the list sends only GETs (${written.join(', ') || 'none other'})`);
+    await go(page, '#/firms');
+    await within(page, 5000, async () => (await rows.count()) === 6);
 
     // ------------------------------------------------------------ a firm's page
     await qrow.locator('.firm-name').click();
@@ -205,16 +267,26 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
     openDb().prepare('INSERT INTO firms (id, json) VALUES (?, ?)').run(overdraft.id, JSON.stringify(overdraft));
     // Its debt is an unsettled charge, the way a firm goes below zero between settles; removed with the firm.
     const debtRow = Number(openDb().prepare("INSERT INTO credits (at, firm_id, run_id, kind, amount, usd, json) VALUES (?, ?, NULL, 'run', 340.21, NULL, '{}')").run(new Date().toISOString(), overdraft.id).lastInsertRowid);
+    // And a firm on the bench, at -155, planted the same way and removed with it (Task 9): its bench readouts.
+    const bench: Firm = { ...overdraft, id: 'bench-check', name: 'Benchmark & Co', slot: 991, balance: -155, benchedSince: new Date().toISOString() };
+    openDb().prepare('INSERT INTO firms (id, json) VALUES (?, ?)').run(bench.id, JSON.stringify(bench));
+    const benchRow = Number(openDb().prepare("INSERT INTO credits (at, firm_id, run_id, kind, amount, usd, json) VALUES (?, ?, NULL, 'run', 455, NULL, '{}')").run(new Date().toISOString(), bench.id).lastInsertRowid);
     try {
       await go(page, '#/firms');
       const srow = page.locator(`.sheet.firms .firm-row[data-firm="${overdraft.id}"]`);
       check(await within(page, 5000, async () => /bankrupt in 72 h/.test((await srow.locator('.firm-bal').textContent()) ?? '')), `a firm below zero says how long it has (${await srow.locator('.firm-bal').textContent()})`);
       check((await srow.locator('.firm-bal.neg').count()) === 1, 'its balance is set in rust');
+      check((await srow.locator('.firm-range').getAttribute('data-tone')) === 'warn', `and its rangefinder is a warning (${await srow.locator('.firm-range').getAttribute('data-tone')})`);
+      const brow = page.locator(`.sheet.firms .firm-row[data-firm="${bench.id}"]`);
+      check(await within(page, 5000, async () => (await brow.count()) === 1), 'a benched firm stands on the list');
+      const benchSaid = (await brow.locator('.os-readouts').allTextContents()).join(' ').replace(/\s+/g, ' ');
+      const benchNote = (await brow.locator('.firm-bal-note').textContent()) ?? '';
+      check((await brow.evaluate((r) => r.classList.contains('benched'))) && (await brow.locator('.firm-range').getAttribute('data-tone')) === 'benched' && /benched/.test(benchSaid) && /\+15 cr\s*a day/.test(benchSaid) && /^clock held, \d+ h$/.test(benchNote), `a benched firm carries the bench readout and its stipend, its clock held under its balance (${benchSaid}; ${benchNote})`);
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(shots, 'firms-negative.png') });
     } finally {
-      openDb().prepare('DELETE FROM credits WHERE id = ?').run(debtRow);
-      openDb().prepare('DELETE FROM firms WHERE id = ?').run(overdraft.id);
+      openDb().prepare('DELETE FROM credits WHERE id IN (?, ?)').run(debtRow, benchRow);
+      openDb().prepare('DELETE FROM firms WHERE id IN (?, ?)').run(overdraft.id, bench.id);
     }
     const movedMeanwhile = entries().length - ledgerBefore;
     check(movedMeanwhile === 0, `the ledger stood still while the overdraft's charge was planted (${movedMeanwhile} entries written meanwhile: something settled or ticked inside the window, so the planted row may have been booked)`);

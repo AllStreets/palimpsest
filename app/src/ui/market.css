@@ -1635,7 +1635,6 @@ a.job-issue-link:hover {
 /* ================================================================ the firms, a firm and an agent (Task 38) */
 
 /* A firm's ledger row carries three gauges and its books: the wide sheet of the detail pages. */
-body[data-route='firms'],
 body[data-route='firm'],
 body[data-route='agent'] {
   --sheet-w: clamp(680px, 58vw, 980px);
@@ -1667,130 +1666,8 @@ body[data-route='agent'] {
   fill: #d9b48a;
 }
 
-/* ---------------------------------------------------------------- the firms list */
+/* ---------------------------------------------------------------- a firm's balance (the firm and agent pages; the list's own is firms.css) */
 
-.firm-ledger {
-  margin-top: 26px;
-}
-.firm-head,
-.firm-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 88px 88px 88px 52px 52px 128px;
-  column-gap: 14px;
-  align-items: start;
-  padding: 16px 0 17px;
-  border-bottom: 1px solid var(--rule);
-}
-.firm-head {
-  padding: 0 0 8px;
-  align-items: end;
-  border-bottom: 1px solid var(--rule-strong);
-}
-.firm-th {
-  font-size: 11.5px;
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-.firm-th.c-n,
-.firm-th.c-bal,
-.firm-cell.c-n,
-.firm-cell.c-bal {
-  text-align: right;
-}
-.firm-name-line {
-  display: flex;
-  align-items: baseline;
-  gap: 9px;
-}
-.firm-name {
-  font-family: var(--serif);
-  font-size: 21px;
-  line-height: 1.2;
-  color: var(--ink);
-  text-decoration: none;
-}
-.firm-name:hover {
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-decoration-color: var(--ink-3);
-  text-underline-offset: 4px;
-}
-.firm-name:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: 3px;
-}
-.firm-motto {
-  margin-top: 3px;
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 14px;
-  color: var(--ink-3);
-}
-/* The dark marker: a tower with every window out, as its quarter stood the night it failed. */
-.firm-dark {
-  display: block;
-  margin-bottom: 4px;
-}
-.firm-dark .silhouette {
-  display: block;
-  width: 14px;
-  height: 26px;
-}
-.firm-dark .silhouette .sil-body {
-  stroke: rgba(236, 230, 218, 0.5);
-}
-.firm-row.bankrupt .firm-name-line {
-  align-items: flex-end;
-}
-/* A closed account: the row ruled through with a faint hatch, as a clerk strikes a page. */
-.firm-row.bankrupt {
-  background: repeating-linear-gradient(135deg, rgba(236, 230, 218, 0.03) 0 1px, transparent 1px 7px);
-}
-/* A benched firm: stopped bidding, still trading its books; a rust-edged tag and a stripe, not the bankrupt hatch. */
-.firm-bench {
-  margin-left: 10px;
-  padding: 1px 7px 2px;
-  border: 1px solid var(--rust, #b5603c);
-  border-radius: 2px;
-  font-size: 12px;
-  color: var(--rust, #b5603c);
-  white-space: nowrap;
-}
-.firm-row.benched {
-  box-shadow: inset 3px 0 0 var(--rust, #b5603c);
-}
-.firm-towers {
-  margin-top: 7px;
-  max-width: 46ch;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--ink-2);
-}
-.firm-row.bankrupt .firm-name {
-  color: var(--ink-2);
-}
-.firm-row.bankrupt .c-g,
-.firm-row.bankrupt .c-n {
-  opacity: 0.42;
-}
-.firm-cell.c-g {
-  padding-top: 5px;
-}
-.firm-g-num {
-  display: block;
-  margin-bottom: 5px;
-  font-family: var(--mono);
-  font-size: 12.5px;
-  color: var(--ink);
-  font-variant-numeric: tabular-nums;
-}
-.firm-cell.c-n {
-  padding-top: 5px;
-  font-family: var(--mono);
-  font-size: 12.5px;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
-}
 .firm-bal {
   display: flex;
   flex-direction: column;
@@ -1815,9 +1692,6 @@ body[data-route='agent'] {
 }
 .firm-bal.gone .firm-bal-num {
   color: rgba(208, 122, 98, 0.7);
-}
-.firms-key {
-  margin-top: 22px;
 }
 
 /* ---------------------------------------------------------------- a firm's head */

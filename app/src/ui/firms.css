@@ -1,0 +1,553 @@
+/*
+ * The Firms screen on the screens' layer (screens redesign stage 4, Task 9).
+ * The panel, the keys, the readouts and the pins are the os layer's
+ * (os/index.css). The head, its fold and a row's rhythm are the Brief's, the
+ * job board's and Repos', value for value. What is the screen's own is its
+ * signature, the balance instruments: every firm's balance on one wide
+ * rangefinder, all of them on one scale from the bench line to the best
+ * balance on screen, the bench line and zero marked, so the whole city's
+ * solvency reads down one column, and the balances themselves in the column
+ * at the right.
+ *
+ * Every colour comes from the --os-* tokens and black for shadows. Only the
+ * two faces. No red: a bankrupt firm is the fail tone (coral). Motion is
+ * transform and opacity only, and still under reduced motion.
+ */
+
+.sheet.firms [hidden] {
+  display: none !important;
+}
+
+/* ---------------------------------------------------------------- the head: the near plate (the Brief's) */
+
+.sheet.firms .sheet-title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 22px rgba(var(--os-amber-rgb), 0.18);
+}
+.firms-figs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px clamp(16px, 1.9vw, 26px);
+  margin-top: 18px;
+}
+.firms-figs .os-figure-v {
+  font-size: 32px;
+}
+
+/*
+ * The fold, the Brief's: the head stands over the top of the list; scrolled, the full head fades and lifts away and
+ * the slim bar (the title and the figures in small) fades in. Opacity and transform only.
+ */
+.sheet.firms.os-panel .sheet-head {
+  position: absolute;
+  top: 14px;
+  left: -14px;
+  right: 22px;
+  margin: 0;
+}
+.sheet.firms.os-panel .sheet-head::after {
+  transform-origin: top;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.firms .sheet-head > :is(.sheet-title, .firms-figs) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.firms-slim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 0 26px 0 40px;
+  background:
+    linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
+    linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
+    rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.4),
+    0 14px 22px -12px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.firms-slim-title {
+  flex: none;
+  font-family: var(--os-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.firms-slim-figs {
+  display: flex;
+  gap: 18px;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.firms-slim-fig b {
+  font-weight: 500;
+  color: var(--os-ink);
+}
+.firms-slim-fig.tone-benched b {
+  color: var(--os-benched);
+}
+.firms-slim-fig.tone-fail b {
+  color: var(--os-fail);
+}
+.sheet.firms[data-scrolled='true'] .sheet-head {
+  pointer-events: none;
+}
+.sheet.firms[data-scrolled='true'] .sheet-head::after {
+  opacity: 0;
+  transform: scaleY(0.6);
+}
+.sheet.firms[data-scrolled='true'] .sheet-head > :is(.sheet-title, .firms-figs) {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+.sheet.firms[data-scrolled='true'] .sheet-head > .firms-slim {
+  opacity: 1;
+  transform: none;
+}
+.sheet.firms.os-panel .sheet-body {
+  margin-top: 62px;
+  padding-top: calc(var(--os-head, 200px) - 62px + 18px);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
+}
+
+.firms-trouble {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--os-fail);
+}
+.firm-roster {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The sections, Jobs' and Repos': a name, a rule, a count. */
+.firms-sec {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 26px 0 6px;
+}
+.firms-sec:first-of-type {
+  padding-top: 8px;
+}
+.firms-sec-name {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.firms-sec::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.4), rgba(var(--os-amber-rgb), 0.06));
+}
+.firms-sec-count {
+  order: 2;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+#firms-sec-gone .firms-sec-name {
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- a row: the designator, the firm, its keys; then its balance */
+
+.firm-row {
+  --ink: var(--os-amber);
+  --run: rgba(var(--os-amber-rgb), 0.5);
+  --head: var(--os-amber-hi);
+  position: relative;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 132px;
+  grid-template-areas:
+    'des main keys'
+    '. bench bench'
+    '. reads reads'
+    '. towers towers'
+    '. range bal';
+  column-gap: 12px;
+  padding: 14px 6px 14px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.firm-row[data-tone='warn'] {
+  --ink: var(--os-warn);
+  --run: var(--os-warn);
+  --head: var(--os-warn);
+}
+.firm-row[data-tone='benched'] {
+  --ink: var(--os-benched);
+  --run: var(--os-benched);
+  --head: var(--os-benched);
+}
+.firm-row[data-tone='fail'] {
+  --ink: var(--os-fail);
+  --run: transparent;
+  --head: var(--os-fail);
+}
+.firm-main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The designator: the pin's number in four corner ticks; a bankrupt firm's dark tower; a hairline for one not pinned. */
+.firm-des {
+  grid-area: des;
+  align-self: start;
+  justify-self: start;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 1px 5px no-repeat;
+}
+.firm-des:empty {
+  width: 12px;
+  height: 1px;
+  margin: 10px 0 0 8px;
+  background: var(--os-dim);
+  opacity: 0.55;
+}
+/* The dark marker: a tower with every window out, as its quarter stood the night it failed. */
+.firm-des.firm-dark {
+  width: 28px;
+  height: 40px;
+  margin: 0;
+  background: none;
+}
+.sheet.firms .firm-dark .silhouette {
+  display: block;
+  width: 16px;
+  height: 30px;
+}
+.sheet.firms .firm-dark .silhouette .sil-body {
+  fill: rgba(var(--os-ground-rgb), 0.9);
+  stroke: var(--os-fail);
+  stroke-width: 1;
+}
+.sheet.firms .firm-dark .silhouette :is(.sil-floor, .sil-ring) {
+  stroke: rgba(0, 0, 0, 0.6);
+}
+.sheet.firms .firm-dark .silhouette .sil-ground {
+  stroke: var(--os-dim);
+}
+
+/* The row the lock is on: its designator lit, a warm wash, and a lit bar at the rail where the leader leaves. */
+.firm-row.is-active {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.075), rgba(var(--os-amber-rgb), 0.02) 80%, rgba(var(--os-amber-rgb), 0.08));
+}
+.firm-row.is-active > .firm-des:not(:empty):not(.firm-dark) {
+  color: var(--os-ground);
+  background-color: var(--os-amber);
+  box-shadow: 0 0 14px rgba(var(--os-amber-rgb), 0.5);
+}
+.firm-row.is-active::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -34px;
+  width: 24px;
+  background: linear-gradient(to right, transparent, rgba(var(--os-amber-rgb), 0.12));
+  border-right: 2px solid var(--os-amber);
+  pointer-events: none;
+}
+
+/* Its quarter and since when over the name; the motto waits behind a hover, over that line, never moving a row. */
+.firm-sub {
+  display: grid;
+  min-width: 0;
+}
+.firm-sub > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.firm-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+.firm-root {
+  color: var(--os-amber);
+}
+.firm-since {
+  color: var(--os-ice);
+}
+.sheet.firms .firm-motto {
+  margin: 0 0 4px;
+  font-family: var(--os-mono);
+  font-size: 11px;
+  font-style: normal;
+  line-height: 1.3;
+  color: var(--os-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+  pointer-events: none;
+}
+.firm-row:is(:hover, :focus-within) .firm-motto {
+  opacity: 1;
+}
+.firm-row:is(:hover, :focus-within) .firm-sub:has(.firm-motto) .firm-meta {
+  opacity: 0;
+}
+.firm-title {
+  margin: 0;
+  font-family: var(--os-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet.firms .firm-name {
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+.sheet.firms a.firm-name:hover {
+  color: var(--os-amber-hi);
+  text-decoration: none;
+}
+.sheet.firms a.firm-name:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.firm-reads {
+  grid-area: reads;
+  margin-top: 8px;
+}
+/* A benched firm's bench and stipend: a line of its own, inset in the bench's ink. */
+.firm-bench-line {
+  grid-area: bench;
+  justify-self: start;
+  margin-top: 8px;
+  padding: 3px 12px 3px 10px;
+  box-shadow: inset 2px 0 0 var(--os-benched);
+  background: linear-gradient(to right, rgba(var(--os-ground-rgb), 0.6), transparent);
+}
+
+/* Fly there, at the row's right, beside its name: it stands back until the row is aimed at. */
+.firm-keys {
+  grid-area: keys;
+  align-self: start;
+  justify-self: end;
+  display: inline-flex;
+  padding-top: 16px;
+}
+.firm-row .firms-fly {
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+.firm-row:is(:hover, :focus-within, .is-active) .firms-fly {
+  opacity: 1;
+}
+.sheet.firms .os-key[data-weight] {
+  font-size: 15px;
+}
+
+/* ---------------------------------------------------------------- the signature: the balance rangefinder */
+
+.firm-range {
+  grid-area: range;
+  position: relative;
+  align-self: end;
+  height: 30px;
+  margin-top: 10px;
+}
+.firm-range-scale {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 30px;
+  /* The rule along its foot, ticked every 100 credits from zero, so a hundred is one length on every row. */
+  background:
+    linear-gradient(to right, rgba(var(--os-amber-rgb), 0.4) 0 1px, transparent 1px) var(--zero) bottom / var(--tick) 6px repeat-x,
+    linear-gradient(rgba(var(--os-amber-rgb), 0.3), rgba(var(--os-amber-rgb), 0.3)) left bottom / 100% 1px no-repeat;
+}
+/* The run, from zero to the balance (right of zero above it, left below), engraved as a strip of fine ticks. */
+.firm-range-run {
+  position: absolute;
+  left: var(--from);
+  width: var(--span);
+  bottom: 3px;
+  height: 10px;
+  background: repeating-linear-gradient(to right, var(--run) 0 2px, transparent 2px 4px);
+}
+.firm-row[data-tone='warn'] .firm-range-run,
+.firm-row[data-tone='benched'] .firm-range-run {
+  opacity: 0.8;
+}
+/* The head: a needle at the balance, standing above the rule. */
+.firm-range-head {
+  position: absolute;
+  left: var(--at);
+  bottom: 0;
+  width: 2px;
+  height: 20px;
+  margin-left: -1px;
+  background: var(--head);
+  box-shadow: 0 0 8px rgba(var(--os-amber-rgb), 0.35);
+}
+.firm-range[data-below='true'] .firm-range-head {
+  /* Past the bench line: the needle holds at the foot, a notch saying there is more below. */
+  box-shadow: -4px 0 0 -1px var(--head);
+}
+/* The marks: the bench line and zero, a full-height line each, standing in one column down every row. */
+.firm-range-mark {
+  position: absolute;
+  left: var(--x);
+  bottom: 0;
+  height: 30px;
+  width: 0;
+  border-left: 1px solid var(--os-ink2);
+}
+.firm-range-mark[data-mark='bench'] {
+  border-left: 1px dashed var(--os-benched);
+}
+.firm-range-label {
+  position: absolute;
+  top: -2px;
+  left: 5px;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+.firm-range-mark[data-mark='bench'] .firm-range-label {
+  color: var(--os-benched);
+}
+/* The marks are named on the first row, and on the row aimed at. */
+.firm-roster:not(.firm-gone) > .firm-row:first-child .firm-range-label,
+.firm-row:is(.is-active, :hover, :focus-within) .firm-range-label {
+  opacity: 1;
+}
+
+/* The balance, at the right of its rangefinder: one column of figures down the list. */
+.sheet.firms .firm-row .firm-bal {
+  grid-area: bal;
+  align-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-top: 10px;
+}
+.sheet.firms .firm-row .firm-bal-num {
+  font-family: var(--os-mono);
+  font-size: 19px;
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: 0;
+  color: var(--os-ink);
+  font-variant-numeric: tabular-nums;
+}
+.sheet.firms .firm-row .firm-bal-note {
+  margin-top: 3px;
+  font-family: var(--os-display);
+  font-size: 13px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+}
+.sheet.firms .firm-row[data-tone='warn'] :is(.firm-bal-num, .firm-bal-note) {
+  color: var(--os-warn);
+}
+.sheet.firms .firm-row[data-tone='benched'] :is(.firm-bal-num, .firm-bal-note) {
+  color: var(--os-benched);
+}
+.sheet.firms .firm-row[data-tone='fail'] :is(.firm-bal-num, .firm-bal-note) {
+  color: var(--os-fail);
+}
+
+/* ---------------------------------------------------------------- a bankrupt firm: dark, hatched, its towers' sale in one line */
+
+.sheet.firms .firm-row.bankrupt {
+  background: repeating-linear-gradient(135deg, rgba(var(--os-amber-rgb), 0.05) 0 1px, transparent 1px 7px);
+}
+.firm-row.bankrupt .firm-title {
+  color: var(--os-ink2);
+}
+.firm-row.bankrupt .firm-root {
+  color: var(--os-ink2);
+}
+.firm-row.bankrupt .firm-range-scale {
+  opacity: 0.5;
+}
+.sheet.firms .firm-towers {
+  grid-area: towers;
+  margin: 6px 0 0;
+  max-width: none;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ---------------------------------------------------------------- still */
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.firms.os-panel .sheet-head::after,
+  .sheet.firms .sheet-head > :is(.sheet-title, .firms-figs),
+  .firms-slim,
+  .firm-meta,
+  .sheet.firms .firm-motto,
+  .firm-row .firms-fly,
+  .firm-range-label {
+    transition: none;
+  }
+}

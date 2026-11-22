@@ -20,7 +20,9 @@ const BRIEF_CSS = join(UI, 'brief.css');
 const JOBS_CSS = join(UI, 'jobs.css');
 /** The Repos screen's sheet (stage 4 Task 8), on the same layer and held to the same rules. */
 const REPOS_CSS = join(UI, 'repos.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS];
+/** The Firms screen's sheet (stage 4 Task 9), on the same layer and held to the same rules. */
+const FIRMS_CSS = join(UI, 'firms.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));
@@ -181,8 +183,8 @@ test('the .ts motion lint catches what it should and passes what it should', () 
   for (const src of good) assert.deepEqual(tsMotionFaults(src), [], `flagged: ${src}`);
 });
 
-test('no HTML parsing in the os layer, the Brief or the job board', () => {
-  for (const f of [...ts, join(UI, 'brief.ts'), join(UI, 'jobs.ts')]) {
+test('no HTML parsing in the os layer, the Brief, the job board or the Firms screen', () => {
+  for (const f of [...ts, join(UI, 'brief.ts'), join(UI, 'jobs.ts'), join(UI, 'firms.ts'), join(UI, 'firms-words.ts')]) {
     assert.ok(!/\b(innerHTML|outerHTML|insertAdjacentHTML)\b/.test(read(f)), `${name(f)} parses HTML; set text with textContent`);
   }
 });
@@ -390,4 +392,21 @@ test('the Repos screen parses HTML only for its own static drawings, never for a
   assert.ok(uses.length > 0, 'the root glyphs are drawn');
   for (const u of uses) assert.ok(/^(icon\(r\)|KEYHOLE)$/.test(u), `repos.ts sets innerHTML from ${u}`);
   assert.ok(!/\b(outerHTML|insertAdjacentHTML)\b/.test(src), 'repos.ts parses HTML another way');
+});
+
+// ---------------------------------------------------------------- the Firms screen's own sheet (stage 4 Task 9)
+
+test("the Firms screen's sheet takes every colour from the tokens, only the two faces, and no red", () => {
+  assert.ok(css.includes(FIRMS_CSS), 'firms.css is in the motion and reduced-motion lints');
+  const sheet = uncomment(read(FIRMS_CSS));
+  for (const [sel, body] of rules(sheet)) {
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(body), `firms.css ${sel} sets a colour by hex`);
+    for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) {
+      assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `firms.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
+    }
+    assert.ok(!/(?<![-\w])(white|black)(?![-\w])/.test(body.replace(/mask-image:[^;]*;/g, '')), `firms.css ${sel} names a colour by hand`);
+    for (const m of body.matchAll(/var\(--([\w-]+)/g)) assert.ok(m[1].startsWith('os-') || ['ink', 'run', 'head', 'at', 'zero', 'from', 'span', 'tick', 'x'].includes(m[1]), `firms.css ${sel} reads --${m[1]}, not a token`);
+    assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `firms.css ${sel} names an old face`);
+    assert.ok(!RED.test(body), `firms.css ${sel} is red: a bankrupt firm is the fail tone, never red`);
+  }
 });
