@@ -327,6 +327,79 @@ export function parseFailingTests(output: string): string[] {
 }
 
 /**
+ * The names of the tests that passed, from the node test runner's TAP (`ok 1 -
+ * name`, leaving out a suite and a skipped or todo test) or spec (`✔ name
+ * (1ms)`) output. The re-run of a new failure reads it: a test is cleared
+ * only when it is seen passing by name. Each name once, in the order first seen.
+ */
+export function parsePassingTests(output: string): string[] {
+  const lines = output.replace(ANSI, '').split('\n');
+  const out = new Set<string>();
+  const add = (name: string) => {
+    const n = name.trim().slice(0, MAX_FAILING_NAME);
+    if (n && out.size < MAX_FAILING) out.add(n);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const spec = /^\s*✔ (.*?) \([\d.]+m?s\)\s*$/.exec(lines[i]);
+    if (spec) {
+      add(spec[1]);
+      continue;
+    }
+    const m = /^(\s*)ok \d+ - (.*?)(\s+# (?:TODO|SKIP)\b.*)?$/.exec(lines[i]);
+    if (!m || m[3]) continue;
+    let suite = false;
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (l.trim() === '') continue;
+      if (l.length - l.trimStart().length <= m[1].length) break;
+      if (/^\s*type: '?suite'?\s*$/.test(l)) {
+        suite = true;
+        break;
+      }
+      if (/^\s*\.\.\.\s*$/.test(l)) break;
+    }
+    if (!suite) add(m[2]);
+  }
+  return [...out];
+}
+
+/** New failures the inspection runs again at most; more than this is not one flaky test, and the check fails as it was. */
+export const MAX_RERUN = 5;
+
+/** A package manager's own test script, which the re-run reads from the head's package.json. */
+const PM_TEST = /^(?:npm|pnpm|yarn)(?: run)? test$/;
+/** A node command that runs the node test runner. */
+const NODE_TEST = /^node\s(?:.*\s)?--test(?:\s|$)/;
+/** Anything that makes a command line more than one command, or sends its output elsewhere. */
+const SHELL_JOIN = /[;&|`<>\n]|\$\(/;
+
+/**
+ * The command that runs `names` again, the tests that failed at head and
+ * not at the baseline. When the test command is one `node ... --test ...`
+ * command, or a package manager's `test` whose script (`testScript`, from
+ * the head's package.json) is one, the re-run is that node command with a
+ * `--test-name-pattern` for each name placed right after `node`, where node
+ * reads it as its own option. Each pattern is the name with every character
+ * but a letter or a digit turned into `.`, so it needs no quoting and
+ * matches the test (and perhaps a few more; the re-run is judged by name).
+ * Any other command runs whole, once.
+ */
+export function rerunCommand(command: string, names: string[], testScript: string | null): { command: string; targeted: boolean } {
+  const cmd = command.trim();
+  const direct = NODE_TEST.test(cmd) ? cmd : PM_TEST.test(cmd) && testScript ? testScript.trim() : null;
+  if (!direct || !NODE_TEST.test(direct) || SHELL_JOIN.test(direct) || !names.length) return { command, targeted: false };
+  const patterns = names.map((n) => `--test-name-pattern='${n.replace(/[^A-Za-z0-9]/g, '.')}'`).join(' ');
+  return { command: `node ${patterns} ${direct.slice('node '.length).trimStart()}`, targeted: true };
+}
+
+/** The `test` script of the package.json at the root of `dir`, or null. Never follows a link out of the dir. */
+export function testScriptIn(dir: string): string | null {
+  const pkg = parsePackage(readRootFile(dir, 'package.json'));
+  const t = pkg?.scripts?.test;
+  return typeof t === 'string' && t.trim() ? t : null;
+}
+
+/**
  * What a test prints when the tool sandbox refuses it what test/tool-sandbox.ts
  * NEEDS names: a nested sandbox-exec (`sandbox_apply: Operation not
  * permitted`) or the setuid /bin/ps (`spawn /bin/ps EPERM`).
@@ -437,7 +510,7 @@ const MAX_CHECK_LOG_BYTES = 4 * 1024 * 1024;
  * baseline has set the egress to allow nothing) and its time cap (`capMs`,
  * default CHECK_MS; checkCapMs sizes it from the repo's baseline). The
  * check's output goes to the run log as it streams and to
- * `<runRoot>/inspection/<name>.log`; `testsRun` is parsed from it. A
+ * `<runRoot>/inspection/<name>.log` (or `<logName>.log`); `testsRun` is parsed from it. A
  * refusal, a non-zero exit, a timeout or an abort is a `fail`; a refusal or
  * a timeout is also `inconclusive`, so no baseline keeps it.
  */
@@ -446,7 +519,7 @@ export async function runCheck(
   name: CheckName,
   command: string,
   log: (line: RunLogLine) => void = ctx.log,
-  opts: { capMs?: number } = {},
+  opts: { capMs?: number; logName?: string } = {},
 ): Promise<CheckResult> {
   const started = Date.now();
   const capMs = opts.capMs ?? CHECK_MS;
@@ -467,7 +540,7 @@ export async function runCheck(
   try {
     const dir = join(ctx.runRoot, 'inspection');
     mkdirSync(dir, { recursive: true });
-    logPath = join(dir, `${name}.log`);
+    logPath = join(dir, `${opts.logName ?? name}.log`);
     writeFileSync(logPath, `$ ${command}\n${output}\n`);
   } catch {
     logPath = null;

@@ -37,7 +37,7 @@
  * row halt the repo (`repo.halted`); a pass resets the strikes.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -56,7 +56,7 @@ import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
-import { CHECK_ORDER, checkCapMs, runCheck, unanswered, unansweredWhy } from './checks.js';
+import { CHECK_ORDER, checkCapMs, MAX_RERUN, parsePassingTests, rerunCommand, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -367,6 +367,84 @@ export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): 
 }
 
 /**
+ * The tests failing at head that did not fail at the baseline, by name: what
+ * compareTestCheck fails the check on. Empty when there is nothing to compare
+ * by name (no baseline, a baseline cached without names, a head that names
+ * no failure) or when tests disappeared, which no re-run can excuse.
+ */
+export function newFailures(r: CheckResult, was: CheckResult | undefined): string[] {
+  if (r.status !== 'fail' || !was?.failingTests || !r.failingTests?.length) return [];
+  if (r.testsRun !== null && typeof was.testsRun === 'number' && r.testsRun < was.testsRun) return [];
+  const old = new Set(was.failingTests);
+  return r.failingTests.filter((n) => !old.has(n));
+}
+
+/**
+ * Whether a re-run of the new failures `fresh` clears them as flaky. Each
+ * must be seen passing by name and none failing; the re-run must have
+ * answered; and whatever else it names failing must have failed at the
+ * baseline (`was`) too, so a file that no longer loads, say, is never
+ * passed over. A re-run that failed and names nothing clears nothing.
+ * A test that fails twice is a failure.
+ */
+export function rerunClears(fresh: string[], was: CheckResult, rerun: CheckResult, passing: string[]): boolean {
+  if (!fresh.length || rerun.inconclusive) return false;
+  const failing = rerun.failingTests ?? [];
+  if (rerun.status !== 'pass' && !failing.length) return false;
+  const old = new Set(was.failingTests ?? []);
+  if (!failing.every((n) => old.has(n))) return false;
+  const seen = new Set(passing);
+  return fresh.every((n) => seen.has(n));
+}
+
+/**
+ * The head's test check once its `flaky` tests, new failures that passed
+ * when run again, are taken out of its failures and named in its detail and
+ * its flakyTests. With no other failure it is a pass; with old failures left
+ * it is read against the baseline as before (preexisting).
+ */
+export function markFlaky(r: CheckResult, was: CheckResult | undefined, flaky: string[]): CheckResult {
+  const out = new Set(flaky);
+  const left = (r.failingTests ?? []).filter((n) => !out.has(n));
+  const lead = flaky.length === 1 ? '1 test failed once and passed when run again' : `${flaky.length} tests failed once and passed when run again`;
+  const note = `${lead} (flaky: passed on a second run): ${named(flaky)}.`;
+  if (!left.length) return { ...r, status: 'pass', failingTests: [], flakyTests: flaky, detail: `${note} The first run: ${r.detail}`.slice(0, 4000) };
+  const rest = compareTestCheck({ ...r, failingTests: left }, was);
+  return { ...rest, flakyTests: flaky, detail: `${note} ${rest.detail}`.slice(0, 4000) };
+}
+
+/**
+ * The head's test check read against the baseline, with its new failures
+ * run once more when there are at most MAX_RERUN of them: by name for the
+ * node test runner (checks.ts rerunCommand), else the whole command, under
+ * the same time cap. The baseline is never run again. When every new
+ * failure passes then, the check is read without them (markFlaky);
+ * otherwise it stands as compareTestCheck read it.
+ */
+async function testCheckWithRerun(ctx: RunContext, command: string, r: CheckResult, was: CheckResult | undefined, capMs: number, log: (line: RunLogLine) => void, note: (text: string) => void): Promise<CheckResult> {
+  const c = compareTestCheck(r, was);
+  if (c.status !== 'fail' || c.inconclusive || !was) return c;
+  const fresh = newFailures(r, was);
+  if (!fresh.length || fresh.length > MAX_RERUN) return c;
+  const again = rerunCommand(command, fresh, testScriptIn(ctx.dir));
+  note(`${fresh.length === 1 ? '1 new test failure' : `${fresh.length} new test failures`} run once more${again.targeted ? ' by name' : ', the whole suite'}: ${named(fresh)}`);
+  const rerun = await runCheck(ctx, 'test', again.command, log, { capMs, logName: 'test-rerun' });
+  if (ctx.signal.aborted) return c;
+  let output = '';
+  try {
+    output = rerun.logPath ? readFileSync(rerun.logPath, 'utf8') : '';
+  } catch {
+    output = '';
+  }
+  if (!rerunClears(fresh, was, rerun, parsePassingTests(output))) {
+    note('the new failures failed again when run again');
+    return c;
+  }
+  note(`flaky: passed on a second run: ${named(fresh)}`);
+  return markFlaky(r, was, fresh);
+}
+
+/**
  * A failing test check whose `counted` failures (the ones that fail it) all
  * carry the tool sandbox's refusal of a nested sandbox-exec or /bin/ps
  * (checks.ts parseSandboxRefused): the city could not run them, so the check
@@ -476,10 +554,15 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
         done(check(name, 'fail', 'Not run: the install failed.'));
         continue;
       }
-      const r = await runCheck(headCtx, name, command, log, { capMs: checkCapMs(name, sizer) });
+      const capMs = checkCapMs(name, sizer);
+      const r = await runCheck(headCtx, name, command, log, { capMs });
       halt();
       const was = before?.find((b) => b.name === name);
-      if (name === 'test') done(compareTestCheck(r, was));
+      if (name === 'test') {
+        const t = await testCheckWithRerun(headCtx, command, r, was, capMs, log, note);
+        halt();
+        done(t);
+      }
       else if (r.status === 'fail' && was?.status === 'fail') done({ ...r, status: 'preexisting', detail: `Failing before the change too. ${r.detail}`.slice(0, 4000) });
       else done(r);
     }

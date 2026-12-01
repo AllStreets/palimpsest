@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { realRunner, setRunner } from '../engine/exec.js';
-import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, checkCapMs, detectChecks, detectChecksInMirror, parseFailingTests, unansweredWhy, parseSandboxRefused, parseSandboxSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
+import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, checkCapMs, detectChecks, detectChecksInMirror, parseFailingTests, parsePassingTests, rerunCommand, unansweredWhy, parseSandboxRefused, parseSandboxSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
 import { sampleGh } from '../engine/sample.js';
 import type { CheckResult } from '../shared/types.js';
 
@@ -370,4 +370,54 @@ test('a check out of time names the cap it ran out of, in minutes', () => {
   assert.equal(unansweredWhy(late), 'The test check ran out of its 26 minute limit');
   const old: CheckResult = ran('test', 15 * 60_000, { status: 'fail', inconclusive: 'timed out' });
   assert.equal(unansweredWhy(old), 'The test check ran out of its 15 minute limit');
+});
+
+test("the passing tests are named from the node test runner's TAP and spec output, skips and suites left out", () => {
+  const tap = [
+    '# Subtest: suite a',
+    '    ok 1 - inner one (x)',
+    '      ---',
+    "      type: 'test'",
+    '      ...',
+    '    not ok 2 - inner bad',
+    'ok 1 - suite a',
+    '  ---',
+    "  type: 'suite'",
+    '  ...',
+    'ok 2 - top',
+    'ok 3 - skipped one # SKIP not run in the tool sandbox: no ps',
+    'ok 4 - later # TODO',
+  ].join('\n');
+  assert.deepEqual(parsePassingTests(tap), ['inner one (x)', 'top']);
+  const spec = ['▶ suite a', '  ✔ inner one (x) (0.18ms)', '  ✖ inner bad (0.1ms)', '✔ top (1.2ms)', '﹣ skipped (0.01ms) # no ps'].join('\n');
+  assert.deepEqual(parsePassingTests(spec), ['inner one (x)', 'top']);
+});
+
+test('a re-run of failing node tests names them in a pattern placed before the test flag, and any other command runs whole', () => {
+  // A direct node --test command: the pattern goes right after node, where node reads it as its own option.
+  const direct = rerunCommand('node --test', ['inner one (x)', "it's 2"], null);
+  assert.equal(direct.targeted, true);
+  assert.equal(direct.command, "node --test-name-pattern='inner.one..x.' --test-name-pattern='it.s.2' --test");
+  // A package manager's test script that is one node --test command runs as that command, named.
+  const script = "node --no-warnings --import tsx --test 'test/**/*.test.ts'";
+  for (const pm of ['npm test', 'pnpm test', 'yarn test', 'npm run test']) {
+    const r = rerunCommand(pm, ['slow one'], script);
+    assert.equal(r.targeted, true, pm);
+    assert.equal(r.command, "node --test-name-pattern='slow.one' --no-warnings --import tsx --test 'test/**/*.test.ts'");
+  }
+  // A script that does more than run node --test, or a runner the city cannot name tests for, runs whole once.
+  for (const [cmd, s] of [
+    ['npm test', 'tsc && node --test'],
+    ['npm test', 'node --test; echo done'],
+    ['npm test', 'node --test > out.txt'],
+    ['npm test', 'vitest run'],
+    ['npm test', null],
+    ['cargo test', null],
+    ['.venv/bin/python -m pytest', null],
+    ['node scripts/test.js', null],
+  ] as const) {
+    const r = rerunCommand(cmd, ['a'], s);
+    assert.equal(r.targeted, false, `${cmd} / ${s}`);
+    assert.equal(r.command, cmd);
+  }
 });
