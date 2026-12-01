@@ -327,7 +327,8 @@ export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): 
   if (disappeared) {
     return { ...r, status: 'fail', detail: cut(`${was!.testsRun} tests ran before the change, ${r.testsRun} after: tests disappeared. ${r.detail}`) };
   }
-  if (r.status !== 'fail' || !was) return r;
+  if (r.status !== 'fail') return r;
+  if (!was) return sandboxRefusedOnly(r, r.failingTests ?? []);
   const baseNames = was.failingTests;
   const headNames = r.failingTests;
   // Names on both sides, and a head that names what failed: compare them.
@@ -336,18 +337,35 @@ export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): 
     const fresh = headNames.filter((n) => !old.has(n));
     if (fresh.length) {
       const lead = fresh.length === 1 ? '1 test fails after the change that passed before' : `${fresh.length} tests fail after the change that passed before`;
-      return { ...r, status: 'fail', detail: cut(`${lead}: ${named(fresh)}. ${r.detail}`) };
+      return sandboxRefusedOnly({ ...r, status: 'fail', detail: cut(`${lead}: ${named(fresh)}. ${r.detail}`) }, fresh);
     }
-    if (was.status !== 'fail') return r;
+    if (was.status !== 'fail') return sandboxRefusedOnly(r, headNames);
     const now = new Set(headNames);
     const fixed = baseNames.filter((n) => !now.has(n)).length;
     return { ...r, status: 'preexisting', detail: cut(`No new failures: the same ${headNames.length} tests fail before the change, ${fixed} now pass. ${r.detail}`) };
   }
-  if (was.status !== 'fail') return r;
+  if (was.status !== 'fail') return sandboxRefusedOnly(r, headNames ?? []);
   const why = !baseNames
     ? 'The baseline names no failing tests (it was cached before they were kept), so a new failure cannot be told from an old one. '
     : 'The run named no failing tests, so a new failure cannot be told from an old one. ';
   return { ...r, status: 'preexisting', detail: cut(`Failing before the change too. ${why}${r.detail}`) };
+}
+
+/**
+ * A failing test check whose `counted` failures (the ones that fail it) all
+ * carry the tool sandbox's refusal of a nested sandbox-exec or /bin/ps
+ * (checks.ts parseSandboxRefused): the city could not run them, so the check
+ * is inconclusive, never the firm's failure. One counted failure of any
+ * other kind, or none named at all, leaves the check failed as it was.
+ */
+function sandboxRefusedOnly(c: CheckResult, counted: string[]): CheckResult {
+  if (c.inconclusive || !counted.length) return c;
+  const refused = new Set(c.sandboxRefused ?? []);
+  if (!counted.every((n) => refused.has(n))) return c;
+  const which = counted.length === 1 ? '1 failing test starts its' : `${counted.length} failing tests start their`;
+  const names = c.detail.includes(named(counted)) ? '' : `: ${named(counted)}`;
+  const lead = `Not judged: ${which} own sandbox-exec or /bin/ps, which the inspection's sandbox refuses${names}.`;
+  return { ...c, status: 'fail', inconclusive: 'nested sandbox', detail: `${lead} ${c.detail}`.slice(0, 4000) };
 }
 
 /**

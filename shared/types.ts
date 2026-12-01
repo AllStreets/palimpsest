@@ -344,14 +344,20 @@ export interface CheckResult {
   testsRun: number | null;
   /** Test: the names of the tests that failed, from the runner's TAP or spec output, so a baseline can tell old failures from new ones. */
   failingTests?: string[];
+  /** Test: the failing tests whose output shows the tool sandbox refused them a nested sandbox-exec or the setuid /bin/ps (checks.ts parseSandboxRefused). */
+  sandboxRefused?: string[];
   /** Scope: each changed file outside the job's scope and why, as the detail says it in prose. */
   offenders?: Array<{ path: string; why: string }>;
   /** Review: the reviewer's concerns, one each. */
   concerns?: string[];
   /** Review and design: the reviewer's or the judge's own notes. */
   notes?: string;
-  /** A failed check that never ran to an answer (refused by the guard, or out of time): it says nothing about the repo, so no baseline keeps it. */
-  inconclusive?: 'refused' | 'timed out';
+  /**
+   * A failed check that never ran to an answer (refused by the guard, or out of time): it says nothing about the repo, so no baseline keeps it.
+   * `nested sandbox`: every test the change newly failed was the tool sandbox refusing it a nested sandbox-exec or /bin/ps
+   * (inspect.ts compareTestCheck), so the city cannot check the work at all.
+   */
+  inconclusive?: 'refused' | 'timed out' | 'nested sandbox';
 }
 
 export interface Inspection {

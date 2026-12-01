@@ -307,6 +307,54 @@ export function parseFailingTests(output: string): string[] {
   return [...out];
 }
 
+/**
+ * What a test prints when the tool sandbox refuses it what test/tool-sandbox.ts
+ * NEEDS names: a nested sandbox-exec (`sandbox_apply: Operation not
+ * permitted`) or the setuid /bin/ps (`spawn /bin/ps EPERM`).
+ */
+export const SANDBOX_REFUSAL = /sandbox_apply: Operation not permitted|spawn \/bin\/ps EPERM/;
+
+/**
+ * The failing tests whose own failure output carries SANDBOX_REFUSAL, named
+ * as parseFailingTests names them: from TAP, each `not ok` test whose YAML
+ * block holds it (never a suite); from spec output, each entry of the
+ * "failing tests:" summary whose error lines hold it. A test that failed
+ * for any other reason is never among them.
+ */
+export function parseSandboxRefused(output: string): string[] {
+  const lines = output.replace(ANSI, '').split('\n');
+  const out = new Set<string>();
+  const add = (name: string) => {
+    const n = name.trim().slice(0, MAX_FAILING_NAME);
+    if (n && out.size < MAX_FAILING) out.add(n);
+  };
+  const summary = lines.findIndex((l) => /^✖ failing tests:\s*$/.test(l));
+  if (summary >= 0) {
+    const rest = lines.slice(summary + 1);
+    for (let i = 0; i < rest.length; i++) {
+      const m = /^✖ (.*?) \([\d.]+m?s\)\s*$/.exec(rest[i]);
+      if (!m) continue;
+      let j = i + 1;
+      while (j < rest.length && !/^(?:✖ |test at )/.test(rest[j])) j++;
+      if (SANDBOX_REFUSAL.test(rest.slice(i + 1, j).join('\n'))) add(m[1]);
+    }
+    return [...out];
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s*)not ok \d+ - (.*?)(\s+# (?:TODO|SKIP)\b.*)?$/.exec(lines[i]);
+    if (!m || m[3]) continue;
+    const block: string[] = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (l.trim() !== '' && l.length - l.trimStart().length <= m[1].length) break;
+      block.push(l);
+    }
+    if (block.some((l) => /^\s*type: '?suite'?\s*$/.test(l))) continue;
+    if (SANDBOX_REFUSAL.test(block.join('\n'))) add(m[2]);
+  }
+  return [...out];
+}
+
 /** The reason a test gives when it skips itself in the tool sandbox (test/tool-sandbox.ts). */
 export const SANDBOX_SKIP = 'not run in the tool sandbox: ';
 
@@ -404,7 +452,9 @@ export async function runCheck(
   }
   const testsRun = name === 'test' ? parseTestsRun(output) : null;
   // Which tests failed, so the inspection can compare head's failures with the baseline's by name.
-  const failing = name === 'test' ? { failingTests: parseFailingTests(output) } : {};
+  // And which of them the tool sandbox refused a nested sandbox-exec or /bin/ps, so compareTestCheck can excuse those alone.
+  const refused = name === 'test' ? parseSandboxRefused(output) : [];
+  const failing = name === 'test' ? { failingTests: parseFailingTests(output), ...(refused.length ? { sandboxRefused: refused } : {}) } : {};
   // What the suite did not exercise in the sandbox, bounded so the cut at 4000 characters never drops it.
   const skipped = name === 'test' ? sandboxSkipNote(parseSandboxSkips(output)) : '';
   if (r.refused) return { name, status: 'fail', detail: `Refused: ${r.refused}`, durationMs, logPath, testsRun: null, inconclusive: 'refused' };
@@ -420,6 +470,7 @@ export { unanswered };
 
 /** Why an unanswered check gave no answer, in words for the verdict and the hold note. */
 export function unansweredWhy(c: CheckResult): string {
+  if (c.inconclusive === 'nested sandbox') return `The ${c.name} check could not run tests that start their own sandbox-exec, which the inspection's sandbox refuses`;
   return c.inconclusive === 'timed out' ? `The ${c.name} check ran out of its ${CHECK_MS / 60_000} minute limit` : `The ${c.name} check was refused`;
 }
 

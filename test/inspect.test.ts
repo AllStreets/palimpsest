@@ -664,6 +664,33 @@ test('a new failure against a passing base is named', () => {
   assert.match(c.detail, /shade follows the vehicle/);
 });
 
+// run-158eaf96efe5: the job's new tests call sandbox-exec, which macOS refuses inside the inspection's own sandbox.
+test("new failures that are all the tool sandbox refusing a nested sandbox-exec are inconclusive, not the firm's", () => {
+  const refused = ['graded code cannot open a socket', 'graded code cannot read home'];
+  const head = { ...testCheck('fail', [...OLD, ...refused]), sandboxRefused: refused };
+  const c = compareTestCheck(head, testCheck('fail', OLD));
+  assert.equal(c.status, 'fail');
+  assert.equal(c.inconclusive, 'nested sandbox');
+  assert.match(c.detail, /graded code cannot open a socket/);
+  assert.doesNotMatch(c.detail, /—|--/);
+  // Without a baseline the old failures are not known to be old, so only a head whose every failure was refused is excused.
+  assert.equal(compareTestCheck(head, undefined).inconclusive, undefined);
+  const only = { ...testCheck('fail', refused), sandboxRefused: refused };
+  assert.equal(compareTestCheck(only, undefined).inconclusive, 'nested sandbox');
+  assert.equal(compareTestCheck(only, testCheck('pass', [])).inconclusive, 'nested sandbox');
+});
+
+test("a refused nested sandbox beside a new failure of another kind is still the firm's failure", () => {
+  const refused = ['graded code cannot open a socket'];
+  const head = { ...testCheck('fail', [...OLD, ...refused, 'shade follows the vehicle']), sandboxRefused: refused };
+  const c = compareTestCheck(head, testCheck('fail', OLD));
+  assert.equal(c.status, 'fail');
+  assert.equal(c.inconclusive, undefined);
+  assert.match(c.detail, /shade follows the vehicle/);
+  // A failing exit that names no test is never excused.
+  assert.equal(compareTestCheck({ ...testCheck('fail', []), sandboxRefused: [] }, testCheck('pass', [])).inconclusive, undefined);
+});
+
 test('a head where every test passes is a pass', () => {
   const head = { ...testCheck('pass', []), detail: 'npm test' };
   assert.equal(compareTestCheck(head, testCheck('fail', OLD)).status, 'pass');

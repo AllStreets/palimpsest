@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { realRunner, setRunner } from '../engine/exec.js';
-import { detectChecks, detectChecksInMirror, parseFailingTests, parseSandboxSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
+import { detectChecks, detectChecksInMirror, parseFailingTests, parseSandboxRefused, parseSandboxSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
 import { sampleGh } from '../engine/sample.js';
 
 let tempDir: string;
@@ -278,4 +278,60 @@ test('the failing tests are named from the spec summary, once each', () => {
   ].join('\n');
   assert.deepEqual(parseFailingTests(spec), ['inner bad', 'top bad']);
   assert.deepEqual(parseFailingTests('all green\n# tests 3\n# pass 3\n'), []);
+});
+
+// run-158eaf96efe5: the job's own tests call sandbox-exec, which macOS refuses inside the inspection's sandbox.
+test('the failing tests the tool sandbox refused are named from TAP, and no other failure is', () => {
+  const tap = [
+    '# Subtest: a planted bug fails exactly the tests it should',
+    'not ok 19 - a planted bug fails exactly the tests it should',
+    '  ---',
+    '  error: |-',
+    '    Expected values to be strictly deep-equal:',
+    '  ...',
+    '# Subtest: suite a',
+    '    # Subtest: inner refused',
+    '    not ok 1 - inner refused',
+    '      ---',
+    "      error: 'sandbox-exec: sandbox_apply: Operation not permitted'",
+    '      ...',
+    'not ok 20 - suite a',
+    '  ---',
+    "  type: 'suite'",
+    '  ...',
+    '# Subtest: review: graded code cannot open a socket or fetch localhost',
+    'not ok 27 - review: graded code cannot open a socket or fetch localhost',
+    '  ---',
+    '  error: |-',
+    '    the probe ran inside the fence: sandbox-exec: sandbox_apply: Operation not permitted',
+    '    ',
+    '  ...',
+    'not ok 28 - reads a process',
+    '  ---',
+    "  error: 'spawn /bin/ps EPERM'",
+    '  ...',
+    'ok 29 - plain',
+    '  ---',
+    '  note: sandbox_apply: Operation not permitted, but it passed',
+    '  ...',
+    '1..29',
+  ].join('\n');
+  assert.deepEqual(parseSandboxRefused(tap), ['inner refused', 'review: graded code cannot open a socket or fetch localhost', 'reads a process']);
+  assert.deepEqual(parseSandboxRefused('not ok 1 - a\n  ---\n  error: boom\n  ...\n'), []);
+});
+
+test('the failing tests the tool sandbox refused are named from the spec summary', () => {
+  const spec = [
+    '✖ probe one (9ms)',
+    '✖ failing tests:',
+    '',
+    'test at s.test.mjs:2:29',
+    '✖ probe one (1.2ms)',
+    '  AssertionError: sandbox-exec: sandbox_apply: Operation not permitted',
+    '',
+    'test at s.test.mjs:9:1',
+    '✖ real bug (0.4ms)',
+    '  AssertionError: 1 !== 2',
+  ].join('\n');
+  assert.deepEqual(parseSandboxRefused(spec), ['probe one']);
 });
