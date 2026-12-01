@@ -66,7 +66,8 @@ import { emit } from '../events.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { onRealDataHome, paths } from '../home.js';
 import { record } from '../ledger.js';
-import { detectChecks, unanswered } from '../guild/checks.js';
+import { latestBaseline } from '../guild/baseline.js';
+import { CHECK_MS, CHECK_ORDER, checkCapMs, detectChecks, unanswered } from '../guild/checks.js';
 import { SYNC_FAILED, syncMirror } from '../mirror.js';
 import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, listRepos, updateRepoMarket } from '../repos.js';
 import { getSettings } from '../settings.js';
@@ -337,6 +338,8 @@ interface LiveRun {
   summary: string | null;
   /** Wall-clock ms past which the watcher ends the run. */
   deadlineAt: number;
+  /** The run's whole wall time, in ms, for the words when it passes it. */
+  wallMs: number;
   deadlineHit: boolean;
 }
 
@@ -520,7 +523,7 @@ export function watchOnce(): void {
     // A run already being stopped (the stop file, him, a halt) ends as that, never as a deadline.
     if (st.deadlineHit || st.lease.signal.aborted || t < st.deadlineAt) continue;
     st.deadlineHit = true;
-    kill(st.run.id, `The run passed its wall deadline of ${Math.round(wallMsOf(st.agent) / MIN_MS)} minutes.`);
+    kill(st.run.id, `The run passed its wall deadline of ${Math.round(st.wallMs / MIN_MS)} minutes.`);
   }
   try {
     treasury(config.now());
@@ -766,6 +769,19 @@ function wallMsOf(a: Agent): number {
   return config.runWallMs ?? (maxMinutesOf(a) + RUN_EXTRA_MINUTES) * MIN_MS;
 }
 
+/**
+ * The run's wall time with room for its checks: each check whose cap the
+ * repo's baseline raised past CHECK_MS (checks.ts checkCapMs) may run that
+ * much longer twice, once at the baseline and once in the inspection.
+ */
+function wallMsFor(a: Agent, repo: Repo): number {
+  if (config.runWallMs !== undefined) return config.runWallMs;
+  const sizer = latestBaseline(repo.fullName);
+  let extra = 0;
+  for (const name of CHECK_ORDER) if (repo.checks?.[name]) extra += 2 * (checkCapMs(name, sizer) - CHECK_MS);
+  return wallMsOf(a) + extra;
+}
+
 /** The whole life of one run, from preparing to its end or to waiting on its PR. */
 async function lifecycle(st: LiveRun): Promise<Run> {
   const log = logTo(st);
@@ -1009,6 +1025,7 @@ function begin(bid: Bid, j: Job, a: Agent, repo: Repo, lease: Lease): LiveRun {
   const id = `run-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const runRoot = join(paths().runs, id);
   mkdirSync(runRoot, { recursive: true });
+  const wall = wallMsFor(a, repo);
   const r: Run = {
     id,
     jobId: j.id,
@@ -1051,7 +1068,8 @@ function begin(bid: Bid, j: Job, a: Agent, repo: Repo, lease: Lease): LiveRun {
     logWindow: { start: 0, count: 0 },
     site: { repo: repo.fullName, runId: id, jobId: j.id, agentId: a.id, firmId: a.firmId, stage: 'crane', progress: 0, size: TIER_SIZE[j.tier], since: iso(now) },
     summary: null,
-    deadlineAt: Date.now() + wallMsOf(a),
+    deadlineAt: Date.now() + wall,
+    wallMs: wall,
     deadlineHit: false,
   };
   live.set(id, st);

@@ -487,6 +487,28 @@ test("a test check that runs out of time is inconclusive, the engine's limit: no
   }
 });
 
+test("the test check's time cap is sized from the repo's baseline: 2.5 times its run there, within 15 and 40 minutes", { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ test: 'node -e 0' }), { 'src/a.ts': 'export const a = 1;\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/a.ts', 'export const a = 2;\n'));
+  const slow: CheckResult = { name: 'test', status: 'pass', detail: 'node -e 0', durationMs: 10 * 60_000, logPath: null, testsRun: 2 };
+  openDb().prepare('INSERT OR REPLACE INTO baselines (repo, sha, json) VALUES (?, ?, ?)').run(FULL, run.baseSha, JSON.stringify([slow]));
+  const caps: number[] = [];
+  const lease = await workLease();
+  try {
+    await inspect(run, job, repo, diff, lease, {
+      log: (line) => {
+        const d = line.data as { timeoutMs?: number } | undefined;
+        if (line.kind === 'tool' && line.text === '$ node -e 0' && typeof d?.timeoutMs === 'number') caps.push(d.timeoutMs);
+      },
+    });
+  } finally {
+    lease.release();
+  }
+  assert.deepEqual(caps, [25 * 60_000], 'the suite took 10 minutes at the base, so it may take 25 now');
+});
+
 test('a timed-out test check beside a check that really failed is a failed inspection', { timeout: 60_000 }, async () => {
   const repo = makeRepo(checks({ test: 'sleep 30', build: 'node -e "process.exit(1)"' }), { 'src/a.ts': 'export const a = 1;\n' });
   const { worker } = team();

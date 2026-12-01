@@ -55,8 +55,8 @@ import type { RunLogLine } from '../market/provider.js';
 import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit } from '../market/worktree.js';
-import { cachedBaseline } from './baseline.js';
-import { CHECK_ORDER, runCheck, unanswered, unansweredWhy } from './checks.js';
+import { cachedBaseline, latestBaseline } from './baseline.js';
+import { CHECK_ORDER, checkCapMs, runCheck, unanswered, unansweredWhy } from './checks.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -443,6 +443,8 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     // 2. The repo's checks after the change, against the baseline.
     const before = cachedBaseline(repo.fullName, base as string);
     if (!before) note('no baseline at the base commit: a failing check cannot be called preexisting');
+    // Each check's time cap is sized from the repo's own baseline (checks.ts checkCapMs): at the base, else the newest.
+    const sizer = before ?? latestBaseline(repo.fullName);
     for (const name of CHECK_ORDER) {
       const command = repo.checks?.[name] ?? null;
       if (!command) {
@@ -453,7 +455,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
         done(check(name, 'fail', 'Not run: the install failed.'));
         continue;
       }
-      const r = await runCheck(headCtx, name, command, log);
+      const r = await runCheck(headCtx, name, command, log, { capMs: checkCapMs(name, sizer) });
       halt();
       const was = before?.find((b) => b.name === name);
       if (name === 'test') done(compareTestCheck(r, was));

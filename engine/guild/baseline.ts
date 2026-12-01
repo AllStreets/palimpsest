@@ -24,7 +24,7 @@ import { installDeps as defaultInstallDeps, type InstallDeps, type RunContext } 
 import { proposeHarnessJob } from '../market/jobs.js';
 import type { RunLogLine } from '../market/provider.js';
 import { createRunDir, engineGit, removeRunDir } from '../market/worktree.js';
-import { CHECK_ORDER, runCheck } from './checks.js';
+import { CHECK_ORDER, checkCapMs, runCheck } from './checks.js';
 
 /** The run id (and run root name) of `fullName`'s baseline at `sha`. */
 export function baselineRunId(fullName: string, sha: string): string {
@@ -34,6 +34,16 @@ export function baselineRunId(fullName: string, sha: string): string {
 /** The cached baseline of `fullName` at `sha`, or null. */
 export function cachedBaseline(fullName: string, sha: string): CheckResult[] | null {
   const row = openDb().prepare('SELECT json FROM baselines WHERE repo = ? AND sha = ?').get(fullName, sha) as { json: string } | undefined;
+  return row ? (JSON.parse(row.json) as CheckResult[]) : null;
+}
+
+/**
+ * The newest cached baseline of `fullName` at any sha, or null: what sizes a
+ * check's time cap (checks.ts checkCapMs) where the run's own base commit has
+ * none yet, so a suite that has grown past 15 minutes can still get a baseline.
+ */
+export function latestBaseline(fullName: string): CheckResult[] | null {
+  const row = openDb().prepare('SELECT json FROM baselines WHERE repo = ? ORDER BY rowid DESC LIMIT 1').get(fullName) as { json: string } | undefined;
   return row ? (JSON.parse(row.json) as CheckResult[]) : null;
 }
 
@@ -129,10 +139,12 @@ async function compute(repo: Repo, sha: string, opts: BaselineOptions): Promise<
     if (install.status === 'fail') return results;
 
     egress.setStage('checks', []);
+    // Each check's cap comes from the repo's newest baseline at another sha (none: 15 minutes).
+    const prior = latestBaseline(repo.fullName);
     for (const name of CHECK_ORDER) {
       const command = checks[name];
       if (!command) continue;
-      const r = await runCheck(ctx, name, command, log);
+      const r = await runCheck(ctx, name, command, log, { capMs: checkCapMs(name, prior) });
       stopped();
       results.push(r);
       record('check.done', { runId, baseline: true, repo: repo.fullName, sha, check: r });

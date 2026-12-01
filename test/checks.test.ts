@@ -9,8 +9,9 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { realRunner, setRunner } from '../engine/exec.js';
-import { detectChecks, detectChecksInMirror, parseFailingTests, parseSandboxRefused, parseSandboxSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
+import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, checkCapMs, detectChecks, detectChecksInMirror, parseFailingTests, unansweredWhy, parseSandboxRefused, parseSandboxSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
 import { sampleGh } from '../engine/sample.js';
+import type { CheckResult } from '../shared/types.js';
 
 let tempDir: string;
 
@@ -334,4 +335,39 @@ test('the failing tests the tool sandbox refused are named from the spec summary
     '  AssertionError: 1 !== 2',
   ].join('\n');
   assert.deepEqual(parseSandboxRefused(spec), ['probe one']);
+});
+
+// ---------------------------------------------------------------- the time cap, sized from the repo's own baseline
+
+const ran = (name: CheckResult['name'], durationMs: number, over: Partial<CheckResult> = {}): CheckResult => ({ name, status: 'pass', detail: '', durationMs, logPath: null, testsRun: null, ...over });
+
+test('a check with no baseline gets the 15 minute cap', () => {
+  assert.equal(CHECK_MS, 15 * 60_000);
+  assert.equal(checkCapMs('test', null), CHECK_MS);
+  assert.equal(checkCapMs('test', []), CHECK_MS);
+  assert.equal(checkCapMs('test', [ran('build', 30 * 60_000)]), CHECK_MS, 'only the same check speaks for it');
+});
+
+test("a check's cap is 2.5 times its baseline run, at least 15 and at most 40 minutes", () => {
+  assert.equal(CHECK_CAP_FACTOR, 2.5);
+  assert.equal(CHECK_MAX_MS, 40 * 60_000);
+  // A quick suite keeps the floor.
+  assert.equal(checkCapMs('test', [ran('test', 60_000)]), CHECK_MS);
+  // Palimpsest's own suite: about 10.4 minutes at its last baseline, so 26 minutes.
+  assert.equal(checkCapMs('test', [ran('test', 623_250)]), Math.round(623_250 * 2.5));
+  // Never past the ceiling.
+  assert.equal(checkCapMs('test', [ran('test', 30 * 60_000)]), CHECK_MAX_MS);
+});
+
+test('a baseline check that failed still sizes the cap, one that never answered does not', () => {
+  assert.equal(checkCapMs('test', [ran('test', 10 * 60_000, { status: 'fail' })]), 25 * 60_000);
+  assert.equal(checkCapMs('test', [ran('test', 15 * 60_000, { status: 'fail', inconclusive: 'timed out' })]), CHECK_MS);
+  assert.equal(checkCapMs('test', [ran('test', Number.NaN)]), CHECK_MS);
+});
+
+test('a check out of time names the cap it ran out of, in minutes', () => {
+  const late: CheckResult = { ...ran('test', 26 * 60_000, { status: 'fail', inconclusive: 'timed out' }), limitMs: 26 * 60_000 };
+  assert.equal(unansweredWhy(late), 'The test check ran out of its 26 minute limit');
+  const old: CheckResult = ran('test', 15 * 60_000, { status: 'fail', inconclusive: 'timed out' });
+  assert.equal(unansweredWhy(old), 'The test check ran out of its 15 minute limit');
 });

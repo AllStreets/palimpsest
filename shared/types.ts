@@ -358,6 +358,8 @@ export interface CheckResult {
    * (inspect.ts compareTestCheck), so the city cannot check the work at all.
    */
   inconclusive?: 'refused' | 'timed out' | 'nested sandbox';
+  /** A check out of time: the cap it ran out of, in ms (sized from the repo's baseline, checks.ts checkCapMs). Absent on older rows, which had 15 minutes. */
+  limitMs?: number;
 }
 
 export interface Inspection {

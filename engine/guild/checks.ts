@@ -19,8 +19,27 @@ import { execTool } from '../market/broker.js';
 import type { RunContext } from '../market/install.js';
 import type { RunLogLine } from '../market/provider.js';
 
-/** Wall time one check may take (the broker's own cap). */
+/** Wall time one check may take when the repo has no baseline to size it from (the broker's own cap). */
 export const CHECK_MS = 15 * 60_000;
+/** A check may take this many times as long as the same check took at the repo's baseline. */
+export const CHECK_CAP_FACTOR = 2.5;
+/** The longest any one check may take, however slow its baseline was. */
+export const CHECK_MAX_MS = 40 * 60_000;
+
+/**
+ * The time cap of check `name`, sized from the repo's own baseline: CHECK_CAP_FACTOR
+ * times as long as the same check took there, at least CHECK_MS and at most
+ * CHECK_MAX_MS. A suite that has grown slow (Palimpsest's own took 13.5 to 15
+ * minutes in the tool sandbox on a loaded day) is given room in proportion, and
+ * a quick one keeps the 15 minutes. Without a baseline, or with one whose check
+ * never answered (out of time, refused), the cap is CHECK_MS. A check that
+ * failed at the baseline still ran to its end, so its time counts.
+ */
+export function checkCapMs(name: CheckName, baseline: CheckResult[] | null | undefined): number {
+  const was = baseline?.find((c) => c.name === name);
+  if (!was || was.inconclusive || !Number.isFinite(was.durationMs) || was.durationMs <= 0) return CHECK_MS;
+  return Math.min(CHECK_MAX_MS, Math.max(CHECK_MS, Math.round(was.durationMs * CHECK_CAP_FACTOR)));
+}
 
 /** Manifest text larger than this is not read (a manifest is never this big). */
 const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -415,7 +434,8 @@ const MAX_CHECK_LOG_BYTES = 4 * 1024 * 1024;
 
 /**
  * Runs one check through execTool() with stage `checks` (the runner or the
- * baseline has set the egress to allow nothing) and a 15 minute cap. The
+ * baseline has set the egress to allow nothing) and its time cap (`capMs`,
+ * default CHECK_MS; checkCapMs sizes it from the repo's baseline). The
  * check's output goes to the run log as it streams and to
  * `<runRoot>/inspection/<name>.log`; `testsRun` is parsed from it. A
  * refusal, a non-zero exit, a timeout or an abort is a `fail`; a refusal or
@@ -426,8 +446,10 @@ export async function runCheck(
   name: CheckName,
   command: string,
   log: (line: RunLogLine) => void = ctx.log,
+  opts: { capMs?: number } = {},
 ): Promise<CheckResult> {
   const started = Date.now();
+  const capMs = opts.capMs ?? CHECK_MS;
   const kept: string[] = [];
   let bytes = 0;
   const tee = (line: RunLogLine) => {
@@ -438,7 +460,7 @@ export async function runCheck(
       while (bytes > MAX_CHECK_LOG_BYTES && kept.length > 1) bytes -= Buffer.byteLength(kept.shift()!) + 1;
     }
   };
-  const r = await execTool({ runId: ctx.runId, runRoot: ctx.runRoot, dir: ctx.dir, command, timeoutMs: CHECK_MS, stage: 'checks', signal: ctx.signal, log: tee, side: ctx.side });
+  const r = await execTool({ runId: ctx.runId, runRoot: ctx.runRoot, dir: ctx.dir, command, timeoutMs: capMs, capMs, stage: 'checks', signal: ctx.signal, log: tee, side: ctx.side });
   const durationMs = Date.now() - started;
   const output = kept.length ? kept.join('\n') : `${r.stdout}\n${r.stderr}`;
   let logPath: string | null = null;
@@ -461,7 +483,7 @@ export async function runCheck(
   if (r.code !== 0 || ctx.signal.aborted) {
     const tail = output.trim().split('\n').slice(-5).join('\n');
     const how = ctx.signal.aborted ? 'was stopped' : `exited ${r.code ?? 'without a code'}`;
-    return { name, status: 'fail', detail: `${`${command} ${how}${tail ? `: ${tail}` : ''}`.slice(0, 4000 - MAX_SKIP_NOTE - 100)}${skipped}`, durationMs, logPath, testsRun, ...failing, ...(r.timedOut ? { inconclusive: 'timed out' as const } : {}) };
+    return { name, status: 'fail', detail: `${`${command} ${how}${tail ? `: ${tail}` : ''}`.slice(0, 4000 - MAX_SKIP_NOTE - 100)}${skipped}`, durationMs, logPath, testsRun, ...failing, ...(r.timedOut ? { inconclusive: 'timed out' as const, limitMs: capMs } : {}) };
   }
   return { name, status: 'pass', detail: `${command.slice(0, 2000)}${skipped}`, durationMs, logPath, testsRun, ...failing };
 }
@@ -471,7 +493,7 @@ export { unanswered };
 /** Why an unanswered check gave no answer, in words for the verdict and the hold note. */
 export function unansweredWhy(c: CheckResult): string {
   if (c.inconclusive === 'nested sandbox') return `The ${c.name} check could not run tests that start their own sandbox-exec, which the inspection's sandbox refuses`;
-  return c.inconclusive === 'timed out' ? `The ${c.name} check ran out of its ${CHECK_MS / 60_000} minute limit` : `The ${c.name} check was refused`;
+  return c.inconclusive === 'timed out' ? `The ${c.name} check ran out of its ${Math.round((c.limitMs ?? CHECK_MS) / 60_000)} minute limit` : `The ${c.name} check was refused`;
 }
 
 /** The configured checks of a repo, in the order they run. */

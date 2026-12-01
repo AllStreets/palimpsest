@@ -41,7 +41,8 @@ import type { CheckName, CheckResult, Floor, FloorSize, Inspection, Job, Repo, R
 import { emit } from '../events.js';
 import { getRunner } from '../exec.js';
 import { createPR, openPRsFrom, prCommits, prState, prTitle, recentCommits, viewerLogin, type PRState } from '../github.js';
-import { runCheck } from '../guild/checks.js';
+import { latestBaseline } from '../guild/baseline.js';
+import { checkCapMs, runCheck } from '../guild/checks.js';
 import { canOpenPR, canPush, inspectionSummary, wipeScratch } from '../guild/inspect.js';
 import { CITY_BRANCH, JOB_TRAILER } from '../history.js';
 import { onRealDataHome, paths } from '../home.js';
@@ -584,7 +585,7 @@ async function pushMode(
     stop();
     if (install.status === 'fail') return new Fallback(`the install failed after the merge with ${def}`);
     for (const name of ['test', 'build'] as const) {
-      const c = await recheck(rctx, name, repo.checks?.[name] as string);
+      const c = await recheck(rctx, name, repo.checks?.[name] as string, checkCapMs(name, latestBaseline(repo.fullName)));
       record('check.done', { runId: r.id, jobId: job.id, check: c, recheck: true });
       stop();
       if (c.status !== 'pass') return new Fallback(`the ${name} failed after the merge with ${def}`);
@@ -622,14 +623,14 @@ async function pushMode(
 }
 
 /** A push-mode recheck, its log kept apart from the inspection's own log of that check. */
-async function recheck(ctx: RunContext, name: Extract<CheckName, 'test' | 'build'>, command: string): Promise<CheckResult> {
+async function recheck(ctx: RunContext, name: Extract<CheckName, 'test' | 'build'>, command: string, capMs: number): Promise<CheckResult> {
   const dir = join(ctx.runRoot, 'inspection');
   const kept = join(dir, `${name}.log`);
   const aside = join(dir, `${name}.inspection.log`);
   const had = existsSync(kept);
   if (had) renameSync(kept, aside);
   try {
-    const c = await runCheck(ctx, name, command);
+    const c = await runCheck(ctx, name, command, ctx.log, { capMs });
     const out = join(dir, `recheck-${name}.log`);
     if (existsSync(kept)) {
       rmSync(out, { force: true });
