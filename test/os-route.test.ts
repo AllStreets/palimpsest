@@ -131,7 +131,9 @@ test('a search past its budget gives no route rather than a hitch (Task 10)', ()
   for (let i = 0; i < 12; i++) wall.push({ x0: 820 + i * 14, x1: 826 + i * 14, y0: 120 + i * 60, y1: 150 + i * 60 });
   const t0 = performance.now();
   assert.equal(routeLeader({ x: 760, y: 500 }, TO, wall, 88, 970, { maxConsiders: 20_000 }), null);
-  assert.ok(performance.now() - t0 < 60, `the capped search took ${(performance.now() - t0).toFixed(1)} ms`);
+  // A loose bound: it catches a search that runs away, not a slow machine. At 60 ms it failed an
+  // inspection's full suite under load (Dec 1) and charged a firm for a change that never touched routing.
+  assert.ok(performance.now() - t0 < 2000, `the capped search took ${(performance.now() - t0).toFixed(1)} ms`);
   // A budget too small for even the first channels: no route, even in a clear sky.
   assert.equal(routeLeader({ x: 760, y: 500 }, TO, [], 88, 970, { maxConsiders: 3 }), null);
   // With room to search, the clear sky still routes.
