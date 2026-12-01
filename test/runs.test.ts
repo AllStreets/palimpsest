@@ -28,6 +28,7 @@ import type { WorkInput } from '../engine/market/provider.js';
 import { resetProviders, setProvider } from '../engine/market/providers.js';
 import { loopWorkPrompt } from '../engine/market/toolloop.js';
 import {
+  checkSlackMs,
   createScheduler,
   failInterruptedRuns,
   liveRunIds,
@@ -52,7 +53,7 @@ import { emptyChecks } from '../engine/guild/checks.js';
 import { engineFault } from '../engine/market/treasury.js';
 import { patchSettings } from '../engine/settings.js';
 import { CHECKS_UNKNOWN, getRepo, updateRepoMarket } from '../engine/repos.js';
-import { AWAITING_REVIEWER, MAX_REVIEW_WAIT_MS, repoMarketDefaults } from '../shared/market-rules.js';
+import { AWAITING_REVIEWER, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS, repoMarketDefaults } from '../shared/market-rules.js';
 import type { Agent, Bid, CheckResult, Firm, Inspection, Job, ModelRef, Repo, Run } from '../shared/types.js';
 import type { InspectContext } from '../engine/guild/inspect.js';
 
@@ -1981,4 +1982,56 @@ test('with the real inspection, a change parked for a reviewer is reviewed from 
   } finally {
     letGo();
   }
+});
+
+test('a review taken up and turned away again waits at least 10 minutes before the next try, and sends nobody home twice', async () => {
+  assert.equal(REVIEW_RETRY_MS, 10 * MIN);
+  const seen: Array<InspectContext | undefined> = [];
+  const { r, letGo } = await parkedRun(seen);
+  try {
+    // Taken up, but by then the reviewer was turned away again: it parks again.
+    letGo();
+    const again = createScheduler(deps({ inspect: async (run, _j, _repo, _diff, _lease, ctx) => {
+      seen.push(ctx);
+      return { ...inspection(run, false), id: '', checks: ctx?.resume?.checks ?? [passedTest], awaitingReviewer: { reason: WAIT_REASON, reviewChars: 40 } };
+    } }).deps);
+    const homeTrips = () => entries().filter((e) => e.kind === 'trip.started' && (e.data as { agentId: string }).agentId === 'c1').length;
+    const tripsBefore = homeTrips();
+    clock += MIN;
+    await again.tick();
+    await again.idle();
+    assert.equal(seen.length, 2, 'taken up once');
+    const parkedAgain = storedRun(r.id)!;
+    assert.equal(parkedAgain.stage, AWAITING_REVIEWER);
+    assert.equal(parkedAgain.reviewWait?.since, new Date(NOW).toISOString(), 'the wait keeps its start');
+    assert.equal(parkedAgain.reviewWait?.lastTriedAt, new Date(clock).toISOString());
+    assert.equal(homeTrips(), tripsBefore, 'the agent is already home: no second trip');
+
+    for (const step of [MIN, 5 * MIN]) {
+      clock += step;
+      await again.tick();
+      await again.idle();
+    }
+    assert.equal(seen.length, 2, 'no sooner than 10 minutes after the last try');
+    clock += 4 * MIN + 1;
+    await again.tick();
+    await again.idle();
+    assert.equal(seen.length, 3, 'tried again once 10 minutes have passed');
+  } finally {
+    letGo();
+  }
+});
+
+test("a run's wall time makes room for the check caps the inspection will use: its base's baseline, else the newest", () => {
+  makeRepo(FULL, { checks: { ...emptyChecks(), test: 'npm test' } });
+  const row = (ms: number): string => JSON.stringify([{ name: 'test', status: 'pass', detail: '', durationMs: ms, logPath: null, testsRun: 1 }]);
+  const put = (sha: string, ms: number) => openDb().prepare('INSERT OR REPLACE INTO baselines (repo, sha, json) VALUES (?, ?, ?)').run(FULL, sha, row(ms));
+  const repo = getRepo(FULL)!;
+  assert.equal(checkSlackMs(repo, null), 0, 'no baseline: 15 minute caps, no extra time');
+  put('base', 12 * MIN); // 30 minute cap at the base
+  put('newest', 2 * MIN); // 15 minute cap at the newest
+  // The baseline step runs at the newest's cap (15, no extra); the inspection at the base's (30, 15 extra).
+  assert.equal(checkSlackMs(repo, 'base'), 15 * MIN);
+  // A base with no baseline of its own falls back to the newest for both.
+  assert.equal(checkSlackMs(repo, 'other'), 0);
 });

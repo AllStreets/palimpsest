@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from 'node:path';
 
 import { localDay } from '../../shared/day.js';
-import { AWAITING_REVIEWER, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS } from '../../shared/market-rules.js';
+import { AWAITING_REVIEWER, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS } from '../../shared/market-rules.js';
 import type {
   Agent,
   Bid,
@@ -67,7 +67,7 @@ import { emit } from '../events.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { onRealDataHome, paths } from '../home.js';
 import { record } from '../ledger.js';
-import { latestBaseline } from '../guild/baseline.js';
+import { cachedBaseline, latestBaseline } from '../guild/baseline.js';
 import { CHECK_MS, CHECK_ORDER, checkCapMs, detectChecks, unanswered } from '../guild/checks.js';
 import { SYNC_FAILED, syncMirror } from '../mirror.js';
 import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, listRepos, updateRepoMarket } from '../repos.js';
@@ -779,16 +779,34 @@ function wallMsOf(a: Agent): number {
 }
 
 /**
- * The run's wall time with room for its checks: each check whose cap the
- * repo's baseline raised past CHECK_MS (checks.ts checkCapMs) may run that
- * much longer twice, once at the baseline and once in the inspection.
+ * The extra wall time a run needs for its checks' caps past CHECK_MS
+ * (checks.ts checkCapMs), sized from the baselines each step really uses: the
+ * baseline step from the repo's newest baseline, the inspection from the
+ * baseline at `baseSha`, else the newest (inspect.ts). So a hung check ends as
+ * out of its own limit, never cut off first by the run's wall deadline.
  */
-function wallMsFor(a: Agent, repo: Repo): number {
-  if (config.runWallMs !== undefined) return config.runWallMs;
-  const sizer = latestBaseline(repo.fullName);
+export function checkSlackMs(repo: Pick<Repo, 'fullName' | 'checks'>, baseSha: string | null): number {
+  const newest = latestBaseline(repo.fullName);
+  const atBase = (baseSha ? cachedBaseline(repo.fullName, baseSha) : null) ?? newest;
   let extra = 0;
-  for (const name of CHECK_ORDER) if (repo.checks?.[name]) extra += 2 * (checkCapMs(name, sizer) - CHECK_MS);
-  return wallMsOf(a) + extra;
+  for (const name of CHECK_ORDER) {
+    if (!repo.checks?.[name]) continue;
+    extra += checkCapMs(name, newest) - CHECK_MS + (checkCapMs(name, atBase) - CHECK_MS);
+  }
+  return extra;
+}
+
+/** The run's wall time with room for its checks (checkSlackMs). */
+function wallMsFor(a: Agent, repo: Repo, baseSha: string | null): number {
+  if (config.runWallMs !== undefined) return config.runWallMs;
+  return wallMsOf(a) + checkSlackMs(repo, baseSha);
+}
+
+/** Sizes the run's wall time again once its base commit and that commit's baseline are known. */
+function resizeWall(st: LiveRun): void {
+  const wall = wallMsFor(st.agent, st.repo, st.run.baseSha);
+  st.deadlineAt += wall - st.wallMs;
+  st.wallMs = wall;
 }
 
 /** The whole life of one run, from preparing to its end or to waiting on its PR. */
@@ -826,6 +844,7 @@ async function lifecycle(st: LiveRun): Promise<Run> {
       st.broker = await guarded(st, startBroker(st.run.id, { runRoot: st.runRoot, dir, log, signal: st.lease.signal, stage: () => st.toolStage }));
     }
     if (config.baseline) await guarded(st, config.baseline(st.repo, baseSha, { signal: st.lease.signal, log }));
+    resizeWall(st);
 
     boundary(st, 'installing');
     st.toolStage = 'install';
@@ -1037,11 +1056,14 @@ function park(st: LiveRun, inspection: Inspection, diff: RunDiff): Run {
     checks: inspection.checks,
     diff: { files: diff.files, lines: diff.lines, sha256: diff.sha256, patchPath: diff.patchPath },
     reviewChars: wait.reviewChars,
+    // A review taken up and turned away again: the next try waits REVIEW_RETRY_MS.
+    ...(st.run.reviewWait ? { lastTriedAt: iso() } : {}),
   };
   st.run = { ...st.run, reviewWait };
   const until = iso(Date.parse(since) + MAX_REVIEW_WAIT_MS);
   setStage(st, AWAITING_REVIEWER, { reason: wait.reason, since, until });
-  sendHome(st.run);
+  // A review taken up again started with its agent at home: no second trip.
+  if (!st.agentHome) sendHome(st.run);
   engineLog(st, `[palimpsest] the checks passed and no reviewer is free yet, so the change waits for one, for up to ${WAIT_HOURS} hours. ${wait.reason}`);
   return st.run;
 }
@@ -1107,7 +1129,7 @@ async function reviewLease(r: Run, repo: Repo, wait: ReviewWait, now: number): P
 
 /** Makes a parked run live again to take up its review: its site, its deadline, stage inspecting. */
 function beginResumed(r: Run, j: Job, bid: Bid, a: Agent, repo: Repo, lease: Lease): LiveRun {
-  const wall = wallMsFor(a, repo);
+  const wall = wallMsFor(a, repo, r.baseSha);
   const st: LiveRun = {
     run: r,
     job: j,
@@ -1216,7 +1238,7 @@ function begin(bid: Bid, j: Job, a: Agent, repo: Repo, lease: Lease): LiveRun {
   const id = `run-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const runRoot = join(paths().runs, id);
   mkdirSync(runRoot, { recursive: true });
-  const wall = wallMsFor(a, repo);
+  const wall = wallMsFor(a, repo, null);
   const r: Run = {
     id,
     jobId: j.id,
@@ -1481,6 +1503,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
           waitedOut(r, j, wait);
           continue;
         }
+        if (wait.lastTriedAt && now - Date.parse(wait.lastTriedAt) < REVIEW_RETRY_MS) continue;
         if (!eligible.has(r.repo) || repoBusy(r.repo)) continue;
         const repo = getRepo(r.repo);
         const a = storedAgent(r.agentId);

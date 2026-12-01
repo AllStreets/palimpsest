@@ -361,3 +361,20 @@ test('a review nobody can ever give does not wait: no other firm, a diff too lar
     lease.release();
   }
 });
+
+test('refusals that clear only when he acts (no usage reading yet, the API backend off) never wait', { timeout: 60_000 }, async () => {
+  const { job, run, diff } = await setting({ id: 'ann', firmId: 'aaa', model: 'ollama:coder:7b' });
+  addAgent('cal', 'ccc', 'claude:sonnet');
+  addAgent('api', 'ddd', 'anthropic:claude-sonnet-4-5');
+  const lease = await workLease('ollama:coder:7b');
+  noReading();
+  try {
+    const out = await review(run, job, diff.patch, [], lease);
+    assert.equal(out.reviewerAgentId, null);
+    assert.match(out.result.detail, /No usage reading yet/);
+    assert.match(out.result.detail, /API backend is off/);
+    assert.equal(out.waitFor ?? null, null, 'only he can clear these: inconclusive at once');
+  } finally {
+    lease.release();
+  }
+});

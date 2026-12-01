@@ -385,6 +385,8 @@ export interface ReviewWait {
   diff: { files: string[]; lines: number; sha256: string; patchPath: string };
   /** The length of the diff the reviewer reads, so a reviewer whose window holds it is the one waited for. */
   reviewChars: number;
+  /** When the review was last taken up and turned away again; the next try waits REVIEW_RETRY_MS after it. Absent before the first try. */
+  lastTriedAt?: string;
 }
 
 export interface Inspection {

@@ -452,6 +452,12 @@ export interface RunsUnderWay {
 export const AWAITING_REVIEWER = 'awaiting-reviewer' as const;
 /** The longest an inspection waits for a reviewer before it ends inconclusive, as it did before it could wait. */
 export const MAX_REVIEW_WAIT_MS = 24 * 60 * 60_000;
+/**
+ * The least time between two tries at a parked review: a review taken up and
+ * turned away again (a reviewer's slot taken between the pick and the call)
+ * is not taken up again, re-cloned and re-parked on every tick.
+ */
+export const REVIEW_RETRY_MS = 10 * 60_000;
 
 /** The job statuses while a run is at work on it: the job board's running section. */
 export const LIVE_JOB_STATUSES: JobStatus[] = ['awarded', 'running', 'inspecting', 'shipping'];
