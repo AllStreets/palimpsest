@@ -1276,9 +1276,12 @@ test('interrupted runs crash at startup and reopen their jobs', async () => {
 });
 
 test('run.log events are throttled and the file holds every line', async () => {
+  let logMs = 0;
   useScript({
     work: async (i) => {
+      const t0 = Date.now();
       for (let k = 0; k < 50; k++) i.log({ at: new Date().toISOString(), kind: 'assistant', text: `line ${k}` });
+      logMs = Date.now() - t0;
       return fakeDefaults.work(i);
     },
   });
@@ -1289,7 +1292,10 @@ test('run.log events are throttled and the file holds every line', async () => {
   await s.idle();
   const [r] = runsOf(j.id);
   const emitted = evOf('run.log').filter((e) => e.runId === r.id && /^line \d+$/.test((e.line as { text: string }).text));
-  assert.ok(emitted.length > 0 && emitted.length <= 10, `throttled to 10 a second, got ${emitted.length}`);
+  // 10 a second, by the wall clock: a loaded machine can stretch the 50 lines past one second (it failed an inspection so on Dec 1).
+  const allowed = 10 * (Math.floor(logMs / 1000) + 1);
+  assert.ok(emitted.length > 0 && emitted.length <= allowed, `throttled to 10 a second, got ${emitted.length} over ${logMs} ms`);
+  assert.ok(emitted.length < 50, 'some lines are spooled to the file only');
   const file = readFileSync(join(paths().runs, r.id, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { text: string });
   assert.equal(file.filter((l) => /^line \d+$/.test(l.text)).length, 50);
   assert.ok(evOf('run.log').filter((e) => e.runId === r.id).length < file.length, 'the rest are spooled to the file only');
