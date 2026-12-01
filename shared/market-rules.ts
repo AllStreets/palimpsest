@@ -303,6 +303,16 @@ export function pushModeRefusal(checks: Pick<RepoChecks, 'test' | 'build'> | nul
   return checks?.test && checks.build ? null : PUSH_MODE_NEEDS;
 }
 
+/** How long a protected default branch is remembered before push mode tries a direct push once more (ship.ts). */
+export const PROTECTED_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Wall time one check may take when the repo has no baseline to size it from (the broker's own cap; checks.ts). */
+export const CHECK_MS = 15 * 60_000;
+/** A check may take this many times as long as the same check took at the repo's baseline (checks.ts checkCapMs). */
+export const CHECK_CAP_FACTOR = 2.5;
+/** The longest any one check may take, however slow its baseline was. */
+export const CHECK_MAX_MS = 40 * 60_000;
+
 /** Every move a job may make. Anything not listed is refused. */
 export const LEGAL_MOVES: Record<JobStatus, JobStatus[]> = {
   proposed: ['open', 'withdrawn'],

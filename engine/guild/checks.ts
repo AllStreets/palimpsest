@@ -11,7 +11,7 @@
 import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { unanswered } from '../../shared/market-rules.js';
+import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, unanswered } from '../../shared/market-rules.js';
 import type { CheckName, CheckResult, RepoChecks } from '../../shared/types.js';
 import { getRunner } from '../exec.js';
 import { mirrorReadEnv } from '../mirror.js';
@@ -19,12 +19,8 @@ import { execTool } from '../market/broker.js';
 import type { RunContext } from '../market/install.js';
 import type { RunLogLine } from '../market/provider.js';
 
-/** Wall time one check may take when the repo has no baseline to size it from (the broker's own cap). */
-export const CHECK_MS = 15 * 60_000;
-/** A check may take this many times as long as the same check took at the repo's baseline. */
-export const CHECK_CAP_FACTOR = 2.5;
-/** The longest any one check may take, however slow its baseline was. */
-export const CHECK_MAX_MS = 40 * 60_000;
+/** The caps live in shared/market-rules.ts, so the district page says the same figures the engine applies. */
+export { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS };
 
 /**
  * The time cap of check `name`, sized from the repo's own baseline: CHECK_CAP_FACTOR

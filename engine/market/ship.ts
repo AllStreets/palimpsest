@@ -47,7 +47,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
-import { claudeReviewed } from '../../shared/market-rules.js';
+import { claudeReviewed, PROTECTED_RECHECK_MS } from '../../shared/market-rules.js';
 import type { CheckName, CheckResult, Floor, FloorSize, Inspection, Job, Repo, Run } from '../../shared/types.js';
 import { emit } from '../events.js';
 import { getRunner } from '../exec.js';
@@ -275,8 +275,8 @@ function plain(text: string): string {
   return text.replace(/\s*[—–]\s*/g, ', ').replace(/-{2,}/g, '-').replace(/\s+/g, ' ').trim();
 }
 
-/** How long a protected default branch is remembered before push mode tries a direct push once more. */
-export const PROTECTED_RECHECK_MS = 7 * 24 * 60 * 60 * 1000;
+/** How long a protected default branch is remembered before push mode tries a direct push once more (shared, so the district page says it too). */
+export { PROTECTED_RECHECK_MS };
 
 /** Whether push mode should skip the direct push and go to the PR and its merge: the repo's default branch was found protected lately. */
 function knownProtected(repo: Repo, now: number = Date.now()): boolean {

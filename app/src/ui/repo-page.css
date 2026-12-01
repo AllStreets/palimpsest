@@ -1,0 +1,540 @@
+/*
+ * The district's page on the page shell (screens redesign stage 5, Task 17).
+ * The panel, the trail, the keys, the switches, the fields, the readouts and
+ * the pins are the os layer's and page.css's; the head, its fold, the sections
+ * and a row's rhythm are the firm page's (.fp, firm-page.css), and the switches'
+ * column is Repos' (repos.css .repo-switches), value for value. What is the
+ * page's own is its signature: the district's tower run down the page's edge,
+ * a tick a floor, the floors the firms built lit in their state's ink, each
+ * naming its job on hover.
+ *
+ * The sheet carries .fp and .rp. Every colour comes from the --os-* tokens and
+ * black for shadows. Only the two faces: the old page's variables point at
+ * them, so the audit block and the autonomy block, still drawn by their own
+ * modules, never reach IBM Plex or Newsreader here. Red is the lock's and the
+ * grant's alone: Push mode wears it through the os switch while it is on, and
+ * nothing in this file is red. Motion is transform and opacity only, and still
+ * under reduced motion.
+ */
+
+.sheet.rp {
+  --serif: var(--os-display);
+  --sans: var(--os-mono);
+  --mono: var(--os-mono);
+}
+
+/* Room at the list's left edge for the tower. */
+.sheet.rp.os-panel .sheet-body {
+  padding-left: 52px;
+}
+
+/* ---------------------------------------------------------------- the head */
+
+.sheet.rp .rp-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.sheet.rp .rp-facts:empty {
+  display: none;
+}
+.sheet.rp .sheet-head > .rp-facts {
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.rp[data-scrolled='true'] .sheet-head > .rp-facts {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+
+/* ---------------------------------------------------------------- the signature: the tower down the page's edge */
+
+.sheet.rp .rp-tower {
+  position: absolute;
+  z-index: 2;
+  top: calc(var(--os-head, 260px) + 14px);
+  bottom: 64px;
+  left: 22px;
+  width: 12px;
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-start;
+  gap: 2px;
+  padding: 0 2px;
+  box-shadow: inset 1px 0 0 rgba(var(--os-amber-rgb), 0.16), inset -1px 0 0 rgba(var(--os-amber-rgb), 0.16);
+}
+.sheet.rp .rp-tower[hidden] {
+  display: none;
+}
+/* The ground under it: a short sill, as Repos' strip stands on its rule. */
+.sheet.rp .rp-tower::after {
+  content: '';
+  position: absolute;
+  left: -5px;
+  right: -5px;
+  bottom: -4px;
+  height: 1px;
+  background: rgba(var(--os-amber-rgb), 0.5);
+}
+.sheet.rp .rp-floor {
+  flex: 0 1 6px;
+  min-height: 1px;
+  background: rgba(var(--os-amber-rgb), 0.2);
+  transform-origin: left center;
+  transition: transform var(--os-fast) var(--os-ease);
+}
+.sheet.rp .rp-floor[data-state='lit'] {
+  background: var(--os-amber);
+}
+.sheet.rp .rp-floor[data-state='waiting'] {
+  background: var(--os-warn);
+  opacity: 0.75;
+}
+.sheet.rp .rp-floor[data-state='scar'] {
+  background: var(--os-fail);
+  opacity: 0.7;
+}
+.sheet.rp .rp-floor.is-aimed {
+  transform: scaleX(1.9);
+  opacity: 1;
+}
+.sheet.rp .rp-tower-tip {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  left: 44px;
+  max-width: min(72ch, 82%);
+  margin: -7px 0 0;
+  padding: 4px 9px;
+  background: rgba(var(--os-ground-rgb), 0.96);
+  box-shadow:
+    inset 2px 0 0 var(--os-amber),
+    var(--os-shadow-mid);
+  font-family: var(--os-mono);
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--os-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+.sheet.rp .rp-tower-tip[data-state='founding'] {
+  box-shadow:
+    inset 2px 0 0 rgba(var(--os-amber-rgb), 0.45),
+    var(--os-shadow-mid);
+  color: var(--os-ink2);
+}
+.sheet.rp .rp-tower-tip[data-state='waiting'] {
+  box-shadow:
+    inset 2px 0 0 var(--os-warn),
+    var(--os-shadow-mid);
+}
+.sheet.rp .rp-tower-tip[data-state='scar'] {
+  box-shadow:
+    inset 2px 0 0 var(--os-fail),
+    var(--os-shadow-mid);
+}
+
+.sheet.rp .rp-tip-n {
+  margin-right: 10px;
+  color: var(--os-amber);
+}
+
+/* ---------------------------------------------------------------- the switches: Repos' aligned column */
+
+.sheet.rp .rp-switches {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) auto;
+  margin: 4px 0 0;
+}
+.sheet.rp .rp-sw {
+  display: contents;
+}
+.sheet.rp .rp-sw[hidden] {
+  display: none;
+}
+.sheet.rp .rp-sw > * {
+  padding: 10px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.sheet.rp .rp-sw-name {
+  align-self: stretch;
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--os-ink2);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.sheet.rp .rp-sw:has([aria-checked='true']) .rp-sw-name {
+  color: var(--os-ink);
+}
+.sheet.rp .rp-sw.held .rp-sw-name {
+  cursor: default;
+}
+.sheet.rp .rp-sw-main {
+  min-width: 0;
+  padding-right: 16px;
+}
+.sheet.rp .rp-sw-main > p {
+  margin: 0;
+}
+.sheet.rp .rp-sw-what {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--os-ink2);
+}
+.sheet.rp .rp-sw-note {
+  margin-top: 6px !important;
+  padding-left: 10px;
+  box-shadow: inset 2px 0 0 var(--os-warn);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink);
+}
+.sheet.rp .rp-sw-note[data-stale='true'] {
+  box-shadow: inset 2px 0 0 rgba(var(--os-amber-rgb), 0.3);
+  color: var(--os-ink2);
+}
+.sheet.rp .rp-sw-why {
+  margin-top: 4px !important;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-warn);
+}
+.sheet.rp .rp-sw-why:empty {
+  display: none;
+}
+/* Every switch on one vertical line, the column's own rule at its left. */
+.sheet.rp .rp-sw-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  padding-left: 12px;
+  box-shadow: inset 1px 0 0 rgba(var(--os-amber-rgb), 0.1);
+}
+.sheet.rp .rp-sw-held {
+  padding-right: 8px;
+  font-size: 10.5px;
+  color: var(--os-ink2);
+}
+.sheet.rp .rp-sw-held:empty {
+  display: none;
+}
+
+/* The label: its field, then its three tiers as they will be typed on an issue. */
+.sheet.rp .district-label-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+}
+.sheet.rp .district-label-well {
+  width: 180px;
+}
+.sheet.rp .district-label-row .os-field-control {
+  min-height: 30px;
+  padding: 5px 10px;
+}
+.sheet.rp .district-tiers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin: 0;
+}
+.sheet.rp .district-tier {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 12px;
+}
+.sheet.rp .district-tier-label {
+  font-family: var(--os-mono);
+  font-size: 12px;
+  color: var(--os-amber-hi);
+}
+.sheet.rp .district-tier-name {
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- the checks */
+
+.sheet.rp .rp-cap {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  color: var(--os-ink2);
+}
+.sheet.rp .district-checks .check-row {
+  display: grid;
+  grid-template-columns: 172px minmax(0, 1fr) 84px;
+  align-items: start;
+  column-gap: 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.sheet.rp .district-checks .check-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 6px;
+}
+.sheet.rp .check-name-word {
+  font-family: var(--os-display);
+  font-size: 16px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.sheet.rp .check-name-what {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--os-ink2);
+}
+.sheet.rp .check-main {
+  min-width: 0;
+}
+.sheet.rp .check-main .os-field-control {
+  min-height: 32px;
+  padding: 6px 10px;
+}
+.sheet.rp .check-row[data-src='none'] .check-cmd {
+  box-shadow: inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.2);
+}
+.sheet.rp .district-checks .check-src {
+  padding-top: 9px;
+  font-size: 11px;
+  text-align: right;
+  color: var(--os-ink2);
+}
+.sheet.rp .district-checks .check-src[data-src='set by you'] {
+  color: var(--os-amber-hi);
+}
+.sheet.rp .district-checks .check-src[data-src='none'] {
+  color: var(--os-dim);
+}
+.sheet.rp .check-why {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-warn);
+}
+.sheet.rp .check-why:empty {
+  display: none;
+}
+.sheet.rp .preview-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 10px 20px;
+}
+.sheet.rp .preview-out-wrap {
+  width: 160px;
+}
+.sheet.rp .preview-out-wrap[hidden] {
+  display: none;
+}
+.sheet.rp .shot-routes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 2px 0 8px;
+  padding: 0;
+  list-style: none;
+}
+.sheet.rp .shot-route {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sheet.rp .shot-path {
+  font-family: var(--os-mono);
+  font-size: 12.5px;
+  color: var(--os-ink);
+}
+.sheet.rp .shot-remove {
+  font-size: 12px;
+}
+.sheet.rp .shot-none {
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- the network */
+
+.sheet.rp .net-list {
+  display: grid;
+  gap: 6px;
+}
+.sheet.rp .net-row {
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: baseline;
+}
+.sheet.rp .net-eco {
+  font-family: var(--os-display);
+  font-size: 15px;
+  color: var(--os-ink);
+}
+.sheet.rp .net-hosts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+}
+.sheet.rp .net-host {
+  font-family: var(--os-mono);
+  font-size: 12px;
+  color: var(--os-ice);
+}
+
+/* ---------------------------------------------------------------- standing: halt and strikes */
+
+.sheet.rp .halt-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 16px;
+  padding: 6px 0;
+}
+.sheet.rp .district-strikes {
+  display: inline-flex;
+  gap: 4px;
+}
+.sheet.rp .strike {
+  width: 6px;
+  height: 20px;
+  box-shadow: inset 0 0 0 1px rgba(var(--os-amber-rgb), 0.35);
+}
+.sheet.rp .strike.on {
+  background: var(--os-warn);
+  box-shadow: none;
+}
+.sheet.rp .halt-row.halted .strike.on {
+  background: var(--os-fail);
+}
+.sheet.rp .halt-text > p {
+  margin: 0;
+}
+.sheet.rp .halt-title {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 500;
+  color: var(--os-ink);
+}
+.sheet.rp .halt-row.halted .halt-title {
+  color: var(--os-fail);
+}
+.sheet.rp .halt-reason {
+  margin-top: 2px !important;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- jobs, in Jobs' groups */
+
+.sheet.rp .djob-group {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: baseline;
+  column-gap: 10px;
+  margin: 10px 0 0;
+}
+.sheet.rp .djob-group-name {
+  margin: 0;
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--os-ink2);
+}
+.sheet.rp .djob-group.g-you .djob-group-name {
+  color: var(--os-warn);
+}
+.sheet.rp .djob-group-n {
+  font-size: 11px;
+  color: var(--os-dim);
+}
+.sheet.rp .djob-group > .fp-rows {
+  grid-column: 1 / -1;
+}
+.sheet.rp .djob-act {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.sheet.rp .djob-act .job-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-warn);
+}
+.sheet.rp .district-more-link {
+  color: var(--os-ice);
+}
+
+/* ---------------------------------------------------------------- the audit's foot */
+
+.sheet.rp .audit-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin: 14px 0 0;
+}
+.sheet.rp .audit-held {
+  flex: 1 1 30ch;
+  font-family: var(--os-mono);
+  font-style: normal;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink2);
+}
+.sheet.rp .audit-held.err {
+  color: var(--os-warn);
+}
+
+/* ---------------------------------------------------------------- arenas: the build as a spend key */
+
+.sheet.rp .darena-line {
+  grid-column: 2;
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink2);
+}
+.sheet.rp .darena-build {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 20px;
+  padding: 12px 0 4px;
+}
+.sheet.rp .darena-main > p {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink2);
+}
+.sheet.rp .darena-why {
+  color: var(--os-warn) !important;
+}
+.sheet.rp .darena-why:empty {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- still */
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.rp .rp-floor,
+  .sheet.rp .sheet-head > .rp-facts {
+    transition: none;
+  }
+}

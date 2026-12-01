@@ -36,7 +36,8 @@
  * treasury-hover-firm (the pointer on a firm's row); settings-caps (scrolled
  * to the governor), settings-grant-on (a pair granted: its red),
  * settings-api-on (the API switch on, with a made-up key in the sample
- * keychain), settings-stopped (the kill switch on). Everything planted goes
+ * keychain), settings-stopped (the kill switch on); repo-tower-hover, repo-push-on,
+ * repo-protected and repo-halted (stage 5 Task 17, repoExtras). Everything planted goes
  * through the scratch engine's API on REDESIGN_PORT or its scratch home's
  * files (the stale reading), never the real home.
  *
@@ -122,7 +123,7 @@ const PAGES = {
       return `#/agents/${encodeURIComponent(a.id)}`;
     },
   },
-  repo: { open: '.sheet.district .check-row[data-check]', row: '.sheet.district .check-row[data-check]', scroll: '.sheet.district .sheet-body', route: async () => '#/repos/tidewater/harbor-ledger' },
+  repo: { open: '.sheet.district .check-row[data-check]', row: '.sheet.district .dfloor[data-target]', scroll: '.sheet.district .sheet-body', route: async () => '#/repos/tidewater/harbor-ledger' },
 } as const;
 type PageName = keyof typeof PAGES;
 
@@ -374,6 +375,8 @@ async function extras(name: ScreenName | PageName, s: Screen, page: Page, f: { s
     await treasuryExtras(page, f, shot);
   } else if (name === 'settings') {
     await settingsExtras(page, f, shot);
+  } else if (name === 'repo') {
+    await repoExtras(page, s, f, shot);
   } else if (name in PAGES) {
     // A page has no extras before its rebuild.
   } else {
@@ -403,6 +406,51 @@ async function extras(name: ScreenName | PageName, s: Screen, page: Page, f: { s
 
 type Shot = (page: Page, file: string) => Promise<void>;
 type Framed = { screens: Frame; overview: Frame };
+
+/**
+ * The district page's extras (stage 5 Task 17), planted on the scratch engine and set back after: repo-tower-hover
+ * (the pointer on the tower's newest floor, its name beside it), repo-push-on (Push mode on: the grant's red),
+ * repo-protected (main found protected two days ago: the engine's sentence and its week) and repo-halted (three
+ * strikes, halted).
+ */
+async function repoExtras(page: Page, s: Screen, f: Framed, shot: Shot): Promise<void> {
+  const harbor = 'tidewater/harbor-ledger';
+  const { updateRepoMarket } = await import('../engine/repos.js');
+  await openScreen(page, s, f.screens);
+  const tick = page.locator('.sheet.district .rp-tower .rp-floor').last();
+  if ((await tick.count()) === 1) {
+    await tick.hover();
+    await page.waitForTimeout(600);
+    await shot(page, 'repo-tower-hover');
+    await park(page);
+  }
+  const was = await engine<Array<{ fullName: string; pushMode: boolean }>>('/api/repos').then((rs) => rs.find((r) => r.fullName === harbor));
+  await engine(`/api/repos/${harbor}`, 'PATCH', { pushMode: true });
+  try {
+    await page.waitForTimeout(1500);
+    await shot(page, 'repo-push-on');
+  } finally {
+    await engine(`/api/repos/${harbor}`, 'PATCH', { pushMode: was?.pushMode ?? false });
+  }
+  updateRepoMarket(harbor, { protectedBranch: { branch: 'main', at: new Date(Date.now() - 2 * 86_400_000).toISOString(), detail: 'protected branch hook declined' } });
+  try {
+    await closeScreen(page, s);
+    await openScreen(page, s, f.screens, 2500);
+    await shot(page, 'repo-protected');
+  } finally {
+    updateRepoMarket(harbor, { protectedBranch: null });
+  }
+  const { haltRepo } = await import('../engine/market/runs.js');
+  updateRepoMarket(harbor, { strikes: 3 });
+  haltRepo(harbor, 'Three failed inspections in a row');
+  try {
+    await closeScreen(page, s);
+    await openScreen(page, s, f.screens, 2500);
+    await shot(page, 'repo-halted');
+  } finally {
+    await engine(`/api/repos/${harbor}/resume`, 'POST');
+  }
+}
 
 /** Opens a screen at a hash of its own (a page under it) and waits for `sel`. */
 async function openAt(page: Page, f: Frame, hash: string, sel: string): Promise<void> {

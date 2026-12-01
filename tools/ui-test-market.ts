@@ -95,7 +95,7 @@ export async function marketChecks(page: Page, check: Check, shots: string): Pro
   let refusals = 0;
   try {
     refusals += await repoChecks(page, check, shots, haltRepo);
-    await districtChecks(page, check, shots);
+    refusals += await districtChecks(page, check, shots);
     await settingsChecks(page, check, shots, sampleKeychain.isSet);
   } finally {
     patchSettings({ auditOnConnect: savedSettings.auditOnConnect, auditModel: savedSettings.auditModel, auditMaxCredits: savedSettings.auditMaxCredits, claudeConcurrency: savedSettings.claudeConcurrency, keepAwake: savedSettings.keepAwake, hardStopPct: savedSettings.hardStopPct, bidWindowSec: savedSettings.bidWindowSec });
@@ -250,7 +250,7 @@ async function repoScreenChecks(
  * district's own checks: the label, the preview, Push mode, the market switch, In the city both ways (answered in
  * the engine's place, so no district is built or freed) and Resume on a repo halted here.
  */
-async function districtChecks(page: Page, check: Check, shots: string): Promise<void> {
+async function districtChecks(page: Page, check: Check, shots: string): Promise<number> {
   const recorder = pagesRecorder(page);
   const meant: ReposCall[] = [];
   const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
@@ -258,7 +258,7 @@ async function districtChecks(page: Page, check: Check, shots: string): Promise<
   };
   recorder.at('market');
   try {
-    if (!(await districtSteps(page, check, shots, mean))) return;
+    if (!(await districtSteps(page, check, shots, mean))) return 0;
     await page.waitForTimeout(300);
     recorder.at(null);
     recorder.stop();
@@ -266,6 +266,115 @@ async function districtChecks(page: Page, check: Check, shots: string): Promise<
   } finally {
     recorder.stop();
   }
+  // Past the recorded part (stage 5 Task 17): a protected main planted in the engine, and the engine's own refusal of
+  // push mode (a stubbed 409), so the contract stays main's.
+  await districtProtected(page, check, shots);
+  return districtPushRefused(page, check, shots);
+}
+
+/** The red the grant wears (os tokens --os-red). */
+const GRANT_RED = /255, 85, 50/;
+
+/**
+ * The page on the screens layer (stage 5, Task 17): the shell, the tower down its edge, the subject locked, push mode
+ * the grant and red only while on. Reads only.
+ */
+async function districtShell(page: Page, check: Check, shots: string): Promise<void> {
+  const harbor = 'tidewater/harbor-ledger';
+  const shell = await page.evaluate(() => {
+    const root = document.querySelector<HTMLElement>('.sheet.district')!;
+    const faces = [...root.querySelectorAll<HTMLElement>('.sheet-head *, .sheet-body *')].filter((e) => /Plex|Newsreader/.test(getComputedStyle(e).fontFamily)).map((e) => `${e.tagName.toLowerCase()}.${e.getAttribute('class') ?? ''}`);
+    const push = root.querySelector<HTMLElement>('.district-switches [role="switch"].push');
+    const sws = [...root.querySelectorAll<HTMLElement>('.district-switches [role="switch"]')].map((b) => Math.round(b.getBoundingClientRect().right));
+    return {
+      panel: root.classList.contains('os-panel') && root.classList.contains('os-page'),
+      trail: (root.querySelector('.os-trail')?.textContent ?? '').replace(/\s+/g, ''),
+      faces,
+      weights: [...root.querySelectorAll<HTMLElement>('.district-switches [role="switch"]')].map((b) => `${[...b.classList].find((c) => ['connect', 'market', 'push'].includes(c))}=${b.dataset.weight}`).join(','),
+      pushInk: push ? getComputedStyle(push.querySelector('.os-switch-word')!).color : '',
+      column: new Set(sws).size,
+      ticks: root.querySelectorAll('.rp-tower .rp-floor').length,
+      cap: root.querySelector('.district-checks .rp-cap')?.textContent ?? '',
+    };
+  });
+  const city = await api<Array<{ repo: string; tower: { floors: unknown[] } }>>(page, '/api/city');
+  const floors = city.find((d) => d.repo === harbor)?.tower.floors.length ?? 0;
+  check(shell.panel && /^Repos\/harbor-ledger$/.test(shell.trail) && shell.faces.length === 0, `the district page is on the page shell, its trail back to Repos, no old face left (${JSON.stringify({ ...shell, faces: shell.faces.slice(0, 4) })})`);
+  check(shell.weights === 'connect=decide,market=decide,push=grant' && shell.column === 1, `its switches stand in one column, Push mode the grant (${shell.weights}; ${shell.column} column)`);
+  check(!GRANT_RED.test(shell.pushInk), `push mode off is not red (${shell.pushInk})`);
+  check(shell.ticks === Math.min(floors, 160) && floors > 0, `the tower runs down the page's edge, a tick a floor (${shell.ticks} of ${floors})`);
+  check(/2\.5 times/.test(shell.cap), `the checks say their cap is sized from the baseline (${shell.cap})`);
+  // A tick names its floor on hover.
+  const tick = page.locator('.sheet.district .rp-tower .rp-floor').last();
+  await tick.hover();
+  const tip = page.locator('.sheet.district .rp-tower-tip');
+  check(await within(page, 2000, async () => (await tip.isVisible()) && ((await tip.textContent()) ?? '').trim().length > 3), `a floor's tick names it on hover (${((await tip.textContent().catch(() => '')) ?? '').trim().slice(0, 60)})`);
+  // The subject: the district's pin, locked while no row is aimed at.
+  await page.mouse.move(SIZE.width - 40, SIZE.height / 2);
+  check(await within(page, 2000, async () => !(await tip.isVisible())), 'and lets the name go when the pointer leaves');
+  await page.evaluate(() => (window as unknown as { __palimpsest: { home(): void } }).__palimpsest.home());
+  const subjectAt = `.os-pins:not([hidden]) .os-pin[data-at="repo:${harbor}"]`;
+  check(await within(page, 6000, async () => (await page.locator(subjectAt).count()) === 1), 'the page pins its district as its subject');
+  check(await within(page, 6000, async () => (await page.locator(`${subjectAt}.locked`).count()) === 1 || ((await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()) ?? '') === 'harbor-ledger'), `and locks it while no row is aimed at (${await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent().catch(() => '')})`);
+  const pins = await page.locator('.os-pins:not([hidden]) .os-pin').count();
+  check(pins <= 21, `its pins are capped as the shell caps them (${pins})`);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: join(shots, 'market-district-shell.png') });
+}
+
+/** A protected main planted on the harbor: the engine's sentence under Push mode, the figure in the head, then cleared. */
+async function districtProtected(page: Page, check: Check, shots: string): Promise<void> {
+  const harbor = 'tidewater/harbor-ledger';
+  const { updateRepoMarket } = await import('../engine/repos.js');
+  const was = (await repoOf(page, harbor))?.protectedBranch ?? null;
+  const at = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  updateRepoMarket(harbor, { protectedBranch: { branch: 'main', at, detail: 'protected branch hook declined' } });
+  try {
+    await go(page, '#/repos');
+    await page.waitForTimeout(200);
+    await go(page, `#/repos/${harbor}`);
+    const said = page.locator('.sheet.district .rp-protected');
+    check(await within(page, 6000, async () => /^main is protected, so push mode opens a PR and merges it\. Found .+; push mode tries a direct push again from .+\.$/.test(((await said.textContent()) ?? '').trim())), `a protected main says so under Push mode, in the engine's words, with its week (${((await said.textContent().catch(() => '')) ?? '').trim()})`);
+    check(((await page.locator('.sheet.district .fp-head-reads').textContent()) ?? '').includes('main protected'), 'and the head says main protected');
+    await page.locator('.sheet.district .district-switches').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(shots, 'market-district-protected.png') });
+  } finally {
+    updateRepoMarket(harbor, { protectedBranch: was });
+  }
+}
+
+/** The engine refuses push mode (a stubbed 409): its reason stands under the switch, and the switch goes back off. Returns the 409s it provoked. */
+async function districtPushRefused(page: Page, check: Check, shots: string): Promise<number> {
+  const harbor = 'tidewater/harbor-ledger';
+  const r = await repoOf(page, harbor);
+  if (!r || r.pushMode || !r.checks?.test || !r.checks?.build) {
+    check(false, `the harbor can take push mode for the engine's refusal (${r?.pushMode ? 'on' : 'no checks'})`);
+    return 0;
+  }
+  const reason = 'Push mode is refused here: the engine says the build command failed on main.';
+  const glob = `**/api/repos/${harbor}`;
+  let asked = 0;
+  await page.route(glob, async (route) => {
+    if (route.request().method() !== 'PATCH') return route.continue();
+    asked++;
+    await route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: reason }) });
+  });
+  try {
+    await go(page, `#/repos/${harbor}`);
+    const sw = page.locator('.sheet.district .district-switches [role="switch"].push');
+    check(await within(page, 6000, async () => (await sw.count()) === 1 && (await sw.getAttribute('aria-disabled')) === null), 'the harbor’s push switch stands free');
+    await sw.click();
+    const why = page.locator('.sheet.district #district-why-push');
+    check(await within(page, 4000, async () => ((await why.textContent()) ?? '').trim() === reason) && asked === 1, `the engine's 409 reason stands under push mode (${asked} asked)`);
+    check(((await sw.getAttribute('aria-describedby')) ?? '').split(' ').includes('district-why-push'), 'as the switch’s description');
+    check(await within(page, 4000, async () => (await sw.getAttribute('aria-checked')) === 'false'), 'and the switch goes back off');
+    check((await repoOf(page, harbor))?.pushMode === false, 'and push mode is not stored');
+    await page.screenshot({ path: join(shots, 'market-district-push-refused.png') });
+  } finally {
+    await page.unroute(glob);
+  }
+  return asked;
 }
 
 async function districtSteps(page: Page, check: Check, shots: string, mean: (method: string, path: string, body?: Record<string, unknown>) => void): Promise<boolean> {
@@ -289,7 +398,8 @@ async function districtSteps(page: Page, check: Check, shots: string, mean: (met
   // The network its jobs may reach, from its ecosystems, read only.
   const hosts = await sheet.locator('.district-network .net-host').allTextContents();
   check(hosts.includes('registry.npmjs.org'), `the network names the npm registry (${hosts.join(', ')})`);
-  check((await sheet.locator('.district-network input, .district-network button').count()) === 0, 'and offers nothing to change');
+  // Its section's Why key only opens its sentence (a look); nothing in it changes the network.
+  check((await sheet.locator('.district-network input, .district-network button:not(.fp-why-key)').count()) === 0, 'and offers nothing to change');
   check((await sheet.locator('.district-halt').count()) === 1 && /strike/i.test((await sheet.locator('.district-halt').textContent()) ?? ''), 'the halt state and strikes are shown');
   check((await sheet.locator('.district-strikes .strike').count()) === 3, 'three strike marks, as three halt the repo');
   check((await sheet.locator('.district-jobs .djob').count()) > 0, `the jobs on this repo are listed (${await sheet.locator('.district-jobs .djob').count()})`);
@@ -300,6 +410,7 @@ async function districtSteps(page: Page, check: Check, shots: string, mean: (met
   });
   await page.waitForTimeout(400);
   await page.screenshot({ path: join(shots, 'market-district.png') });
+  await districtShell(page, check, shots);
 
   // Save a test command: Enter stores it, and the row says he set it.
   const cmd = 'npm test -- --run';
@@ -396,6 +507,15 @@ async function districtSteps(page: Page, check: Check, shots: string, mean: (met
     mean('PATCH', harborPath, { pushMode: on });
     check(await patched(harborPath, () => push.click()), `Push mode sends ${on ? 'on' : 'off'}`);
     check(await within(page, 4000, async () => (await repoOf(page, harbor))?.pushMode === on && (await push.getAttribute('aria-checked')) === String(on)), `and reads ${on ? 'on' : 'off'}`);
+    // The grant is red only while it stands (Stage 4's ruling on Push mode).
+    const ink = (): Promise<string> => push.locator('.os-switch-word').evaluate((w) => getComputedStyle(w).color).catch(() => '');
+    check(await within(page, 2000, async () => GRANT_RED.test(await ink()) === on), `and is ${on ? '' : 'not '}red (${await ink()})`);
+    if (on) {
+      const stray = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.sheet.district *')].filter((e) => !e.closest('[data-weight="grant"]') && /255, 85, 50/.test(`${getComputedStyle(e).color} ${getComputedStyle(e).backgroundColor} ${getComputedStyle(e).borderTopColor}`)).map((e) => e.className).slice(0, 4));
+      check(stray.length === 0, `and nothing else on the page is red (${stray.join(', ') || 'none'})`);
+      await push.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(shots, 'market-district-push-on.png') });
+    }
   }
   // The market switch, flipped and flipped back, on a repo whose market is not the harbor's.
   const slate = 'alder/blank-slate';

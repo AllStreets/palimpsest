@@ -95,7 +95,7 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     const shown = await within(page, 8000, async () => (await sec.locator('.audit-claims .claim').count()) === 14);
     check(shown, `the district page lists the audit's 14 claims (${await sec.locator('.audit-claims .claim').count()})`);
     if (!shown) return refusals;
-    check(((await sec.locator('.repos-sec-name').first().textContent()) ?? '') === 'README against the code', 'under the heading "README against the code"');
+    check(((await sec.locator('.fp-sec-name').first().textContent()) ?? '') === 'README against the code', 'under the heading "README against the code"');
     const lead = ((await sec.locator('.audit-lead').textContent()) ?? '').trim();
     check(lead.startsWith('Of 14 claims in the README, 8 are real, 2 partial, 3 missing and 1 broken.'), `the lead gives the counts (${lead})`);
     const unverified = sec.locator('.claim.unverified');

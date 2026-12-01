@@ -254,3 +254,49 @@ Weaknesses left:
 2. "Awaiting a reviewer" is tested in the words test, not planted in the ui-test, which would mean planting a run.
 3. The issue's long markdown in the mono is dense; see Round 1.
 4. The head is taller than the firm page's when the title runs to three lines; the fold takes it away at the first scroll.
+
+## Task 17
+
+Stills: `stills/task-17/`, from `tools/redesign-screens.ts stills repo` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are at the top of the folder; rounds 1 and 2 are kept in `round1/` and `round2/`. The extras: `repo-tower-hover` (the pointer on the tower's newest floor), `repo-push-on` (Push mode on, planted through the scratch engine and set back), `repo-protected` (main found protected two days ago, planted in the scratch home and cleared after) and `repo-halted` (three strikes, halted, then resumed). Before: `stills/before-b/repo*.webp`. Beside: the Repos screen (`stage4/stills/task-8/repos.webp`) and the firm and job pages (`task-15/`, `task-16/`).
+
+Set beside the before stills, the page leaves the detail sheet whole. Before, it was Newsreader and IBM Plex: a serif title, the description as a sentence under it, italic serif section heads ("The market here", "Checks"), each switch a long sentence ("Its tower has stood in the city since 2 November 2026, 115 floors high. Off takes the district down; nothing changes on GitHub.") beside a bronze slide, and the commands as bare hairline fields. Set beside Repos and the firm and job pages, it is now the same screen: the trail, an `h1` in the display face, Repos' own figures for the row (floors, audited, market) with Open on GitHub at the right, the section heads (a name, a count, a rule, Why), the rows (designators, a meta line, a display headline, mono readouts), and the switches as Repos' aligned column: the word, what it does in a few words, and the switch, every switch on one vertical line with the column's rule at its left. What is the page's own is its signature: the district's tower run down the page's left edge, a tick a floor, ground floor at the foot, the 92 founding floors faint and the market's 23 in their state's ink at the top, each naming itself on hover.
+
+### Round 0 (the ui-test's own shots, before the stills)
+
+- **The label's field stood in the name's column**, 112 px wide, so "palimpsest" was cut to "palimpses". Fix: the word Label stands in the name column as a real `<label>`, and its field (180 px) and its three tiers share the line in the middle column.
+- **The tower's ticks ran together into one bar.** Fix: a 2 px gap and a fainter founding floor, so it reads as storeys.
+- **The subject's pin read "RP harbor-ledger / 115"**, the floors without their word. Fix: the pin's figure is Repos' own pin figure (`repoPinFigure`, "115 floors", "halted").
+- **A refused Push mode stayed on** after the engine's 409: the switch was set before the request settled, and nothing drew it again after. Fix: each switch's busy callback draws the page once it settles, as Repos does (the ui-test holds it: the reason under the switch, the switch off, nothing stored).
+
+### Round 1
+
+- **The slim bar dropped the readouts' keys** ("115 audited 29h market on"). Fix: each figure with its key ("115 floors   audited 29h   market on").
+- **A tick's name on hover gave no place in the tower.** Fix: the tip leads with the floor's number from the ground, in amber, then its title, both as text.
+- Checked and kept: the pins. The district is pinned and locked while no row is aimed at (RP, "harbor-ledger / 115 floors"); the six newest earned floors are rows pinned on their floors (01 to 06); hovering a floor row draws its leader to the floor and lets go when the pointer leaves the list. The shell caps the pins at 12.
+- Checked and kept: Push mode off is the grant's switch at rest, not red; on, it alone is red on the page (the ui-test scans every element). The autonomy block's "Let the city do this on its own here" is red at rest, by Task 11's ruling (the grant action), and stays.
+- Checked and kept: halted, the head reads "halted" first in the fail ink, the three strikes fill in the fail ink, Resume is a spend key at the row's end, and the pin's figure reads "halted".
+
+### Round 2
+
+- **The tower's name on hover was cut at 46 characters** ("115 Tide tables cache misses on every requ..."). Fix: the tip runs to 72 characters, clipped with an ellipsis past that, still on one line.
+- **Push mode said "needs a test and a build command" on a repo that has both.** Fix: what it needs is said only while it lacks it (with the few words under the switch and the engine's sentence as its description); with both, the line says what it does: "merges to main after inspection".
+- Checked and kept: the protected main (`repo-protected`). Under Push mode, in a warn rule at its left: "main is protected, so push mode opens a PR and merges it. Found 29 November 2026; push mode tries a direct push again from 6 December 2026." GitHub's own words stand on its hover. The head reads "main protected" in warn. Nothing else moves.
+- Checked and kept: Push mode on (`repo-push-on`): the switch alone in red, its word "on", the head's "push on", the section's count "market on, push on".
+
+### Round 3 (final)
+
+What works:
+- **The district reads as its tower.** Down the page's left edge, its 115 floors run as ticks from the ground. The 92 founding floors are faint and the 23 the firms built are lit in their state's ink at the top. The pointer on a tick names it ("115 Tide tables cache misses on every request after midnight, built for its job, lit"). The pin over the city stands on the same tower (RP, "harbor-ledger / 115 floors"), with its six newest earned floors pinned 01 to 06.
+- **Its switches are Repos' column.** In the city, Market and Push mode, each a word, a few words of what it does and a switch on one vertical line. In the city and Market decide. Push mode is the grant, red only while on (`repo-push-on`); held off, it says what it lacks under the switch and the engine's sentence as its description. The engine's 409 stands under it in place.
+- **This week's repo state, in the engine's words:**
+  - a protected main, with when it was found and the seven-day recheck (`repo-protected`);
+  - the six checks with install, test and build marked as push mode's, and the cap sized from the baseline ("cap 2.5 times its baseline", its sentence and push mode's recheck behind Why);
+  - halted and strikes (`repo-halted`);
+  - the audits, with Audit the README as a spend key.
+- **The contract.** The district's writes deep-equal `district-act-calls.json`: market 18/18, audit 6/6, autonomy 4/4. The fixture was not re-recorded.
+
+Weaknesses left:
+1. The audit block and the autonomy block are still drawn by their own modules (audit.ts, autonomy.ts) in the old ledger's layout, with only their faces moved to the screens' two through `--serif`, `--sans` and `--mono`. The audit page is not rebuilt yet, and they share it.
+2. The per-check cap is one figure for all six checks, not a minute count on each, since the engine keeps baseline durations off the API (ruling).
+3. The tower's ticks are not keys. A floor is reached by keyboard through the Floors earned rows, which carry the links and the pins.
+4. The page is long. The switches, the standing and the checks fill the first screen, and the audit, jobs, floors, autonomy, arenas and network follow below.
