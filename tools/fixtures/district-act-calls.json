@@ -1,0 +1,213 @@
+{
+  "market": [
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "checks": {
+          "test": "npm test -- --run"
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "checks": {
+          "lint": null
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "checks": {
+          "shots": [
+            "/",
+            "/berths"
+          ]
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "checks": {
+          "shots": [
+            "/"
+          ]
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/accept",
+      "body": {}
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "label": "palimpsest-ui"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "label": "palimpsest"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "checks": {
+          "preview": {
+            "kind": "static",
+            "outDir": "dist"
+          }
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "checks": {
+          "preview": {
+            "kind": "static",
+            "outDir": "build"
+          }
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "checks": {
+          "preview": {
+            "kind": "vite",
+            "outDir": "build"
+          }
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "checks": {
+          "preview": {
+            "kind": "vite",
+            "outDir": "dist"
+          }
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "pushMode": true
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/tidewater/harbor-ledger",
+      "body": {
+        "pushMode": false
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/alder/blank-slate",
+      "body": {
+        "market": true
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/repos/alder/blank-slate",
+      "body": {
+        "market": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/marlow/tidepool-notes/connect",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/kestrel/fieldnotes/disconnect",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/ferro/quarry/resume",
+      "body": {}
+    }
+  ],
+  "audit": [
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/*",
+      "body": {
+        "tier": "normal"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/accept",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/propose-again",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/repos/lantern/assay-kit/audit",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/audits/*/kill",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/dismiss",
+      "body": {}
+    }
+  ],
+  "autonomy": [
+    {
+      "method": "POST",
+      "path": "/api/autonomy/merge%3Ahigh/hoshi/kumo/grant",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/autonomy/merge%3Aui/hoshi/kumo/decline",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/autonomy/merge%3Ahigh/hoshi/kumo/revoke",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/school/arenas/hoshi/kumo",
+      "body": {
+        "kind": "planted"
+      }
+    }
+  ]
+}

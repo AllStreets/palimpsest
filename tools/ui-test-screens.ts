@@ -129,6 +129,76 @@ export function holdReposContract(key: 'screens' | 'market', made: ReposCall[], 
   }
 }
 
+// ---------------------------------------------------------------- the detail pages' contracts
+
+/**
+ * The detail pages' action contracts (screens redesign stage 5, Task 14): the writes each page's ui-test steps
+ * send, in order, recorded from main's pages before Part B rebuilds them. One file a page, one key a script:
+ * job-page-act-calls.json and run-act-calls.json (`detail`, tools/ui-test-detail.ts), district-act-calls.json
+ * (`market`, the district part of tools/ui-test-market.ts; `audit`, the district part of tools/ui-test-audit.ts;
+ * `autonomy`, the district part of autonomyChecks). A job's, run's or audit's id differs from run to run, so the
+ * path segment after /api/jobs/, /api/runs/ or /api/audits/ is starred; the run also checks the exact paths
+ * against what it meant. A key is written when it is missing, or with PAGES_ACT_CALLS=record; otherwise the run's
+ * calls must deep-equal it.
+ */
+export type PageContract = 'job-page' | 'run' | 'district';
+export const pageActCalls = (p: PageContract): string => join(ROOT, 'tools', 'fixtures', `${p}-act-calls.json`);
+
+export const pageCallShape = (c: ReposCall): ReposCall => ({ method: c.method, path: c.path.replace(/^\/api\/(jobs|runs|audits)\/[^/]+/, '/api/$1/*'), body: c.body });
+
+/**
+ * Collects every write (any method but GET, HEAD and OPTIONS) the page sends to the engine, by listening to its
+ * requests, under the name `at` last gave; with no name (null) nothing is kept, so the script's own fetches between
+ * the steps (its clean-ups) stay out. A name no step sends under is a GET-only check: its list must stay empty.
+ */
+export function pagesRecorder(page: Page): { calls: Record<string, ReposCall[]>; at: (where: string | null) => void; stop: () => void } {
+  const calls: Record<string, ReposCall[]> = {};
+  let where: string | null = null;
+  const on = (r: Request): void => {
+    if (where === null || ['GET', 'HEAD', 'OPTIONS'].includes(r.method())) return;
+    const path = new URL(r.url()).pathname;
+    if (!path.startsWith('/api/')) return;
+    let body: Record<string, unknown> = {};
+    try {
+      body = (r.postDataJSON() as Record<string, unknown> | null) ?? {};
+    } catch {
+      body = { unread: r.postData() };
+    }
+    (calls[where] ??= []).push({ method: r.method(), path, body });
+  };
+  page.on('request', on);
+  return {
+    calls,
+    at: (w) => {
+      where = w;
+      if (w !== null) calls[w] ??= [];
+    },
+    stop: () => page.off('request', on),
+  };
+}
+
+/** Holds one page's calls under one key to what the script meant, and to the page's contract file (pageActCalls). */
+export function holdPageContract(p: PageContract, key: string, made: ReposCall[], meant: ReposCall[], hold: Check, shots: string): void {
+  const line = (cs: ReposCall[]): string => cs.map((c) => `${c.method} ${c.path} ${JSON.stringify(c.body)}`).join(', ');
+  const same = JSON.stringify(made) === JSON.stringify(meant);
+  const name = { 'job-page': 'job page', run: 'run page', district: 'district page' }[p];
+  hold(same, `every ${name} step made exactly its write, in order (${key}: ${line(made)}${same ? '' : `; meant ${line(meant)}`})`);
+  const shape = made.map(pageCallShape);
+  writeFileSync(join(shots, `${p}-act-calls-${key}.json`), `${JSON.stringify(shape, null, 2)}\n`);
+  const file = pageActCalls(p);
+  const all = (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}) as Record<string, ReposCall[]>;
+  if (!(key in all) || process.env.PAGES_ACT_CALLS === 'record') {
+    all[key] = shape;
+    mkdirSync(dirname(file), { recursive: true });
+    const order = ['detail', 'market', 'audit', 'autonomy'];
+    const sorted = Object.fromEntries(Object.keys(all).sort((a, b) => order.indexOf(a) - order.indexOf(b)).map((k) => [k, all[k]]));
+    writeFileSync(file, `${JSON.stringify(sorted, null, 2)}\n`);
+    hold(shape.length > 0, `the ${name}'s writes are recorded as the contract (${key}, ${shape.length} calls)`);
+  } else {
+    hold(JSON.stringify(shape) === JSON.stringify(all[key]), `the ${name}'s writes are main's contract (${key}: ${shape.length} against ${all[key].length})`);
+  }
+}
+
 // ---------------------------------------------------------------- the Settings contract
 
 /** One write the Settings screen made: its method, its path and its JSON body ({} when it sent none). */

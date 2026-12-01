@@ -42,39 +42,6 @@
   font-size: clamp(12px, 0.9vw, 14px);
 }
 
-/*
- * A page's trail back to the school, over its title: the os mono, small, the steps in ink and the page itself lit.
- * School's own until the page shell takes the trail into the head (Task 14).
- */
-.sheet.school .detail-trail {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
-  margin: 0 0 8px;
-  font-family: var(--os-mono);
-  font-size: 12px;
-  letter-spacing: -0.01em;
-  color: var(--os-dim);
-}
-.sheet.school .detail-trail-link {
-  color: var(--os-ink2);
-  text-decoration: none;
-}
-.sheet.school .detail-trail-link:hover {
-  color: var(--os-amber-hi);
-}
-.sheet.school .detail-trail-link:focus-visible {
-  outline: 1.5px solid var(--os-amber);
-  outline-offset: 3px;
-}
-.sheet.school .detail-trail-sep {
-  color: var(--os-dim);
-}
-.sheet.school .detail-trail-here {
-  color: var(--os-amber);
-}
-
 /* The fold, Firms': scrolled, the full head fades and lifts away and the slim bar fades in. */
 .sheet.school.os-panel .sheet-head {
   position: absolute;

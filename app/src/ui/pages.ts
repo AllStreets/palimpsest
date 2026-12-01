@@ -10,6 +10,7 @@ import { cleanText } from './board';
 import { createSheet, el, type Sheet } from './controls';
 import type { Block, Inline, Names } from './detail';
 import { externalLink } from './external';
+import { createTrail } from './os/page';
 
 export interface DetailSheet extends Sheet {
   trail: HTMLElement;
@@ -29,8 +30,7 @@ export function detailSheet(parent: HTMLElement, name: string, onDismiss: () => 
   sheet.root.classList.add('detail');
   const head = sheet.root.querySelector<HTMLElement>('.sheet-head')!;
   const title = head.querySelector<HTMLElement>('.sheet-title')!;
-  const trail = el('nav', 'detail-trail');
-  trail.setAttribute('aria-label', 'Where this is');
+  const trail = createTrail();
   head.insertBefore(trail, title);
   const sub = el('p', 'detail-sub');
   const actions = el('div', 'detail-actions');
@@ -38,21 +38,8 @@ export function detailSheet(parent: HTMLElement, name: string, onDismiss: () => 
   return { ...sheet, trail, title, sub, actions, show: sheet.show, hide: sheet.hide, get shown() { return sheet.shown; } };
 }
 
-/** The trail: "Jobs / harbor-ledger #214 / Run", each step but the last a link. */
-export function setTrail(trail: HTMLElement, steps: Array<[string, string | null]>): void {
-  const key = JSON.stringify(steps);
-  if (trail.dataset.key === key) return;
-  trail.dataset.key = key;
-  trail.replaceChildren();
-  steps.forEach(([text, href], i) => {
-    if (i > 0) trail.append(el('span', 'detail-trail-sep', '/'));
-    if (href) {
-      const a = el('a', 'detail-trail-link', text);
-      a.href = href;
-      trail.append(a);
-    } else trail.append(el('span', 'detail-trail-here', text));
-  });
-}
+/** The trail is the page shell's (os/page.ts, stage 5 Task 14); the old pages write theirs through it too. */
+export { setTrail } from './os/page';
 
 /** A section's head, ruled as the board's are, with an aside on the right. */
 export function secHead(title: string, aside?: string | HTMLElement): HTMLElement {

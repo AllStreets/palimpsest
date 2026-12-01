@@ -30,7 +30,9 @@ const TREASURY_CSS = join(UI, 'treasury.css');
 const SCHOOL_CSS = join(UI, 'school.css');
 /** The Settings screen's sheet (stage 5 Task 11, preflight F16). */
 const SETTINGS_CSS = join(UI, 'settings.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS];
+/** The page shell's sheet (stage 5 Task 14): the trail, the wider panel, the hidden rule. */
+const PAGE_CSS = join(UI, 'page.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS, PAGE_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));

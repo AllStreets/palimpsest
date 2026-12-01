@@ -12,7 +12,9 @@
  * head's figures, a balance rangefinder on every row with the bench line and
  * zero in one column, a pin on every firm's tower that stands and none for
  * Lodestar's sold one, Fly there as a look key, a benched firm's readouts,
- * and no request but a GET from the list.
+ * and no request but a GET from the list. The firm's page and the agent page
+ * only read too (screens redesign stage 5, Task 14): from the list's own
+ * checks to the end, no request but a GET leaves either.
  *
  * Saves firms.png, firms-negative.png, firm.png, firm-books.png,
  * firm-bankrupt.png, agent.png, agent-persona.png and agent-tower.png at 1600 x 1000 for the quality rounds.
@@ -52,6 +54,7 @@ const num = (s: string | null): number => Number((s ?? '').replace(/,/g, '').rep
 export async function firmChecks(page: Page, check: Check, shots: string): Promise<void> {
   const before = page.viewportSize();
   await page.setViewportSize(SIZE);
+  let pagesOff = (): void => {};
   try {
     const firms = await api<FirmView[]>(page, '/api/firms');
 
@@ -128,6 +131,13 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
     check(await within(page, 4000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'city'), 'Fly there from the list returns to the city, over its quarter');
     page.off('request', onRequest);
     check(written.length === 0, `the list sends only GETs (${written.join(', ') || 'none other'})`);
+    // The firm's page and the agent page only read (Task 14's GET-only check): every request from here to the end.
+    const pageWrites: string[] = [];
+    const onPageRequest = (r: { method(): string; url(): string }): void => {
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(r.method()) && /\/api\//.test(r.url())) pageWrites.push(`${r.method()} ${new URL(r.url()).pathname} at ${page.url().replace(/^[^#]*/, '')}`);
+    };
+    page.on('request', onPageRequest);
+    pagesOff = () => page.off('request', onPageRequest);
     await go(page, '#/firms');
     await within(page, 5000, async () => (await rows.count()) === 6);
 
@@ -320,7 +330,11 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
       check(await within(page, 3000, async () => (await page.evaluate(() => location.hash)) === href), `Shift+Enter on the row opens the builder's page (${href})`);
       await go(page, '#/');
     }
+    await page.waitForTimeout(300);
+    pagesOff();
+    check(pageWrites.length === 0, `the firm's page and the agent page send only GETs (${pageWrites.join(', ') || 'none other'})`);
   } finally {
+    pagesOff();
     if (before) await page.setViewportSize(before);
   }
 }

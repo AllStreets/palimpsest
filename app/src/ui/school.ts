@@ -34,11 +34,12 @@ import { cleanText } from './board';
 import { ago, el, plural } from './controls';
 import { svgEl } from './firms';
 import { osKey } from './os/control';
+import { createTrail, setTrail } from './os/page';
 import type { OsCity, PinTarget } from './os/pins';
 import { figure as headFigure, agreementScales, rangefinder, readoutRow, tickStrip, type Readout } from './os/readout';
 import { mountScreen } from './os/screen';
 import type { Tone } from './os/tokens';
-import { coalesce, namesOf, setTrail } from './pages';
+import { coalesce, namesOf } from './pages';
 import { drawNetMap, netMapRegion } from './school-map';
 import {
   agreementLine,
@@ -371,8 +372,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
 
   // ---------------------------------------------------------------- the head
   // A page's trail back to the school stands over its title; on the school itself it is hidden, and stays so.
-  const trail = el('nav', 'detail-trail');
-  trail.setAttribute('aria-label', 'Where this is');
+  const trail = createTrail();
   trail.hidden = true;
   head.insertBefore(trail, title);
   const figs = el('div', 'school-figs');
@@ -874,8 +874,8 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
   // ---------------------------------------------------------------- the pages: a net, a voyage, a graduate (Task 8)
 
   /**
-   * The trail back to the school, the one place a page sets it. School keeps its own trail until the page shell
-   * (Task 14) takes it into the head; then this is the one call to point at it.
+   * The trail back to the school, the one place a page sets it, through the page shell's setTrail (Task 14). School's
+   * pages stay on mountScreen, so the trail is School's element, hidden on the ledger (school.css's [hidden] rule).
    */
   function pageTrail(sec: Section, label: string): void {
     setTrail(trail, [

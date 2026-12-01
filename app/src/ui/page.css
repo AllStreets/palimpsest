@@ -1,0 +1,47 @@
+/*
+ * The page shell (os/page.ts, screens redesign stage 5, Task 14): what a
+ * page has that a screen has not. The trail over the title, in the os mono,
+ * small, the steps in ink and the page itself lit; the panel wider, by the
+ * rule the detail sheet had; and the hidden attribute honoured inside it.
+ * No red: the trail only leads back. Nothing here moves.
+ */
+
+.sheet.os-page [hidden] {
+  display: none !important;
+}
+
+/* A page carries a transcript, a diff, a ledger or a tower: its panel is wider, as the detail sheet was. */
+.sheet.os-page,
+.scrim:has(+ .sheet.os-page) {
+  --sheet-w: clamp(680px, 58vw, 980px);
+}
+
+/* The trail, on every panel that has one: a page's, and School's over its own pages (which stay on mountScreen). */
+.sheet.os-panel .os-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-family: var(--os-mono);
+  font-size: 12px;
+  letter-spacing: -0.01em;
+  color: var(--os-dim);
+}
+.sheet.os-panel .os-trail .detail-trail-link {
+  color: var(--os-ink2);
+  text-decoration: none;
+}
+.sheet.os-panel .os-trail .detail-trail-link:hover {
+  color: var(--os-amber-hi);
+}
+.sheet.os-panel .os-trail .detail-trail-link:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.os-panel .os-trail .detail-trail-sep {
+  color: var(--os-dim);
+}
+.sheet.os-panel .os-trail .detail-trail-here {
+  color: var(--os-amber);
+}

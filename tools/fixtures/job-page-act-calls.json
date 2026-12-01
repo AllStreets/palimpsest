@@ -1,0 +1,39 @@
+{
+  "detail": [
+    {
+      "method": "POST",
+      "path": "/api/runs/*/kill",
+      "body": {}
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/*",
+      "body": {
+        "tier": "high"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/*",
+      "body": {
+        "scope": [
+          "**",
+          "src/**"
+        ],
+        "acceptance": [
+          "The page reads its terms."
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/withdraw",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/repost",
+      "body": {}
+    }
+  ]
+}

@@ -18,7 +18,7 @@ import type { Page, Response } from 'playwright';
 import { SAMPLE_USED } from '../engine/sample.js';
 import { PUSH_MODE_NEEDS } from '../shared/market-rules.js';
 import type { Job, ProviderUsage, Repo } from '../shared/types.js';
-import { answered, holdReposContract, holdSettingsContract, KEY_SHAPE, pushRefusedByEngine, type ReposCall, reposRecorder, type SettingsCall, settingsRecorder, settingsRed } from './ui-test-screens.js';
+import { answered, holdPageContract, holdReposContract, holdSettingsContract, KEY_SHAPE, pagesRecorder, pushRefusedByEngine, type ReposCall, reposRecorder, type SettingsCall, settingsRecorder, settingsRed } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -244,13 +244,38 @@ async function repoScreenChecks(
 
 // ---------------------------------------------------------------- the district page
 
+/**
+ * The district page, with every write it sends held to its contract (screens redesign stage 5, Task 14:
+ * tools/fixtures/district-act-calls.json, key `market`). The writes no step reached before are planted after the
+ * district's own checks: the label, the preview, Push mode, the market switch, In the city both ways (answered in
+ * the engine's place, so no district is built or freed) and Resume on a repo halted here.
+ */
 async function districtChecks(page: Page, check: Check, shots: string): Promise<void> {
+  const recorder = pagesRecorder(page);
+  const meant: ReposCall[] = [];
+  const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path, body });
+  };
+  recorder.at('market');
+  try {
+    if (!(await districtSteps(page, check, shots, mean))) return;
+    await page.waitForTimeout(300);
+    recorder.at(null);
+    recorder.stop();
+    holdPageContract('district', 'market', recorder.calls.market ?? [], meant, check, shots);
+  } finally {
+    recorder.stop();
+  }
+}
+
+async function districtSteps(page: Page, check: Check, shots: string, mean: (method: string, path: string, body?: Record<string, unknown>) => void): Promise<boolean> {
   const harbor = 'tidewater/harbor-ledger';
+  const harborPath = `/api/repos/${harbor}`;
   await go(page, '#/repos/tidewater/harbor-ledger');
   const sheet = page.locator('.sheet.district');
   const shown = await within(page, 6000, async () => (await sheet.locator('.check-row[data-check]').count()) === 6);
   check(shown, `the district page lists six checks (${await sheet.locator('.check-row[data-check]').count()})`);
-  if (!shown) return;
+  if (!shown) return false;
   check(((await sheet.locator('.sheet-title').textContent()) ?? '').trim() === 'harbor-ledger', "titled with the repo's name");
   check((await page.locator('.runhead-link[data-route="repos"]').getAttribute('aria-current')) === 'page', 'the running head marks Repos');
   check((await sheet.locator('.detail-trail a').first().getAttribute('href')) === '#/repos', 'the trail leads back to Repos');
@@ -280,6 +305,7 @@ async function districtChecks(page: Page, check: Check, shots: string): Promise<
   const cmd = 'npm test -- --run';
   const input = testRow.locator('input.check-cmd');
   await input.fill(cmd);
+  mean('PATCH', harborPath, { checks: { test: cmd } });
   await input.press('Enter');
   check(await within(page, 4000, async () => (await repoOf(page, harbor))?.checks?.test === cmd), 'a test command typed and Entered is stored');
   check(await within(page, 3000, async () => ((await testRow.locator('.check-src').textContent()) ?? '').trim() === 'set by you'), `and the row says set by you (${await testRow.locator('.check-src').textContent()})`);
@@ -289,6 +315,7 @@ async function districtChecks(page: Page, check: Check, shots: string): Promise<
   // Emptying a command leaves nothing to call his: it reads none.
   const lint = sheet.locator('.check-row[data-check="lint"]');
   await lint.locator('input.check-cmd').fill('');
+  mean('PATCH', harborPath, { checks: { lint: null } });
   await lint.locator('input.check-cmd').press('Enter');
   check(await within(page, 4000, async () => (await repoOf(page, harbor))?.checks?.lint === null), 'an emptied command is stored as none');
   check(await within(page, 3000, async () => ((await lint.locator('.check-src').textContent()) ?? '').trim() === 'none'), `and the row says none, not set by you (${await lint.locator('.check-src').textContent()})`);
@@ -297,6 +324,7 @@ async function districtChecks(page: Page, check: Check, shots: string): Promise<
   const routes = (await repoOf(page, harbor))?.checks?.shots ?? [];
   const add = sheet.locator('input.shot-add');
   await add.fill('/berths');
+  mean('PATCH', harborPath, { checks: { shots: [...routes, '/berths'] } });
   await add.press('Enter');
   check(await within(page, 4000, async () => ((await repoOf(page, harbor))?.checks?.shots ?? []).includes('/berths')), 'a screenshot route added is stored');
   const after = (await repoOf(page, harbor))?.checks?.shots ?? [];
@@ -307,6 +335,7 @@ async function districtChecks(page: Page, check: Check, shots: string): Promise<
   await add.press('Enter');
   await page.waitForTimeout(300);
   check(!((await repoOf(page, harbor))?.checks?.shots ?? []).includes(bad) && /\//.test((await sheet.locator('.shot-why').textContent()) ?? ''), 'a route without a leading slash is refused, and says why');
+  mean('PATCH', harborPath, { checks: { shots: routes } });
   await sheet.locator('.shot-route', { hasText: '/berths' }).locator('button.shot-remove').click();
   check(await within(page, 4000, async () => !((await repoOf(page, harbor))?.checks?.shots ?? []).includes('/berths')), 'and a route can be removed');
 
@@ -316,9 +345,105 @@ async function districtChecks(page: Page, check: Check, shots: string): Promise<
   await go(page, `#/repos/${repoName}`);
   const accept = sheet.locator('.district-jobs button.djob-accept');
   check(await within(page, 5000, async () => (await accept.count()) === 1), `the ${repoName} district offers Accept on its proposed harness job`);
+  mean('POST', `/api/jobs/${harness?.id}/accept`);
   await accept.click();
   check(await within(page, 5000, async () => (await api<Job[]>(page, `/api/jobs?repo=${encodeURIComponent(repoName)}`)).find((j) => j.id === harness?.id)?.status === 'open'), 'Accept opens the harness job');
   check((await sheet.locator('.district-switches [role="switch"].push').getAttribute('aria-disabled')) === 'true', 'and push mode stays disabled there, with no build command');
+
+  // ------------------------------------------------------------ the writes no step reached (Task 14), planted
+  const patched = (path: string, act: () => Promise<unknown>): Promise<boolean> => answered(page, 'PATCH', new RegExp(`^${path}$`), act);
+  await go(page, '#/repos/tidewater/harbor-ledger');
+  check(await within(page, 6000, async () => (await sheet.locator('.check-row[data-check]').count()) === 6 && ((await sheet.locator('.sheet-title').textContent()) ?? '').trim() === 'harbor-ledger'), 'back on the harbor’s district');
+  // The label, changed and set back.
+  const label = sheet.locator('input.district-label');
+  const wasLabel = (await repoOf(page, harbor))?.label ?? 'palimpsest';
+  for (const v of [`${wasLabel}-ui`, wasLabel]) {
+    await label.fill(v);
+    mean('PATCH', harborPath, { label: v });
+    check(await patched(harborPath, () => label.press('Enter')), `the label sends ${v}`);
+    check(await within(page, 4000, async () => (await repoOf(page, harbor))?.label === v), `and ${v} is stored`);
+  }
+  // The preview: another kind, another folder, then both set back.
+  const was = (await repoOf(page, harbor))?.checks?.preview ?? null;
+  const kind = (k: string) => sheet.locator(`.preview-kind [role="radio"][data-kind="${k}"]`);
+  const out = sheet.locator('input.preview-out');
+  const outTo = async (v: string, k: string): Promise<void> => {
+    await out.fill(v);
+    mean('PATCH', harborPath, { checks: { preview: { kind: k, outDir: v } } });
+    check(await patched(harborPath, () => out.press('Enter')), `the preview's folder sends ${v}`);
+    check(await within(page, 4000, async () => (await repoOf(page, harbor))?.checks?.preview?.outDir === v), `and ${v} is stored`);
+  };
+  const kindTo = async (k: string, outDir: string | null): Promise<void> => {
+    mean('PATCH', harborPath, { checks: { preview: outDir === null ? null : { kind: k, outDir } } });
+    check(await patched(harborPath, () => kind(k).click()), `the preview's kind sends ${k}`);
+    check(await within(page, 4000, async () => ((await repoOf(page, harbor))?.checks?.preview?.kind ?? 'none') === k), `and ${k} is stored`);
+  };
+  if (was) {
+    const other = was.kind === 'static' ? 'vite' : 'static';
+    await kindTo(other, was.outDir);
+    await outTo('build', other);
+    await kindTo(was.kind, 'build');
+    await outTo(was.outDir, was.kind);
+  } else {
+    await kindTo('vite', 'dist');
+    await outTo('build', 'vite');
+    await kindTo('none', null);
+  }
+  // Push mode, on and back (the grant: harbor has a test and a build command).
+  const push = sheet.locator('.district-switches [role="switch"].push');
+  const pushWas = (await repoOf(page, harbor))?.pushMode === true;
+  for (const on of [!pushWas, pushWas]) {
+    mean('PATCH', harborPath, { pushMode: on });
+    check(await patched(harborPath, () => push.click()), `Push mode sends ${on ? 'on' : 'off'}`);
+    check(await within(page, 4000, async () => (await repoOf(page, harbor))?.pushMode === on && (await push.getAttribute('aria-checked')) === String(on)), `and reads ${on ? 'on' : 'off'}`);
+  }
+  // The market switch, flipped and flipped back, on a repo whose market is not the harbor's.
+  const slate = 'alder/blank-slate';
+  await go(page, `#/repos/${slate}`);
+  const market = sheet.locator('.district-switches [role="switch"].market');
+  check(await within(page, 6000, async () => ((await sheet.locator('.sheet-title').textContent()) ?? '').trim() === 'blank-slate' && (await market.count()) === 1), 'blank-slate’s district carries the market switch');
+  const marketWas = (await repoOf(page, slate))?.market === true;
+  for (const on of [!marketWas, marketWas]) {
+    mean('PATCH', `/api/repos/${slate}`, { market: on });
+    check(await patched(`/api/repos/${slate}`, () => market.click()), `the market switch sends ${on ? 'on' : 'off'}`);
+    check(await within(page, 4000, async () => (await repoOf(page, slate))?.market === on), `and the market is ${on ? 'on' : 'off'}`);
+  }
+  // In the city, both ways, answered in the engine's place: no district is built or freed by the contract.
+  const stub = async (glob: string, body: unknown, path: RegExp, act: () => Promise<unknown>): Promise<boolean> => {
+    await page.route(glob, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }));
+    try {
+      return await answered(page, 'POST', path, act);
+    } finally {
+      await page.unroute(glob);
+    }
+  };
+  const connect = sheet.locator('.district-switches [role="switch"].connect');
+  // tidepool-notes: connected and disconnected again by the Repos screen's checks, so its district page stands, off.
+  const loose = (await api<Repo[]>(page, '/api/repos')).find((r) => !r.connected && r.fullName === 'marlow/tidepool-notes');
+  check(!!loose, 'tidepool-notes stands outside the city, known to it');
+  if (loose) {
+    await go(page, `#/repos/${loose.fullName}`);
+    check(await within(page, 6000, async () => ((await sheet.locator('.sheet-title').textContent()) ?? '').trim() === 'tidepool-notes' && (await connect.getAttribute('aria-checked')) === 'false'), 'its district page offers In the city, off');
+    mean('POST', `/api/repos/${loose.fullName}/connect`);
+    check(await stub('**/api/repos/marlow/tidepool-notes/connect', loose, /^\/api\/repos\/marlow\/tidepool-notes\/connect$/, () => connect.click()), 'In the city on sends connect');
+  }
+  const fieldnotes = 'kestrel/fieldnotes';
+  await go(page, `#/repos/${fieldnotes}`);
+  check(await within(page, 6000, async () => ((await sheet.locator('.sheet-title').textContent()) ?? '').trim() === 'fieldnotes' && (await connect.getAttribute('aria-checked')) === 'true'), 'fieldnotes’ district page reads In the city, on');
+  mean('POST', `/api/repos/${fieldnotes}/disconnect`);
+  check(await stub('**/api/repos/kestrel/fieldnotes/disconnect', { ok: true }, /^\/api\/repos\/kestrel\/fieldnotes\/disconnect$/, () => connect.click()), 'In the city off sends disconnect');
+  check((await repoOf(page, fieldnotes))?.connected === true, 'and fieldnotes stands, the engine never asked');
+  // Resume, on a repo halted here.
+  const { haltRepo } = await import('../engine/market/runs.js');
+  const quarry = 'ferro/quarry';
+  haltRepo(quarry, 'Three failed inspections in a row');
+  await go(page, `#/repos/${quarry}`);
+  const resume = sheet.locator('.district-halt .district-resume');
+  check(await within(page, 6000, async () => (await resume.count()) === 1), 'a halted repo’s district offers Resume');
+  mean('POST', `/api/repos/${quarry}/resume`);
+  check(await answered(page, 'POST', /^\/api\/repos\/ferro\/quarry\/resume$/, () => resume.click()), 'Resume sends its write');
+  check(await within(page, 4000, async () => !(await repoOf(page, quarry))?.halted), 'and the halt is cleared');
+  return true;
 }
 
 // ---------------------------------------------------------------- Settings

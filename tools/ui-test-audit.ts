@@ -13,10 +13,18 @@
  * Saves district-audit.png, district-audit-waiting.png, audit.png,
  * audit-kumo.png, audit-proposals.png and job-scope.png at 1600 x 1000 for
  * the quality rounds.
+ *
+ * The writes sent from the district page are held to its contract (screens
+ * redesign stage 5, Task 14: tools/fixtures/district-act-calls.json, key
+ * `audit`): the tier, Accept and Propose again on the harbor's proposals,
+ * Audit the README, Stop on the reading kumo audit, and Dismiss on the
+ * proposal proposed again (planted: the board's Dismiss was the only one).
  */
 import { join } from 'node:path';
 
 import type { Page } from 'playwright';
+
+import { holdPageContract, pagesRecorder, type ReposCall } from './ui-test-screens.js';
 
 import type { AuditView, Job } from '../shared/types.js';
 
@@ -58,6 +66,12 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
   const { economyClock } = await import('../engine/market/sample-economy.js');
   const before = page.viewportSize();
   await page.setViewportSize(SIZE);
+  // Every write the district page sends below, in order (Task 14's contract, key `audit`).
+  const recorder = pagesRecorder(page);
+  const meant: ReposCall[] = [];
+  const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path, body });
+  };
   try {
     await page.evaluate(() => {
       (window as unknown as { __noReload: boolean }).__noReload = true;
@@ -74,6 +88,7 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     const schedule = byTitle(/harbor's day/);
     check(!!ubl && !!reason && !!schedule, 'the harbor audit proposed the UBL, override reason and schedule jobs');
 
+    recorder.at('audit');
     await go(page, `#/repos/${HARBOR}`);
     const sheet = page.locator('.sheet.district');
     const sec = sheet.locator('.district-audit');
@@ -112,6 +127,7 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
 
     // The tier picker patches the value.
     const ublRow = props.and(page.locator(`[data-job="${ubl?.id}"]`));
+    mean('PATCH', `/api/jobs/${ubl?.id}`, { tier: 'normal' });
     await ublRow.locator('.prop-tier [role="radio"][data-tier="normal"]').click();
     check(await within(page, 4000, async () => (await api<{ job: Job }>(page, `/api/jobs/${ubl?.id}`)).job.tier === 'normal'), 'the tier picker sets the tier');
     check((await api<{ job: Job }>(page, `/api/jobs/${ubl?.id}`)).job.value === 60, 'and the value with it');
@@ -119,11 +135,13 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
 
     // Accept: the row's state moves without a reload, and the job stands under Bidding on the board.
     const reasonRow = props.and(page.locator(`[data-job="${reason?.id}"]`));
+    mean('POST', `/api/jobs/${reason?.id}/accept`);
     await reasonRow.locator('.prop-accept').click();
     check(await within(page, 4000, async () => (await reasonRow.getAttribute('data-state')) === 'open'), `Accept moves the row on in place (${await reasonRow.getAttribute('data-state')})`);
     check(/accepted/i.test((await reasonRow.locator('.prop-word').textContent()) ?? ''), 'and it says accepted');
 
     // Propose again: the dismissed proposal is back, waiting on him.
+    mean('POST', `/api/jobs/${schedule?.id}/propose-again`);
     await dismissedRow.locator('.prop-again').click();
     check(
       await within(page, 4000, async () => (await api<Job[]>(page, `/api/jobs?status=proposed&repo=${encodeURIComponent(HARBOR)}`)).some((j) => j.key === schedule?.key)),
@@ -132,6 +150,7 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     check(await within(page, 4000, async () => (await props.evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.state))).filter((s) => s === 'proposed').length === 2), 'and its row waits on him again');
 
     // ------------------------------------------------------------ the audit's own page
+    recorder.at(null);
     await sec.locator('a.audit-page-link').first().click();
     const onPage = await within(page, 5000, async () => (await page.evaluate(() => location.hash)) === `#/audits/${harborAudit.id}` && (await page.locator('.sheet.auditpage .claim').count()) === 14);
     check(onPage, 'the audit opens on its own page with its claims');
@@ -142,11 +161,13 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     await page.screenshot({ path: join(shots, 'audit.png') });
 
     // ------------------------------------------------------------ Audit the README on assay-kit
+    recorder.at('audit');
     await go(page, `#/repos/${ASSAY}`);
     const start = sheet.locator('.district-audit .audit-start');
     check(await within(page, 6000, async () => (await start.count()) === 1 && (await start.isEnabled())), 'assay-kit offers Audit the README');
     check(((await sheet.locator('.district-audit .audit-lead').textContent()) ?? '').trim() === 'No README to check.', 'its last audit found no README to check');
     const answered = page.waitForResponse((r) => r.url().endsWith(`/api/repos/${ASSAY}/audit`) && r.request().method() === 'POST');
+    mean('POST', `/api/repos/${ASSAY}/audit`);
     await start.click();
     check((await answered).status() === 202, 'Audit the README starts an audit (202)');
     check(await within(page, 4000, async () => (await start.isDisabled()) && /^An audit is waiting/.test(((await sheet.locator('.district-audit .audit-held').textContent()) ?? '').trim())), `and the button holds with the reason (${await sheet.locator('.district-audit .audit-held').textContent()})`);
@@ -158,6 +179,7 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     await page.screenshot({ path: join(shots, 'district-audit-waiting.png') });
 
     // ------------------------------------------------------------ the kumo audit ends on the clock
+    recorder.at(null);
     await go(page, '#/jobs');
     check(await within(page, 6000, async () => (await page.locator('.sec-proposed').count()) === 1), 'the board opens with its proposals');
     check(await within(page, 4000, async () => (await page.locator(`.sec-bidding .job-row[data-job="${reason?.id}"]`).count()) === 1), 'the accepted proposal stands under Bidding');
@@ -167,14 +189,17 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     const kumoBefore = (await api<AuditRow[]>(page, `/api/audits?repo=${encodeURIComponent(KUMO)}`))[0];
     check(kumoBefore?.status === 'reading', `the kumo audit is reading (${kumoBefore?.status})`);
     // Stop on the reading audit: the engine has no live session behind the sample's, and its refusal shows in place.
+    recorder.at('audit');
     await go(page, `#/repos/${KUMO}`);
     const stop = sheet.locator('.district-audit .audit-stop');
     check(await within(page, 6000, async () => (await stop.count()) === 1 && /Reading/.test((await sheet.locator('.district-audit .audit-stage').textContent()) ?? '')), 'the reading kumo audit offers Stop beside its stage');
+    mean('POST', `/api/audits/${kumoBefore?.id}/kill`);
     await stop.click();
     refusals++;
     const stopErr = sheet.locator('.district-audit .audit-block .job-error');
     check(await within(page, 4000, async () => /^Stop refused: the audit is not live/.test(((await stopErr.textContent()) ?? '').trim())), `a refused Stop says why in place (${((await stopErr.textContent().catch(() => '')) ?? '').trim()})`);
     check((await stopErr.getAttribute('role')) === 'alert', 'as an alert');
+    recorder.at(null);
     await go(page, '#/jobs');
     check(await within(page, 6000, async () => (await page.locator('.sec-proposed').count()) === 1), 'back on the board');
     const clock = economyClock({ now: () => Date.now(), speed: 20, runs: false });
@@ -302,11 +327,20 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     const again = (await api<Job[]>(page, `/api/jobs?status=proposed&repo=${encodeURIComponent(HARBOR)}`)).find((j) => j.key === schedule?.key);
     check(!!again, 'the schedule proposal is proposed again');
     if (again) {
-      await page.evaluate((id) => fetch(`/api/jobs/${id}/dismiss`, { method: 'POST', headers: { 'x-palimpsest': '1' } }), again.id);
-      const { postProposal } = await import('../engine/market/jobs.js');
-      const other = postProposal({ repo: HARBOR, title: again.title, body: 'Another audit found it too.', scope: again.scope, acceptance: again.acceptance, tier: again.tier, key: again.key!, source: 'proposal', proposal: { auditId: 'audit-elsewhere', findingId: 'f1' } });
+      // Dismissed from its district (planted for Task 14's contract: no step sent the district's Dismiss).
+      recorder.at('audit');
       await go(page, `#/repos/${HARBOR}`);
       const row = sheet.locator(`.district-audit .claim-proposal[data-job="${again.id}"]`);
+      check(await within(page, 6000, async () => (await row.locator('.prop-dismiss').count()) === 1), 'the proposal proposed again offers Dismiss on its district');
+      mean('POST', `/api/jobs/${again.id}/dismiss`);
+      await row.locator('.prop-dismiss').click();
+      check(await within(page, 6000, async () => (await row.getAttribute('data-state')) === 'withdrawn'), 'and Dismiss there dismisses it');
+      recorder.at(null);
+      const { postProposal } = await import('../engine/market/jobs.js');
+      const other = postProposal({ repo: HARBOR, title: again.title, body: 'Another audit found it too.', scope: again.scope, acceptance: again.acceptance, tier: again.tier, key: again.key!, source: 'proposal', proposal: { auditId: 'audit-elsewhere', findingId: 'f1' } });
+      await go(page, '#/repos');
+      await page.waitForTimeout(300);
+      await go(page, `#/repos/${HARBOR}`);
       check(await within(page, 6000, async () => (await row.getAttribute('data-state')) === 'withdrawn'), 'the dismissed proposal stands dismissed on the district page');
       check((await row.locator('.prop-again').count()) === 0, 'and offers no Propose again while a newer job holds its key');
       await page.evaluate((id) => fetch(`/api/jobs/${id}/dismiss`, { method: 'POST', headers: { 'x-palimpsest': '1' } }), other.id);
@@ -314,7 +348,11 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     check((await page.evaluate(() => (window as unknown as { __noReload?: boolean }).__noReload)) === true, 'nothing reloaded the page');
     await page.keyboard.press('Escape');
     await within(page, 3000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'city');
+    recorder.at(null);
+    recorder.stop();
+    holdPageContract('district', 'audit', recorder.calls.audit ?? [], meant, check, shots);
   } finally {
+    recorder.stop();
     if (before) await page.setViewportSize(before);
   }
   return refusals;

@@ -1,0 +1,9 @@
+{
+  "detail": [
+    {
+      "method": "POST",
+      "path": "/api/runs/*/kill",
+      "body": {}
+    }
+  ]
+}

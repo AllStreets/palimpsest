@@ -55,15 +55,25 @@ export interface OsScreen {
  * The row element of a target, by its data-target id. An element marked data-alias (Treasury's beam segments,
  * stage 5 Task 5) aims at its target as a row does, but the row itself takes the lock's mark and the leader: the
  * first element of the id that is no alias, else the first alias.
+ *
+ * A row hidden, or under a hidden element inside the list, is no row (stage 5 Task 14, the shell's rule): a screen
+ * that keeps a list in place while it shows a page under it (School's ledger) may carry the same id twice, and the
+ * one he can see takes the lock. School's "page:" ids stay as a belt.
  */
 export function rowOf(list: HTMLElement, id: string): HTMLElement | null {
   let alias: HTMLElement | null = null;
   for (const r of list.querySelectorAll<HTMLElement>('[data-target]')) {
-    if (r.dataset.target !== id) continue;
+    if (r.dataset.target !== id || hiddenIn(list, r)) continue;
     if (!r.hasAttribute('data-alias')) return r;
     alias ??= r;
   }
   return alias;
+}
+
+/** Whether `r`, or an element between it and `list`, is hidden. */
+function hiddenIn(list: HTMLElement, r: HTMLElement): boolean {
+  for (let n: HTMLElement | null = r; n && n !== list; n = n.parentElement) if (n.hidden) return true;
+  return false;
 }
 
 /** The row an event happened in: the nearest element up from it that carries data-target, inside the list. */

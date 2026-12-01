@@ -19,7 +19,7 @@ import type { Browser, Page } from 'playwright';
 
 import type { Graduate, Grant, NetCard, VoyageView, WorkKind } from '../shared/types.js';
 import type { SchoolView } from '../app/src/api.js';
-import { answered, holdSettingsContract, type SettingsCall, settingsOldFaces, settingsRecorder, settingsRed } from './ui-test-screens.js';
+import { answered, holdPageContract, holdSettingsContract, pagesRecorder, type ReposCall, type SettingsCall, settingsOldFaces, settingsRecorder, settingsRed } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -792,6 +792,59 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
         check(after.arenas.length === asked.arenas.length && after.arenaRefusals.length === asked.arenaRefusals.length, 'and Enter on it asks the engine nothing');
       } finally {
         release();
+      }
+
+      // ---------------------------------------------------------- the district's writes (Task 14's contract, key `autonomy`)
+      // Planted: no step sent a move or a build from a district page. Two fresh asks on this repo, written as the tick
+      // writes one and taken out after: one granted and taken back, one declined. Build an arena is answered in the
+      // engine's place, so no arena is built.
+      const dRecorder = pagesRecorder(page);
+      const dMeant: ReposCall[] = [];
+      const fresh = (['merge:high', 'merge:ui', 'merge:normal', 'merge:low'] as WorkKind[]).filter((k) => !now.grants.some((g) => g.kind === k && g.repo === onRepo.fullName)).slice(0, 2);
+      const dRow = (k: string) => page.locator(`.sheet.district .district-autonomy .grant-entry[data-kind="${k}"][data-repo="${onRepo.fullName}"]`);
+      const [owner, name] = onRepo.fullName.split('/');
+      const dMove = (k: string, m: 'grant' | 'decline' | 'revoke'): string => `/api/autonomy/${encodeURIComponent(k)}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${m}`;
+      try {
+        check(fresh.length === 2, `two kinds stand unasked on ${onRepo.fullName} (${fresh.join(', ')})`);
+        const rate = (JSON.parse((openDb().prepare('SELECT json FROM grants WHERE kind = ? AND repo = ?').get(kind, harbor) as { json: string }).json) as Grant).rate;
+        for (const k of fresh) {
+          const g: Grant = { kind: k, repo: onRepo.fullName, state: 'asked', at: new Date().toISOString(), by: 'school', rate, reason: null, acted: 0, quietUntil: null };
+          openDb().prepare('INSERT INTO grants (kind, repo, state, at, json) VALUES (?, ?, ?, ?, ?)').run(g.kind, g.repo, g.state, g.at, JSON.stringify(g));
+          record('autonomy.asked', { kind: k, repo: onRepo.fullName, grant: g, at: g.at });
+          emit('autonomy.asked', { kind: k, repo: onRepo.fullName, grant: g });
+        }
+        const [grantK, declineK] = fresh;
+        dRecorder.at('autonomy');
+        await go(page, '#/repos');
+        await page.waitForTimeout(300);
+        await go(page, `#/repos/${onRepo.fullName}`);
+        check(await within(page, 8000, async () => (await dRow(grantK).getAttribute('data-state')) === 'asked' && (await dRow(declineK).getAttribute('data-state')) === 'asked'), 'the district lists the two fresh asks');
+        dMeant.push({ method: 'POST', path: dMove(grantK, 'grant'), body: {} });
+        check(await answered(page, 'POST', /^\/api\/autonomy\//, () => dRow(grantK).locator('[data-move="grant"]').click()), 'the district’s grant sends its move');
+        check(await within(page, 8000, async () => (await dRow(grantK).getAttribute('data-state')) === 'granted'), 'and grants the ask');
+        dMeant.push({ method: 'POST', path: dMove(declineK, 'decline'), body: {} });
+        check(await answered(page, 'POST', /^\/api\/autonomy\//, () => dRow(declineK).locator('[data-move="decline"]').click()), 'the district’s Not yet sends its move');
+        check(await within(page, 8000, async () => (await dRow(declineK).getAttribute('data-state')) === 'declined'), 'and declines the ask');
+        dMeant.push({ method: 'POST', path: dMove(grantK, 'revoke'), body: {} });
+        check(await answered(page, 'POST', /^\/api\/autonomy\//, () => dRow(grantK).locator('[data-move="revoke"]').click()), 'the district’s Take it back sends its move');
+        check(await within(page, 8000, async () => (await dRow(grantK).getAttribute('data-state')) === 'revoked'), 'and leaves no authority standing');
+        // Build an arena, of planted bugs (the kind the page starts on).
+        check(await within(page, 8000, async () => (await btn.getAttribute('aria-disabled')) === null), 'Build an arena stands enabled again once the race is over');
+        const glob = `**/api/school/arenas/${onRepo.fullName}`;
+        await page.route(glob, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ repo: onRepo.fullName, kind: 'planted', status: 'building' }) }));
+        try {
+          dMeant.push({ method: 'POST', path: `/api/school/arenas/${onRepo.fullName}`, body: { kind: 'planted' } });
+          check(await answered(page, 'POST', /^\/api\/school\/arenas\//, () => btn.click()), 'Build an arena sends its write');
+        } finally {
+          await page.unroute(glob);
+        }
+        await page.waitForTimeout(300);
+        dRecorder.at(null);
+        dRecorder.stop();
+        holdPageContract('district', 'autonomy', dRecorder.calls.autonomy ?? [], dMeant, check, shots);
+      } finally {
+        dRecorder.stop();
+        for (const k of fresh) openDb().prepare('DELETE FROM grants WHERE kind = ? AND repo = ?').run(k, onRepo.fullName);
       }
     } else check(false, 'the economy holds a market-on repo with a test command');
     const off = repos.find((r) => r.connected && !r.market);

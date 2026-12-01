@@ -13,7 +13,8 @@
  *   REDESIGN_HOME=<scratch> node --no-warnings --import tsx tools/redesign-screens.ts stills <screen> <out dir>
  *   REDESIGN_HOME=<scratch> node --no-warnings --import tsx tools/redesign-screens.ts frames <screen> <out dir>
  *
- * where <screen> is jobs, repos, firms, palette, school, treasury or settings.
+ * where <screen> is jobs, repos, firms, palette, school, treasury or settings, or (Stage 5 Part B) one of the
+ * detail pages: job, firm, agent, repo, run or inspection, each opened by its sample route (PAGES below).
  *
  * stills, at capture's 1600 x 1000 window and 2x, written as WebP (cwebp -q 82,
  * the PNG removed), for screen <s>: <s>.webp
@@ -81,7 +82,64 @@ const SCREENS = {
   settings: { hash: '#/settings', key: null, open: '.sheet.settings .settings-governor', row: '.sheet.settings .grant-entry', scroll: '.sheet.settings .sheet-body', search: null, at: { caps: '.sheet.settings .set-sec.caps', autonomy: '.sheet.settings .set-sec.autonomy', grant: '.sheet.settings .grant-entry', api: '.sheet.settings .prov[data-provider="anthropic-api"]', stop: '.sheet.settings .set-sec.stop' } },
 } as const;
 type ScreenName = keyof typeof SCREENS;
-type Screen = (typeof SCREENS)[ScreenName];
+/** What openScreen and the stills need of a screen or a page. */
+type Screen = { hash: string | null; key: string | null; open: string; row: string; scroll: string; search: string | null };
+
+/**
+ * The detail pages (Stage 5 Part B, Task 14): each opened at its sample route, read from the scratch engine once it
+ * is seeded. The job is the harbor's running job, its run the run page, its scarred sibling's failed inspection the
+ * inspection; the firm is Quickset, the agent its first, the district the harbor's. `row` is what the hover still
+ * aims at; until a page is rebuilt on mountPage it is a list of the old page's. When a page is rebuilt, change its
+ * line here and nothing else.
+ */
+type Jobs = Array<{ id: string; repo: string; status: string; title: string; runId: string | null }>;
+const PAGES = {
+  job: { open: '.sheet.jobpage .sheet-title', row: '.sheet.jobpage .trail-row', scroll: '.sheet.jobpage .sheet-body', route: async () => `#/jobs/${encodeURIComponent((await runningJob()).id)}` },
+  run: { open: '.sheet.runpage .run-log', row: '.sheet.runpage .log-row', scroll: '.sheet.runpage .sheet-body', route: async () => `#/runs/${encodeURIComponent((await runningJob()).runId ?? '')}` },
+  inspection: {
+    open: '.sheet.insppage .check-row',
+    row: '.sheet.insppage .check-row',
+    scroll: '.sheet.insppage .sheet-body',
+    route: async () => {
+      const jobs = await engine<Jobs>('/api/jobs');
+      const scarred = jobs.find((j) => j.title === 'Search index rebuild blocks the API for 40 seconds');
+      const d = scarred ? await engine<{ runs: Array<{ id: string; outcome: string | null }>; inspections: Array<{ id: string; runId: string }> }>(`/api/jobs/${scarred.id}`) : null;
+      const failed = d?.runs.find((r) => r.outcome === 'failed');
+      const insp = d?.inspections.find((i) => i.runId === failed?.id) ?? d?.inspections[0];
+      if (!insp) throw new Error('inspection: the scarred job has no inspection');
+      return `#/inspections/${encodeURIComponent(insp.id)}`;
+    },
+  },
+  firm: { open: '.sheet.firmpage .books-row', row: '.sheet.firmpage .books-row', scroll: '.sheet.firmpage .sheet-body', route: async () => '#/firms/quickset' },
+  agent: {
+    open: '.sheet.agentpage .sheet-title',
+    row: '.sheet.agentpage li',
+    scroll: '.sheet.agentpage .sheet-body',
+    route: async () => {
+      const firms = await engine<Array<{ id: string; agents: Array<{ id: string }> }>>('/api/firms');
+      const a = (firms.find((f) => f.id === 'quickset') ?? firms[0])?.agents[0];
+      if (!a) throw new Error('agent: no firm has an agent');
+      return `#/agents/${encodeURIComponent(a.id)}`;
+    },
+  },
+  repo: { open: '.sheet.district .check-row[data-check]', row: '.sheet.district .check-row[data-check]', scroll: '.sheet.district .sheet-body', route: async () => '#/repos/tidewater/harbor-ledger' },
+} as const;
+type PageName = keyof typeof PAGES;
+
+/** The harbor's running job, or the first job with a run. */
+async function runningJob(): Promise<Jobs[number]> {
+  const jobs = await engine<Jobs>('/api/jobs');
+  const j = jobs.find((x) => x.status === 'running' && x.repo === 'tidewater/harbor-ledger') ?? jobs.find((x) => !!x.runId);
+  if (!j) throw new Error('job: no job has a run');
+  return j;
+}
+
+/** A screen by name, or a page at its sample route, as openScreen takes it. */
+async function screenOf(name: ScreenName | PageName): Promise<Screen> {
+  if (name in SCREENS) return SCREENS[name as ScreenName];
+  const p = PAGES[name as PageName];
+  return { hash: await p.route(), key: null, open: p.open, row: p.row, scroll: p.scroll, search: null };
+}
 
 const park = (page: Page): Promise<void> => page.mouse.move(STILL_VIEW.width - 8, STILL_VIEW.height - 8);
 
@@ -203,8 +261,8 @@ async function landBid(page: Page): Promise<string | null> {
   }
 }
 
-async function stills(name: ScreenName, out: string, browser: Browser): Promise<void> {
-  const s = SCREENS[name];
+async function stills(name: ScreenName | PageName, out: string, browser: Browser): Promise<void> {
+  const s = await screenOf(name);
   const url = pageUrl(PORT);
   const shot = async (page: Page, file: string): Promise<void> => {
     await settle(page);
@@ -271,7 +329,7 @@ async function stills(name: ScreenName, out: string, browser: Browser): Promise<
 }
 
 /** Each screen's own stills, taken on a fresh page once its seven are written. */
-async function extras(name: ScreenName, s: Screen, page: Page, f: { screens: Frame; overview: Frame }, shot: (page: Page, file: string) => Promise<void>): Promise<void> {
+async function extras(name: ScreenName | PageName, s: Screen, page: Page, f: { screens: Frame; overview: Frame }, shot: (page: Page, file: string) => Promise<void>): Promise<void> {
   if (name === 'jobs') {
     await openScreen(page, s, f.screens);
     const id = await landBid(page);
@@ -316,6 +374,8 @@ async function extras(name: ScreenName, s: Screen, page: Page, f: { screens: Fra
     await treasuryExtras(page, f, shot);
   } else if (name === 'settings') {
     await settingsExtras(page, f, shot);
+  } else if (name in PAGES) {
+    // A page has no extras before its rebuild.
   } else {
     await openScreen(page, s, f.screens);
     await page.locator(s.search!).fill('quick');
@@ -459,8 +519,8 @@ const pct = (xs: number[], p: number): number => {
   return v.length ? v[Math.min(v.length - 1, Math.ceil(v.length * p) - 1)] : 0;
 };
 
-async function frames(name: ScreenName, out: string, browser: Browser): Promise<void> {
-  const s = SCREENS[name];
+async function frames(name: ScreenName | PageName, out: string, browser: Browser): Promise<void> {
+  const s = await screenOf(name);
   const runs = Number(process.env.REDESIGN_RUNS ?? 3);
   const result: Record<string, Record<string, { median: number; p95: number; frames: number; runs: Array<{ median: number; p95: number }> }>> = {};
   for (const tier of ['high', 'medium'] as const) {
@@ -500,8 +560,8 @@ async function frames(name: ScreenName, out: string, browser: Browser): Promise<
 
 async function main(): Promise<void> {
   const [mode, screen, outArg] = process.argv.slice(2);
-  if ((mode !== 'stills' && mode !== 'frames') || !(screen in SCREENS)) throw new Error(`usage: redesign-screens.ts stills|frames ${Object.keys(SCREENS).join('|')} <out dir>`);
-  const name = screen as ScreenName;
+  if ((mode !== 'stills' && mode !== 'frames') || !(screen in SCREENS || screen in PAGES)) throw new Error(`usage: redesign-screens.ts stills|frames ${[...Object.keys(SCREENS), ...Object.keys(PAGES)].join('|')} <out dir>`);
+  const name = screen as ScreenName | PageName;
   const out = resolve(outArg ?? join(HOME_ROOT, mode, name));
   mkdirSync(out, { recursive: true });
   // REDESIGN_UNCAPPED=1 lifts vsync and the frame-rate limit, so a frame's time is its cost and not the 60 Hz refresh.
