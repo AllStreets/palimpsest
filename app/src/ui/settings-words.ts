@@ -9,6 +9,7 @@
 import { localDay } from '../../../shared/day.js';
 import { todayCap } from '../../../shared/market-rules.js';
 import type { Grant, ProviderUsage, Settings, UsageWindow } from '../../../shared/types.js';
+import type { Weight } from './os/control.js';
 import type { Readout } from './os/readout-model.js';
 import type { Tone } from './os/tokens.js';
 
@@ -155,6 +156,51 @@ export const SCHOOL_LINES = {
   trainerNote: 'MLX in its own environment, beside the app; it runs offline in a sandbox.',
   foot: 'The school trains only when the gate holds: on power, idle, inside the window, cool, with disk, and no local job waiting. Its Claude spend counts in the caps above, and the treasury shows it with its training.',
 } as const;
+
+/** Every Settings control that sends a write. */
+export type SettingsControl = 'apiEnabled' | 'apiDaily' | 'keyStore' | 'keyRemove' | 'hook' | 'keepAwake' | 'dayCapPct' | 'nightCapPct'
+  | 'hardStopPct' | 'claudeConcurrency' | 'localConcurrency' | 'bidWindowSec' | 'auditOnConnect' | 'auditModel' | 'auditMaxCredits'
+  | 'schoolEnabled' | 'schoolOther' | 'schoolCredits' | 'trainNow' | 'stopTraining' | 'downloadBase' | 'grant' | 'regrant'
+  | 'decline' | 'revoke' | 'quality' | 'kill';
+
+/**
+ * Each Settings control's weight, from the plan's Task 10 table. Task 11
+ * reads every data-weight from here. Grant means the city may act outside
+ * its own books without asking him again; credits spent inside his caps are
+ * spend. So the only grants are the API switch (his own dollars, no ask per
+ * run), Grant and Grant it again. The kill switch is decide: stopping gives
+ * no authority. `schoolOther` is School hours, idle wait, Low Power,
+ * designer, understudy and commits as work.
+ */
+export const SETTINGS_WEIGHT: Readonly<Record<SettingsControl, Weight>> = Object.freeze({
+  apiEnabled: 'grant',
+  apiDaily: 'spend',
+  keyStore: 'decide',
+  keyRemove: 'decide',
+  hook: 'decide',
+  keepAwake: 'decide',
+  dayCapPct: 'spend',
+  nightCapPct: 'spend',
+  hardStopPct: 'spend',
+  claudeConcurrency: 'spend',
+  localConcurrency: 'spend',
+  bidWindowSec: 'decide',
+  auditOnConnect: 'spend',
+  auditModel: 'decide',
+  auditMaxCredits: 'spend',
+  schoolEnabled: 'spend',
+  schoolOther: 'decide',
+  schoolCredits: 'spend',
+  trainNow: 'spend',
+  stopTraining: 'decide',
+  downloadBase: 'decide',
+  grant: 'grant',
+  regrant: 'grant',
+  decline: 'decide',
+  revoke: 'decide',
+  quality: 'decide',
+  kill: 'decide',
+});
 
 /** The numbers Caps sets. */
 export type NumberKey = 'dayCapPct' | 'nightCapPct' | 'hardStopPct' | 'claudeConcurrency' | 'localConcurrency' | 'bidWindowSec';

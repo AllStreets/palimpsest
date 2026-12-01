@@ -6,7 +6,10 @@ import * as voiceOf from '../app/src/ui/settings-words.js';
 import { assertVoice, exportedStrings } from './voice.js';
 
 import { API_DAILY_NOTE, API_NEEDS_KEY, apiControlsOff, HOOK_NOTE, KEYCHAIN_NOTE, qualityNote, settingsWindow, windowSentence } from '../app/src/ui/settings-words.js';
-import { governorModel, LEAVES, NUMBERS, PRIVACY, providerReadouts, settingsFigures } from '../app/src/ui/settings-words.js';
+import { governorModel, LEAVES, NUMBERS, PRIVACY, providerReadouts, SETTINGS_WEIGHT, settingsFigures } from '../app/src/ui/settings-words.js';
+import type { SettingsControl } from '../app/src/ui/settings-words.js';
+import { WEIGHTS } from '../app/src/ui/os/control.js';
+import type { Weight } from '../app/src/ui/os/control.js';
 import { localDay } from '../shared/day.js';
 import type { Grant, ProviderUsage, Settings } from '../shared/types.js';
 
@@ -251,4 +254,52 @@ test("the words its functions make keep his voice too", () => {
     ),
   ];
   assertVoice(made, 'settings-words functions');
+});
+
+// Task 10: the weight table, as data. Each control's weight, row by row from
+// the plan's table; Task 11 reads every data-weight from SETTINGS_WEIGHT.
+const TABLE: Record<SettingsControl, Weight> = {
+  apiEnabled: 'grant',
+  apiDaily: 'spend',
+  keyStore: 'decide',
+  keyRemove: 'decide',
+  hook: 'decide',
+  keepAwake: 'decide',
+  dayCapPct: 'spend',
+  nightCapPct: 'spend',
+  hardStopPct: 'spend',
+  claudeConcurrency: 'spend',
+  localConcurrency: 'spend',
+  bidWindowSec: 'decide',
+  auditOnConnect: 'spend',
+  auditModel: 'decide',
+  auditMaxCredits: 'spend',
+  schoolEnabled: 'spend',
+  schoolOther: 'decide',
+  schoolCredits: 'spend',
+  trainNow: 'spend',
+  stopTraining: 'decide',
+  downloadBase: 'decide',
+  grant: 'grant',
+  regrant: 'grant',
+  decline: 'decide',
+  revoke: 'decide',
+  quality: 'decide',
+  kill: 'decide',
+};
+
+test("Settings' weights are the table's, row by row, and every control has one", () => {
+  assert.deepEqual(Object.keys(SETTINGS_WEIGHT).sort(), Object.keys(TABLE).sort());
+  assert.equal(Object.keys(SETTINGS_WEIGHT).length, 27);
+  for (const [control, weight] of Object.entries(TABLE)) assert.equal(SETTINGS_WEIGHT[control as SettingsControl], weight, control);
+  for (const weight of Object.values(SETTINGS_WEIGHT)) assert.ok((WEIGHTS as readonly string[]).includes(weight), weight);
+  assert.ok(Object.isFrozen(SETTINGS_WEIGHT), 'the table is not changed at run time');
+});
+
+test('grant only where authority is given: the API switch, Grant and Grant it again', () => {
+  const grants = Object.entries(SETTINGS_WEIGHT).filter(([, w]) => w === 'grant').map(([c]) => c).sort();
+  assert.deepEqual(grants, ['apiEnabled', 'grant', 'regrant']);
+  // The caps, the hard stop, Audit on connect and School on spend inside his caps (F20); the kill switch decides (A22).
+  for (const c of ['dayCapPct', 'nightCapPct', 'hardStopPct', 'auditOnConnect', 'schoolEnabled'] as const) assert.equal(SETTINGS_WEIGHT[c], 'spend', c);
+  assert.equal(SETTINGS_WEIGHT.kill, 'decide');
 });

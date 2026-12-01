@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import { SETTINGS_WEIGHT } from '../app/src/ui/settings-words.js';
+
 interface Call {
   method: string;
   path: string;
@@ -64,4 +66,13 @@ test('no key the page stored is in the fixture, only its shape', () => {
 test('every write the fixture holds goes to a route Settings owns', () => {
   const owned = /^\/api\/(settings|stop|usage\/hook\/(install|uninstall)|providers\/anthropic\/key|school\/(train-now|download-base)|autonomy\/[^/]+\/[^/]+\/[^/]+\/(grant|decline|revoke))$/;
   for (const c of all) assert.match(c.path, owned, `${c.method} ${c.path}`);
+});
+
+test('every weighted control in SETTINGS_WEIGHT names a call the fixture holds, and every call row has a weight', () => {
+  // School hours, idle wait, Low Power, designer, understudy and commits as work share one weight (schoolOther).
+  const rows = new Set(TABLE.map(([name]) => name.split('.')[0]));
+  const weighted = Object.keys(SETTINGS_WEIGHT);
+  assert.deepEqual(weighted.filter((c) => !rows.has(c)), [], 'a weight with no fixture call');
+  assert.deepEqual([...rows].filter((r) => !weighted.includes(r)), [], 'a fixture call with no weight');
+  for (const c of weighted) assert.ok(TABLE.filter(([name]) => name.split('.')[0] === c).every(([, has]) => has()), `${c}'s call is in the fixture`);
 });
