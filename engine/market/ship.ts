@@ -14,8 +14,10 @@
  * open the PR, lay a waiting floor, and wait. The PR poll lights the floor
  * when he merges it, and removes it with no scar when he closes it.
  *
- * Push mode (only when the repo asks for it, the inspection is pushable and
- * the repo has both a test and a build command, ruling 23): the branch is
+ * Push mode (only when the repo asks for it, the inspection is pushable, the
+ * repo has both a test and a build command, ruling 23, and a Claude model did
+ * the review, on his plan or the API; a local model's review is not enough to
+ * merge a change by itself, so that change goes up as a PR): the branch is
  * pushed as in PR mode, then a fresh ship clone of the synced mirror merges
  * `headSha` into the default branch with `--no-ff`, the merge sha is
  * recorded, the install, the test and the build run again there under the
@@ -34,6 +36,7 @@ import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync
 import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
+import { claudeReviewed } from '../../shared/market-rules.js';
 import type { CheckName, CheckResult, Floor, FloorSize, Inspection, Job, Repo, Run } from '../../shared/types.js';
 import { emit } from '../events.js';
 import { getRunner } from '../exec.js';
@@ -488,13 +491,22 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   await pushBranch(shipDir, r, repo, url, branch, log, stop);
   log(`pushed ${head.slice(0, 7)} to ${branch}`);
 
-  // 2. Push mode, only past every gate (ruling 23: no push mode while a test or build command is missing).
+  // 2. Push mode, only past every gate (ruling 23: no push mode while a test or build command is missing;
+  //    and only a Claude review may be the gate a change merges itself past).
   const checks = repo.checks;
-  const pushGate = repo.pushMode && inspection.pushable && canPush(inspection.checks) && !!checks?.test && !!checks?.build;
+  const hasChecks = !!checks?.test && !!checks?.build;
+  const clean = inspection.pushable && canPush(inspection.checks);
+  const claudeReview = claudeReviewed(inspection.reviewerModel);
+  const pushGate = repo.pushMode && clean && hasChecks && claudeReview;
   let note: string | null = null;
   if (repo.pushMode && !pushGate) {
-    note = !checks?.test || !checks?.build ? 'push mode waits for a test and a build command; this change goes up as a PR' : 'the inspection was not clean enough to push; this change goes up as a PR';
+    note = !hasChecks
+      ? 'push mode waits for a test and a build command; this change goes up as a PR'
+      : !clean
+        ? 'the inspection was not clean enough to push; this change goes up as a PR'
+        : `reviewed by ${inspection.reviewerModel ?? 'a model not on record'}, not a Claude model; only a Claude review can merge a change by itself, so this change goes up as a PR and waits for you`;
     log(note);
+    if (hasChecks && clean && !claudeReview) record('run.note', { runId: r.id, jobId: job.id, repo: repo.fullName, note, at: iso() });
   }
   if (pushGate) {
     const out = await pushMode(r, job, repo, url, lines, runLog, log, stop, signal, ctx);

@@ -18,7 +18,8 @@
  * The diff is the agent's output: every backend's review prompt quotes it
  * as data (quote.ts), never as instructions.
  */
-import type { Agent, CheckResult, Job, Run } from '../../shared/types.js';
+import { claudeReviewed } from '../../shared/market-rules.js';
+import type { Agent, CheckResult, Job, ModelRef, Run } from '../../shared/types.js';
 import { chargesItself } from '../market/anthropic-api.js';
 import { callPaused, charge, REVIEW_ESTIMATE, type Lease } from '../market/budget.js';
 import { firm as storedFirm, listAgents, listFirms } from '../market/firms.js';
@@ -222,6 +223,8 @@ export interface ReviewOutcome {
   result: CheckResult;
   reviewerAgentId: string | null;
   reviewerFirmId: string | null;
+  /** The model the review was read with, null when nobody read it. */
+  reviewerModel: ModelRef | null;
   usage: Usage;
   /** Credits the city was charged for the review calls. */
   credits: number;
@@ -249,8 +252,11 @@ export function checksForReviewer(checks: CheckResult[]): CheckResult[] {
  * check passes only when the reviewer approves. A reviewer whose call fails
  * on its own is replaced by the next (up to MAX_TRIES); nobody able to
  * review fails the check. Rejects when the run's lease aborts.
+ * `preferClaude` (a push-mode repo, where only a Claude review lets a change
+ * merge itself) tries the Claude reviewers first, in rank order; one whose
+ * sub-lease is refused (the pool paused or full) gives way to the rest.
  */
-export async function review(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: { unfound?: Unfound[] } = {}): Promise<ReviewOutcome> {
+export async function review(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: { unfound?: Unfound[]; preferClaude?: boolean } = {}): Promise<ReviewOutcome> {
   const started = Date.now();
   const unfound = (pre.unfound ?? []).slice(0, MAX_UNFOUND);
   // The engine's own findings stand in the verdict whatever the reviewer answers.
@@ -262,7 +268,8 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   let tooLarge = false;
   const shown = checksForReviewer(checks);
   const candidates = reviewerCandidates(run);
-  const fits = candidates.filter((a) => diff.length <= reviewWindow(a.model));
+  const fitting = candidates.filter((a) => diff.length <= reviewWindow(a.model));
+  const fits = pre.preferClaude ? [...fitting.filter((a) => claudeReviewed(a.model)), ...fitting.filter((a) => !claudeReviewed(a.model))] : fitting;
   if (candidates.length && fits.length === 0) {
     const widest = Math.max(...candidates.map((a) => reviewWindow(a.model)));
     return {
@@ -276,6 +283,7 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
       },
       reviewerAgentId: null,
       reviewerFirmId: null,
+      reviewerModel: null,
       usage,
       credits,
     };
@@ -310,6 +318,7 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
         result: { name: 'review', status: out.approve === true ? 'pass' : 'fail', detail: detail.slice(0, 4000), durationMs: Date.now() - started, logPath: null, testsRun: null, notes, concerns },
         reviewerAgentId: a.id,
         reviewerFirmId: a.firmId,
+        reviewerModel: a.model,
         usage,
         credits,
       };
@@ -330,6 +339,7 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
     result: { name: 'review', status: 'fail', detail: [`${lead}No reviewer from another firm could review the change${why}.`, ...found].join('\n').slice(0, 4000), durationMs: Date.now() - started, logPath: null, testsRun: null },
     reviewerAgentId: null,
     reviewerFirmId: null,
+    reviewerModel: null,
     usage,
     credits,
   };

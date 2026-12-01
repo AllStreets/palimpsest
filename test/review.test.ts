@@ -123,6 +123,39 @@ test('a paused claude pool picks a local reviewer', { timeout: 60_000 }, async (
   }
 });
 
+test('for a push-mode repo a Claude reviewer is preferred over a better-ranked local one, and the outcome names the model', { timeout: 60_000 }, async () => {
+  const { job, run, diff } = await setting({ id: 'ann', firmId: 'aaa', model: 'ollama:coder:7b' });
+  addAgent('gus', 'bbb', 'ollama:coder:7b');
+  addAgent('cal', 'ccc', 'claude:sonnet');
+  const lease = await workLease('ollama:coder:7b');
+  try {
+    const plain = await review(run, job, diff.patch, [], lease);
+    assert.equal(plain.reviewerAgentId, 'gus', 'without push mode the ranking stands');
+    assert.equal(plain.reviewerModel, 'ollama:coder:7b');
+    const out = await review(run, job, diff.patch, [], lease, { preferClaude: true });
+    assert.equal(out.reviewerAgentId, 'cal');
+    assert.equal(out.reviewerModel, 'claude:sonnet');
+    assert.equal(out.result.status, 'pass');
+  } finally {
+    lease.release();
+  }
+});
+
+test('for a push-mode repo a paused claude pool still gets a local review', { timeout: 60_000 }, async () => {
+  const { job, run, diff } = await setting({ id: 'ann', firmId: 'aaa', model: 'ollama:coder:7b' });
+  addAgent('gus', 'bbb', 'ollama:coder:7b');
+  addAgent('cal', 'ccc', 'claude:sonnet');
+  const lease = await workLease('ollama:coder:7b');
+  noReading();
+  try {
+    const out = await review(run, job, diff.patch, [], lease, { preferClaude: true });
+    assert.equal(out.reviewerAgentId, 'gus');
+    assert.equal(out.result.status, 'pass');
+  } finally {
+    lease.release();
+  }
+});
+
 test('a review succeeds while two claude runs hold both run slots', { timeout: 60_000 }, async () => {
   patchSettings({ claudeConcurrency: 2 });
   const { job, run, diff } = await setting({ id: 'ann', firmId: 'aaa', model: 'claude:sonnet' });

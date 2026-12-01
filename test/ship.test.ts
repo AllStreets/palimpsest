@@ -33,7 +33,7 @@ import { earnedFloors, getRepo } from '../engine/repos.js';
 // loading autonomy.ts installs the revert hook the watch calls (ruling 19)
 import { grantOf } from '../engine/school/autonomy.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
-import type { Bid, CheckResult, Inspection, Job, Repo, RepoChecks, Run } from '../shared/types.js';
+import type { Bid, CheckResult, Inspection, Job, ModelRef, Repo, RepoChecks, Run } from '../shared/types.js';
 import { addAgent, checks, FULL, git, makeRun, postJob, setUp, tearDown, tempDir } from './guild-fixtures.js';
 
 const TOWER = `${FULL}#founding`;
@@ -150,7 +150,7 @@ function pushElsewhere(remote: string, name: string): string {
 
 const pass = (name: CheckResult['name']): CheckResult => ({ name, status: 'pass', detail: name, durationMs: 1, logPath: null, testsRun: null });
 
-function inspectionOf(r: Run, o: { pushable?: boolean } = {}): Inspection {
+function inspectionOf(r: Run, o: { pushable?: boolean; reviewerModel?: ModelRef | null } = {}): Inspection {
   return {
     id: `insp-${r.id}`,
     runId: r.id,
@@ -158,6 +158,7 @@ function inspectionOf(r: Run, o: { pushable?: boolean } = {}): Inspection {
     repo: r.repo,
     reviewerAgentId: 'rev',
     reviewerFirmId: 'meridian',
+    reviewerModel: o.reviewerModel === undefined ? 'claude:sonnet' : o.reviewerModel,
     checks: [pass('install'), pass('test'), { ...pass('typecheck'), status: 'skipped' }, { ...pass('lint'), status: 'skipped' }, pass('build'), pass('scope'), pass('review')],
     passed: true,
     pushable: o.pushable ?? true,
@@ -525,6 +526,39 @@ test('push mode refuses while the repo has no build command (ruling 23)', async 
   assert.equal(remoteRef(ready.remote, 'refs/heads/main'), oldMain);
   const body = (ghCalls.find((a) => a[1] === 'create') as string[]).find((a) => a.startsWith('--body=')) as string;
   assert.match(body, /push mode waits for a test and a build command/);
+});
+
+test('push mode waits for a Claude review: a local reviewer sends the change up as a PR', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  const oldMain = remoteRef(ready.remote, 'refs/heads/main');
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run, { reviewerModel: 'ollama:coder:7b' }), ctl(), { reap: async () => [] });
+  assert.equal(out.stage, 'waiting');
+  assert.equal(out.outcome, null);
+  assert.equal(remoteRef(ready.remote, 'refs/heads/main'), oldMain, 'main never moved');
+  assert.equal(kinds('pushed').length, 0);
+  const body = (ghCalls.find((a) => a[1] === 'create') as string[]).find((a) => a.startsWith('--body=')) as string;
+  assert.match(body, /only a Claude review can merge a change by itself/);
+  assert.doesNotMatch(body, /—| -- /);
+  const notes = kinds('run.note').filter((e) => e.data.runId === ready.run.id && !e.data.internal);
+  assert.equal(notes.length, 1, 'one plain note on the run says why');
+  assert.match(String(notes[0].data.note), /reviewed by ollama:coder:7b, not a Claude model/);
+  assert.doesNotMatch(String(notes[0].data.note), /—|--/);
+});
+
+test('push mode waits for a Claude review: an inspection with no reviewer model on record goes up as a PR', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  const oldMain = remoteRef(ready.remote, 'refs/heads/main');
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run, { reviewerModel: null }), ctl(), { reap: async () => [] });
+  assert.equal(out.stage, 'waiting');
+  assert.equal(remoteRef(ready.remote, 'refs/heads/main'), oldMain);
+  assert.equal(ghCalls.filter((a) => a[1] === 'create').length, 1, 'a PR instead');
+});
+
+test('push mode takes a review by Claude on the Anthropic API as a Claude review', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run, { reviewerModel: 'anthropic:claude-sonnet-4-5' }), ctl(), { reap: async () => [] });
+  assert.equal(out.outcome, 'merged');
+  assert.equal(ghCalls.filter((a) => a[1] === 'create').length, 0, 'no PR');
 });
 
 test('a rejected push retries once then reopens without a scar', async () => {

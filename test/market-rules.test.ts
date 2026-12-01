@@ -24,6 +24,7 @@ import {
   runsUnderWay,
   PUSH_MODE_NEEDS,
   pushModeRefusal,
+  claudeReviewed,
   legalMove,
   MAX_ATTEMPTS,
   NEW_FIRM_OVERCLAIM,
@@ -175,6 +176,21 @@ test('push mode needs a test and a build command, and says so', () => {
   assert.equal(pushModeRefusal({ test: 'npm test', build: null }), PUSH_MODE_NEEDS);
   assert.equal(pushModeRefusal({ test: null, build: 'vite build' }), PUSH_MODE_NEEDS);
   assert.equal(pushModeRefusal(null), PUSH_MODE_NEEDS);
+});
+
+test('a typecheck command stands as the build for push mode; an empty one does not', () => {
+  assert.equal(pushModeRefusal({ test: 'npm test', build: 'npm run typecheck' }), null);
+  assert.equal(pushModeRefusal({ test: 'pytest -q', build: 'python -m compileall -q .' }), null);
+  assert.equal(pushModeRefusal({ test: 'npm test', build: '' }), PUSH_MODE_NEEDS);
+});
+
+test('only a Claude model, on his plan or the API, counts as a Claude review', () => {
+  assert.equal(claudeReviewed('claude:sonnet'), true);
+  assert.equal(claudeReviewed('anthropic:claude-sonnet-4-5'), true);
+  assert.equal(claudeReviewed('ollama:coder:7b'), false);
+  assert.equal(claudeReviewed('mlx:qwen'), false);
+  assert.equal(claudeReviewed(null), false);
+  assert.equal(claudeReviewed(undefined), false);
 });
 
 // ---------------------------------------------------------------- Phase 3: the audit, the brief and the milestones

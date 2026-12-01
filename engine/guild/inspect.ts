@@ -390,7 +390,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     record('check.done', { runId: run.id, jobId: job.id, check: c });
   };
   let cost = 0;
-  let reviewer: { agentId: string | null; firmId: string | null } = { agentId: null, firmId: null };
+  let reviewer: { agentId: string | null; firmId: string | null; model: ModelRef | null } = { agentId: null, firmId: null, model: null };
   let design: Inspection['design'] = null;
   let designTooLarge = false;
   halt();
@@ -472,10 +472,11 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   if (!moved && !checkFailed) {
     const unfound = await namesPrecheck(ship, base as string, head as string, patch, note);
     halt();
-    const rv = await review(run, job, patch, checks.slice(), lease, { unfound });
+    // A push-mode repo merges only past a Claude review, so it asks for one first (ship.ts).
+    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode });
     halt();
     cost += rv.credits;
-    reviewer = { agentId: rv.reviewerAgentId, firmId: rv.reviewerFirmId };
+    reviewer = { agentId: rv.reviewerAgentId, firmId: rv.reviewerFirmId, model: rv.reviewerModel };
     done(rv.result);
   } else if (checkFailed) note('a check failed: no review call is made');
 
@@ -512,6 +513,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     repo: repo.fullName,
     reviewerAgentId: reviewer.agentId,
     reviewerFirmId: reviewer.firmId,
+    reviewerModel: reviewer.model,
     checks,
     passed,
     pushable: passed && canPush(checks),

@@ -367,6 +367,12 @@ export interface Inspection {
   repo: string;
   reviewerAgentId: string | null;
   reviewerFirmId: string | null;
+  /**
+   * The model the reviewer read the change with. Push mode merges only past a
+   * Claude review (market-rules claudeReviewed); an inspection without it on
+   * record (older ones) goes up as a PR.
+   */
+  reviewerModel?: ModelRef | null;
   checks: CheckResult[];
   passed: boolean;
   pushable: boolean;

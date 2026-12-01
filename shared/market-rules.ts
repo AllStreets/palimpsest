@@ -421,6 +421,17 @@ export function poolOfModel(model: ModelRef): WorkPool {
   return 'local';
 }
 
+/**
+ * Whether a review by `model` may be the gate a push-mode merge rests on: a
+ * Claude model, on his plan or on the API. A local model's review still opens
+ * the PR, but it is not enough for a change to merge itself.
+ */
+export function claudeReviewed(model: ModelRef | null | undefined): boolean {
+  if (!model) return false;
+  const pool = poolOfModel(model);
+  return pool === 'claude' || pool === 'api';
+}
+
 export interface RunsUnderWay {
   total: number;
   claude: number;
