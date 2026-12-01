@@ -284,6 +284,10 @@ export interface Bid {
   ev: number;
   cost: number;
   at: string;
+  /** What the plan call read, hashed (market-rules planInput); absent on bids placed before Dec 1. */
+  planKey?: string;
+  /** The bid whose plan, price and confidence this one bids again with no plan call (Dec 1); absent on a bid that made its own. */
+  reusedFrom?: string;
 }
 
 /**

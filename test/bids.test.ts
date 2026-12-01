@@ -7,14 +7,15 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
 import { entries, record } from '../engine/ledger.js';
-import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, eligibleAgents, firmExamples, openBidding } from '../engine/market/bids.js';
-import { acquire, LOCAL_PLAN_FLOOR, noteSseClients, PLAN_ESTIMATE, planFloor, resetBudget, treasury, type Lease } from '../engine/market/budget.js';
+import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolingOffUntil, eligibleAgents, firmExamples, openBidding } from '../engine/market/bids.js';
+import { acquire, LOCAL_PLAN_FLOOR, noteSseClients, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, resetBudget, treasury, type Lease } from '../engine/market/budget.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
 import { job, postManualJob, settleJobEffects } from '../engine/market/jobs.js';
 import type { PlanInput, Provider, Usage } from '../engine/market/provider.js';
 import { resetProviders, setProvider } from '../engine/market/providers.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
-import { repoMarketDefaults } from '../shared/market-rules.js';
+import { agentCalibration } from '../engine/market/reputation.js';
+import { calibrated, expectedValue, planInput, repoMarketDefaults } from '../shared/market-rules.js';
 import type { Agent, Firm, Job, ModelRef, Repo, Tier } from '../shared/types.js';
 import { broken, installNet, netOf } from './school-fixtures.js';
 
@@ -547,12 +548,12 @@ test('an EV tie goes to the lower price', async () => {
   assert.equal(award(job(j.id) as Job, NOW + 1)?.agentId, 'x');
 });
 
-test('every plan call started is charged: a cheap answer and a call that throws each cost the estimate', async () => {
+test('every plan call started is charged: a cheap answer costs the quarter-credit floor and a call that throws costs the estimate', async () => {
   reading();
   addAgent('cheap', 'alpha', 'claude:sonnet');
   addAgent('broken', 'beta', 'claude:sonnet');
   script({
-    // 600 weighted tokens is a tenth of a credit; the estimate is the floor.
+    // 600 weighted tokens is a tenth of a credit; a quarter credit is the floor (Dec 1).
     cheap: { price: 20, confidence: 0.7, usage: { weightedTokens: 600 } },
     broken: () => {
       throw new Error('claude exited 1');
@@ -562,16 +563,18 @@ test('every plan call started is charged: a cheap answer and a call that throws 
   await collectBids(j, NOW);
   const rows = creditRows().sort((a, b) => a.firm_id.localeCompare(b.firm_id));
   assert.deepEqual(rows, [
-    { firm_id: 'alpha', kind: 'bid', amount: PLAN_ESTIMATE },
+    { firm_id: 'alpha', kind: 'bid', amount: PLAN_FLOOR },
+    // A call that threw used an unknown amount of his plan: it is charged the whole estimate.
     { firm_id: 'beta', kind: 'bid', amount: PLAN_ESTIMATE },
   ]);
   const { bids, satOut } = bidList(j.id);
-  assert.equal(bids[0].cost, PLAN_ESTIMATE);
+  assert.equal(bids[0].cost, PLAN_FLOOR);
   assert.equal(satOut[0].agentId, 'broken');
   assert.match(satOut[0].reason, /claude exited 1/);
-  // The floored row counts as the tokens it stands for, so the window estimate sees it too.
-  const json = openDb().prepare("SELECT json FROM credits WHERE firm_id = 'alpha'").get() as { json: string };
-  assert.equal((JSON.parse(json.json) as { weightedTokens: number }).weightedTokens, 18_000);
+  // A floored row counts as the tokens it stands for, so the window estimate sees it too.
+  const json = (firmId: string) => JSON.parse((openDb().prepare('SELECT json FROM credits WHERE firm_id = ?').get(firmId) as { json: string }).json) as { weightedTokens: number };
+  assert.equal(json('alpha').weightedTokens, 1500);
+  assert.equal(json('beta').weightedTokens, 18_000);
 });
 
 test('a vote firm whose third call fails is charged for three calls', async () => {
@@ -590,7 +593,7 @@ test('a vote firm whose third call fails is charged for three calls', async () =
   assert.deepEqual(creditRows(), [{ firm_id: 'sparrow', kind: 'bid', amount: 2 + LOCAL_PLAN_FLOOR }]);
 });
 
-test('a local plan call pays its real cost with a floor of a quarter credit; Claude keeps the estimate as its floor', async () => {
+test('every plan call that answered pays its real cost with a floor of a quarter credit, Claude too; one with no usage pays the estimate on Claude', async () => {
   reading();
   addAgent('olla', 'alpha', 'ollama:qwen');
   addAgent('emel', 'beta', 'mlx:grad-1');
@@ -610,7 +613,7 @@ test('a local plan call pays its real cost with a floor of a quarter credit; Cla
     { firm_id: 'alpha', kind: 'bid', amount: LOCAL_PLAN_FLOOR },
     { firm_id: 'beta', kind: 'bid', amount: LOCAL_PLAN_FLOOR },
     { firm_id: 'delta', kind: 'bid', amount: 1.4 },
-    { firm_id: 'gamma', kind: 'bid', amount: PLAN_ESTIMATE },
+    { firm_id: 'gamma', kind: 'bid', amount: PLAN_FLOOR },
   ]);
   assert.equal(LOCAL_PLAN_FLOOR, 0.25);
   assert.equal(planFloor('ollama:qwen3-coder:30b'), 0.25);
@@ -982,4 +985,166 @@ test('a stale reading that holds the Claude firms out lengthens the wait each ro
   );
   assert.ok(at + 2 * MIN < (coolOff(j.id).until as number));
   assert.equal(openBidding(job(j.id) as Job, at + 2 * MIN).status, 'bidding');
+});
+
+// ---------------------------------------------------------------- what a bid costs (Dec 1)
+
+test('a Claude plan call that answered pays its real usage, at least a quarter credit, and the budget counts that usage', async () => {
+  reading();
+  addAgent('sabine', 'meridian', 'claude:sonnet');
+  addAgent('tiny', 'alpha', 'claude:sonnet');
+  // 4,200 weighted tokens at 60,000 per percent is 0.7 credits: what a Sonnet bid really used on Dec 1.
+  script({
+    sabine: { price: 12, confidence: 0.8, usage: { weightedTokens: 4200, credits: 0.7 } },
+    tiny: { price: 12, confidence: 0.8, usage: { weightedTokens: 600, credits: 0.1 } },
+  });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  const rows = creditRows().sort((a, b) => a.firm_id.localeCompare(b.firm_id));
+  assert.deepEqual(rows, [
+    { firm_id: 'alpha', kind: 'bid', amount: PLAN_FLOOR },
+    { firm_id: 'meridian', kind: 'bid', amount: 0.7 },
+  ]);
+  assert.equal(bidList(j.id).bids.find((b) => b.agentId === 'sabine')?.cost, 0.7);
+  // The window estimate sees the call's real tokens, so the gate still counts what it took of his plan.
+  const json = (firmId: string) => JSON.parse((openDb().prepare('SELECT json FROM credits WHERE firm_id = ?').get(firmId) as { json: string }).json) as { weightedTokens: number };
+  assert.equal(json('meridian').weightedTokens, 4200);
+  assert.equal(json('alpha').weightedTokens, 1500);
+  assert.equal(PLAN_FLOOR, 0.25);
+});
+
+// ---------------------------------------------------------------- a plan kept for the job (Dec 1)
+
+/** The job back on the board with no award, and its next round open once the cool-off has passed. Returns the time it opened. */
+function reopen(j: Job, t: number): number {
+  assert.equal(award(job(j.id) as Job, t), null);
+  const at = coolingOffUntil(j.id) ?? t;
+  assert.equal(openBidding(job(j.id) as Job, at).status, 'bidding');
+  return at;
+}
+
+test('an agent bids its kept plan again when the job reopens unchanged: no plan call, nothing charged, the award math fresh', async () => {
+  reading();
+  addAgent('sabine', 'meridian', 'claude:sonnet');
+  const seen = script({ sabine: { plan: '1. Read the header.\n2. Fix it.', price: 50, confidence: 0.8, usage: { weightedTokens: 4200, credits: 0.7 } } });
+  const j = bidding('normal');
+  const first = await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.ok(first);
+  assert.equal(first.ev, -9.2, '0.68 x 60 - 50: no award');
+  assert.equal(first.reusedFrom, undefined);
+
+  // Her record changes while the job cools off: two failed bids at 0.8.
+  history('meridian', 'sabine', 0.8, false, 2);
+  const t = reopen(j, NOW + 1);
+  const again = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
+  assert.ok(again);
+  assert.equal(seen.length, 1, 'no second plan call');
+  assert.equal(again.reusedFrom, first.id);
+  assert.equal(again.plan, first.plan);
+  assert.equal(again.price, first.price);
+  assert.equal(again.confidence, first.confidence);
+  assert.equal(again.cost, 0);
+  // Calibrated by her record as it is now, not as it was.
+  const cal = calibrated(0.8, agentCalibration('sabine').overclaim);
+  assert.notEqual(cal, first.calibrated);
+  assert.equal(again.calibrated, cal);
+  assert.equal(again.ev, expectedValue(cal, 60, 50));
+  assert.deepEqual(creditRows(), [{ firm_id: 'meridian', kind: 'bid', amount: 0.7 }], 'only the first plan call is charged');
+  const placed = entries().filter((e) => e.kind === 'bid.placed').at(-1)!.data as { calls: number; charged: unknown; bid: { id: string } };
+  assert.equal(placed.bid.id, again.id);
+  assert.equal(placed.calls, 0);
+  assert.deepEqual(placed.charged, { kind: 'bid', credits: 0, by: 'budget' });
+  // A third round still points at the bid that paid for the plan.
+  const t3 = reopen(j, t + 1);
+  const third = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t3);
+  assert.equal(third?.reusedFrom, first.id);
+  assert.equal(seen.length, 1);
+});
+
+test('a kept plan is bid while the budget holds the Claude firms out: it calls nothing', async () => {
+  reading();
+  addAgent('sabine', 'meridian', 'claude:sonnet');
+  const seen = script({ sabine: { price: 50, confidence: 0.8 } });
+  const j = bidding('normal');
+  await collectBid(j, eligibleAgents(j)[0], NOW);
+  const t = reopen(j, NOW + 1);
+  // At the hard stop a plan call is refused.
+  reading(95);
+  treasury(t);
+  const again = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
+  assert.equal(again?.cost, 0);
+  assert.equal(seen.length, 1);
+  assert.equal(bidList(j.id).satOut.length, 0);
+});
+
+test('his edit of the job, or a change to the agent, buys a new plan', async () => {
+  const { setTier } = await import('../engine/market/jobs.js');
+  reading();
+  addAgent('sabine', 'meridian', 'claude:sonnet');
+  // Priced at the job's whole value, so no round awards it.
+  const seen = script({ sabine: { price: 500, confidence: 0.8, usage: { weightedTokens: 4200, credits: 0.7 } } });
+  const j = bidding('normal');
+  await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.equal(award(job(j.id) as Job, NOW + 1), null);
+  // His edit: the tier (and with it the value) changes, and the job opens straight away.
+  setTier(j.id, 'high');
+  assert.equal(openBidding(job(j.id) as Job, NOW + 2).status, 'bidding');
+  const edited = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], NOW + 2);
+  assert.equal(seen.length, 2);
+  assert.equal(edited?.reusedFrom, undefined);
+  assert.equal(edited?.price, 150);
+  assert.equal(edited?.cost, 0.7);
+
+  // The school gives her a new persona: the old plan was someone else's.
+  addAgent('sabine', 'meridian', 'claude:sonnet', { persona: 'Sabine reads twice and cuts once.' });
+  const t = reopen(j, NOW + 3);
+  const changed = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
+  assert.equal(seen.length, 3);
+  assert.equal(changed?.reusedFrom, undefined);
+});
+
+test('a plan is kept per agent: a colleague in the same firm makes his own, and a call that failed keeps nothing', async () => {
+  reading();
+  addAgent('sabine', 'meridian', 'claude:sonnet');
+  addAgent('hal', 'meridian', 'claude:sonnet', { bidsOn: [] });
+  let fail = true;
+  const seen = script({
+    sabine: () => {
+      if (fail) throw new Error('claude exited 1');
+      return { price: 50, confidence: 0.8 };
+    },
+    hal: { price: 40, confidence: 0.7 },
+  });
+  const j = bidding('normal');
+  assert.equal(await collectBid(j, eligibleAgents(j)[0], NOW), null);
+  fail = false;
+  const t = reopen(j, NOW + 1);
+  const sabine = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
+  assert.equal(sabine?.reusedFrom, undefined, 'a call that failed keeps no plan');
+  assert.equal(seen.length, 2);
+
+  addAgent('hal', 'meridian', 'claude:sonnet', { bidsOn: ['normal'] });
+  const hal = await collectBid(job(j.id) as Job, eligibleAgents(j).find((a) => a.id === 'hal') as Agent, t);
+  assert.equal(hal?.reusedFrom, undefined, "a colleague's plan is not his");
+  assert.equal(hal?.price, 40);
+  assert.equal(seen.length, 3);
+});
+
+test('the key a plan is kept under reads the job and the agent, not the firm examples', () => {
+  const j = { repo: FULL, title: 'Fix the header', body: 'Change it.', scope: ['src/**'], acceptance: ['tests pass'], tier: 'normal' as Tier, value: 60 };
+  const a = { model: 'claude:sonnet' as ModelRef, persona: 'Careful.', instructions: 'Do good work.', workflow: { shape: 'single' as const } };
+  const key = planInput(j, a, 'acme/widgets (TypeScript)');
+  assert.equal(planInput({ ...j }, { ...a }, 'acme/widgets (TypeScript)'), key);
+  for (const other of [
+    planInput({ ...j, body: 'Change it all.' }, a, 'acme/widgets (TypeScript)'),
+    planInput({ ...j, scope: ['src/a.ts'] }, a, 'acme/widgets (TypeScript)'),
+    planInput({ ...j, acceptance: [] }, a, 'acme/widgets (TypeScript)'),
+    planInput({ ...j, value: 150 }, a, 'acme/widgets (TypeScript)'),
+    planInput(j, { ...a, model: 'claude:opus' }, 'acme/widgets (TypeScript)'),
+    planInput(j, { ...a, instructions: 'Go fast.' }, 'acme/widgets (TypeScript)'),
+    planInput(j, { ...a, workflow: { shape: 'vote', n: 3 } }, 'acme/widgets (TypeScript)'),
+    planInput(j, a, 'acme/widgets (Rust)'),
+  ]) {
+    assert.notEqual(other, key);
+  }
 });

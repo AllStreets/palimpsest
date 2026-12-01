@@ -137,7 +137,8 @@ A job comes from: a labelled GitHub issue, a README-versus-reality proposal, a d
 ### 7.3 Credits and the treasury
 
 - Credits measure real usage. For Claude, a job's cost is the run's token usage from `claude -p --output-format json`, converted to a share of plan usage by calibrating against the official percentages (7.4). For local models, credits reflect time and memory, much cheaper.
-- A bid's plan call costs its real usage. A Claude or API plan call is charged at least 3 credits; a local one (`ollama:`, `mlx:`) at least 0.25 (Nov 19).
+- A bid's plan call costs its real usage, at least 0.25 credits on any model (Dec 1). A Claude or API call that throws or is stopped is charged 3, since what it used is unknown. Until Dec 1 every Claude plan call paid at least 3, but a Sonnet bid really used 0.6 to 0.85, so a firm paid five times its bids' cost and the budget counted five times what they took of his plan. Now the budget counts what the call really used.
+- A plan is kept for its job (Dec 1). When a job comes back on the board and nothing the plan call read has changed (the job's text, scope, acceptance, tier and value, the repo, and the agent's model, persona, instructions and workflow), the agent bids the same plan, price and confidence again with no plan call and pays nothing. Its calibration and EV are worked out fresh that round. His edit of the job, or the school changing the agent, buys a new plan. A new merge by the firm does not. Asking again would only draw the same model on the same question until one answer came out high enough to win.
 - City budget default: up to half of each five-hour window, backing off when his own interactive Claude use is active. Daily and weekly caps in Settings.
 - Concurrency default: two Claude jobs and one local job at a time.
 

@@ -13,12 +13,22 @@
  * highest expected value above zero, ties to the lower price, then the
  * higher calibrated pass probability.
  *
- * Money: a bid costs the firm what its plan calls cost (each at least
- * PLAN_ESTIMATE on Claude and the API, LOCAL_PLAN_FLOOR on a local model), written once as a
+ * Money: a bid costs the firm what its plan calls cost (Dec 1): a call that
+ * answered its real usage, at least PLAN_FLOOR on any model; a call that
+ * threw or was stopped PLAN_ESTIMATE on Claude and the API (what it used is
+ * unknown), LOCAL_PLAN_FLOOR on a local model. It is written once as a
  * `credits` row of kind `bid` with the firm's id, through budget `charge()`
  * (the Anthropic API backend writes those rows itself, `chargesItself`).
  * `bid.placed` carries `charged: { kind: 'bid', credits, by }` so the
  * treasury (Task 17) never debits the bid a second time.
+ *
+ * A kept plan (Dec 1): each bid carries `planKey`, a hash of what its plan
+ * call read (market-rules planInput). An agent that bid on the job before
+ * under the same key, in any round, bids that plan, price and confidence
+ * again with no plan call, no lease and no charge (`reusedFrom` names the bid
+ * that paid for it); its calibrated pass probability, the firm or appraiser
+ * estimate and its EV are worked out fresh. His edit of the job, or the
+ * school changing the agent, changes the key and buys a new plan.
  *
  * Storage: each bid, and each agent that sat out, is a row in `bids` keyed
  * to the job and to the round (the window's `bidsCloseAt`), so a job that
@@ -29,9 +39,9 @@
  * `merged` (`{ id, to, job: { title } }`), and its summary is the `summary`
  * of the job's last `run.ended` (`{ run: { jobId }, summary }`).
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
-import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, expectedValue, roundOpen } from '../../shared/market-rules.js';
+import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, expectedValue, planInput, roundOpen } from '../../shared/market-rules.js';
 import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -39,7 +49,7 @@ import { query, record } from '../ledger.js';
 import { appraise } from '../school/hooks.js';
 import { getSettings } from '../settings.js';
 import { chargesItself } from './anthropic-api.js';
-import { acquire, callPaused, charge, creditsFor, PLAN_ESTIMATE, planFloor, unattended } from './budget.js';
+import { acquire, callPaused, charge, creditsFor, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, unattended } from './budget.js';
 import { agent as agentById, firm, listAgents } from './firms.js';
 import { job as storedJob, transition } from './jobs.js';
 import { EXCHANGE, siteOf, startTrip, whereIs } from './trips.js';
@@ -96,6 +106,18 @@ export function bidList(jobId: string): { bids: Bid[]; satOut: SatOut[] } {
   const bids = rs.flatMap((r) => ('bid' in r ? [r.bid] : [])).sort((a, b) => a.at.localeCompare(b.at));
   const satOut = rs.flatMap((r) => ('satOut' in r ? [r.satOut] : [])).sort((a, b) => a.at.localeCompare(b.at));
   return { bids, satOut };
+}
+
+/** The agent's latest bid on the job, from any round, whose plan call read what `planKey` says; null when it has none. */
+function keptPlan(jobId: string, agentId: string, planKey: string): Bid | null {
+  const all = openDb().prepare('SELECT json FROM bids WHERE job_id = ?').all(jobId) as Array<{ json: string }>;
+  let kept: Bid | null = null;
+  for (const r of all) {
+    const row = JSON.parse(r.json) as Row;
+    if (!('bid' in row) || row.bid.agentId !== agentId || row.bid.planKey !== planKey) continue;
+    if (!kept || row.bid.at > kept.at) kept = row.bid;
+  }
+  return kept;
 }
 
 /** A bid by id, from any round. */
@@ -375,6 +397,15 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
   const real0 = Date.now();
   const clock = () => now + (Date.now() - real0);
 
+  const summary = repoSummary(cur.repo);
+  const planKey = createHash('sha256').update(planInput(cur, a, summary)).digest('hex').slice(0, 32);
+  // The agent planned this job before and nothing the plan read has changed: it bids that plan again, for nothing.
+  const kept = keptPlan(cur.id, a.id, planKey);
+  if (kept) {
+    const again = { plan: kept.plan, price: kept.price, confidence: kept.confidence };
+    return place(cur, round, a, again, { planKey, reusedFrom: kept.reusedFrom ?? kept.id, cost: 0, calls: 0, by: 'budget' }, clock);
+  }
+
   const n = votes(a);
   const got = await acquire(a.model, 'plan', PLAN_ESTIMATE * n, { now, waitUntil: Date.parse(round) });
   if (!got.ok) return sitOut(cur, round, a, refusalText(got.reason), clock());
@@ -383,8 +414,8 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
   let spent: Usage = { weightedTokens: 0, seconds: 0, usd: 0, credits: 0 };
   /** Plan calls started: every one is charged, so the budget guard never undercounts. */
   let calls = 0;
-  /** Credits owed: max(reported, floor) per call that answered, the floor per call that threw or was aborted; the floor is planFloor (lower on a local model). */
-  const floor = planFloor(a.model);
+  /** Credits owed: max(reported, PLAN_FLOOR) per call that answered, planFloor per call that threw or was aborted (the estimate on Claude, its usage unknown). */
+  const unanswered = planFloor(a.model);
   let owed = 0;
   let cost = 0;
   let failure: string | null = null;
@@ -397,7 +428,7 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
       job: cur,
       agent: a,
       persona: a.persona,
-      repoSummary: repoSummary(cur.repo),
+      repoSummary: summary,
       examples: firmExamples(a.firmId, a.memory?.examples ?? 0),
     };
     for (let k = 0; k < n; k++) {
@@ -407,12 +438,12 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
       try {
         out = await provider.plan(input, lease.signal);
       } catch (err) {
-        owed += floor;
+        owed += unanswered;
         throw err;
       }
       const u = cleanUsage((out as { usage?: unknown } | null)?.usage);
       spent = addUsage(spent, u);
-      owed += Math.max(creditsFor(a.model, u), floor);
+      owed += Math.max(creditsFor(a.model, u), PLAN_FLOOR);
       const ok = checked(out);
       if (ok) answers.push(ok);
     }
@@ -443,6 +474,25 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
   if (chargeFailure) return sitOut(cur, round, a, `the bid could not be charged: ${chargeFailure}`, clock());
   if (answers.length === 0) return sitOut(cur, round, a, 'the plan answer was not usable', clock());
 
+  const price = tidy(clamp(median(answers.map((x) => x.price)), MIN_PRICE, Math.max(MIN_PRICE, cur.value)));
+  const confidence = tidy(clamp(median(answers.map((x) => x.confidence)), MIN_CONFIDENCE, MAX_CONFIDENCE));
+  // The plan of the answer whose price sits nearest the median.
+  const plan = [...answers].sort((x, y) => Math.abs(x.price - price) - Math.abs(y.price - price))[0].plan;
+  return place(cur, round, a, { plan, price, confidence }, { planKey, cost, calls, by: provider?.kind === 'anthropic' && chargesItself ? 'provider' : 'budget' }, clock);
+}
+
+/** How a bid was paid for: what it cost, the plan calls it made, who wrote the charge, and the plan it bids again, if any. */
+interface Paid {
+  planKey: string;
+  reusedFrom?: string;
+  cost: number;
+  calls: number;
+  by: 'budget' | 'provider';
+}
+
+/** Enters a bid on the round if the round still takes it, priced by the agent's own record and the job's estimate as they are now. */
+function place(cur: Job, round: string, a: Agent, answer: { plan: string; price: number; confidence: number }, paid: Paid, clock: () => number): Bid | null {
+  const { plan, price, confidence } = answer;
   // The job may have been awarded, withdrawn or reopened while the call ran; a late bid is not entered.
   const still = storedJob(cur.id);
   if (!still || still.status !== 'bidding' || still.bidsCloseAt !== round) return null;
@@ -450,10 +500,6 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
   // the round is open only before its close (roundOpen), here as in the sample.
   if (!roundOpen(still, clock())) return sitOut(cur, round, a, 'the plan answered after bidding closed', clock());
 
-  const price = tidy(clamp(median(answers.map((x) => x.price)), MIN_PRICE, Math.max(MIN_PRICE, cur.value)));
-  const confidence = tidy(clamp(median(answers.map((x) => x.confidence)), MIN_CONFIDENCE, MAX_CONFIDENCE));
-  // The plan of the answer whose price sits nearest the median.
-  const plan = [...answers].sort((x, y) => Math.abs(x.price - price) - Math.abs(y.price - price))[0].plan;
   // The ledger is read and resolved once for both: the agent's own record calibrates its bid; the firm's pass rate is still the fallback estimate.
   const log = reputationLog();
   const resolved = resolvedBids(log);
@@ -471,11 +517,13 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
     // the appraiser's estimate once it is trusted and the school is on (Decision 14); else the firm's pass rate at this size, as in Phase 2
     ...estimateOf(cur, { firmId: a.firmId, agentId: a.id, plan, price, confidence }, rep.passRate[TIER_SIZE[cur.tier]] ?? null),
     ev: expectedValue(cal, cur.value, price),
-    cost,
+    cost: paid.cost,
     at: new Date(clock()).toISOString(),
+    planKey: paid.planKey,
+    ...(paid.reusedFrom ? { reusedFrom: paid.reusedFrom } : {}),
   };
   saveRow(bid.id, cur.id, { round, bid });
-  record('bid.placed', { bid, calls, charged: { kind: 'bid', credits: cost, by: provider?.kind === 'anthropic' && chargesItself ? 'provider' : 'budget' } });
+  record('bid.placed', { bid, calls: paid.calls, charged: { kind: 'bid', credits: paid.cost, by: paid.by } });
   emit('bid.placed', { bid });
   // The bidder goes to the exchange.
   startTrip(a, 'bid', cur.id, whereIs(a), EXCHANGE, clock());

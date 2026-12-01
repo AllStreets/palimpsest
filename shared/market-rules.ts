@@ -3,7 +3,7 @@
  * reputation score and era, firm money and the job transition table. Shared
  * by the engine and the UI; imports nothing from engine/.
  */
-import type { BudgetWindow, CheckResult, Era, Job, JobStatus, ModelRef, Repo, RepoChecks, Reputation, Run, Settings, Tier } from './types.js';
+import type { Agent, BudgetWindow, CheckResult, Era, Job, JobStatus, ModelRef, Repo, RepoChecks, Reputation, Run, Settings, Tier } from './types.js';
 
 /**
  * Credits as every screen and sentence sets them (Phase 5 audit): a
@@ -121,6 +121,24 @@ function tidy(x: number): number {
 
 function clamp01(x: number): number {
   return Math.min(1, Math.max(0, x));
+}
+
+/**
+ * What a bid's plan call reads, as one string (Dec 1). An agent that bid on a
+ * job before, with this the same, bids that plan, price and confidence again
+ * with no plan call and pays nothing for it; its calibrated pass probability
+ * and EV are worked out fresh each round. It is the job's repo, title, body,
+ * scope, acceptance, tier and value, the repo summary, and the agent's model,
+ * persona, instructions and workflow. His edit of the job or the school
+ * changing the agent buys a new plan. The firm's merged examples are left
+ * out, so one merge elsewhere does not buy every open job a new plan.
+ */
+export function planInput(
+  job: Pick<Job, 'repo' | 'title' | 'body' | 'scope' | 'acceptance' | 'tier' | 'value'>,
+  agent: Pick<Agent, 'model' | 'persona' | 'instructions' | 'workflow'>,
+  repoSummary: string,
+): string {
+  return JSON.stringify([job.repo, job.title, job.body, job.scope, job.acceptance, job.tier, job.value, repoSummary, agent.model, agent.persona, agent.instructions ?? null, agent.workflow]);
 }
 
 /** The calibrated pass probability: stated confidence discounted by the bidding agent's overclaim. */

@@ -46,12 +46,22 @@ import {
 } from '../usage.js';
 import type { Usage } from './provider.js';
 
-/** Credits a bid-time plan call is assumed to cost before it runs, and the least a Claude or API plan call is charged. */
+/**
+ * Credits a bid-time plan call is assumed to cost before it runs (its lease
+ * reserves this), and what a Claude or API plan call that threw or was
+ * stopped is charged, since what it used of his plan is unknown.
+ */
 export const PLAN_ESTIMATE = 3;
-/** The least a local plan call (Ollama or MLX) is charged: it pays its real cost, which is far below a Claude call's (economy change B). */
-export const LOCAL_PLAN_FLOOR = 0.25;
+/**
+ * The least a plan call that answered is charged, on any model: it pays its
+ * real cost, at least this. Until Dec 1 a Claude plan call paid at least
+ * PLAN_ESTIMATE, five times the 0.6 to 0.85 credits a Sonnet bid really used.
+ */
+export const PLAN_FLOOR = 0.25;
+/** The least a local plan call (Ollama or MLX) is charged, answered or not (economy change B): PLAN_FLOOR. */
+export const LOCAL_PLAN_FLOOR = PLAN_FLOOR;
 
-/** The least one plan call on `model` is charged: LOCAL_PLAN_FLOOR on a local model, PLAN_ESTIMATE on Claude and the API. */
+/** What one plan call on `model` that did not answer is charged: LOCAL_PLAN_FLOOR on a local model, PLAN_ESTIMATE on Claude and the API. */
 export function planFloor(model: ModelRef): number {
   return model.startsWith('ollama:') || model.startsWith('mlx:') ? LOCAL_PLAN_FLOOR : PLAN_ESTIMATE;
 }
