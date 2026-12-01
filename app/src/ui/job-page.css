@@ -1,0 +1,630 @@
+/*
+ * The job's page on the page shell (screens redesign stage 5, Task 16). The
+ * panel, the trail, the keys, the readouts and the pins are the os layer's and
+ * page.css's; the head, its fold, the sections and a row's rhythm are the firm
+ * page's (.fp, firm-page.css), and the bid ladder and the round's plate are
+ * Jobs' (jobs.css), value for value. What is the page's own is its signature:
+ * the job's life as one stage rail, the Jobs pipeline rail at the scale of
+ * one job, each stage with the time it was reached.
+ *
+ * The sheet carries .fp and .jp. Every colour comes from the --os-* tokens and
+ * black for shadows. Only the two faces: the old page's variables point at
+ * them, so nothing on the page reaches IBM Plex or Newsreader. Red is the
+ * lock's and the grant's alone, so nothing here is red. Motion is transform
+ * and opacity only, and still under reduced motion.
+ */
+
+.sheet.jp {
+  --serif: var(--os-display);
+  --sans: var(--os-mono);
+  --mono: var(--os-mono);
+  /* The ink of each stage of a job's life, as the Jobs pipeline inks its sections. */
+  --life-posted: var(--os-ice);
+  --life-bidding: var(--os-amber);
+  --life-awarded: var(--os-amber);
+  --life-running: var(--os-ok);
+  --life-inspecting: var(--os-ok);
+  --life-shipping: var(--os-warn);
+  --life-done: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- the head */
+
+.sheet.jp .sheet-title {
+  font-size: clamp(30px, 2.6vw, 42px);
+  line-height: 1.05;
+  max-width: 30ch;
+  overflow-wrap: anywhere;
+}
+.sheet.jp .fp-head-line {
+  align-items: flex-start;
+}
+.sheet.jp .jp-keys {
+  align-items: center;
+  justify-content: flex-end;
+}
+.sheet.jp .jp-ask {
+  flex-basis: 100%;
+  max-width: 52ch;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink);
+  text-align: right;
+}
+.sheet.jp .job-tiers.os-radios {
+  margin: 0;
+}
+.sheet.jp .jp-head-note:empty {
+  display: none;
+}
+.sheet.jp .jp-held,
+.sheet.jp .job-error {
+  max-width: 78ch;
+  margin: 10px 0 0;
+  padding-left: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-fail);
+  box-shadow: inset 2px 0 0 var(--os-fail);
+}
+.sheet.jp .job-error {
+  color: var(--os-warn);
+  box-shadow: inset 2px 0 0 var(--os-warn);
+}
+.sheet.jp .sheet-head > :is(.jp-life-host, .jp-head-note) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.jp[data-scrolled='true'] .sheet-head > :is(.jp-life-host, .jp-head-note) {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+
+/* ---------------------------------------------------------------- the signature: the job's life as one rail */
+
+.sheet.jp .jp-life {
+  margin-top: 16px;
+}
+.sheet.jp .jp-life-rail {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sheet.jp .jp-life-seg {
+  --ink: var(--life-posted);
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sheet.jp .jp-life-seg[data-stage='bidding'] {
+  --ink: var(--life-bidding);
+}
+.sheet.jp .jp-life-seg[data-stage='awarded'] {
+  --ink: var(--life-awarded);
+}
+.sheet.jp .jp-life-seg[data-stage='running'] {
+  --ink: var(--life-running);
+}
+.sheet.jp .jp-life-seg[data-stage='inspecting'] {
+  --ink: var(--life-inspecting);
+}
+.sheet.jp .jp-life-seg[data-stage='shipping'] {
+  --ink: var(--life-shipping);
+}
+.sheet.jp .jp-life-seg[data-stage='done'] {
+  --ink: var(--life-done);
+}
+/* Where it stopped takes the tone of the stop: failed or held, waiting on him, closed or withdrawn. */
+.sheet.jp .jp-life[data-tone='fail'] .jp-life-seg[data-state='now'] {
+  --ink: var(--os-fail);
+}
+.sheet.jp .jp-life[data-tone='warn'] .jp-life-seg[data-state='now'] {
+  --ink: var(--os-warn);
+}
+.sheet.jp .jp-life[data-tone='ok'] .jp-life-seg[data-state='now'] {
+  --ink: var(--os-ok);
+}
+.sheet.jp .jp-life[data-tone='quiet'] .jp-life-seg[data-state='now'] {
+  --ink: var(--os-dim);
+}
+.sheet.jp .jp-life-bar {
+  position: relative;
+  display: block;
+  height: 12px;
+  overflow: hidden;
+  /* The pipeline's plate: notched at its tail, pointed at its head, so the life reads left to right. */
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 0 100%, 7px 50%);
+  background:
+    repeating-linear-gradient(to right, rgba(0, 0, 0, 0.42) 0 1px, transparent 1px 6px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--ink) 82%, var(--os-ink)), var(--ink) 55%, color-mix(in srgb, var(--ink) 70%, var(--os-ground)));
+  opacity: 0.5;
+}
+.sheet.jp .jp-life-seg:first-child .jp-life-bar {
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 50%, calc(100% - 7px) 100%, 0 100%);
+}
+.sheet.jp .jp-life-seg[data-state='now'] .jp-life-bar {
+  opacity: 1;
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--ink) 55%, transparent));
+}
+/* A stage not lived yet, or passed over on the way here: a hatched, unlit plate. */
+.sheet.jp .jp-life-seg:is([data-state='ahead'], [data-state='skipped']) .jp-life-bar {
+  background: repeating-linear-gradient(-55deg, color-mix(in srgb, var(--ink) 34%, transparent) 0 1px, transparent 1px 5px), color-mix(in srgb, var(--ink) 6%, transparent);
+  opacity: 1;
+}
+/* Work moving at the stage it stands at: a band of light down its plate, one pass at a time. */
+.sheet.jp .jp-life-sweep {
+  position: absolute;
+  inset: 0;
+  width: 40px;
+  background: linear-gradient(to right, transparent, color-mix(in srgb, var(--os-ink) 60%, transparent), transparent);
+  opacity: 0;
+  transform: translateX(-50px);
+}
+.sheet.jp .jp-life-seg[data-moving='true'] .jp-life-sweep {
+  animation: jp-life-flow 2.8s cubic-bezier(0.45, 0, 0.3, 1) infinite;
+}
+@keyframes jp-life-flow {
+  0% {
+    opacity: 0;
+    transform: translateX(-50px);
+  }
+  15% {
+    opacity: 1;
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(160px);
+  }
+}
+.sheet.jp .jp-life-label {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 9px;
+  min-width: 0;
+}
+.sheet.jp .jp-life-seg:first-child .jp-life-label {
+  padding-left: 0;
+}
+.sheet.jp .jp-life-word {
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet.jp .jp-life-seg:is([data-state='ahead'], [data-state='skipped']) .jp-life-word {
+  color: var(--os-dim);
+}
+.sheet.jp .jp-life-seg[data-state='now'] .jp-life-word {
+  color: var(--ink);
+}
+.sheet.jp .jp-life-when {
+  font-size: 11px;
+  color: var(--os-dim);
+  white-space: nowrap;
+}
+.sheet.jp .jp-life-seg[data-state='now'] .jp-life-when {
+  color: var(--os-ink);
+}
+.sheet.jp .jp-life-said {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--os-ink);
+}
+
+/* ---------------------------------------------------------------- why the city proposes it */
+
+.sheet.jp .why-claim {
+  max-width: 72ch;
+  margin: 6px 0 10px;
+  padding: 2px 0 2px 14px;
+  box-shadow: inset 2px 0 0 rgba(var(--os-amber-rgb), 0.55);
+}
+.sheet.jp .why-claim-text {
+  margin: 0 0 4px;
+  font-family: var(--os-display);
+  font-size: 19px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--os-ink);
+}
+.sheet.jp .why-claim-source {
+  font-family: var(--os-mono);
+  font-size: 11px;
+  font-style: normal;
+  color: var(--os-ink2);
+}
+.sheet.jp .why-verdict {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.sheet.jp .why-evidence {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+.sheet.jp .why-ev {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 3px 0;
+}
+.sheet.jp :is(.why-audit-link, .job-issue-link, .job-school-link) {
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--os-ice);
+  text-decoration: none;
+}
+.sheet.jp :is(.why-audit-link, .job-issue-link, .job-school-link):hover {
+  color: var(--os-ink);
+}
+.sheet.jp :is(.why-audit-link, .job-issue-link, .job-school-link):focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+
+/* ---------------------------------------------------------------- the issue: its markdown in the shell's faces */
+
+.sheet.jp .jp-md {
+  max-width: 76ch;
+  font-family: var(--os-mono);
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--os-ink);
+}
+.sheet.jp .jp-md :is(.md-p, .md-list, .md-quote, .md-pre) {
+  margin: 0 0 10px;
+}
+.sheet.jp .jp-md .md-p.quiet {
+  color: var(--os-ink2);
+}
+.sheet.jp .jp-md .md-h {
+  margin: 14px 0 6px;
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--os-ink);
+}
+.sheet.jp .jp-md .md-list {
+  padding-left: 20px;
+}
+.sheet.jp .jp-md .md-quote {
+  padding-left: 12px;
+  color: var(--os-ink2);
+  box-shadow: inset 2px 0 0 rgba(var(--os-amber-rgb), 0.3);
+}
+.sheet.jp .jp-md .md-code {
+  padding: 1px 4px;
+  font-family: var(--os-mono);
+  font-size: 12px;
+  color: var(--os-amber-hi);
+  background: rgba(var(--os-amber-rgb), 0.08);
+}
+.sheet.jp .jp-md .md-pre {
+  padding: 10px 12px;
+  overflow-x: auto;
+  font-size: 12px;
+  background: rgba(var(--os-ground-rgb), 0.7);
+  box-shadow: inset 1px 0 0 rgba(var(--os-amber-rgb), 0.35);
+}
+.sheet.jp .jp-md .md-pre .md-code {
+  padding: 0;
+  background: none;
+}
+.sheet.jp .jp-md .md-link {
+  color: var(--os-ice);
+}
+.sheet.jp .job-again {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--os-warn);
+}
+
+/* ---------------------------------------------------------------- scope and done when */
+
+.sheet.jp .job-terms {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: 8px 32px;
+}
+.sheet.jp .job-term-head {
+  margin: 0 0 6px;
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-ink2);
+}
+.sheet.jp :is(.job-globs, .job-checklist) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sheet.jp :is(.job-glob, .job-checklist > li) {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+  font-family: var(--os-mono);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--os-ink);
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.07);
+}
+.sheet.jp .job-box {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  box-shadow: inset 0 0 0 1px var(--os-dim);
+}
+.sheet.jp .job-checklist > li.ticked .job-box {
+  background: var(--os-ok);
+  box-shadow: none;
+}
+.sheet.jp :is(.term-input, .term-add) {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  font: inherit;
+  font-family: var(--os-mono);
+  font-size: 12.5px;
+  color: var(--os-ink);
+  background: rgba(var(--os-amber-rgb), 0.04);
+  border: 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.28);
+  border-radius: 0;
+  resize: none;
+}
+.sheet.jp .term-add {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+}
+.sheet.jp :is(.term-input, .term-add)::placeholder {
+  color: var(--os-dim);
+}
+.sheet.jp :is(.term-input, .term-add):focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 2px;
+}
+.sheet.jp .job-glob.refused .term-input {
+  border-bottom-color: var(--os-warn);
+  color: var(--os-warn);
+}
+.sheet.jp .term-hint {
+  flex: none;
+  font-size: 11px;
+  color: var(--os-dim);
+}
+.sheet.jp .term-remove {
+  flex: none;
+  font-size: 13px;
+  opacity: 0;
+}
+.sheet.jp :is(.job-glob, .job-checklist > li):is(:hover, :focus-within) .term-remove,
+.sheet.jp .term-remove:focus-visible {
+  opacity: 1;
+}
+.sheet.jp .terms-foot {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px 18px;
+}
+.sheet.jp .terms-why {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-warn);
+  text-align: right;
+}
+.sheet.jp .terms-why:empty {
+  display: none;
+}
+
+/* ---------------------------------------------------------------- the bids: a round's plate over Jobs' ladder */
+
+.sheet.jp .job-round {
+  margin-top: 10px;
+}
+.sheet.jp .jp-round-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+}
+.sheet.jp .jp-round-name {
+  font-family: var(--os-display);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-ink);
+}
+.sheet.jp .jp-round-when {
+  font-size: 11px;
+  color: var(--os-ink2);
+}
+.sheet.jp .jp-round-head .os-readouts {
+  margin-left: auto;
+  font-size: 12px;
+}
+.sheet.jp .job-round .fp-why > p {
+  margin: 0 0 6px;
+}
+.sheet.jp .job-award {
+  max-width: 76ch;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--os-ink);
+}
+.sheet.jp .job-award-after {
+  max-width: 76ch;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-warn);
+}
+.sheet.jp .sat-out {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+.sheet.jp .sat-who {
+  color: var(--os-ink);
+}
+/* A kept plan: bid again from an earlier round with no plan call, so it cost nothing. */
+.sheet.jp .bid-kept {
+  flex: none;
+  padding: 0 5px;
+  font-size: 10px;
+  line-height: 15px;
+  color: var(--os-ice);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--os-ice) 45%, transparent);
+  cursor: help;
+}
+.sheet.jp .bid[title] {
+  cursor: help;
+}
+.sheet.jp .bid-terms {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 3px 14px;
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.sheet.jp .bid-terms dt {
+  color: var(--os-ink);
+}
+.sheet.jp .bid-terms dd {
+  margin: 0;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- the runs, the school, the floor */
+
+.sheet.jp .jp-run-links {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sheet.jp .jp-run-links > p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.sheet.jp .jp-flaky,
+.sheet.jp .jp-parked {
+  color: var(--os-warn);
+}
+.sheet.jp .job-attempt-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+.sheet.jp :is(.job-insp-link, .job-pr-link) {
+  font-family: var(--os-mono);
+  color: var(--os-ice);
+  text-decoration: none;
+}
+.sheet.jp :is(.job-insp-link, .job-pr-link):hover {
+  color: var(--os-ink);
+}
+.sheet.jp :is(.job-insp-link, .job-pr-link):focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.jp .job-school-master {
+  max-width: 76ch;
+  margin: 4px 0 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--os-ink);
+}
+.sheet.jp .job-school-master.abstained {
+  color: var(--os-ink2);
+}
+.sheet.jp .job-school-nets {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--os-ink2);
+}
+.sheet.jp .job-floor-row[data-tone='fail'] {
+  --ink: var(--os-fail);
+}
+.sheet.jp .job-floor-row[data-tone='warn'] {
+  --ink: var(--os-warn);
+}
+.sheet.jp .job-floor-row[data-tone='ok'] {
+  --ink: var(--os-ok);
+}
+
+/* ---------------------------------------------------------------- the ledger: a time and a line, under day headings */
+
+.sheet.jp .jp-ledger {
+  margin-top: 8px;
+}
+.sheet.jp .trail-head {
+  margin: 12px 0 4px;
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-ink2);
+}
+.sheet.jp .trail {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sheet.jp .trail-row {
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 12px;
+  padding: 4px 0;
+  font-size: 12px;
+  line-height: 1.45;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.06);
+}
+.sheet.jp .trail-time {
+  color: var(--os-dim);
+}
+.sheet.jp .trail-text {
+  color: var(--os-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.jp .jp-life-seg[data-moving='true'] .jp-life-sweep {
+    animation: none;
+    opacity: 0;
+  }
+  .sheet.jp .sheet-head > :is(.jp-life-host, .jp-head-note) {
+    transition: none;
+  }
+}

@@ -216,3 +216,41 @@ Weaknesses left:
 1. The persona in mono is a long, dense read on a long agent file. A second face for prose is not allowed, so this stays.
 2. The firm page's head is taller than School's graduate page, because the instrument adds a band. The fold takes it away at the first scroll.
 3. A firm with many people standing pins them all over its one quarter, and their tags crowd round the FM pin. Quickset's four fit. If a firm grows past six, the page should pass the shell's `cap`.
+
+## Task 16
+
+Stills: `stills/task-16/`, from `tools/redesign-screens.ts stills job` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are at the top of the folder; rounds 1 and 2 are kept in `round1/` and `round2/`. `round2/job-held.webp`, `job-states.webp` and `job-rounds.webp` are the detail ui-test's own shots (its temp home), converted to WebP: a job held for a nested sandbox, a closed job with a kept-plan re-bid and a half-price advance taken back (and the hostile title), and the scarred job's two rounds. Before: `stills/before-b/job*.webp`.
+
+Set beside the before stills, the page leaves the detail sheet whole. Before, it was Newsreader and IBM Plex: a serif title over a long sentence ("Priya Rao of Quickset is working on it in a sandboxed copy of the repo, started 40 minutes ago. Worth 60 credits, normal tier."), a boxed "Kill the run" and an underlined Withdraw, italic serif section heads, the bids as a six-column table under a three-line glossary, and the award as a serif paragraph in a ruled box. Set beside Jobs (`stage4/stills/task-6/jobs.webp`) and the firm page (`task-15/firm.webp`), it is now the same screen: the trail, an `h1` in the display face, the readouts on one line with the keys at its right, the section heads (a name, a count, a rule, Why), the rows (corner-tick designators, a meta line, a display headline, mono readouts), and Jobs' bid ladder value for value (rank, firm and agent, price, confidence, estimate, EV over a bar, the winner lit in amber). The one difference in head from Jobs: Jobs' head carries six big figures over its pipeline rail; a page carries readouts, as the firm page does, since one job has no counts. What is the page's own is its signature: the job's life as one rail, the Jobs pipeline's notched plates at the scale of one job, posted to done, each stage with the time it was reached, the stage it stands at lit in its ink.
+
+### Round 1
+
+- **The pin over the city was named by the title, truncated:** "RP Berth schedule puts ar...". The subject is the repo's district, and Jobs names a district's pin by the repo with a figure. Fix: the page shell's `setSubject` takes an optional tag (os/page.ts, tested in os-page), and the job page names its pin by the repo with the head's first figure ("harbor-ledger / working").
+- **"Working" stood on a line of its own under the rail,** saying again what the head's first readout says. Fix: the line under the rail stands only when the engine's words say more than the first readout ("Checks passed, waiting for a reviewer", "Closed without merging", "Held").
+- **The stage it stands at dropped 3 px below the others:** its plate was drawn taller with a negative margin, which pushed its label down. Fix: the plate keeps its height and is lit by a soft drop shadow in its own ink.
+- **The hover still was skipped** ("fewer than three rows"): a running job has one run row. Fix: the still hovers a rung of the ladder (`.bid`), which carries the bid's plan on hover.
+- Checked and kept: the issue's markdown is in the os mono at 13 px over a 76ch measure. It is a heavier read than the old serif, but only two faces stand on the screens (as Task 15 ruled for the persona).
+- Checked and kept: Withdraw and Stop the run are look keys while they only ask; the yes is decide, and Keep it and Let it work are look (Jobs' pattern).
+
+### Round 2
+
+- **A closed job's rail lit stages it never lived.** A job awarded and then closed showed running, inspecting and shipping as lived plates with no times. Fix: a stage passed over on the way here is `skipped` (`lifeRail`, tested), drawn hatched like a stage ahead, and the rail's name for the reader leaves it out.
+- **The held note** stands in the head under the rail, the engine's sentence word for word (`NEEDS_UNSANDBOXED`), in the fail ink with a hairline at its left; the first readout reads "held" and the rail stops at inspecting, where it was held. Kept.
+- **The kept-plan re-bid** carries a small ice "kept plan" plate after its agent, with the engine's meaning on hover, and the round's figures count it and say "0 cr to bid". The half-price advance and its clawback read on the head as "14.26 cr advance" and "14.26 cr taken back" (warn). Kept.
+- Checked and kept: a hostile title shows whole, as text, markup included; a `javascript:` link in the body is not a link.
+- Checked and kept: the folded head leaves a band of empty panel when the list is scrolled only a little (`job-hover.webp`). It is the shell's fold, the same on Firms and the firm page; the band fills as the list scrolls on.
+
+### Round 3 (final)
+
+What works:
+- **One job, one rail.** Posted, bidding, awarded, running, inspecting, shipping, done: the Jobs pipeline's plates and inks (ice, amber, ok, warn, the second ink), each stage lived with its time, the one it stands at lit and swept while work moves there, the stop in its tone (failed or held in the fail ink, waiting on you in warn). A job put back on the board starts its rail again after posted.
+- **The bids read as on the board.** Each round is Jobs' plate: its name and time, who won and its figures at the right, then the ladder with the winner lit. The award in prose, the failed-inspection line and who sat out wait behind Bids' Why, with the market's glossary.
+- **The runs are rows** that open the run page: the attempt and model over the agent and firm, then its state ("waiting for a reviewer" in warn while a change is parked), its credits, tool calls and files, a flaky test as "flaky" with the engine's "flaky: passed on a second run: ..." under it, and its inspection and pull request.
+- **The pins.** With no floor, the repo's district is pinned and locked while no row is aimed at (RP, named by the repo). Once the job has a floor that stands, the floor is the subject, carried by its row in The floor; each floor it laid that stands is pinned. The pointer leaving the list lets a hovered floor go (the ui-test holds it).
+- **The contract.** The five writes deep-equal `job-page-act-calls.json`; the keys stand at Task 14's weights (Tier and Repost spend, with Repost's sum the job's worth; Withdraw's yes, Save and Stop the run's yes decide).
+
+Weaknesses left:
+1. The `flakyTests` field the note reads lands with main's inspection work (4863b3c and after), not yet on this branch: the page reads it when present, and else the engine's "(flaky: passed on a second run)" in the check's detail. It is tested in the words test only; no ui-test plants a flaky inspection.
+2. "Awaiting a reviewer" is tested in the words test, not planted in the ui-test, which would mean planting a run.
+3. The issue's long markdown in the mono is dense; see Round 1.
+4. The head is taller than the firm page's when the title runs to three lines; the fold takes it away at the first scroll.

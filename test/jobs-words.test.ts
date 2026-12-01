@@ -297,3 +297,168 @@ test('every string jobs-words exports keeps his voice: no em dash, no "--", no e
   const words = exportedStrings(voiceOf);
   assertVoice(words, 'jobs-words');
 });
+
+// ---------------------------------------------------------------- the job page (screens redesign stage 5, Task 16)
+
+import {
+  attemptReadouts,
+  flakyNote,
+  heldNote,
+  jobCredits,
+  jobPageReadouts,
+  KEPT_PLAN,
+  keptPlan,
+  LIFE,
+  lifeAria,
+  lifeRail,
+  pageSubject,
+  PAGE_WORDS,
+  roundFigures,
+  whenWords,
+} from '../app/src/ui/jobs-words.js';
+import type { InspectionView, JobDetail, LedgerRow } from '../shared/types.js';
+
+const at = (min: number): string => new Date(NOW + min * 60_000).toISOString();
+let rowId = 0;
+const changed = (to: Job['status'], min: number): LedgerRow => ({ id: ++rowId, at: at(min), kind: 'job.changed', data: { to } });
+const moved = (kind: string, amount: number, min: number, reason?: string): LedgerRow => ({ id: ++rowId, at: at(min), kind: 'credits.moved', data: { kind, amount, jobId: 'j', from: 'city', to: 'quickset', ...(reason ? { reason } : {}) } });
+
+function detail(j: Job, patch: Partial<JobDetail> = {}): JobDetail {
+  return { job: j, bids: [], award: null, satOut: [], runs: [], inspections: [], ledger: [], nextBids: null, school: { appraisal: null, router: [], durability: null, master: null }, ...patch };
+}
+
+function insp(checks: Array<Record<string, unknown>>, patch: Partial<InspectionView> = {}): InspectionView {
+  return { id: 'i1', runId: 'r1', jobId: 'j', repo: 'hoshi/kumo', reviewerAgentId: null, reviewerFirmId: null, checks, passed: true, pushable: false, design: null, cost: 0, at: at(-5), ...patch } as unknown as InspectionView;
+}
+
+const BAD = /NaN|null|undefined|Infinity/;
+const said = (rs: Array<{ v: string; k?: string }>): string[] => rs.flatMap((r) => [r.v, r.k ?? '']);
+
+test('the life rail runs posted to done, each stage reached with its time, the stage it stands at lit', () => {
+  const j = job('j', 'running', { postedAt: at(-60), runId: 'r1' });
+  const ledger = [changed('open', -59), changed('bidding', -50), changed('awarded', -40), changed('running', -39)];
+  const rail = lifeRail(j, ledger, run(), NOW);
+  assert.deepEqual(rail.stages.map((s) => s.key), ['posted', 'bidding', 'awarded', 'running', 'inspecting', 'shipping', 'done']);
+  assert.deepEqual(rail.stages.map((s) => s.state), ['done', 'done', 'done', 'now', 'ahead', 'ahead', 'ahead']);
+  assert.equal(rail.stages[1].at, at(-50));
+  assert.equal(rail.stages[3].when, whenWords(at(-39), NOW));
+  assert.deepEqual(rail.stages.slice(4).map((s) => s.when), ['', '', '']);
+  assert.equal(rail.at, 3);
+  assert.equal(rail.said, 'Working');
+  assert.match(lifeAria(rail), /^The job's life: posted .+, now running, Working$/);
+});
+
+test('a job put back on the board starts its life again after posted', () => {
+  const j = job('j', 'bidding', { postedAt: at(-300), attempts: 1 });
+  const ledger = [changed('bidding', -290), changed('awarded', -280), changed('running', -279), changed('failed', -200), changed('open', -100), changed('bidding', -10)];
+  const rail = lifeRail(j, ledger, null, NOW);
+  assert.equal(rail.stages[0].at, at(-300));
+  assert.equal(rail.stages[1].at, at(-10));
+  assert.deepEqual(rail.stages.slice(2).map((s) => s.at), [null, null, null, null, null]);
+  assert.equal(rail.at, 1);
+});
+
+test('a change waiting for a reviewer stands at inspecting, in the engine’s words', () => {
+  const j = job('j', 'inspecting', { runId: 'r1' });
+  const rail = lifeRail(j, [changed('inspecting', -3)], run({ stage: 'awaiting-reviewer' }), NOW);
+  assert.equal(rail.stages[rail.at].key, 'inspecting');
+  assert.equal(rail.said, 'Checks passed, waiting for a reviewer');
+  const reads = attemptReadouts(j, run({ stage: 'awaiting-reviewer' }), null);
+  assert.equal(reads[0].v, 'waiting for a reviewer');
+});
+
+test('a held job stops its rail where it was held, and its note is the engine’s own', () => {
+  const note = "held: this job's tests start their own sandbox-exec, which the inspection's sandbox refuses, so the city cannot check the work. Run them by hand or change the job, then resume it.";
+  const j = job('j', 'halted', { haltedFrom: 'inspecting', haltNote: note } as Partial<Job>);
+  const rail = lifeRail(j, [changed('bidding', -50), changed('awarded', -40), changed('running', -39), changed('inspecting', -20), changed('halted', -10)], null, NOW);
+  assert.equal(rail.at, 4);
+  assert.equal(rail.tone, 'fail');
+  assert.equal(rail.said, 'Held');
+  assert.equal(heldNote(j), note);
+  assert.equal(heldNote(job('j', 'running')), null);
+  assert.deepEqual(jobPageReadouts(j, detail(j), names, NOW)[0], { v: 'held', tone: 'fail' });
+});
+
+test('a job with no runs reads its worth and tier, and no figure is ever empty or broken', () => {
+  for (const status of ['proposed', 'open', 'bidding', 'awarded', 'failed', 'withdrawn', 'closed'] as Job['status'][]) {
+    const j = job('j', status);
+    const reads = jobPageReadouts(j, detail(j), names, NOW);
+    assert.ok(reads.length > 0, status);
+    for (const w of said(reads)) assert.doesNotMatch(w, BAD, `${status}: ${w}`);
+    assert.ok(reads.every((r) => r.v.trim().length > 0), status);
+    const rail = lifeRail(j, [], null, NOW);
+    for (const s of rail.stages) assert.doesNotMatch(`${s.word} ${s.when}`, BAD);
+  }
+  const j = job('j', 'open');
+  assert.deepEqual(jobPageReadouts(j, detail(j), names, NOW).slice(0, 3), [{ v: 'open', tone: 'quiet' }, { v: '60', k: 'cr' }, { v: 'normal', k: 'tier' }]);
+});
+
+test('a job with no floor is pinned on its repo; one with a floor that stands, on its floor', () => {
+  assert.equal(pageSubject(job('j', 'running'), () => true), 'repo:hoshi/kumo');
+  assert.equal(pageSubject(job('j', 'waiting', { floorId: 'f9' }), () => true), 'floor:hoshi/kumo#f9');
+  assert.equal(pageSubject(job('j', 'waiting', { floorId: 'f9' }), () => false), 'repo:hoshi/kumo');
+});
+
+test('the half-price advance and its clawback read on the head, and the pay on a merge', () => {
+  const ledger = [moved('advance', 14.26, -30), moved('clawback', 14.26, -5, 'closed')];
+  assert.deepEqual(jobCredits(ledger), { advance: 14.26, clawback: 14.26, pay: 0 });
+  const j = job('j', 'closed');
+  const reads = jobPageReadouts(j, detail(j, { ledger }), names, NOW);
+  assert.ok(reads.some((r) => r.v === '14.26' && r.k === 'cr advance'), JSON.stringify(reads));
+  assert.ok(reads.some((r) => r.v === '14.26' && r.k === 'cr taken back' && r.tone === 'warn'), JSON.stringify(reads));
+  const m = job('j', 'merged');
+  const paid = jobPageReadouts(m, detail(m, { ledger: [moved('advance', 14, -30), moved('pay', 14.52, -1)] }), names, NOW);
+  assert.ok(paid.some((r) => r.v === '28.52' && r.k === 'cr paid'), JSON.stringify(paid));
+  assert.ok(!paid.some((r) => r.k === 'cr advance'), 'once paid, the advance is part of the pay');
+});
+
+test('a kept-plan bid is marked, costs nothing, and the round counts it', () => {
+  const kept = bid('b2', { reusedFrom: 'b1', cost: 0 } as Partial<Bid>);
+  assert.equal(keptPlan(kept), true);
+  assert.equal(keptPlan(bid('b1')), false);
+  assert.equal(KEPT_PLAN, 'kept plan');
+  const figs = roundFigures([bid('b1', { cost: 1.25 }), kept, bid('b3', { cost: 0.5 })], 2);
+  assert.deepEqual(figs, [
+    { v: '3', k: 'bids' },
+    { v: '1', k: KEPT_PLAN },
+    { v: '2', k: 'sat out' },
+    { v: '1.75', k: 'cr to bid' },
+  ]);
+  assert.deepEqual(roundFigures([], 0), [{ v: 'no bids', tone: 'quiet' }]);
+});
+
+test('a test check that passed on a second run says so, in the engine’s words', () => {
+  const flaky = insp([{ name: 'test', status: 'pass', detail: '1 test failed once and passed when run again (flaky: passed on a second run): clock ticks.', durationMs: 1, testsRun: 40, flakyTests: ['clock ticks'] }]);
+  assert.equal(flakyNote(flaky), 'flaky: passed on a second run: clock ticks');
+  const older = insp([{ name: 'test', status: 'pass', detail: '2 tests failed once and passed when run again (flaky: passed on a second run): a, b. The first run: ...', durationMs: 1, testsRun: 40 }]);
+  assert.equal(flakyNote(older), 'flaky: passed on a second run');
+  assert.equal(flakyNote(insp([{ name: 'test', status: 'pass', detail: 'ok', durationMs: 1, testsRun: 4 }])), null);
+  assert.equal(flakyNote(null), null);
+  const reads = attemptReadouts(job('j', 'waiting'), run({ outcome: null, stage: 'waiting' }), flaky);
+  assert.ok(reads.some((r) => r.v === 'flaky' && r.tone === 'warn'), JSON.stringify(reads));
+});
+
+test('every run row reads as figures with no broken one', () => {
+  for (const outcome of [null, 'merged', 'failed', 'killed', 'capped', 'crashed', 'closed'] as RunView['outcome'][]) {
+    const reads = attemptReadouts(job('j', 'running'), run({ outcome, progress: { toolCalls: NaN, filesChanged: 0, testsRun: 0, turns: 0, weightedTokens: 0, credits: NaN, refusals: 0 } }), null);
+    for (const w of said(reads)) assert.doesNotMatch(w, BAD, `${outcome}: ${w}`);
+  }
+});
+
+test('the job page keeps his voice', () => {
+  const words: string[] = [...Object.values(PAGE_WORDS), ...LIFE.map((l) => l.word), KEPT_PLAN];
+  const j = job('j', 'running', { runId: 'r1' });
+  const rail = lifeRail(j, [changed('bidding', -3)], run(), NOW);
+  words.push(lifeAria(rail), rail.said, ...rail.stages.map((s) => s.when));
+  words.push(...said(jobPageReadouts(j, detail(j, { runs: [run()] }), names, NOW)), ...said(roundFigures([bid('b1')], 1)));
+  assertVoice(words, 'jobs-words (the job page)');
+});
+
+test('a stage the job never lived on its way here is skipped, not lit (round 2)', () => {
+  const j = job('j', 'closed', { postedAt: at(-60) });
+  const rail = lifeRail(j, [changed('bidding', -50), changed('awarded', -40), changed('closed', -5)], null, NOW);
+  assert.deepEqual(rail.stages.map((s) => s.state), ['done', 'done', 'done', 'skipped', 'skipped', 'skipped', 'now']);
+  assert.match(lifeAria(rail), /^The job's life: posted .+, bidding .+, awarded .+, done .+, now done, Closed without merging$/);
+  // With no status change on record (a ledger not read yet), the stages before stay lit.
+  assert.deepEqual(lifeRail(job('j', 'running'), [], null, NOW).stages.slice(0, 4).map((s) => s.state), ['done', 'done', 'done', 'now']);
+});

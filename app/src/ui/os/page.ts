@@ -35,8 +35,11 @@ export interface PageOptions extends ScreenOptions {
 export interface OsPage extends OsScreen {
   trail: HTMLElement;
   setTrail(steps: Array<[string, string | null]>): void;
-  /** The subject the page is about; null takes the lock off. */
-  setSubject(at: string | null): void;
+  /**
+   * The subject the page is about; null takes the lock off. `tag` names its pin (the title by default) and gives it a
+   * figure: the job page names its repo's district by the repo, as Jobs does, not by the job's title.
+   */
+  setSubject(at: string | null, tag?: { name: string; figure?: string }): void;
 }
 
 /** The subject's own target id: reserved, so no row's id is ever it. */
@@ -50,11 +53,11 @@ const SUBJECT_MARK: Record<Subject['kind'], string> = { repo: 'RP', floor: 'JB',
  * on it. A fallback left out (undefined) is the subject (the row on it, or its own target), or no lock when there is
  * no subject; an explicit fallback (an id, or null for none) binds as the shell's does.
  */
-export function pageTargets(rows: PinTarget[], subject: { at: string; name: string } | null, fallback?: string | null): { targets: PinTarget[]; fallback: string | null | undefined } {
+export function pageTargets(rows: PinTarget[], subject: { at: string; name: string; figure?: string } | null, fallback?: string | null): { targets: PinTarget[]; fallback: string | null | undefined } {
   if (!subject) return { targets: rows, fallback: fallback === undefined ? null : fallback };
   const carrier = rows.find((t) => t.at === subject.at);
   const kind = parseSubject(subject.at)?.kind;
-  const targets = carrier ? rows : [...rows, { id: SUBJECT_TARGET, n: 0, at: subject.at, name: subject.name, figure: '', tone: 'quiet' as const, ...(kind ? { mark: SUBJECT_MARK[kind] } : {}) }];
+  const targets = carrier ? rows : [...rows, { id: SUBJECT_TARGET, n: 0, at: subject.at, name: subject.name, figure: subject.figure ?? '', tone: 'quiet' as const, ...(kind ? { mark: SUBJECT_MARK[kind] } : {}) }];
   return { targets, fallback: fallback === undefined ? (carrier?.id ?? SUBJECT_TARGET) : fallback };
 }
 
@@ -89,11 +92,12 @@ export function mountPage(parent: HTMLElement, name: string, o: PageOptions): Os
   screen.head.insertBefore(trail, title);
 
   let subject: string | null = o.subject ?? null;
+  let tag: { name: string; figure?: string } | undefined;
   let rows: PinTarget[] = [];
   let fallback: string | null | undefined;
   /** The page's rows and its subject to the shell; the subject's pin is named by the title as it stands now. */
   const apply = (): void => {
-    const p = pageTargets(rows, subject ? { at: subject, name: (title?.textContent ?? '').trim() } : null, fallback);
+    const p = pageTargets(rows, subject ? { at: subject, name: tag?.name ?? (title?.textContent ?? '').trim(), figure: tag?.figure } : null, fallback);
     screen.setTargets(p.targets, p.fallback);
   };
   if (subject) apply();
@@ -105,9 +109,10 @@ export function mountPage(parent: HTMLElement, name: string, o: PageOptions): Os
     list: screen.list,
     trail,
     setTrail: (steps) => setTrail(trail, steps),
-    setSubject(at) {
-      if (at === subject) return;
+    setSubject(at, next) {
+      if (at === subject && next?.name === tag?.name && next?.figure === tag?.figure) return;
       subject = at;
+      tag = next;
       apply();
     },
     setTargets(t, f) {

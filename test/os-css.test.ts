@@ -34,7 +34,9 @@ const SETTINGS_CSS = join(UI, 'settings.css');
 const PAGE_CSS = join(UI, 'page.css');
 /** The firm's and the agent's pages (stage 5 Task 15). */
 const FIRM_PAGE_CSS = join(UI, 'firm-page.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS, PAGE_CSS, FIRM_PAGE_CSS];
+/** The job's page (stage 5 Task 16). */
+const JOB_PAGE_CSS = join(UI, 'job-page.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS, PAGE_CSS, FIRM_PAGE_CSS, JOB_PAGE_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));
@@ -468,6 +470,28 @@ test("firm-page.css: every colour a token, no old face, and no red: the pages on
     for (const m of body.matchAll(/letter-spacing:\s*([-\d.]+)em/g)) assert.ok(Number(m[1]) <= 0.04, `firm-page.css ${sel} tracks its letters ${m[1]}em`);
     assert.ok(!/text-transform:\s*uppercase/.test(body), `firm-page.css ${sel} sets capitals`);
   }
+});
+
+// ---------------------------------------------------------------- the job's page (stage 5 Task 16)
+
+test("job-page.css: every colour a token, no old face named, no red, no tracked capitals", () => {
+  assert.ok(css.includes(JOB_PAGE_CSS), 'job-page.css is in the motion and reduced-motion lints');
+  const sheet = uncomment(read(JOB_PAGE_CSS));
+  for (const [sel, body] of rules(sheet)) {
+    if (/^\s*(from|to|\d+%)/.test(sel)) continue;
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(body), `job-page.css ${sel} sets a colour by hex`);
+    for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) {
+      assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `job-page.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
+    }
+    assert.ok(!/(?<![-\w])(white|black)(?![-\w])/.test(body), `job-page.css ${sel} names a colour by hand`);
+    for (const m of body.matchAll(/var\(--([\w-]+)/g)) assert.ok(m[1].startsWith('os-') || m[1].startsWith('life-') || m[1] === 'ink', `job-page.css ${sel} reads --${m[1]}, not a token`);
+    assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `job-page.css ${sel} names an old face`);
+    assert.ok(!RED.test(body), `job-page.css ${sel} is red: red is the lock's and the grant's`);
+    for (const m of body.matchAll(/letter-spacing:\s*([-\d.]+)em/g)) assert.ok(Number(m[1]) <= 0.04, `job-page.css ${sel} tracks its letters ${m[1]}em`);
+    assert.ok(!/text-transform:\s*uppercase/.test(body), `job-page.css ${sel} sets capitals`);
+  }
+  // The old page's variables point at the shell's faces, so a rule left in market.css cannot reach Plex or Newsreader here.
+  assert.match(sheet, /\.sheet\.jp \{[^}]*--serif: var\(--os-display\);[^}]*--sans: var\(--os-mono\);[^}]*--mono: var\(--os-mono\);/);
 });
 
 // ---------------------------------------------------------------- the Cmd+K palette's own sheet (stage 4 Task 10)

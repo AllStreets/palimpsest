@@ -121,28 +121,14 @@
 .bids th.c-agent {
   padding-left: 14px;
 }
-.bid-lamp {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 9px;
-  transform: translateY(-1px);
-}
-.bids tr.lead .bid-lamp {
-  background: var(--bronze);
-}
+
 .bids tr.lead td.c-num:last-child {
   color: #e2c39c;
 }
 .bids tr.fresh td {
   animation: bid-in 2.4s ease-out;
 }
-.bids-none td {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 14px;
-  color: var(--ink-3);
-}
+
 .sat-out {
   list-style: none;
   margin-top: 6px;
@@ -163,11 +149,7 @@
   text-decoration-color: var(--bronze);
   text-underline-offset: 3px;
 }
-.post-tiers {
-  display: flex;
-  flex-wrap: wrap;
-  column-gap: 26px;
-}
+
 .post-tier .quality-name {
   min-width: 0;
 }
@@ -276,33 +258,18 @@ body[data-route='inspection'] {
 .detail-actions-row a:hover {
   color: var(--ink);
 }
-.job-kill,
 .run-kill,
-.job-kill-yes,
 .run-kill-yes,
 .detail-actions-row .job-yes {
   border-color: rgba(223, 138, 114, 0.45);
   color: #f0c2b4;
 }
-.job-kill:hover,
 .run-kill:hover,
-.job-kill-yes:hover,
 .run-kill-yes:hover,
 .detail-actions-row .job-yes:hover {
   border-color: rgba(223, 138, 114, 0.75);
 }
-.job-tier {
-  display: flex;
-  align-items: baseline;
-  gap: 16px;
-}
-.job-tier-label {
-  font-size: 12.5px;
-  color: var(--ink-3);
-}
-.job-tiers {
-  column-gap: 20px;
-}
+
 .detail-trouble {
   margin-top: 26px;
   font-family: var(--serif);
@@ -322,26 +289,6 @@ body[data-route='inspection'] {
 }
 .detail-sec .jobs-key {
   margin-top: 10px;
-}
-/* The market's terms, glossed above the bids: each term in the ink of the column head, its meaning after it, a line each. */
-.bid-terms {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  column-gap: 10px;
-  row-gap: 2px;
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
-.bid-terms dt {
-  color: var(--ink);
-}
-.bid-terms dd {
-  margin: 0;
-}
-abbr.bid-term {
-  text-decoration: underline dotted var(--ink-3);
-  text-underline-offset: 3px;
-  cursor: help;
 }
 
 /* ---------------------------------------------------------------- the issue */
@@ -424,26 +371,12 @@ abbr.bid-term {
   color: var(--ink-2);
 }
 
-/* Scope and the checklist, side by side under the issue. */
-.job-terms {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
-  column-gap: 40px;
-  margin-top: 22px;
-  padding-top: 16px;
-  border-top: 1px solid var(--rule);
-}
 .job-term-head {
   font-weight: 400;
   font-size: 13.5px;
   color: var(--ink);
 }
-.job-term-note {
-  margin-top: 3px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ink-3);
-}
+
 .job-globs {
   list-style: none;
   margin-top: 10px;
@@ -454,31 +387,6 @@ abbr.bid-term {
   font-size: 12.5px;
   color: var(--ink);
   overflow-wrap: anywhere;
-}
-.job-checklist {
-  list-style: none;
-  margin-top: 10px;
-}
-.job-checklist li {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 3px 0;
-  font-size: 13.5px;
-  line-height: 1.45;
-  color: var(--ink-2);
-}
-.job-box {
-  flex-shrink: 0;
-  width: 9px;
-  height: 9px;
-  box-sizing: border-box;
-  border: 1px solid var(--ink-3);
-  transform: translateY(0.5px);
-}
-.job-checklist li.ticked .job-box {
-  border-color: var(--bronze);
-  background: var(--bronze);
 }
 
 /* ---------------------------------------------------------------- the bids */
@@ -491,99 +399,7 @@ abbr.bid-term {
   padding-top: 20px;
   border-top: 1px solid var(--rule);
 }
-.job-round-head {
-  font-family: var(--serif);
-  font-style: italic;
-  font-weight: 400;
-  font-size: 15px;
-  color: var(--ink-2);
-}
-.job-award {
-  max-width: 62ch;
-  margin-top: 8px;
-  font-family: var(--serif);
-  font-size: 17.5px;
-  line-height: 1.5;
-  color: var(--ink);
-}
-.job-award-after {
-  max-width: 70ch;
-  margin-top: 6px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--err);
-}
-.job-bids {
-  margin-top: 14px;
-}
-.job-bids .col-firm {
-  width: 23%;
-}
-.job-bids .col-agent {
-  width: 21%;
-}
-.job-bids .col-price {
-  width: 12%;
-}
-.job-bids .col-conf {
-  width: 13%;
-}
-.job-bids .col-cal {
-  width: 16%;
-}
-.job-bids .col-ev {
-  width: 15%;
-}
-.job-bids tr[title] {
-  cursor: help;
-}
-.job-clock {
-  font-family: var(--mono);
-  font-size: 12px;
-  color: var(--ink-2);
-}
 
-/* ---------------------------------------------------------------- the work */
-
-.job-attempts {
-  list-style: none;
-}
-.job-attempt {
-  padding: 15px 0 14px;
-  border-bottom: 1px solid var(--rule);
-}
-.job-attempt-head {
-  display: flex;
-  align-items: baseline;
-  gap: 14px;
-}
-.job-attempt-n {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 16px;
-  color: var(--ink);
-}
-.job-attempt-by {
-  font-size: 12.5px;
-  color: var(--ink-3);
-}
-.job-attempt-said {
-  margin-top: 5px;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
-.job-attempt.failed .job-attempt-said {
-  color: var(--err);
-}
-.job-attempt-summary {
-  max-width: 70ch;
-  margin-top: 6px;
-  font-family: var(--serif);
-  font-size: 15px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
 .job-attempt-links {
   display: flex;
   flex-wrap: wrap;
@@ -601,92 +417,16 @@ abbr.bid-term {
 .job-attempt-links a:hover {
   text-decoration-color: var(--ink);
 }
-.job-attempt-links a.job-run-link {
-  text-decoration-color: var(--bronze);
-}
+
 .job-attempt-links a:focus-visible,
 .md-link:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 3px;
 }
 
-/* ---------------------------------------------------------------- the floor */
-
-.job-floors {
-  list-style: none;
-}
-.job-floor-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--rule);
-  font-size: 13.5px;
-  color: var(--ink-2);
-}
-/* The floor as the inspector draws it: lit bronze, an unlit course waiting, a rust scar, a dashed gap where one came down. */
-.job-floor-mark {
-  flex-shrink: 0;
-  width: 18px;
-  height: 7px;
-  box-sizing: border-box;
-}
-.job-floor-row.lit .job-floor-mark {
-  background: var(--bronze);
-}
-.job-floor-row.waiting .job-floor-mark {
-  border: 1px solid var(--bronze);
-}
-.job-floor-row.scar .job-floor-mark {
-  background: repeating-linear-gradient(-45deg, var(--err) 0 1.5px, transparent 1.5px 4px);
-  border: 1px solid var(--err);
-}
-.job-floor-row.removed .job-floor-mark {
-  border: 1px dashed var(--ink-3);
-}
-.job-floor-said {
-  flex: 1;
-}
-
-/* ---------------------------------------------------------------- the ledger trail */
-
-.trail-day {
-  margin-top: 16px;
-}
-.trail-head {
-  font-family: var(--serif);
-  font-style: italic;
-  font-weight: 400;
-  font-size: 14.5px;
-  color: var(--ink-2);
-}
 .trail {
   list-style: none;
   margin-top: 4px;
-}
-.trail-row {
-  display: grid;
-  grid-template-columns: 54px minmax(0, 1fr);
-  padding: 3px 0;
-  font-size: 13px;
-  line-height: 1.45;
-  color: var(--ink-2);
-}
-.trail-time {
-  font-family: var(--mono);
-  font-size: 11.5px;
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-  padding-top: 1px;
-}
-.trail-row.k-job-awarded .trail-text,
-.trail-row.k-inspection-done .trail-text,
-.trail-row.k-merge-detected .trail-text {
-  color: var(--ink);
-}
-.trail-row.k-run-refused .trail-text,
-.trail-row.k-floor-scarred .trail-text {
-  color: var(--err);
 }
 
 /* ---------------------------------------------------------------- a run: its stages and counts */
@@ -1547,17 +1287,7 @@ abbr.bid-term {
     transition: none;
   }
 }
-.job-issue-link {
-  font-size: 12.5px;
-  color: var(--ink-2);
-  text-decoration: underline;
-  text-decoration-color: rgba(236, 230, 218, 0.25);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
-a.job-issue-link:hover {
-  color: var(--ink);
-}
+
 .insp-design .insp-note {
   margin-top: 12px;
   font-size: 16px;
@@ -2336,8 +2066,7 @@ a.claim-evidence:focus-visible,
 .prop-title:focus-visible,
 .audit-page-link:focus-visible,
 .audit-group-link:focus-visible,
-.audit-line-title:focus-visible,
-.why-audit-link:focus-visible {
+.audit-line-title:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 3px;
 }
@@ -2575,17 +2304,6 @@ a.prop-title:hover {
   font-size: 12.5px;
 }
 
-/* The board's audit groups moved to jobs.css with the board (stage 4 Task 6). */
-
-/* ---------------------------------------------------------------- on the job page */
-
-.why-audit-link {
-  color: var(--ink-2);
-  text-decoration: underline;
-  text-decoration-color: rgba(236, 230, 218, 0.25);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
 .why-claim {
   margin-top: 16px;
   max-width: 62ch;
@@ -2633,151 +2351,10 @@ a.prop-title:hover {
   color: var(--ink-3);
 }
 
-/* The scope and the checklist, editable in place while the job waits: the rows stay rows, a hairline shows only under the one in hand. */
-.job-terms.editable .term-input {
-  all: unset;
-  box-sizing: border-box;
-  flex: 1;
-  min-width: 0;
-  height: 24px;
-  padding: 0 2px;
-  border-bottom: 1px solid transparent;
-  font: inherit;
-  color: inherit;
-  cursor: text;
-}
-.job-terms.editable .job-glob .term-input {
-  font-family: var(--mono);
-  font-size: 12.5px;
-  color: var(--ink);
-}
-.job-terms.editable .term-input:hover {
-  border-bottom-color: var(--rule-strong);
-}
-.job-terms.editable .term-input:focus {
-  border-bottom-color: var(--bronze);
-}
-.job-terms.editable .job-glob,
-.job-terms.editable .job-checklist li {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  padding: 1px 0;
-}
-.job-terms.editable .job-checklist .job-box {
-  transform: translateY(0);
-}
-.term-remove {
-  flex-shrink: 0;
-  font-size: 11.5px !important;
-  color: var(--ink-3) !important;
-  opacity: 0;
-}
-li:hover > .term-remove,
-li:focus-within > .term-remove,
-.term-remove:focus-visible {
-  opacity: 1;
-}
-.term-hint {
-  flex-shrink: 0;
-  font-family: var(--sans);
-  font-size: 11.5px;
-  color: var(--ink-3);
-}
-.job-terms.editable li.refused .term-input {
-  color: var(--err);
-  border-bottom-color: var(--err);
-}
-.term-add-row {
-  margin-top: 2px;
-}
-.job-terms.editable .term-add {
-  all: unset;
-  box-sizing: border-box;
-  width: 100%;
-  height: 26px;
-  padding: 0 2px;
-  border-bottom: 1px dotted rgba(236, 230, 218, 0.16);
-  font-size: 13px;
-  color: var(--ink);
-  cursor: text;
-}
-.job-terms.editable .term-add.mono-field {
-  font-family: var(--mono);
-  font-size: 12.5px;
-}
-.job-terms.editable .term-add::placeholder {
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 13.5px;
-  color: var(--ink-3);
-}
-.job-terms.editable .term-add:hover {
-  border-bottom-color: var(--rule-strong);
-}
-.job-terms.editable .term-add:focus {
-  border-bottom: 1px solid var(--bronze);
-}
-.job-terms.editable .job-checklist .term-add-row,
-.job-terms.editable .job-term:last-of-type .term-add {
-  padding-left: 0;
-}
-.terms-foot {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 16px;
-  row-gap: 6px;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid var(--rule);
-}
-.terms-foot[hidden],
-.terms-discard[hidden] {
-  display: none;
-}
-.terms-foot .btn {
-  height: 26px;
-  padding: 0 12px;
-  font-size: 12.5px;
-}
-.terms-discard {
-  font-size: 12.5px;
-}
-.terms-why {
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--err);
-  overflow-wrap: anywhere;
-}
-.terms-why:empty {
-  display: none;
-}
-
-.job-again {
-  margin-top: 10px;
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 14.5px;
-  color: var(--amber);
-}
 .why-verdict {
   display: flex;
   align-items: baseline;
   gap: 14px;
-}
-.job-terms.editable textarea.term-line {
-  resize: none;
-  height: auto;
-  min-height: 22px;
-  padding: 2px 2px 3px;
-  line-height: 1.45;
-  font-family: var(--sans);
-  font-size: 13.5px;
-  color: var(--ink-2);
-  white-space: pre-wrap;
-  overflow: hidden;
 }
 
 .master-line {
@@ -2794,8 +2371,7 @@ li:focus-within > .term-remove,
 /* One ruled row per pair: the kind (and its repo, in Settings), its state in a few words, the master's agreement, its move. */
 
 .grants-block,
-.district-arena,
-.job-school {
+.district-arena {
   --rust: #d07a62;
 }
 .grant-book {
@@ -2845,8 +2421,7 @@ li:focus-within > .term-remove,
 .grant-entry-repo:focus-visible,
 .grant-entry-to:focus-visible,
 .grant-entry-state:focus-visible,
-.darena-name:focus-visible,
-.job-school-link:focus-visible {
+.darena-name:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 3px;
 }
@@ -3033,52 +2608,6 @@ li:focus-within > .term-remove,
 }
 .darena-build[aria-busy='true'] .darena-go {
   opacity: 0.72;
-}
-
-/* ---------------------------------------------------------------- what the school thinks, on a job */
-
-.job-school-link {
-  font-size: 12px;
-  color: var(--ink-3);
-  text-decoration: underline;
-  text-decoration-color: rgba(236, 230, 218, 0.2);
-  text-decoration-thickness: 1px;
-  text-underline-offset: 3px;
-}
-.job-school-link:hover {
-  color: var(--ink-2);
-}
-.job-school-master {
-  margin-top: 14px;
-  max-width: 64ch;
-  font-family: var(--serif);
-  font-size: 17px;
-  line-height: 1.45;
-  color: var(--ink);
-  text-wrap: pretty;
-}
-.job-school-master.abstained {
-  font-style: italic;
-  color: var(--ink-2);
-}
-.job-school-nets {
-  list-style: none;
-  margin-top: 10px;
-}
-.job-school-net {
-  padding: 7px 0;
-  border-top: 1px solid var(--rule);
-  max-width: 72ch;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
-.job-school-key {
-  margin-top: 10px;
-  max-width: 72ch;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--ink-3);
 }
 
 .now-link {

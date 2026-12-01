@@ -8,7 +8,7 @@
  * and who sat out; and a hostile log line reaches the page only as cleaned,
  * redacted text.
  *
- * Saves job.png, job-rounds.png, run-live.png, run-log.png, run-diff.png, inspection-report.png
+ * Saves job.png, job-rounds.png, job-held.png, job-states.png, run-live.png, run-log.png, run-diff.png, inspection-report.png
  * and inspection-design.png at 1600 x 1000 for the quality rounds.
  *
  * The writes the job page and the run page send are held to their contracts (screens redesign stage 5, Task 14):
@@ -101,19 +101,49 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
     // The market's terms are glossed at the point of use (audit 2026-11-17): a line above the bids, and each head's own definition.
     const terms = await page.locator('.jobpage .bid-terms dt').allTextContents();
     check(JSON.stringify(terms) === JSON.stringify(['Stated', 'Calibrated', 'EV, expected value']), `the bids carry a plain line glossing Stated, Calibrated and EV (${terms.join(', ')})`);
-    const termHeads = await page.locator('.jobpage .job-bids th abbr.bid-term').evaluateAll((els) => els.map((e) => [e.textContent, (e as HTMLElement).title]));
-    check(termHeads.length === 4 && termHeads.every(([, t]) => (t ?? '').length > 20), `each term's column head defines it on hover (${termHeads.map(([h]) => h).join(', ')})`);
+    // The bids are Jobs' ranked ladder (Task 16): each column's short head defines it on hover.
+    const termHeads = await page.locator('.jobpage .bid-ladder-head').first().locator('span[title]').evaluateAll((els) => els.map((e) => [e.textContent, (e as HTMLElement).title]));
+    check(termHeads.length === 5 && termHeads.every(([, t]) => (t ?? '').length > 20), `each column of the ladder defines itself on hover (${termHeads.map(([h]) => h).join(', ')})`);
+    check(!!winner && (await page.locator(`.jobpage .bid-ladder .bid.lead[data-bid="${winner.id}"]`).count()) >= 1, 'the winning bid is lit on its ladder');
     check((await page.locator('.jobpage .md-code').count()) >= 1 && (await page.locator('.jobpage .job-glob').count()) === running.scope.length, 'the issue renders as markdown, with its scope listed');
     check((await page.locator('.jobpage .job-checklist li').count()) === running.acceptance.length, 'the acceptance reads as a checklist');
     check((await page.locator('.jobpage .job-kill').count()) === 1, 'a running job offers Kill');
     const runHref = await page.locator('.jobpage .job-run-link').first().getAttribute('href');
     check(runHref === `#/runs/${running.runId}`, `the job links its run (${runHref})`);
     check((await page.locator('.jobpage .trail-row').count()) > 5, 'the ledger trail lists the job’s steps by day');
+    // The page shell (Task 16): the screens' panel, the life rail at the head, the keys at their weights, nothing on the old faces.
+    const shell = await page.evaluate(() => {
+      const root = document.querySelector<HTMLElement>('.sheet.jobpage')!;
+      const faces = [...root.querySelectorAll<HTMLElement>('.sheet-head *, .sheet-body *')].filter((e) => /Plex|Newsreader/.test(getComputedStyle(e).fontFamily)).map((e) => `${e.tagName.toLowerCase()}.${e.getAttribute('class') ?? ''}`);
+      const segs = [...root.querySelectorAll<HTMLElement>('.jp-life-seg')];
+      return {
+        panel: root.classList.contains('os-panel') && root.classList.contains('os-page'),
+        trail: (root.querySelector('.os-trail')?.textContent ?? '').replace(/\s+/g, ''),
+        stages: segs.map((x) => x.dataset.stage).join(','),
+        now: segs.find((x) => x.dataset.state === 'now')?.dataset.stage ?? null,
+        timed: segs.filter((x) => x.dataset.state === 'done' || x.dataset.state === 'now').every((x) => /\d/.test(x.querySelector('.jp-life-when')?.textContent ?? '')),
+        rail: root.querySelector('.jp-life-rail')?.getAttribute('aria-label') ?? '',
+        kill: root.querySelector<HTMLElement>('.job-kill')?.dataset.weight ?? null,
+        faces,
+      };
+    });
+    check(shell.panel && /^Jobs\/harbor-ledger/.test(shell.trail) && shell.faces.length === 0, `the job's page is on the page shell, its trail back to Jobs, no old face left (${JSON.stringify({ ...shell, faces: shell.faces.slice(0, 4) })})`);
+    check(shell.stages === 'posted,bidding,awarded,running,inspecting,shipping,done' && shell.now === 'running' && shell.timed && /^The job's life: posted /.test(shell.rail), `its life runs as one rail, posted to done, lit at running with each stage's time (${shell.now}; ${shell.rail})`);
+    check(shell.kill === 'look', `Stop the run asks first, so its opener weighs nothing (${shell.kill})`);
+    // The subject: the job has no floor yet, so its repo's district is pinned, and locked while no row is aimed at.
+    await page.mouse.move(SIZE.width - 40, SIZE.height / 2);
+    await page.locator('.jobpage .sheet-title').focus();
+    await page.evaluate(() => (window as unknown as { __palimpsest: { home(): void } }).__palimpsest.home());
+    const subjectAt = '.os-pins:not([hidden]) .os-pin[data-at="repo:tidewater/harbor-ledger"]';
+    check(await within(page, 6000, async () => (await page.locator(subjectAt).count()) === 1), 'a job with no floor pins its repo as the page’s subject');
+    check(((await page.locator(`${subjectAt} .os-pin-name, ${subjectAt}`).first().textContent()) ?? '').includes('harbor-ledger'), `its pin is named by the repo, as Jobs names it (${await page.locator(subjectAt).first().textContent().catch(() => '')})`);
+    check(await within(page, 6000, async () => (await page.locator(`${subjectAt}.locked`).count()) === 1 || ((await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()) ?? '') === 'harbor-ledger'), `and locks it while no row is aimed at (${await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent().catch(() => '')})`);
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'job.png') });
     // Stop the run from the job page: the ask, then its yes (Task 14's contract; answered in the engine's place).
     await page.locator('.jobpage .job-kill').click();
     check(await within(page, 2000, async () => (await page.locator('.jobpage .job-kill-yes').count()) === 1), 'Kill the run asks first');
+    check((await page.locator('.jobpage .job-kill-yes').getAttribute('data-weight')) === 'decide' && (await page.locator('.jobpage .job-no').getAttribute('data-weight')) === 'look', 'its yes is decide, and Let it work is look');
     mean('job', 'POST', `/api/runs/${running.runId}/kill`);
     check(await stubbedKill(() => page.locator('.jobpage .job-kill-yes').click()), 'and its yes sends Stop the run');
     check(await within(page, 3000, async () => (await page.locator('.jobpage .job-kill').count()) === 1), 'the run goes on, so Kill the run stands again');
@@ -237,6 +267,17 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
     check((await page.locator('.jobpage .job-attempt').count()) === 2 && (await page.locator('.jobpage .job-insp-link').count()) === 2, 'both attempts link their run and inspection');
     const scar = page.locator('.jobpage .job-floor-row.scar');
     check((await scar.count()) === 1, 'the floor section shows the scar');
+    // The hover lets go when the pointer leaves the list (the shell's rule, Task 15): a pinned floor row hovered, then the pointer off.
+    // The row hovered is not the subject's own (its floor carries the lock while no row is aimed at).
+    const pinnedFloors = page.locator(`.jobpage .job-floor-row[data-target]:not([data-floor="${sd.job.floorId ?? ''}"])`);
+    if ((await pinnedFloors.count()) >= 1 && (await page.locator('.jobpage .job-floor-row[data-target]').count()) >= 2) {
+      const last = pinnedFloors.last();
+      await last.scrollIntoViewIfNeeded();
+      await last.hover();
+      check(await within(page, 2000, async () => /is-active/.test((await last.getAttribute('class')) ?? '')), 'hovering a pinned floor row locks its floor');
+      await page.mouse.move(SIZE.width - 40, SIZE.height / 2);
+      check(await within(page, 2000, async () => !/is-active/.test((await last.getAttribute('class')) ?? '')), 'and the pointer leaving the list lets it go');
+    }
     await page.locator('.jobpage .job-bidding').scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'job-rounds.png') });
@@ -390,6 +431,7 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
       recorder.at('job');
       await go(page, `#/jobs/${open}`);
       check(await within(page, 5000, async () => (await jp.locator('.sheet-title').textContent()) === 'Planted open job for its page' && (await jp.locator('.job-tiers [data-tier="high"]').count()) === 1), 'an open job’s page offers its tier');
+      check((await jp.locator('.job-tiers').getAttribute('data-weight')) === 'spend', 'the tier spends');
       mean('job', 'PATCH', `/api/jobs/${open}`, { tier: 'high' });
       check(await answered(page, 'PATCH', new RegExp(`^/api/jobs/${open}$`), () => jp.locator('.job-tiers [data-tier="high"]').click()), 'the tier sends its change');
       check(await within(page, 4000, async () => (await jp.locator('.job-tiers [aria-checked="true"]').getAttribute('data-tier')) === 'high'), 'and shows it');
@@ -408,9 +450,60 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
       check(await within(page, 4000, async () => (await api<JobDetail>(page, `/api/jobs/${open}`)).job.status === 'withdrawn'), 'which leaves the board');
       await go(page, `#/jobs/${failedJob}`);
       check(await within(page, 5000, async () => (await jp.locator('.job-repost').count()) === 1), 'a failed job with an attempt left offers Repost on its page');
+      check((await jp.locator('.job-repost').getAttribute('data-weight')) === 'spend' && ((await jp.locator('.job-repost .os-sum').textContent()) ?? '') === '20 cr', `Repost spends, its sum the job's worth (${await jp.locator('.job-repost .os-sum').textContent().catch(() => '')})`);
       mean('job', 'POST', `/api/jobs/${failedJob}/repost`);
       check(await answered(page, 'POST', new RegExp(`^/api/jobs/${failedJob}/repost$`), () => jp.locator('.job-repost').click()), 'Repost sends its write');
       check(await within(page, 4000, async () => (await api<JobDetail>(page, `/api/jobs/${failedJob}`)).job.status !== 'failed'), 'and puts it back up for bids');
+    }
+
+    // ------------------------------------------------------------ the states that landed this week, and a hostile title (Task 16)
+    // A job held for a nested sandbox, and a closed one whose ledger holds a kept-plan re-bid and a half-price advance
+    // taken back, planted in the test's own home under a firm no check reads. These pages only read.
+    {
+      const { openDb } = await import('../engine/db.js');
+      const { record } = await import('../engine/ledger.js');
+      const { NEEDS_UNSANDBOXED } = await import('../engine/market/runs.js');
+      const plant = (id: string, status: Job['status'], patch: Partial<Job>): Job => {
+        const at = new Date().toISOString();
+        const j: Job = { id, repo: 'lantern/assay-kit', source: 'manual', issue: null, url: null, title: id, body: '', scope: [], acceptance: [], tier: 'low', value: 20, status, attempts: 0, postedAt: at, bidsCloseAt: null, awardedBid: null, runId: null, floorId: null, closedAt: null, excludedFirms: [], haltedFrom: null, ...patch };
+        openDb().prepare('INSERT OR REPLACE INTO jobs (id, repo, status, json, key) VALUES (?, ?, ?, ?, NULL)').run(j.id, j.repo, j.status, JSON.stringify(j));
+        emit('job.changed', { job: j, from: status });
+        planted.push(id);
+        return j;
+      };
+      const jp = page.locator('.sheet.jobpage');
+      const heldJob = plant('job-uitest-page-held', 'halted', { title: 'Planted job held for its nested sandbox', haltedFrom: 'inspecting', haltNote: NEEDS_UNSANDBOXED } as Partial<Job>);
+      await go(page, `#/jobs/${heldJob.id}`);
+      check(await within(page, 5000, async () => ((await jp.locator('.jp-held').textContent()) ?? '') === NEEDS_UNSANDBOXED), `a held job shows the engine's own note in its head (${(await jp.locator('.jp-held').textContent().catch(() => '')) ?? ''})`);
+      check(((await jp.locator('.fp-head-reads .os-readout').first().textContent()) ?? '').trim() === 'held' && (await jp.locator('.jp-life-seg[data-state="now"]').getAttribute('data-stage')) === 'inspecting', 'it reads held, its rail stopped where it was held');
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, 'job-held.png') });
+
+      const hostile = 'Name the custody columns ‮in the header <img src=x onerror="window.__pwned=1">';
+      const states = plant('job-uitest-page-states', 'closed', { title: hostile, body: 'Look at `assay/custody/export.py`. <img src=x onerror="window.__pwned=1"> [a link](javascript:alert(1))', value: 60, tier: 'normal' });
+      const firmId = 'uitest-firm';
+      const t = new Date().toISOString();
+      const paid = { id: 'bid-uitest-paid', jobId: states.id, firmId, agentId: 'uitest-agent', plan: 'Name the columns.', price: 28.52, confidence: 0.8, calibrated: 0.75, appraisal: null, ev: 16.5, cost: 1.25, at: t };
+      const kept = { ...paid, id: 'bid-uitest-kept', reusedFrom: paid.id, cost: 0, ev: 16.6 };
+      record('job.changed', { id: states.id, from: 'open', to: 'bidding', job: states });
+      record('bid.placed', { bid: kept });
+      record('job.awarded', { jobId: states.id, chosen: kept, considered: [kept], satOut: [], tier: 'normal' });
+      record('job.changed', { id: states.id, from: 'bidding', to: 'awarded', job: states });
+      record('credits.moved', { kind: 'advance', firmId, from: 'city', to: firmId, amount: 14.26, delta: 14.26, rowIds: [], runId: null, jobId: states.id, inspectionId: null, agentId: null, at: t });
+      record('credits.moved', { kind: 'clawback', firmId, from: firmId, to: 'city', amount: 14.26, delta: -14.26, rowIds: [], runId: null, jobId: states.id, inspectionId: null, agentId: null, at: t, reason: 'closed' });
+      record('job.changed', { id: states.id, from: 'awarded', to: 'closed', job: states });
+      await go(page, `#/jobs/${states.id}`);
+      check(await within(page, 5000, async () => (await jp.locator('.bid.kept').count()) === 1), 'a kept-plan re-bid is marked on its ladder');
+      const roundFigs = ((await jp.locator('.job-round .os-readouts').first().textContent()) ?? '').replace(/\s+/g, ' ');
+      check(((await jp.locator('.bid.kept .bid-kept').textContent()) ?? '') === 'kept plan' && /kept plan/.test(roundFigs) && /(?<!\d)0 ?cr to bid/.test(roundFigs), `and its round counts it, costing nothing to bid (${roundFigs})`);
+      const heads = ((await jp.locator('.fp-head-reads').textContent()) ?? '').replace(/\s+/g, ' ');
+      check(/14\.26 ?cr advance/.test(heads) && /14\.26 ?cr taken back/.test(heads), `the half-price advance and its clawback read on the head (${heads})`);
+      const shownTitle = (await jp.locator('.sheet-title').textContent()) ?? '';
+      const inPage = await page.evaluate(() => ({ imgs: document.querySelectorAll('.sheet.jobpage img').length, scripts: document.querySelectorAll('.sheet.jobpage a[href^="javascript"]').length, pwned: (window as unknown as { __pwned?: number }).__pwned }));
+      check(shownTitle.startsWith('Name the custody columns') && !shownTitle.includes('‮') && inPage.imgs === 0 && inPage.scripts === 0 && inPage.pwned === undefined, `a hostile title and body show only as cleaned text (${shownTitle}; ${JSON.stringify(inPage)})`);
+      await jp.locator('.job-bidding').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, 'job-states.png') });
     }
 
     // Fly to the floor: the city comes back and goes to it.
@@ -434,7 +527,7 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
     // The planted jobs off the board, as he could take them, for the later checks.
     for (const id of planted) {
       const st = (await api<JobDetail>(page, `/api/jobs/${id}`).catch(() => null))?.job.status;
-      if (st && !['withdrawn', 'failed', 'merged'].includes(st)) await page.evaluate((x) => fetch(`/api/jobs/${encodeURIComponent(x)}/withdraw`, { method: 'POST', headers: { 'x-palimpsest': '1' } }), id).catch(() => {});
+      if (st && !['withdrawn', 'failed', 'merged', 'closed'].includes(st)) await page.evaluate((x) => fetch(`/api/jobs/${encodeURIComponent(x)}/withdraw`, { method: 'POST', headers: { 'x-palimpsest': '1' } }), id).catch(() => {});
     }
     clock.stop();
     // Rounds this clock closed by their time: withdrawn, so the construction checks' clock starts no run beside theirs.

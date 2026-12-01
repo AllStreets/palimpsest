@@ -94,7 +94,7 @@ type Screen = { hash: string | null; key: string | null; open: string; row: stri
  */
 type Jobs = Array<{ id: string; repo: string; status: string; title: string; runId: string | null }>;
 const PAGES = {
-  job: { open: '.sheet.jobpage .sheet-title', row: '.sheet.jobpage .trail-row', scroll: '.sheet.jobpage .sheet-body', route: async () => `#/jobs/${encodeURIComponent((await runningJob()).id)}` },
+  job: { open: '.sheet.jobpage .sheet-title', row: '.sheet.jobpage .bid', scroll: '.sheet.jobpage .sheet-body', route: async () => `#/jobs/${encodeURIComponent((await runningJob()).id)}` },
   run: { open: '.sheet.runpage .run-log', row: '.sheet.runpage .log-row', scroll: '.sheet.runpage .sheet-body', route: async () => `#/runs/${encodeURIComponent((await runningJob()).runId ?? '')}` },
   inspection: {
     open: '.sheet.insppage .check-row',

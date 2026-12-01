@@ -183,3 +183,10 @@ test('rowOf skips a row under a hidden ancestor (the shell’s rule): a page’s
   pageHost.hidden = true;
   assert.equal(rowOf(list as unknown as HTMLElement, 'campus:dome'), null);
 });
+
+test('a subject may carry its own tag (Task 16): the job page names its repo pin by the repo, with a figure', () => {
+  const { targets } = pageTargets([], { at: 'repo:tidewater/harbor-ledger', name: 'harbor-ledger', figure: 'working' });
+  assert.equal(targets[0].name, 'harbor-ledger');
+  assert.equal(targets[0].figure, 'working');
+  assert.equal(pageTargets([], { at: 'repo:a/b', name: 'b' }).targets[0].figure, '');
+});

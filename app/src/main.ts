@@ -1582,6 +1582,7 @@ async function main(): Promise<void> {
   const jobPage = createJobPage(document.body, {
     listen,
     onDismiss: toCity,
+    city: osCity,
     floorStands: (repo, floorId) => city.floorFrame(repo, floorId) !== null,
     flyToFloor(repo, floorId) {
       navigate('city');

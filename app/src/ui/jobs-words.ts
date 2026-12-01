@@ -15,11 +15,13 @@
  * only ever cleaned (board.ts cleanText) and set as text by the page.
  */
 import { creditsText, MAX_ATTEMPTS, TIER_VALUE } from '../../../shared/market-rules.js';
-import type { Bid, Job, JobDetail, JobSource, RunStage, RunView, Tier } from '../../../shared/types.js';
-import { boardSections, cleanText, money, SECTION_TITLES, sectionOf } from './board.js';
+import type { Bid, InspectionView, Job, JobDetail, JobSource, JobStatus, LedgerRow, RunOutcome, RunStage, RunView, Tier } from '../../../shared/types.js';
+import { boardSections, cleanText, money, SECTION_TITLES, sectionOf, stageOf } from './board.js';
 import type { Names } from './detail.js';
 import type { Readout } from './os/readout-model.js';
 import type { Tone } from './os/tokens.js';
+import { subjectKey } from './os/subject.js';
+import { clock } from './time-words.js';
 
 /** The section titles, as the board sets them: already a word or three each (board.ts keeps the record, which boardSections reads). */
 export { SECTION_TITLES };
@@ -434,3 +436,307 @@ export function boardFacts(c: FactCounts): string {
 /** The empty board, on one repo or on all. */
 export const boardEmpty = (only: string | null): string =>
   only ? `Nothing on ${shortName(only)} today.` : 'No jobs yet. Label an issue palimpsest on a connected repo with its market on, or post one below.';
+
+// ---------------------------------------------------------------- the job page (screens redesign stage 5, Task 16)
+
+/** The job page's fixed words: its sections, its keys and their asks. */
+export const PAGE_WORDS = {
+  untitled: 'Untitled',
+  whyNow: 'Why the city proposes this',
+  whyWas: 'Why the city proposed this',
+  issue: 'The issue',
+  build: 'What to build',
+  terms: 'Scope and done when',
+  bids: 'Bids',
+  runs: 'Runs',
+  school: 'What the school thinks',
+  floor: 'The floor',
+  ledger: 'Ledger',
+  stop: 'Stop the run',
+  stopAsk: 'Stop the run? What it made is thrown away, and the job goes back on the board without spending an attempt.',
+  letItWork: 'Let it work',
+  withdraw: 'Withdraw',
+  withdrawRun: 'Withdraw it and stop the run? The work so far is thrown away.',
+  withdrawAsk: 'Withdraw this job? It leaves the board.',
+  keepIt: 'Keep it',
+  repost: 'Repost',
+  tier: 'Tier',
+  changingTier: 'Changing the tier',
+  save: 'Save',
+  discard: 'Discard',
+  flyTo: 'Fly to it',
+  openRun: 'Open the run',
+  watchRun: 'Watch the run',
+  inspection: 'Inspection',
+  thisRound: 'This round, still open',
+  noRound: 'No round yet: it opens for bids on the next round.',
+  noRoundProposed: 'No round yet: firms bid once you accept it.',
+  noRun: 'No run yet. The winning firm’s agent works in its own sandboxed copy of the repo.',
+  noRunAwarded: 'Awarded: the run starts once a work slot and the site are free.',
+  noIssue: 'No details beyond the title.',
+  noSuchJob: 'There is no such job. It may belong to another city.',
+  againNote: 'Proposed again: the merge did not close it.',
+  ledgerKey: 'Every step the market took on this job, as the city recorded it. The ledger is append-only and can be replayed.',
+  runsKey: 'Each attempt at the work: who did it, on what model, what it cost the firm and how it ended. A row opens its run.',
+  floorKey: 'Work that passes inspection lays a floor on the repo’s tower; a failed inspection leaves a scar.',
+  termsKey: 'The scope is the files the change may touch, one glob a row: anything else fails the scope check. Done when is what the reviewer checks the change against. Both can change until bidding opens.',
+  keptPlanTip: 'Its plan, price and confidence bid again from an earlier round, with no plan call and no charge.',
+  schoolKey: 'A guess is written down before you decide and never changes after; the city acts on its own only where you granted it, and only at 0.90 or more.',
+} as const;
+
+/** What each floor a job laid says behind its row's Why. */
+export const FLOOR_WORDS: Record<'lit' | 'waiting' | 'scar' | 'removed', string> = {
+  lit: 'A lit floor: the merged work, standing above the datum line.',
+  waiting: 'A floor waiting on your review, unlit until the pull request merges.',
+  scar: 'A scar floor: the failed attempt, kept in the tower where it happened.',
+  removed: 'The floor came down: the pull request was closed or the merge reverted.',
+};
+
+/** The stages of one job's life, in the order it lives them: the Jobs pipeline rail at the scale of one job. */
+export type LifeKey = 'posted' | 'bidding' | 'awarded' | 'running' | 'inspecting' | 'shipping' | 'done';
+export const LIFE: Array<{ key: LifeKey; word: string }> = [
+  { key: 'posted', word: 'posted' },
+  { key: 'bidding', word: 'bidding' },
+  { key: 'awarded', word: 'awarded' },
+  { key: 'running', word: 'running' },
+  { key: 'inspecting', word: 'inspecting' },
+  { key: 'shipping', word: 'shipping' },
+  { key: 'done', word: 'done' },
+];
+
+/** Where each status stands on the life rail. Failed, halted and withdrawn stop where the job was. */
+const LIFE_OF: Partial<Record<JobStatus, number>> = { proposed: 0, open: 0, bidding: 1, awarded: 2, running: 3, inspecting: 4, shipping: 5, waiting: 5, merged: 6, closed: 6 };
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** When a stage was reached, short: "14:02" today, "29 Nov" before. Nothing when it was not. */
+export function whenWords(at: string | null, now: number): string {
+  const t = at ? Date.parse(at) : NaN;
+  if (!Number.isFinite(t)) return '';
+  const d = new Date(t);
+  const n = new Date(now);
+  if (d.getFullYear() === n.getFullYear() && d.getMonth() === n.getMonth() && d.getDate() === n.getDate()) return clock(d);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+
+export interface LifeStage {
+  key: LifeKey;
+  word: string;
+  /** When the job last reached it on its way here, or null. */
+  at: string | null;
+  when: string;
+  /** Lived, standing at it now, not reached yet, or passed over on the way here (closed before it ran). */
+  state: 'done' | 'now' | 'ahead' | 'skipped';
+}
+
+export interface LifeRail {
+  stages: LifeStage[];
+  /** The stage it stands at. */
+  at: number;
+  /** Where it stands, in the engine's words: "Working", "Checks passed, waiting for a reviewer", "Held". */
+  said: string;
+  /** The tone of where it stopped: failed or held, waiting on him, merged, closed or withdrawn. */
+  tone: Tone | null;
+}
+
+/** Whether a halted job was held by the engine (its note starts "held:"), not halted with its repo. */
+const held = (j: Job): boolean => j.status === 'halted' && /^held\b/i.test(j.haltNote ?? '');
+
+/** The engine's note on a held or halted job, cleaned, in full; null for any other job. */
+export function heldNote(j: Job): string | null {
+  if (j.status !== 'halted') return null;
+  const t = cleanText(j.haltNote ?? '', 600);
+  return t || null;
+}
+
+function lifeSaid(j: Job, run: RunView | null): string {
+  const live = run && run.outcome === null ? run.stage : null;
+  switch (j.status) {
+    case 'proposed':
+      return 'Proposed';
+    case 'open':
+      return 'Waiting for its round';
+    case 'bidding':
+      return 'Taking bids';
+    case 'awarded':
+      return stageOf(j, null);
+    case 'running':
+      return live ? stageOf(j, live) : 'Working';
+    case 'inspecting':
+    case 'shipping':
+      return stageOf(j, live === 'awaiting-reviewer' || live === j.status ? live : null);
+    case 'waiting':
+      return 'Waiting on you';
+    case 'merged':
+      return 'Merged';
+    case 'closed':
+      return 'Closed without merging';
+    case 'failed':
+      return 'Failed';
+    case 'halted':
+      return held(j) ? 'Held' : 'Halted';
+    case 'withdrawn':
+      return 'Withdrawn';
+    default:
+      return '';
+  }
+}
+
+const LIFE_TONE: Partial<Record<JobStatus, Tone>> = { failed: 'fail', halted: 'fail', waiting: 'warn', merged: 'ok', closed: 'quiet', withdrawn: 'quiet' };
+
+/**
+ * The job's life as one rail, read from its ledger: each status change moves it on and clears what lay past it, so
+ * a job put back on the board starts again after posted, and each stage shows when it was last reached on the way
+ * here. A failed, held or withdrawn job stops where it was.
+ */
+export function lifeRail(j: Job, ledger: LedgerRow[], run: RunView | null, now: number): LifeRail {
+  const at: Array<string | null> = LIFE.map(() => null);
+  at[0] = j.postedAt ?? null;
+  let reached = 0;
+  let moved = false;
+  for (const row of ledger) {
+    if (row.kind !== 'job.changed') continue;
+    const to = (row.data as { to?: JobStatus } | null)?.to;
+    const i = to ? LIFE_OF[to] : undefined;
+    if (i === undefined) continue;
+    for (let k = Math.max(1, i + 1); k < at.length; k++) at[k] = null;
+    if (i > 0) at[i] = row.at;
+    reached = i;
+    moved = true;
+  }
+  const cur = LIFE_OF[j.status] ?? (j.status === 'halted' && j.haltedFrom ? (LIFE_OF[j.haltedFrom] ?? reached) : reached);
+  const stages = LIFE.map((l, i) => ({ key: l.key, word: l.word, at: i <= cur ? at[i] : null, when: i <= cur ? whenWords(at[i], now) : '', state: (i < cur ? (moved && i > 0 && !at[i] ? 'skipped' : 'done') : i === cur ? 'now' : 'ahead') as LifeStage['state'] }));
+  return { stages, at: cur, said: lifeSaid(j, run), tone: LIFE_TONE[j.status] ?? null };
+}
+
+/** The rail for the reader, whole: "The job's life: posted 09:12, bidding 09:20, now bidding, Taking bids". */
+export function lifeAria(r: LifeRail): string {
+  const been = r.stages.filter((s) => s.state === 'done' || s.state === 'now').map((s) => (s.when ? `${s.word} ${s.when}` : s.word));
+  return `The job's life: ${been.join(', ')}, now ${r.stages[r.at]?.word ?? ''}, ${r.said}`;
+}
+
+/** The page's subject: the job's floor while it stands in the city (a job has one once it waits on him), else its repo. */
+export function pageSubject(j: Job, frames: (at: string) => boolean): string {
+  if (j.floorId) {
+    const floor = subjectKey({ kind: 'floor', repo: j.repo, floorId: j.floorId });
+    if (frames(floor)) return floor;
+  }
+  return subjectKey({ kind: 'repo', repo: j.repo });
+}
+
+const cents = (n: number): number => Math.round(n * 100) / 100;
+
+/** The credits the job has moved to its firm, from its ledger: the half-price advance, the advance taken back, the pay. */
+export function jobCredits(ledger: LedgerRow[]): { advance: number; clawback: number; pay: number } {
+  const out = { advance: 0, clawback: 0, pay: 0 };
+  for (const row of ledger) {
+    if (row.kind !== 'credits.moved') continue;
+    const d = (row.data ?? {}) as { kind?: string; amount?: unknown };
+    const n = Number(d.amount);
+    if (!Number.isFinite(n)) continue;
+    if (d.kind === 'advance' || d.kind === 'clawback' || d.kind === 'pay') out[d.kind] = cents(out[d.kind] + n);
+  }
+  return out;
+}
+
+const JOB_WORD: Partial<Record<JobStatus, [string, Tone]>> = {
+  proposed: ['proposed', 'quiet'],
+  open: ['open', 'quiet'],
+  bidding: ['bidding', 'ok'],
+  awarded: ['awarded', 'ok'],
+  shipping: ['shipping', 'ok'],
+  waiting: ['waiting on you', 'warn'],
+  merged: ['merged', 'ok'],
+  closed: ['closed', 'quiet'],
+  failed: ['failed', 'fail'],
+  withdrawn: ['withdrawn', 'quiet'],
+};
+
+/**
+ * The page's head as figures: where the job stands, its worth and tier, the attempts it has used, the round's bids
+ * and clock while it takes them, the winning price and firm, and what it has paid out (the half-price advance, the
+ * advance taken back, the pay). Read from the job and its detail, never from its title or body.
+ */
+export function jobPageReadouts(j: Job, d: JobDetail, names: Names, now: number): Readout[] {
+  const out: Readout[] = [];
+  const r = d.runs.find((x) => x.id === j.runId) ?? d.runs.at(-1) ?? null;
+  const live = r && r.outcome === null ? r.stage : null;
+  if (j.status === 'running' || j.status === 'inspecting') {
+    if (live === 'awaiting-reviewer') out.push(readout('waiting for a reviewer', undefined, 'warn'));
+    else out.push(readout(live ? STAGE_WORD[live] : j.status, undefined, 'ok'));
+  } else if (j.status === 'halted') out.push(readout(held(j) ? 'held' : 'halted', undefined, 'fail'));
+  else {
+    const w = JOB_WORD[j.status];
+    if (w) out.push(readout(w[0], undefined, w[1]));
+  }
+  out.push(readout(money(j.value), 'cr'), readout(j.tier, 'tier'));
+  if (j.attempts > 0) out.push(readout(`${j.attempts}/${MAX_ATTEMPTS}`, 'attempts'));
+  if (j.status === 'bidding') {
+    out.push(readout(String(d.bids.length), d.bids.length === 1 ? 'bid' : 'bids'));
+    const c = roundWords(j.bidsCloseAt ? new Date(j.bidsCloseAt) : null, now);
+    out.push(readout(c.v, c.k));
+  }
+  const won = d.award?.chosen ?? (j.awardedBid ? (d.bids.find((b) => b.id === j.awardedBid) ?? null) : null);
+  if (won && Number.isFinite(won.price) && j.status !== 'bidding' && j.status !== 'open' && j.status !== 'proposed') out.push(readout(money(won.price), 'cr won at'), ...firmOut(won.firmId, names));
+  const c = jobCredits(d.ledger);
+  if (c.pay > 0) out.push(readout(money(cents(c.advance + c.pay - c.clawback)), 'cr paid', 'ok'));
+  else if (c.advance > 0) out.push(readout(money(c.advance), 'cr advance'));
+  if (c.clawback > 0) out.push(readout(money(c.clawback), 'cr taken back', 'warn'));
+  return out.filter((x) => x.v.trim().length > 0);
+}
+
+/** The kept plan's mark on a bid: its plan, price and confidence bid again with no plan call and no charge (Dec 1). */
+export const KEPT_PLAN = 'kept plan';
+export const keptPlan = (b: Bid): boolean => typeof b.reusedFrom === 'string' && b.reusedFrom.length > 0;
+
+/** A round as figures: its bids, the kept plans among them, who sat out, and what bidding cost the firms. */
+export function roundFigures(bids: Bid[], satOut: number): Readout[] {
+  if (!bids.length && !satOut) return [readout('no bids', undefined, 'quiet')];
+  const out: Readout[] = [readout(String(bids.length), bids.length === 1 ? 'bid' : 'bids')];
+  const kept = bids.filter(keptPlan).length;
+  if (kept) out.push(readout(String(kept), KEPT_PLAN));
+  if (satOut) out.push(readout(String(satOut), 'sat out'));
+  if (bids.length) out.push(readout(money(cents(bids.reduce((s, b) => s + (Number.isFinite(b.cost) ? b.cost : 0), 0))), 'cr to bid'));
+  return out;
+}
+
+/**
+ * The note a test check carries when a new failure passed on a second run (inspect.ts markFlaky): the engine's own
+ * words, "flaky: passed on a second run", with the tests' names when the check lists them. Null when none did.
+ */
+export function flakyNote(i: InspectionView | null | undefined): string | null {
+  const t = i?.checks.find((c) => c.name === 'test') as ({ detail?: string; flakyTests?: unknown } & object) | undefined;
+  if (!t) return null;
+  const listed = Array.isArray(t.flakyTests) ? t.flakyTests.map((x) => cleanText(x, 80)).filter(Boolean) : [];
+  if (listed.length) return `flaky: passed on a second run: ${listed.length > 3 ? `${listed.slice(0, 3).join(', ')} and ${listed.length - 3} more` : listed.join(', ')}`;
+  return /\(flaky: passed on a second run\)/.test(t.detail ?? '') ? 'flaky: passed on a second run' : null;
+}
+
+const RUN_END: Record<Exclude<RunOutcome, null>, [string, Tone]> = {
+  merged: ['merged', 'ok'],
+  failed: ['failed', 'fail'],
+  closed: ['closed', 'quiet'],
+  killed: ['stopped', 'quiet'],
+  capped: ['capped', 'warn'],
+  crashed: ['crashed', 'fail'],
+};
+
+/** A run as figures: where it stands or how it ended, what it cost its firm, its tool calls and files, and a flaky test. */
+export function attemptReadouts(j: Job, r: RunView, insp: InspectionView | null): Readout[] {
+  const out: Readout[] = [];
+  if (r.outcome === null) {
+    if (r.stage === 'awaiting-reviewer') out.push(readout('waiting for a reviewer', undefined, 'warn'));
+    else out.push(readout(STAGE_WORD[r.stage] ?? j.status, undefined, r.stage === 'waiting' ? 'warn' : 'ok'));
+  } else {
+    const [w, tone] = RUN_END[r.outcome] ?? [String(r.outcome), 'quiet' as Tone];
+    out.push(readout(w, undefined, tone));
+  }
+  const whole = (n: number): number => (Number.isFinite(n) && n > 0 ? Math.round(n) : 0);
+  const credits = Number.isFinite(r.progress.credits) ? cents(r.progress.credits) : 0;
+  const calls = whole(r.progress.toolCalls);
+  const files = whole(r.progress.filesChanged);
+  out.push(readout(money(credits), 'cr'), readout(String(calls), calls === 1 ? 'tool call' : 'tool calls'), readout(String(files), files === 1 ? 'file' : 'files'));
+  if (insp?.inconclusive) out.push(readout('inconclusive', undefined, 'warn'));
+  if (flakyNote(insp)) out.push(readout('flaky', undefined, 'warn'));
+  return out.filter((x) => x.v.trim().length > 0);
+}

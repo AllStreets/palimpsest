@@ -2,17 +2,43 @@ import { legalMove, MAX_ATTEMPTS, TIER_VALUE } from '../../../shared/market-rule
 import type { AuditView, Bid, FirmView, Job, JobDetail, LedgerRow, RunView, Tier } from '../../../shared/types';
 import { api, ApiError, type EngineEvent } from '../api';
 import { placeHref } from '../router';
+import { estimateCellTip, estimateHeaderTip, estimateSource, BID_TERMS, nextBidsWords } from './bid-words';
 import { bidOrder, cleanText, closesIn, githubUrl, money, pct, progressWords, stageOf } from './board';
-import { ago, button, checkRadio, el, plural, rovingRadios, textButton } from './controls';
+import { ago, el, plural } from './controls';
 import { acceptanceTicks, awardRounds, issueBlocks, ledgerTrail, type Names, type Round, verdict } from './detail';
-import { blockNodes, coalesce, detailSheet, keyedSlot, namesOf, outLink, pageLink, refusal, secHead, setTrail } from './pages';
+import { drawIn, empty, forget, pageSection, para, slimBar, type PageRow, pageRow } from './firm';
+import {
+  attemptReadouts,
+  flakyNote,
+  FLOOR_WORDS,
+  heldNote,
+  jobPageReadouts,
+  KEPT_PLAN,
+  keptPlan,
+  ladderHead,
+  lifeAria,
+  lifeRail,
+  PAGE_WORDS,
+  pageSubject,
+  roundFigures,
+  shortName,
+  sourceWords,
+  TIER_NAMES,
+  type LifeRail,
+} from './jobs-words';
 import { evidenceRef, verdictOf } from './audit';
 import { VERDICT_MEANING, whatToBuild } from './audit-words';
+import { osKey, osRadios, type Weight } from './os/control';
+import { mountPage, type OsPage } from './os/page';
+import type { OsCity, PinTarget } from './os/pins';
+import { readoutRow } from './os/readout';
+import { subjectKey } from './os/subject';
+import { blockNodes, coalesce, namesOf, outLink, pageLink, refusal } from './pages';
 import { longDate } from './story';
 import { masterGuessLine, netsOnJob } from './school-words';
-import './market.css';
 import { clock } from './time-words';
-import { BID_TERMS, nextBidsWords } from './bid-words';
+import './jobs.css';
+import './job-page.css';
 
 export interface JobPage {
   show(id: string): void;
@@ -22,20 +48,16 @@ export interface JobPage {
 export interface JobPageOptions {
   listen(fn: (e: EngineEvent) => void): () => void;
   onDismiss(): void;
+  /** The city under the pins: the job's floor, else its repo's district, and the floors it laid. */
+  city?: OsCity;
   /** Whether a floor stands in the city now, so the page can fly to it. */
   floorStands(repo: string, floorId: string): boolean;
   /** Closes the page and flies the city to the floor. */
   flyToFloor(repo: string, floorId: string): void;
 }
 
-const shortName = (fullName: string): string => fullName.split('/')[1] ?? fullName;
 const ORDINAL = ['First', 'Second', 'Third', 'Fourth', 'Fifth'];
-const TIERS: Array<[Tier, string]> = [
-  ['low', 'Low'],
-  ['normal', 'Normal'],
-  ['high', 'High'],
-];
-const LIVE = new Set(['preparing', 'installing', 'working', 'inspecting', 'shipping']);
+const LIVE = new Set(['preparing', 'installing', 'working', 'inspecting', 'shipping', 'awaiting-reviewer']);
 
 /** The engine's own rule: a job may be withdrawn unless its pull request is open. */
 function withdrawable(j: Job): boolean {
@@ -43,14 +65,13 @@ function withdrawable(j: Job): boolean {
   return legalMove(j.status, 'withdrawn');
 }
 
-/** Where the job stands, in a sentence for the head. */
+/** Where the job stands, in a sentence: the title's hover. */
 function standing(j: Job, run: RunView | null, names: Names, nextBids: JobDetail['nextBids'] = null): string {
   const by = run ? `${names.agent(run.agentId)} of ${names.firm(run.firmId)}` : '';
   switch (j.status) {
     case 'proposed':
-      return 'Proposed by the city. No firm bids on it until you accept it on the board.';
+      return 'Proposed by the city. No firm bids on it until you accept it.';
     case 'open':
-      // Cooling off after rounds no firm took: say so, and when the next round opens.
       if (nextBids && Date.parse(nextBids.at) > Date.now()) return nextBidsWords(nextBids.rounds, nextBids.at, Date.now(), nextBids.budgetHeld);
       return 'Open, waiting for its round of bids to open.';
     case 'bidding':
@@ -58,12 +79,9 @@ function standing(j: Job, run: RunView | null, names: Names, nextBids: JobDetail
     case 'awarded':
       return `Awarded${by ? ` to ${by}` : ''}. The run starts once a work slot and the site are free.`;
     case 'running':
-    {
-      const what = run?.stage === 'working' ? 'is working on it in a sandboxed copy of the repo' : run?.stage === 'installing' ? 'is installing the repo’s dependencies' : run?.stage === 'preparing' ? 'is setting up a copy of the repo' : 'is at work';
-      return `${by || 'An agent'} ${what}${run ? `, started ${ago(Date.parse(run.startedAt))}` : ''}.`;
-    }
+      return `${by || 'An agent'} is at work${run ? `, started ${ago(Date.parse(run.startedAt))}` : ''}.`;
     case 'inspecting':
-      return `With the inspectors${by ? `: the work of ${by}` : ''}.`;
+      return run?.stage === 'awaiting-reviewer' ? 'The checks passed. Every reviewer was busy or paused, so the change waits for one.' : `With the inspectors${by ? `: the work of ${by}` : ''}.`;
     case 'shipping':
       return 'Passed inspection; the city is opening its pull request.';
     case 'waiting':
@@ -71,11 +89,11 @@ function standing(j: Job, run: RunView | null, names: Names, nextBids: JobDetail
     case 'merged':
       return `Merged${j.closedAt ? ` ${ago(Date.parse(j.closedAt))}` : ''}${by ? `, built by ${by}` : ''}.`;
     case 'closed':
-      return 'Closed without merging. Nothing was paid.';
+      return 'Closed without merging.';
     case 'failed':
-      return j.attempts < MAX_ATTEMPTS ? `Failed on ${plural(j.attempts, 'attempt')} of ${MAX_ATTEMPTS}. Repost it to give another firm a go.` : `Failed on both attempts; the issue is labelled palimpsest:failed.`;
+      return j.attempts < MAX_ATTEMPTS ? `Failed on ${plural(j.attempts, 'attempt')} of ${MAX_ATTEMPTS}. Repost it to give another firm a go.` : 'Failed on both attempts; the issue is labelled palimpsest:failed.';
     case 'halted':
-      return `Halted${j.haltNote ? `: ${cleanText(j.haltNote, 200)}` : '.'}`;
+      return `Halted${j.haltNote ? `: ${cleanText(j.haltNote, 300)}` : '.'}`;
     case 'withdrawn':
       return 'Withdrawn.';
     default:
@@ -83,31 +101,77 @@ function standing(j: Job, run: RunView | null, names: Names, nextBids: JobDetail
   }
 }
 
+/** A key with its focus mark, so a redraw gives focus back to it. */
+function key(label: string, weight: Weight, cls: string, onClick: () => void, o: { sum?: string; disabled?: boolean } = {}): HTMLButtonElement {
+  const b = osKey(label, weight, onClick, { sum: o.sum, className: cls });
+  b.dataset.focus = cls;
+  if (o.disabled) b.disabled = true;
+  return b;
+}
+
+interface FloorFact {
+  id: string;
+  state: 'waiting' | 'lit' | 'scar' | 'removed';
+  at: string;
+}
+
+/** The floors this job laid on its repo's tower, with where each stands now, from the ledger. */
+function floorsOf(rows: LedgerRow[]): FloorFact[] {
+  const by = new Map<string, FloorFact>();
+  for (const row of rows) {
+    const d = (row.data ?? {}) as Record<string, any>;
+    const tower = String(d.towerId ?? '');
+    if (tower.startsWith('agent:')) continue;
+    const fid = String(d.floor?.id ?? d.floorId ?? '');
+    if (!fid) continue;
+    if (row.kind === 'floor.laid') by.set(fid, { id: fid, state: d.floor?.earned?.state === 'lit' ? 'lit' : 'waiting', at: row.at });
+    else if (row.kind === 'floor.lit') by.set(fid, { id: fid, state: 'lit', at: row.at });
+    else if (row.kind === 'floor.scarred') by.set(fid, { id: fid, state: 'scar', at: row.at });
+    else if (row.kind === 'floor.removed') by.set(fid, { id: fid, state: 'removed', at: row.at });
+  }
+  return [...by.values()];
+}
+
 /**
- * A job's own page (#/jobs/:id): the issue as it was written, each round of
- * bids with the award said in prose and who sat out, every attempt at the
- * work with its run and inspection, the floor it laid (fly to it), and the
- * ledger trail as a dated list. Withdraw, repost, the tier (while proposed
- * or open) and kill (while running) are actions on the engine; a refusal
- * says the engine's reason. Updates from the event stream.
+ * A job's own page (#/jobs/:id) on the page shell (screens redesign stage 5, Task 16): the trail back to Jobs, the
+ * job's title, its figures, and its signature, the job's life as one stage rail (posted to done, each stage with the
+ * time it was reached), the Jobs pipeline rail at the scale of one job. Then why the city proposed it, the issue as it
+ * was written (the safe markdown renderer), its scope and what done means (editable while it is proposed or open),
+ * each round of bids as Jobs' ranked ladder with the award behind Why, its runs as rows that open the run page, what
+ * the school thinks, the floors it laid (each pinned where it stands) and its ledger. Its subject is its floor while
+ * the floor stands, else its repo, pinned and locked while no row is aimed at.
+ *
+ * Withdraw, Repost, the tier and Stop the run are the same calls to the engine they always were
+ * (tools/fixtures/job-page-act-calls.json), at Task 14's weights; a refusal says the engine's reason. Every title,
+ * body, plan and summary came from GitHub, from him or from a model: cleaned and set as text, never as markup.
  */
 export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPage {
-  const sheet = detailSheet(parent, 'jobpage', opts.onDismiss);
-  const body = sheet.body;
-  const trouble = el('p', 'detail-trouble');
+  const page: OsPage = mountPage(parent, 'jobpage', { title: '', onDismiss: opts.onDismiss, city: opts.city, quietPins: false });
+  page.sheet.root.classList.add('fp', 'jp');
+  const { head, list: body } = page;
+  const title = head.querySelector<HTMLElement>('.sheet-title')!;
+  const reads = el('div', 'fp-head-reads');
+  const keys = el('div', 'fp-keys jp-keys');
+  const line = el('div', 'fp-head-line');
+  line.append(reads, keys);
+  const life = el('div', 'jp-life-host');
+  const note = el('div', 'jp-head-note');
+  const slim = slimBar();
+  head.append(line, life, note, slim.root);
+
+  const trouble = el('p', 'fp-trouble');
   trouble.hidden = true;
-  body.append(trouble);
-  const slots = {
-    head: keyedSlot(sheet.actions),
-    why: keyedSlot(body),
-    issue: keyedSlot(body),
-    terms: keyedSlot(body),
-    bids: keyedSlot(body),
-    work: keyedSlot(body),
-    school: keyedSlot(body),
-    floor: keyedSlot(body),
-    ledger: keyedSlot(body),
+  const parts = {
+    why: el('div', 'fp-slot'),
+    issue: el('div', 'fp-slot'),
+    terms: el('div', 'fp-slot'),
+    bids: el('div', 'fp-slot'),
+    runs: el('div', 'fp-slot'),
+    school: el('div', 'fp-slot'),
+    floor: el('div', 'fp-slot'),
+    ledger: el('div', 'fp-slot'),
   };
+  body.append(trouble, ...Object.values(parts));
 
   let id: string | null = null;
   let detail: JobDetail | null = null;
@@ -120,6 +184,7 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
   let error = '';
   let asking: 'withdraw' | 'kill' | null = null;
   let busy = false;
+  const open = new Set<string>();
 
   const liveRun = (): RunView | null => detail?.runs.find((r) => r.outcome === null && LIVE.has(r.stage)) ?? null;
   const currentRun = (): RunView | null => (detail ? (detail.runs.find((r) => r.id === detail!.job.runId) ?? detail.runs.at(-1) ?? null) : null);
@@ -139,7 +204,7 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
       trouble.hidden = true;
     } catch (err) {
       if (want !== id) return;
-      trouble.textContent = err instanceof Error && /unknown job/.test(err.message) ? 'There is no such job. It may belong to another city.' : `The engine did not answer. ${err instanceof Error ? err.message : String(err)}`;
+      trouble.textContent = err instanceof Error && /unknown job/.test(err.message) ? PAGE_WORDS.noSuchJob : `The engine did not answer. ${err instanceof Error ? err.message : String(err)}`;
       trouble.hidden = false;
     }
     render();
@@ -154,7 +219,7 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
     const runId = d.runId ?? d.run?.id ?? d.inspection?.runId ?? null;
     if (e.type === 'run.log') return;
     if (e.type === 'run.progress' && runIds.has(runId) && detail) {
-      // Counts only: the work section redraws its line without a read.
+      // Counts only: the runs redraw their figures without a read.
       const r = detail.runs.find((x) => x.id === runId);
       if (r && d.progress) r.progress = d.progress;
       render();
@@ -184,105 +249,85 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
     }
   }
 
-  // ---------------------------------------------------------------- the head
+  const ask = (what: 'withdraw' | 'kill'): void => {
+    asking = what;
+    render();
+    keys.querySelector<HTMLElement>('.job-no')?.focus({ preventScroll: true });
+  };
+  const unask = (back: string): void => {
+    asking = null;
+    render();
+    keys.querySelector<HTMLElement>(`.${back}`)?.focus({ preventScroll: true });
+  };
 
-  function headActions(j: Job): HTMLElement | null {
-    const wrap = el('div', 'detail-actions-row');
-    if (busy) wrap.setAttribute('aria-busy', 'true');
+  // ---------------------------------------------------------------- the head: its keys, lightest to heaviest
+
+  function tierRadios(j: Job): HTMLElement {
+    const r = osRadios<Tier>(
+      PAGE_WORDS.tier,
+      TIER_NAMES.map(([t]) => ({ value: t, text: t, sum: money(TIER_VALUE[t]) })),
+      j.tier,
+      (t) => void act(PAGE_WORDS.changingTier, () => api.setJobTier(j.id, t)),
+      'job-tiers',
+    );
+    r.root.dataset.weight = 'spend';
+    for (const b of r.root.querySelectorAll<HTMLElement>('[role="radio"]')) {
+      b.dataset.tier = b.dataset.value ?? '';
+      b.dataset.focus = `tier-${b.dataset.value}`;
+    }
+    r.disable(busy);
+    return r.root;
+  }
+
+  function headKeys(j: Job): Node[] {
     const live = liveRun();
     if (asking === 'withdraw') {
-      wrap.append(
-        el('span', 'detail-ask', live ? 'Withdraw it and stop the run? The work so far is thrown away.' : 'Withdraw this job? It leaves the board.'),
-        button('job-yes', 'Withdraw', () => void act('Withdraw', () => api.withdrawJob(j.id))),
-        textButton('job-no', 'Keep it', () => {
-          asking = null;
-          render();
-        }),
-      );
-    } else if (asking === 'kill' && live) {
-      wrap.append(
-        el('span', 'detail-ask', 'Stop the run? What it made is thrown away, and the job goes back on the board without spending an attempt.'),
-        button('job-kill-yes', 'Stop the run', () => void act('Kill', () => api.killRun(live.id))),
-        textButton('job-no', 'Let it work', () => {
-          asking = null;
-          render();
-        }),
-      );
-    } else {
-      if (live) {
-        wrap.append(
-          button('job-kill', 'Kill the run', () => {
-            asking = 'kill';
-            render();
-            sheet.actions.querySelector<HTMLElement>('.job-no')?.focus({ preventScroll: true });
-          }),
-        );
-      }
-      if (j.status === 'failed' && j.attempts < MAX_ATTEMPTS) wrap.append(button('job-repost', 'Repost', () => void act('Repost', () => api.repostJob(j.id))));
-      if (j.status === 'proposed' || j.status === 'open') wrap.append(tierControl(j));
-      if (withdrawable(j)) {
-        wrap.append(
-          textButton('job-withdraw-act', 'Withdraw', () => {
-            asking = 'withdraw';
-            render();
-            sheet.actions.querySelector<HTMLElement>('.job-no')?.focus({ preventScroll: true });
-          }),
-        );
-      }
+      return [el('span', 'jp-ask', live ? PAGE_WORDS.withdrawRun : PAGE_WORDS.withdrawAsk), key(PAGE_WORDS.keepIt, 'look', 'job-no', () => unask('job-withdraw-act')), key(PAGE_WORDS.withdraw, 'decide', 'job-yes', () => void act(PAGE_WORDS.withdraw, () => api.withdrawJob(j.id)), { disabled: busy })];
     }
-    const out = el('div', 'detail-actions-wrap');
-    if (wrap.childElementCount) out.append(wrap);
-    if (error) {
-      const p = el('p', 'job-error', error);
-      p.setAttribute('role', 'alert');
-      out.append(p);
+    if (asking === 'kill' && live) {
+      return [el('span', 'jp-ask', PAGE_WORDS.stopAsk), key(PAGE_WORDS.letItWork, 'look', 'job-no', () => unask('job-kill')), key(PAGE_WORDS.stop, 'decide', 'job-kill-yes', () => void act('Kill', () => api.killRun(live.id)), { disabled: busy })];
     }
-    return out.childElementCount ? out : null;
+    const out: Node[] = [];
+    if (withdrawable(j)) out.push(key(PAGE_WORDS.withdraw, 'look', 'job-withdraw-act', () => ask('withdraw')));
+    if (live) out.push(key(PAGE_WORDS.stop, 'look', 'job-kill', () => ask('kill')));
+    if (j.status === 'proposed' || j.status === 'open') out.push(tierRadios(j));
+    if (j.status === 'failed' && j.attempts < MAX_ATTEMPTS) out.push(key(PAGE_WORDS.repost, 'spend', 'job-repost', () => void act(PAGE_WORDS.repost, () => api.repostJob(j.id)), { sum: `${money(j.value)} cr`, disabled: busy }));
+    return out;
   }
 
-  function tierControl(j: Job): HTMLElement {
-    const box = el('div', 'job-tier');
-    box.append(el('span', 'job-tier-label', 'Tier'));
-    const group = el('div', 'post-tiers job-tiers');
-    group.setAttribute('role', 'radiogroup');
-    group.setAttribute('aria-label', 'Tier');
-    for (const [t, name] of TIERS) {
-      const b = el('button', 'quality-choice post-tier');
-      b.type = 'button';
-      b.setAttribute('role', 'radio');
-      b.dataset.tier = t;
-      b.append(el('span', 'quality-mark'), el('span', 'quality-name', name), el('span', 'quality-what', `${TIER_VALUE[t]} credits`));
-      b.addEventListener('click', () => choose(b));
-      group.append(b);
+  // ---------------------------------------------------------------- the signature: the job's life as one rail
+
+  /**
+   * Seven stages, posted to done, as the Jobs pipeline rail draws its five: a notched plate each, the stages lived
+   * lit in their ink, the one it stands at lit brightest (and swept while work moves there), the rest hollow. Under
+   * each, its word and the time it was reached. Where it stands is said under the rail in the engine's words.
+   */
+  function lifeOf(r: LifeRail, moving: boolean, said: boolean): HTMLElement {
+    const box = el('div', 'jp-life');
+    if (r.tone) box.dataset.tone = r.tone;
+    const ol = el('ol', 'jp-life-rail');
+    ol.setAttribute('aria-label', lifeAria(r));
+    for (const s of r.stages) {
+      const li = el('li', 'jp-life-seg');
+      li.dataset.stage = s.key;
+      li.dataset.state = s.state;
+      if (s.state === 'now' && moving) li.dataset.moving = 'true';
+      li.setAttribute('aria-hidden', 'true');
+      const bar = el('span', 'jp-life-bar');
+      bar.append(el('span', 'jp-life-sweep'));
+      const label = el('span', 'jp-life-label');
+      label.append(el('span', 'jp-life-word', s.word));
+      if (s.when) {
+        const t = el('time', 'jp-life-when os-figs', s.when);
+        if (s.at) t.dateTime = s.at;
+        label.append(t);
+      }
+      li.append(bar, label);
+      ol.append(li);
     }
-    const choose = (b: HTMLElement): void => {
-      const t = b.dataset.tier as Tier;
-      if (t === j.tier) return;
-      checkRadio(group, b);
-      void act('Changing the tier', () => api.setJobTier(j.id, t));
-    };
-    rovingRadios(group, choose);
-    checkRadio(group, group.querySelector(`[data-tier="${j.tier}"]`));
-    box.append(group);
+    box.append(ol);
+    if (said) box.append(el('p', 'jp-life-said', r.said));
     return box;
-  }
-
-  // ---------------------------------------------------------------- the issue
-
-  function issueSection(j: Job): HTMLElement {
-    const sec = el('section', 'detail-sec job-issue');
-    const url = githubUrl(j.url);
-    const aside = j.source === 'issue' && j.issue !== null ? (url ? outLink('job-issue-link', `Issue #${j.issue} on GitHub`, url) : el('span', 'job-issue-link', `Issue #${j.issue}`)) : j.source === 'manual' ? 'posted by you' : 'proposed by the city';
-    // A proposal's body opens with its claim and evidence, which "Why the city proposes this" sets above; here, what to build.
-    const build = j.proposal ? whatToBuild(j.body) : null;
-    sec.append(secHead(build ? 'What to build' : 'The issue', aside));
-    if (build?.again) sec.append(el('p', 'job-again', 'Proposed again: the merge did not close it.'));
-    const blocks = issueBlocks(build ? build.text : j.body);
-    const prose = el('div', 'md');
-    if (blocks.length) prose.append(...blockNodes(blocks));
-    else prose.append(el('p', 'md-p quiet', 'No details beyond the title.'));
-    sec.append(prose);
-    return sec;
   }
 
   // ---------------------------------------------------------------- why the city proposes it
@@ -290,57 +335,70 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
   function whySection(j: Job, a: AuditView | null): HTMLElement | null {
     const p = j.proposal;
     if (!p) return null;
-    const sec = el('section', 'detail-sec job-why');
     const still = j.status === 'proposed' || j.status === 'open';
     const link = el('a', 'why-audit-link', a ? `README audit of ${longDate(a.endedAt ?? a.startedAt)}` : 'its README audit');
     link.href = placeHref('audit', p.auditId);
-    sec.append(secHead(still ? 'Why the city proposes this' : 'Why the city proposed this', link));
+    const lead: Node[] = [];
     const f = a?.findings.find((x) => x.id === p.findingId);
-    if (!a || !f) {
-      sec.append(el('p', 'detail-quiet', a ? 'The finding behind it is no longer in its audit.' : 'The audit behind it could not be read.'));
-      return sec;
+    if (!a || !f) lead.push(empty(a ? 'The finding behind it is no longer in its audit.' : 'The audit behind it could not be read.'));
+    else {
+      const claim = el('blockquote', 'why-claim');
+      claim.append(el('p', 'why-claim-text', cleanText(f.claim, 400)));
+      const where = f.source?.file ? `${cleanText(f.source.file, 120)}${f.source.line ? `, line ${f.source.line}` : ''}` : 'the README';
+      claim.append(el('cite', 'why-claim-source', `${cleanText(j.repo, 120)}, ${where}`));
+      const said = el('p', 'why-verdict');
+      const meaning = VERDICT_MEANING[f.verdict];
+      said.append(verdictOf(f.verdict), el('span', 'why-verdict-text', `${meaning.charAt(0).toUpperCase()}${meaning.slice(1)}${f.tested ? '' : ', and no test covers it'}.`));
+      const ev = el('ul', 'why-evidence');
+      for (const e of f.evidence.slice(0, 3)) {
+        const li = el('li', `why-ev${e.verified ? '' : ' unfound'}`);
+        li.append(evidenceRef(j.repo, a.baseSha, e));
+        const n = cleanText(e.note, 300);
+        if (n) li.append(el('span', 'why-ev-note', n.replace(/[.!?]?$/, '.')));
+        if (!e.verified) li.append(el('span', 'why-ev-note', 'Not found at the commit.'));
+        ev.append(li);
+      }
+      lead.push(claim, said, ev);
     }
-    const claim = el('blockquote', 'why-claim');
-    claim.append(el('p', 'why-claim-text', cleanText(f.claim, 400)));
-    const where = f.source?.file ? `${cleanText(f.source.file, 120)}${f.source.line ? `, line ${f.source.line}` : ''}` : 'the README';
-    claim.append(el('cite', 'why-claim-source', `${cleanText(j.repo, 120)}, ${where}`));
-    sec.append(claim);
-    const said = el('p', 'why-verdict');
-    const meaning = VERDICT_MEANING[f.verdict];
-    said.append(verdictOf(f.verdict), el('span', 'why-verdict-text', `${meaning.charAt(0).toUpperCase()}${meaning.slice(1)}${f.tested ? '' : ', and no test covers it'}.`));
-    sec.append(said);
-    const ev = el('ul', 'why-evidence');
-    for (const e of f.evidence.slice(0, 3)) {
-      const li = el('li', `why-ev${e.verified ? '' : ' unfound'}`);
-      li.append(evidenceRef(j.repo, a.baseSha, e));
-      const note = cleanText(e.note, 300);
-      if (note) li.append(el('span', 'why-ev-note', note.replace(/[.!?]?$/, '.')));
-      if (!e.verified) li.append(el('span', 'why-ev-note', 'Not found at the commit.'));
-      ev.append(li);
-    }
-    sec.append(ev);
+    const sec = pageSection({ sec: 'why', cls: 'job-why', name: still ? PAGE_WORDS.whyNow : PAGE_WORDS.whyWas, count: link, key: ['The claim its README makes, what the audit found against the code, and where it looked.'], lead }, open);
     return sec;
   }
 
-  // ---------------------------------------------------------------- scope and acceptance
+  // ---------------------------------------------------------------- the issue
 
-  /**
-   * The scope and the checklist. While the job is proposed or open each is
-   * a list he can edit in place, one glob or line a row; Save sends both
-   * through the engine, which refuses a denied glob with its reason, shown
-   * here as it says it. Read only once bidding opens.
-   */
-  function termsSection(j: Job): HTMLElement {
-    const editable = j.status === 'proposed' || j.status === 'open';
-    if (editable) return termsEditor(j);
+  function issueSection(j: Job): HTMLElement {
+    const url = githubUrl(j.url);
+    const aside: Node = j.source === 'issue' && j.issue !== null ? (url ? outLink('job-issue-link', `Issue #${j.issue} on GitHub`, url) : el('span', 'job-issue-link', `Issue #${j.issue}`)) : document.createTextNode(sourceWords(j.source));
+    // A proposal's body opens with its claim and evidence, which the section above sets; here, what to build.
+    const build = j.proposal ? whatToBuild(j.body) : null;
+    const blocks = issueBlocks(build ? build.text : j.body);
+    const prose = el('div', 'md jp-md');
+    if (blocks.length) prose.append(...blockNodes(blocks));
+    else prose.append(el('p', 'md-p quiet', PAGE_WORDS.noIssue));
+    return pageSection(
+      {
+        sec: 'issue',
+        cls: 'job-issue',
+        name: build ? PAGE_WORDS.build : PAGE_WORDS.issue,
+        count: aside,
+        key: ['The issue as it was written, its markdown drawn as text: links go to GitHub only, and nothing in it runs.'],
+        lead: [build?.again ? para('job-again', PAGE_WORDS.againNote) : null, prose],
+      },
+      open,
+    );
+  }
+
+  // ---------------------------------------------------------------- scope and done when
+
+  function termsRead(j: Job): HTMLElement {
     const terms = el('div', 'job-terms');
     const scope = el('div', 'job-term');
-    scope.append(el('h3', 'job-term-head', 'Scope'), el('p', 'job-term-note', 'The files the change may touch. Anything else fails the scope check.'));
+    scope.append(el('h3', 'job-term-head', 'Scope'));
     const globs = el('ul', 'job-globs');
     for (const g of j.scope.length ? j.scope : ['**']) globs.append(el('li', 'job-glob', g === '**' ? '** (the whole repo)' : cleanText(g, 200)));
     scope.append(globs);
     const done = el('div', 'job-term');
-    done.append(el('h3', 'job-term-head', 'Done when'), el('p', 'job-term-note', 'What the reviewer checks the change against.'));
+    done.append(el('h3', 'job-term-head', 'Done when'));
     const list = el('ul', 'job-checklist');
     for (const a of acceptanceTicks(j.body, j.acceptance)) {
       const li = el('li', a.ticked ? 'ticked' : '');
@@ -354,6 +412,11 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
     return terms;
   }
 
+  /**
+   * The scope and the checklist while the job is proposed or open: each a list he can edit in place, one glob or
+   * line a row; Save (decide) sends both through the engine, which refuses a denied glob with its reason, shown here
+   * as it says it.
+   */
   function termsEditor(j: Job): HTMLElement {
     const terms = el('div', 'job-terms editable');
     type Kind = 'scope' | 'acceptance';
@@ -362,19 +425,19 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
     const uls = {} as Record<Kind, HTMLUListElement>;
     const adds = {} as Record<Kind, HTMLInputElement>;
     const foot = el('div', 'terms-foot');
-    const save = button('terms-save', 'Save', () => void commit());
-    const discard = textButton('terms-discard', 'Discard', () => {
+    const save = osKey(PAGE_WORDS.save, 'decide', () => void commit(), { className: 'terms-save' });
+    const discard = osKey(PAGE_WORDS.discard, 'look', () => {
       lists.scope = [...saved.scope];
       lists.acceptance = [...saved.acceptance];
       why.textContent = '';
       draw('scope');
       draw('acceptance');
       sync();
-    });
+    }, { className: 'terms-discard' });
     const why = el('p', 'terms-why');
     why.id = `terms-why-${j.id.replace(/[^A-Za-z0-9_-]/g, '-')}`;
     why.setAttribute('aria-live', 'polite');
-    foot.append(save, discard, why);
+    foot.append(discard, save, why);
     let saving = false;
 
     const clean = (xs: string[]): string[] => xs.map((x) => x.trim()).filter(Boolean);
@@ -389,6 +452,7 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
       save.hidden = !d;
       discard.hidden = !d;
       save.disabled = saving;
+      save.style.cursor = saving ? 'progress' : '';
     }
 
     function draw(kind: Kind): void {
@@ -430,12 +494,12 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
             if (dirty()) void commit();
           }
         });
-        const x = textButton('term-remove', 'Remove', () => {
+        const x = osKey('Remove', 'look', () => {
           lists[kind].splice(i, 1);
           draw(kind);
           sync();
           adds[kind].focus({ preventScroll: true });
-        });
+        }, { className: 'term-remove' });
         x.setAttribute('aria-label', `Remove ${v || 'this line'}`);
         li.append(input, x);
         if (kind === 'scope' && v.trim() === '**') li.append(el('span', 'term-hint', 'the whole repo'));
@@ -443,11 +507,11 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
       });
     }
 
-    function column(kind: Kind, title: string, note: string, placeholder: string): HTMLElement {
+    function column(kind: Kind, name: string, placeholder: string): HTMLElement {
       const col = el('div', 'job-term');
-      col.append(el('h3', 'job-term-head', title), el('p', 'job-term-note', note));
+      col.append(el('h3', 'job-term-head', name));
       const ul = el('ul', kind === 'scope' ? 'job-globs' : 'job-checklist');
-      ul.setAttribute('aria-label', title);
+      ul.setAttribute('aria-label', name);
       uls[kind] = ul;
       const add = el('input', `term-add${kind === 'scope' ? ' mono-field' : ''}`);
       add.dataset.list = kind;
@@ -516,76 +580,72 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
       }
     }
 
-    terms.append(
-      column('scope', 'Scope', 'The files the change may touch, one glob a row. Anything else fails the scope check. It can change until bidding opens.', 'Add a glob, such as src/export/**'),
-      column('acceptance', 'Done when', 'What the reviewer checks the change against, one line a row.', 'Add a line'),
-    );
-    terms.append(foot);
+    terms.append(column('scope', 'Scope', 'Add a glob, such as src/export/**'), column('acceptance', 'Done when', 'Add a line'), foot);
     sync();
     return terms;
   }
 
-  // ---------------------------------------------------------------- the bids
-
-  function bidTable(bids: Bid[], chosen: string | null, caption: string): HTMLElement {
-    const t = el('table', 'bids job-bids');
-    t.append(el('caption', 'bids-cap', caption));
-    const cols = el('colgroup');
-    for (const c of ['firm', 'agent', 'price', 'conf', 'cal', 'ev']) cols.append(el('col', `col-${c}`));
-    t.append(cols);
-    const thead = el('thead');
-    const hr = el('tr');
-    // Each term's head carries its definition on hover, in the words of the line above the table (BID_TERMS).
-    const means = new Map(BID_TERMS.map((t) => [t.term, t]));
-    for (const [text, cls] of [
-      ['Firm', 'c-firm'],
-      ['Agent', 'c-agent'],
-      ['Price', 'c-num'],
-      ['Stated', 'c-num'],
-      ['Calibrated', 'c-num'],
-      ['EV', 'c-num'],
-    ] as Array<[string, string]>) {
-      const th = el('th', cls);
-      th.scope = 'col';
-      const t = means.get(text);
-      if (t) {
-        const term = el('abbr', 'bid-term', text);
-        term.title = `${t.name.charAt(0).toUpperCase()}${t.name.slice(1)}: ${t.means}.`;
-        th.append(term);
-      } else th.textContent = text;
-      hr.append(th);
-    }
-    thead.append(hr);
-    const tbody = el('tbody');
-    for (const b of bidOrder(bids)) {
-      const tr = el('tr', b.id === chosen ? 'lead' : '');
-      tr.dataset.bid = b.id;
-      const firm = el('td', 'c-firm');
-      firm.append(el('span', 'bid-lamp'), document.createTextNode(names.firm(b.firmId)));
-      tr.append(firm, el('td', 'c-agent', names.agent(b.agentId)), el('td', 'c-num', money(b.price)), el('td', 'c-num', pct(b.confidence)), el('td', 'c-num', pct(b.calibrated)), el('td', `c-num${b.ev > 0 ? '' : ' neg'}`, money(b.ev)));
-      const plan = cleanText(b.plan, 600);
-      if (plan) tr.title = `${names.agent(b.agentId)}'s plan: ${plan}`;
-      tbody.append(tr);
-    }
-    if (!bids.length) {
-      const tr = el('tr', 'bids-none');
-      const td = el('td', '', 'No bids.');
-      td.colSpan = 6;
-      tr.append(td);
-      tbody.append(tr);
-    }
-    t.append(thead, tbody);
-    return t;
+  function termsSection(j: Job): HTMLElement {
+    const editable = j.status === 'proposed' || j.status === 'open';
+    const lines = j.acceptance.length || acceptanceTicks(j.body, j.acceptance).length;
+    return pageSection(
+      {
+        sec: 'terms',
+        cls: 'job-terms-part',
+        name: PAGE_WORDS.terms,
+        count: `${plural(j.scope.length || 1, 'glob')}, ${plural(lines, 'line')}${editable ? ', open to change' : ''}`,
+        key: [PAGE_WORDS.termsKey],
+        lead: [editable ? termsEditor(j) : termsRead(j)],
+      },
+      open,
+    );
   }
 
-  /** The market's terms in one plain line above the bids: Stated, Calibrated and EV, each with what it means. */
-  function bidTerms(): HTMLElement {
-    const dl = el('dl', 'jobs-key bid-terms');
-    for (const t of BID_TERMS.filter((x) => x.term !== 'Price')) {
-      const dt = el('dt', '', t.term === 'EV' ? 'EV, expected value' : t.term);
-      dl.append(dt, el('dd', '', `${t.means}.`));
+  // ---------------------------------------------------------------- the bids: Jobs' ranked ladder, a round at a time
+
+  /** One bid on the ladder: its place, the firm and agent, the price, the firm's confidence, the city's estimate, its EV over a bar. */
+  function bidRung(b: Bid, rank: number, lead: boolean, top: number): HTMLElement {
+    const li = el('li', `bid${lead ? ' lead' : ''}${b.ev > 0 ? '' : ' neg'}${keptPlan(b) ? ' kept' : ''}`);
+    li.dataset.bid = b.id;
+    const plan = cleanText(b.plan, 600);
+    if (plan) li.title = `${names.agent(b.agentId)}'s plan: ${plan}`;
+    li.append(el('span', 'bid-rank os-figs', String(rank).padStart(2, '0')));
+    const firm = el('span', 'bid-firm');
+    firm.append(el('span', 'bid-firm-name', names.firm(b.firmId)), el('span', 'bid-agent os-figs', names.agent(b.agentId)));
+    if (keptPlan(b)) {
+      const k = el('span', 'bid-kept os-figs', KEPT_PLAN);
+      k.title = PAGE_WORDS.keptPlanTip;
+      firm.append(k);
     }
-    return dl;
+    li.append(firm, el('span', 'bid-num os-figs', money(b.price)), el('span', 'bid-num os-figs', pct(b.confidence)));
+    const est = el('span', `bid-num bid-est os-figs${b.appraisal === null ? ' none' : ''}${estimateSource(b) === 'appraiser' ? ' by-appraiser' : ''}`, b.appraisal === null ? 'none' : pct(b.appraisal));
+    est.title = estimateCellTip(b);
+    li.append(est);
+    const ev = el('span', 'bid-ev');
+    const bar = el('span', 'bid-ev-bar');
+    bar.style.setProperty('--ev', top > 0 ? Math.max(0, Math.min(1, b.ev / top)).toFixed(3) : '0');
+    ev.append(bar, el('span', 'bid-ev-v os-figs', money(b.ev)));
+    li.append(ev);
+    return li;
+  }
+
+  function ladder(bids: Bid[], chosen: string | null, label: string): HTMLElement {
+    const box = el('div', 'bid-ladder-box');
+    const h = el('div', 'bid-ladder-head');
+    h.setAttribute('aria-hidden', 'true');
+    for (const [text, tip] of ladderHead(estimateHeaderTip(bids))) {
+      const s = el('span', '', text);
+      if (tip) s.title = tip;
+      h.append(s);
+    }
+    const ol = el('ol', 'bid-ladder');
+    ol.setAttribute('aria-label', label);
+    const ranked = bidOrder(bids);
+    const top = Math.max(0, ...ranked.map((b) => b.ev));
+    ranked.forEach((b, i) => ol.append(bidRung(b, i + 1, b.id === chosen, top)));
+    box.append(h, ol);
+    if (!bids.length) box.append(el('p', 'bid-none', 'No bids.'));
+    return box;
   }
 
   function satOutList(list: Array<{ agentId: string; firmId: string | null; reason: string }>): HTMLElement | null {
@@ -601,219 +661,290 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
     return ul;
   }
 
-  function roundBlock(r: Round, total: number, j: Job): HTMLElement {
+  /** A round: its head (which, when) and figures, the ladder with the winner lit, and behind Why the award in prose and who sat out. */
+  function roundBlock(r: Round, total: number, j: Job, d: JobDetail): HTMLElement {
     const box = el('div', 'job-round');
     box.dataset.round = String(r.number);
-    const when = `${new Date(r.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}, ${clock(r.at)}`;
-    if (total > 1) box.append(el('h3', 'job-round-head', `${ORDINAL[r.number - 1] ?? `Round ${r.number}`} round, ${when}`));
-    const prose = el('p', 'job-award', r.prose);
-    box.append(prose);
+    const h = el('div', 'jp-round-head');
+    const when = el('time', 'jp-round-when os-figs', `${new Date(r.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} ${clock(r.at)}`);
+    when.dateTime = r.at;
+    h.append(el('span', 'jp-round-name', total > 1 ? `${ORDINAL[r.number - 1] ?? `Round ${r.number}`} round` : 'The round'), when);
+    const figs = readoutRow([...(r.chosen ? [{ v: names.firm(r.chosen.firmId), k: 'won' }] : [{ v: 'no award', tone: 'quiet' as const }]), ...roundFigures(r.bids, r.satOut.length)]);
+    if (figs) h.append(figs);
+    box.append(h);
+    const why = el('div', 'fp-why');
+    why.append(el('p', 'job-award', r.prose));
     // What happened to the winner's work, when the ledger says.
-    const run = r.chosen ? detail?.runs.find((x) => x.bidId === r.chosen!.id) : undefined;
+    const run = r.chosen ? d.runs.find((x) => x.bidId === r.chosen!.id) : undefined;
     if (run?.outcome && run.outcome !== 'merged') {
-      const insp = detail?.inspections.find((i) => i.runId === run.id);
+      const insp = d.inspections.find((i) => i.runId === run.id);
       const said = run.outcome === 'failed' ? (insp ? `The work failed inspection (${verdict(insp).text.replace(/^Failed: /, '')}), so the job came back to the board without that firm.` : 'The work failed, so the job came back to the board without that firm.') : run.outcome === 'killed' ? 'The run was stopped, so the job came back to the board.' : run.outcome === 'closed' ? 'Its pull request was closed without merging.' : `The run ended ${run.outcome}.`;
-      box.append(el('p', 'job-award-after', said));
+      why.append(el('p', 'job-award-after', said));
     }
-    box.append(bidTable(r.bids, r.chosen?.id ?? null, `Bids in round ${r.number} on ${cleanText(j.title, 80)}`));
     const sat = satOutList(r.satOut);
-    if (sat) box.append(sat);
+    if (sat) why.append(sat);
+    box.append(ladder(r.bids, r.chosen?.id ?? null, `Bids in round ${r.number} on ${cleanText(j.title, 80)}, highest expected value first`), why);
     return box;
   }
 
-  function bidsSection(j: Job, d: JobDetail): HTMLElement {
-    const sec = el('section', 'detail-sec job-bidding');
-    const rounds = awardRounds(d.ledger, names, j.value, ['awarded', 'running', 'inspecting', 'shipping'].includes(j.status));
-    const live = j.status === 'bidding';
-    sec.append(secHead('Bids', live ? el('span', 'job-clock', closesIn(j.bidsCloseAt, Date.now())) : rounds.length > 1 ? `${rounds.length} rounds` : ''));
-    sec.append(bidTerms());
-    for (const r of rounds) sec.append(roundBlock(r, rounds.length + (live ? 1 : 0), j));
-    if (live) {
-      const box = el('div', 'job-round live');
-      if (rounds.length) box.append(el('h3', 'job-round-head', 'This round, still open'));
-      const lead = bidOrder(d.bids)[0];
-      box.append(el('p', 'job-award', d.bids.length ? `${plural(d.bids.length, 'bid')} so far. ${lead && lead.ev > 0 ? `${names.firm(lead.firmId)} leads at ${money(lead.price)} credits, an expected value of ${money(lead.ev)}.` : 'None is worth taking at its price yet.'}` : 'No bids yet. Each eligible agent answers once: a bid, or a reason it sits out.'));
-      box.append(bidTable(d.bids, lead && lead.ev > 0 ? lead.id : null, `Bids so far on ${cleanText(j.title, 80)}`));
-      const sat = satOutList(d.satOut.map((s) => ({ agentId: s.agentId, firmId: s.firmId, reason: s.reason })));
-      if (sat) box.append(sat);
-      sec.append(box);
-    }
-    if (!live && j.status === 'open' && d.nextBids && Date.parse(d.nextBids.at) > Date.now()) sec.append(el('p', 'job-award-after', nextBidsWords(d.nextBids.rounds, d.nextBids.at, Date.now(), d.nextBids.budgetHeld)));
-    if (!rounds.length && !live) sec.append(el('p', 'detail-quiet', j.status === 'proposed' ? 'No round yet: firms bid once you accept it.' : 'No round yet: it opens for bids on the next round.'));
-    return sec;
+  function bidTerms(): HTMLElement {
+    const dl = el('dl', 'bid-terms');
+    for (const t of BID_TERMS.filter((x) => x.term !== 'Price')) dl.append(el('dt', '', t.term === 'EV' ? 'EV, expected value' : t.term), el('dd', '', `${t.means}.`));
+    return dl;
   }
 
-  // ---------------------------------------------------------------- the work
+  function bidsSection(j: Job, d: JobDetail): HTMLElement {
+    const rounds = awardRounds(d.ledger, names, j.value, ['awarded', 'running', 'inspecting', 'shipping'].includes(j.status));
+    const live = j.status === 'bidding';
+    const blocks: Node[] = rounds.map((r) => roundBlock(r, rounds.length + (live ? 1 : 0), j, d));
+    if (live) {
+      const box = el('div', 'job-round live');
+      const h = el('div', 'jp-round-head');
+      h.append(el('span', 'jp-round-name', rounds.length ? PAGE_WORDS.thisRound : 'The round, open'));
+      const figs = readoutRow(roundFigures(d.bids, d.satOut.length));
+      if (figs) h.append(figs);
+      box.append(h);
+      const lead = bidOrder(d.bids)[0];
+      box.append(ladder(d.bids, lead && lead.ev > 0 ? lead.id : null, `Bids so far on ${cleanText(j.title, 80)}, highest expected value first`));
+      const why = el('div', 'fp-why');
+      why.append(el('p', 'job-award', d.bids.length ? `${plural(d.bids.length, 'bid')} so far. ${lead && lead.ev > 0 ? `${names.firm(lead.firmId)} leads at ${money(lead.price)} credits, an expected value of ${money(lead.ev)}.` : 'None is worth taking at its price yet.'}` : 'No bids yet. Each eligible agent answers once: a bid, or a reason it sits out.'));
+      const sat = satOutList(d.satOut.map((s) => ({ agentId: s.agentId, firmId: s.firmId, reason: s.reason })));
+      if (sat) why.append(sat);
+      box.append(why);
+      blocks.push(box);
+    }
+    const after: Array<Node | null> = [];
+    if (!live && j.status === 'open' && d.nextBids && Date.parse(d.nextBids.at) > Date.now()) after.push(para('job-award-after fp-empty', nextBidsWords(d.nextBids.rounds, d.nextBids.at, Date.now(), d.nextBids.budgetHeld)));
+    if (!rounds.length && !live) after.push(empty(j.status === 'proposed' ? PAGE_WORDS.noRoundProposed : PAGE_WORDS.noRound));
+    return pageSection(
+      {
+        sec: 'bids',
+        cls: 'job-bidding',
+        name: PAGE_WORDS.bids,
+        count: live ? closesIn(j.bidsCloseAt, Date.now()) : plural(rounds.length, 'round'),
+        key: ['A job goes to the bid with the highest expected value, lit at the top of its ladder. Under each round, the award in a sentence and who sat out, with why.', bidTerms()],
+        lead: blocks,
+        after,
+      },
+      open,
+    );
+  }
 
-  function attemptRow(r: RunView, n: number, total: number): HTMLElement {
-    const li = el('li', `job-attempt ${r.outcome ?? 'live'}`);
-    li.dataset.run = r.id;
-    const head = el('div', 'job-attempt-head');
-    head.append(el('span', 'job-attempt-n', total > 1 ? `${ORDINAL[n] ?? `Attempt ${n + 1}`} attempt` : 'The run'), el('span', 'job-attempt-by', `${names.agent(r.agentId)} of ${names.firm(r.firmId)}, on ${cleanText(r.model, 60)}`));
-    li.append(head);
-    const insp = detail?.inspections.find((i) => i.id === r.inspectionId) ?? detail?.inspections.filter((i) => i.runId === r.id).at(-1);
+  // ---------------------------------------------------------------- the runs: rows that open the run page
+
+  function runRow(j: Job, r: RunView, n: number, total: number, d: JobDetail): PageRow {
+    const insp = d.inspections.find((i) => i.id === r.inspectionId) ?? d.inspections.filter((i) => i.runId === r.id).at(-1) ?? null;
     let said: string;
-    if (r.outcome === null) said = `${stageOf(detail!.job, r.stage)}, started ${ago(Date.parse(r.startedAt))}. ${progressWords(r.progress)}.`;
+    if (r.outcome === null) said = `${stageOf(j, r.stage)}, started ${ago(Date.parse(r.startedAt))}. ${progressWords(r.progress)}.`;
     else if (r.outcome === 'merged') said = `Merged${r.endedAt ? ` ${ago(Date.parse(r.endedAt))}` : ''}.`;
     else if (r.outcome === 'failed') said = insp ? `Failed inspection: ${verdict(insp).text.replace(/^Failed: /, '')}.` : `Failed${r.endedReason ? `: ${cleanText(r.endedReason, 200)}` : '.'}`;
     else said = `Ended ${r.outcome}${r.endedReason ? `: ${cleanText(r.endedReason, 200)}` : '.'}`;
-    li.append(el('p', 'job-attempt-said', said.replace(/\.\.$/, '.')));
+    const why = [para('job-attempt-said', said.replace(/\.\.$/, '.'))];
     const summary = cleanText(r.summary ?? '', 400);
-    if (summary && r.outcome !== null) li.append(el('p', 'job-attempt-summary', summary));
+    if (summary && r.outcome !== null) why.push(para('job-attempt-summary', summary));
+    const started = el('time', 'fp-meta-when', ago(Date.parse(r.startedAt)));
+    started.dateTime = r.startedAt;
+    const inst = el('div', 'jp-run-links');
+    const flaky = flakyNote(insp);
+    if (flaky) inst.append(el('p', 'jp-flaky', flaky));
+    if (r.outcome === null && r.stage === 'awaiting-reviewer') inst.append(el('p', 'jp-parked', stageOf(j, r.stage)));
     const links = el('p', 'job-attempt-links');
-    links.append(pageLink('job-run-link', r.outcome === null ? 'Watch the run' : 'Open the run', 'run', r.id));
-    if (insp) links.append(pageLink('job-insp-link', 'Inspection report', 'inspection', insp.id));
+    if (insp) links.append(pageLink('job-insp-link', `${PAGE_WORDS.inspection}: ${verdict(insp).text}`, 'inspection', insp.id));
     const pr = githubUrl(r.prUrl);
     if (pr && r.prNumber) links.append(outLink('job-pr-link', `Pull request #${r.prNumber}`, pr));
-    li.append(links);
-    return li;
+    if (links.childElementCount) inst.append(links);
+    return {
+      cls: `job-attempt ${r.outcome ?? 'live'}`,
+      data: { run: r.id },
+      meta: [el('span', 'fp-meta-k', total > 1 ? `${(ORDINAL[n] ?? `Attempt ${n + 1}`).toLowerCase()} attempt` : 'the run'), el('span', 'fp-meta-when', cleanText(r.model, 60)), started],
+      title: `${names.agent(r.agentId)} of ${names.firm(r.firmId)}`,
+      href: placeHref('run', r.id),
+      linkCls: 'job-run-link',
+      reads: attemptReadouts(j, r, insp),
+      inst: inst.childElementCount ? inst : null,
+      why,
+      tone: r.outcome === null || r.outcome === 'merged' ? undefined : 'quiet',
+    };
   }
 
-  function workSection(d: JobDetail): HTMLElement {
-    const sec = el('section', 'detail-sec job-work');
-    sec.append(secHead('The work', d.runs.length > 1 ? `${d.runs.length} attempts` : ''));
-    if (!d.runs.length) {
-      sec.append(el('p', 'detail-quiet', d.job.status === 'awarded' ? 'Awarded; the run starts once a work slot and the site are free.' : 'No run yet. The winning firm’s agent works in its own sandboxed copy of the repo.'));
-      return sec;
-    }
-    const ol = el('ol', 'job-attempts');
-    d.runs.forEach((r, i) => ol.append(attemptRow(r, i, d.runs.length)));
-    sec.append(ol);
-    return sec;
+  function runsSection(j: Job, d: JobDetail): HTMLElement {
+    return pageSection(
+      {
+        sec: 'runs',
+        cls: 'job-work',
+        name: PAGE_WORDS.runs,
+        count: plural(d.runs.length, 'attempt'),
+        key: [PAGE_WORDS.runsKey],
+        rows: d.runs.map((r, i) => runRow(j, r, i, d.runs.length, d)),
+        after: d.runs.length ? [] : [empty(j.status === 'awarded' ? PAGE_WORDS.noRunAwarded : PAGE_WORDS.noRun)],
+      },
+      open,
+    );
   }
 
-  // ---------------------------------------------------------------- what the school thinks (Phase 4 Task 31)
+  // ---------------------------------------------------------------- what the school thinks
 
-  /**
-   * The master's guess on the decision this job put to him, written down
-   * before he decided, or why it made none; and what the other trusted nets
-   * say. Nothing when the school has nothing on record here.
-   */
   function schoolSection(d: JobDetail): HTMLElement | null {
     const s = d.school;
     const others = netsOnJob(s, (agentId) => names.agent(agentId));
     if (!s.master && !others.length) return null;
-    const sec = el('section', 'detail-sec job-school');
     const toMaster = el('a', 'job-school-link', 'The master');
     toMaster.href = placeHref('school', 'master');
-    sec.append(secHead('What the school thinks', toMaster));
-    if (s.master) {
-      const p = el('p', `job-school-master${s.master.p === null ? ' abstained' : ''}`, masterGuessLine(s.master));
-      sec.append(p);
-    }
+    const lead: Node[] = [];
+    if (s.master) lead.push(el('p', `job-school-master${s.master.p === null ? ' abstained' : ''}`, masterGuessLine(s.master)));
     if (others.length) {
       const ul = el('ul', 'job-school-nets');
-      for (const line of others) ul.append(el('li', 'job-school-net', line));
-      sec.append(ul);
+      for (const l of others) ul.append(el('li', 'job-school-net', l));
+      lead.push(ul);
     }
-    sec.append(el('p', 'job-school-key', 'A guess is written down before you decide and never changes after; the city acts on its own only where you granted it, and only at 0.90 or more.'));
-    return sec;
+    return pageSection({ sec: 'school', cls: 'job-school', name: PAGE_WORDS.school, count: toMaster, key: [PAGE_WORDS.schoolKey], lead }, open);
   }
 
-  // ---------------------------------------------------------------- the floor
+  // ---------------------------------------------------------------- the floor: each pinned where it stands
 
-  interface FloorFact {
-    id: string;
-    state: 'waiting' | 'lit' | 'scar' | 'removed';
-    at: string;
+  const FLOOR_HEAD: Record<FloorFact['state'], string> = { lit: 'Lit floor', waiting: 'Floor waiting on you', scar: 'Scar floor', removed: 'Floor taken down' };
+
+  function floorPins(j: Job, floors: FloorFact[]): Map<string, { id: string; n: number }> {
+    const out = new Map<string, { id: string; n: number }>();
+    for (const f of floors) if (f.state !== 'removed' && opts.floorStands(j.repo, f.id)) out.set(f.id, { id: `floor:${f.id}`, n: out.size + 1 });
+    return out;
   }
 
-  /** The floors this job laid on its repo's tower, with where each stands now, from the ledger. */
-  function floorsOf(rows: LedgerRow[]): FloorFact[] {
-    const by = new Map<string, FloorFact>();
-    for (const row of rows) {
-      const d = (row.data ?? {}) as Record<string, any>;
-      const tower = String(d.towerId ?? '');
-      if (tower.startsWith('agent:')) continue;
-      const fid = String(d.floor?.id ?? d.floorId ?? '');
-      if (!fid) continue;
-      if (row.kind === 'floor.laid') by.set(fid, { id: fid, state: d.floor?.earned?.state === 'lit' ? 'lit' : 'waiting', at: row.at });
-      else if (row.kind === 'floor.lit') by.set(fid, { id: fid, state: 'lit', at: row.at });
-      else if (row.kind === 'floor.scarred') by.set(fid, { id: fid, state: 'scar', at: row.at });
-      else if (row.kind === 'floor.removed') by.set(fid, { id: fid, state: 'removed', at: row.at });
-    }
-    return [...by.values()];
-  }
-
-  const FLOOR_WORDS: Record<FloorFact['state'], string> = {
-    lit: 'A lit floor: the merged work, standing above the datum line.',
-    waiting: 'A floor waiting on your review, unlit until the pull request merges.',
-    scar: 'A scar floor: the failed attempt, kept in the tower where it happened.',
-    removed: 'The floor came down: the pull request was closed or the merge reverted.',
-  };
-
-  function floorSection(j: Job, d: JobDetail): HTMLElement {
-    const sec = el('section', 'detail-sec job-floor');
-    sec.append(secHead('The floor', shortName(j.repo)));
-    const floors = floorsOf(d.ledger);
-    if (!floors.length) {
-      sec.append(el('p', 'detail-quiet', `No floor yet. Work that passes inspection lays a floor on ${shortName(j.repo)}'s tower; a failed inspection leaves a scar.`));
-      return sec;
-    }
-    const ul = el('ul', 'job-floors');
-    for (const f of floors) {
-      const li = el('li', `job-floor-row ${f.state}`);
-      li.dataset.floor = f.id;
-      const mark = el('i', 'job-floor-mark');
-      mark.setAttribute('aria-hidden', 'true');
-      li.append(mark, el('span', 'job-floor-said', FLOOR_WORDS[f.state]));
-      if (f.state !== 'removed' && opts.floorStands(j.repo, f.id)) li.append(button('job-fly', 'Fly to it', () => opts.flyToFloor(j.repo, f.id)));
-      ul.append(li);
-    }
-    sec.append(ul);
-    return sec;
+  function floorSection(j: Job, floors: FloorFact[], pins: Map<string, { id: string; n: number }>): HTMLElement {
+    const rows: PageRow[] = floors.map((f) => {
+      const when = el('time', 'fp-meta-when', longDate(f.at));
+      when.dateTime = f.at;
+      let inst: HTMLElement | null = null;
+      if (pins.has(f.id)) {
+        inst = key(PAGE_WORDS.flyTo, 'look', 'job-fly', () => opts.flyToFloor(j.repo, f.id));
+        inst.dataset.focus = `fly:${f.id}`;
+      }
+      return {
+        cls: `job-floor-row ${f.state}`,
+        data: { floor: f.id },
+        pin: pins.get(f.id) ?? null,
+        meta: [el('span', 'fp-meta-k', shortName(j.repo)), when],
+        title: FLOOR_HEAD[f.state],
+        reads: [],
+        inst,
+        why: [para('job-floor-said', FLOOR_WORDS[f.state])],
+        tone: f.state === 'removed' ? 'quiet' : f.state === 'scar' ? 'fail' : f.state === 'waiting' ? 'warn' : 'ok',
+      };
+    });
+    return pageSection(
+      {
+        sec: 'floor',
+        cls: 'job-floor',
+        name: PAGE_WORDS.floor,
+        count: shortName(j.repo),
+        key: [PAGE_WORDS.floorKey],
+        rows,
+        after: rows.length ? [] : [empty(`No floor yet. Work that passes inspection lays a floor on ${shortName(j.repo)}'s tower; a failed inspection leaves a scar.`)],
+      },
+      open,
+    );
   }
 
   // ---------------------------------------------------------------- the ledger
 
   function ledgerSection(d: JobDetail): HTMLElement {
-    const sec = el('section', 'detail-sec job-ledger');
-    sec.append(secHead('Ledger', plural(d.ledger.length, 'entry').replace('entrys', 'entries')));
-    sec.append(el('p', 'jobs-key', 'Every step the market took on this job, as the city recorded it. The ledger is append-only and can be replayed.'));
+    const table = el('div', 'jp-ledger');
     for (const day of ledgerTrail(d.ledger, names)) {
       const block = el('div', 'trail-day');
       block.append(el('h3', 'trail-head', day.heading));
       const ol = el('ol', 'trail');
       for (const r of day.rows) {
         const li = el('li', `trail-row k-${r.kind.replace(/[^a-z]/g, '-')}`);
-        const t = el('time', 'trail-time', r.time);
+        const t = el('time', 'trail-time os-figs', r.time);
         t.dateTime = r.at;
         li.append(t, el('span', 'trail-text', r.text));
         ol.append(li);
       }
       block.append(ol);
-      sec.append(block);
+      table.append(block);
     }
-    return sec;
+    return pageSection({ sec: 'ledger', cls: 'job-ledger', name: PAGE_WORDS.ledger, count: `${d.ledger.length} ${d.ledger.length === 1 ? 'entry' : 'entries'}`, key: [PAGE_WORDS.ledgerKey], after: [table.childElementCount ? table : empty('Nothing on the ledger yet.')] }, open);
   }
 
   // ---------------------------------------------------------------- render
 
   function render(): void {
-    if (!sheet.shown || !detail) return;
+    if (!page.shown || !detail) return;
     const d = detail;
     const j = d.job;
+    const now = Date.now();
     const run = currentRun();
-    setTrail(sheet.trail, [
+    page.setTrail([
       ['Jobs', placeHref('jobs')],
       [`${shortName(j.repo)}${j.issue !== null ? ` #${j.issue}` : ''}`, null],
     ]);
-    const title = cleanText(j.title, 200) || 'Untitled';
-    if (sheet.title.textContent !== title) sheet.title.textContent = title;
-    sheet.root.dataset.status = j.status;
-    sheet.sub.textContent = `${standing(j, run, names, d.nextBids)} Worth ${money(j.value)} credits, ${j.tier} tier.`;
-    const minute = Math.floor(Date.now() / 60_000);
-    slots.head(JSON.stringify([j.status, j.tier, j.attempts, j.haltedFrom, asking, busy, error, liveRun()?.id ?? null]), () => headActions(j));
-    slots.why(JSON.stringify([j.proposal ?? null, j.status === 'proposed' || j.status === 'open', audit?.id ?? null, audit?.findings.find((f) => f.id === j.proposal?.findingId) ?? null]), () => whySection(j, audit));
-    slots.issue(JSON.stringify([j.title, j.body, j.url, j.issue, j.source]), () => issueSection(j));
-    slots.terms(JSON.stringify([j.id, j.status === 'proposed' || j.status === 'open', j.scope, j.acceptance, j.status === 'proposed' || j.status === 'open' ? '' : j.body]), () => termsSection(j));
-    slots.bids(JSON.stringify([j.status, j.bidsCloseAt, d.bids, d.satOut, d.ledger.filter((r) => r.kind === 'job.awarded' || r.kind === 'bid.placed').length, d.runs.map((r) => r.outcome), firms.length, d.nextBids]), () => bidsSection(j, d));
-    const clockEl = body.querySelector<HTMLElement>('.job-clock');
-    if (clockEl) clockEl.textContent = closesIn(j.bidsCloseAt, Date.now());
-    slots.work(JSON.stringify([d.runs, d.inspections.map((i) => i.id), firms.length, minute]), () => workSection(d));
-    slots.school(JSON.stringify([d.school, firms.length]), () => schoolSection(d));
-    slots.floor(JSON.stringify([d.ledger.filter((r) => r.kind.startsWith('floor.')).map((r) => r.id), j.floorId]), () => floorSection(j, d));
-    slots.ledger(JSON.stringify([d.ledger.length, d.ledger.at(-1)?.id, firms.length, new Date().getDate()]), () => ledgerSection(d));
+    const name = cleanText(j.title, 200) || PAGE_WORDS.untitled;
+    if (title.textContent !== name) title.textContent = name;
+    title.title = standing(j, run, names, d.nextBids);
+    page.sheet.root.dataset.status = j.status;
+
+    // The head: figures, keys, the life rail, a held job's note and a refusal.
+    const figs = jobPageReadouts(j, d, names, now);
+    drawIn(reads, JSON.stringify(figs), () => [readoutRow(figs)]);
+    drawIn(keys, JSON.stringify([j.status, j.tier, j.value, j.attempts, j.haltedFrom, asking, busy, liveRun()?.id ?? null]), () => {
+      const ks = headKeys(j);
+      if (busy) keys.setAttribute('aria-busy', 'true');
+      else keys.removeAttribute('aria-busy');
+      return ks;
+    });
+    const rail = lifeRail(j, d.ledger, run, now);
+    const moving = ['bidding', 'running', 'inspecting', 'shipping'].includes(j.status) && run?.stage !== 'awaiting-reviewer';
+    // Where it stands is said under the rail only when the engine's words say more than the head's first figure.
+    const sayIt = rail.said.toLowerCase() !== (figs[0]?.v ?? '').toLowerCase();
+    drawIn(life, JSON.stringify([rail, moving, sayIt, Math.floor(now / 60_000)]), () => [lifeOf(rail, moving, sayIt)]);
+    const held = heldNote(j);
+    drawIn(note, JSON.stringify([held, error]), () => {
+      const out: HTMLElement[] = [];
+      if (held) out.push(el('p', 'jp-held', held));
+      if (error) {
+        const p = el('p', 'job-error', error);
+        p.setAttribute('role', 'alert');
+        out.push(p);
+      }
+      return out;
+    });
+    slim.title.textContent = name;
+    slim.figs.textContent = rail.said;
+
+    // The sections, each drawn again only when what it says changed.
+    const auditKey = audit?.findings.find((f) => f.id === j.proposal?.findingId) ?? null;
+    drawIn(parts.why, JSON.stringify([j.proposal ?? null, j.status === 'proposed' || j.status === 'open', audit?.id ?? null, auditKey]), () => [whySection(j, audit)]);
+    drawIn(parts.issue, JSON.stringify([j.title, j.body, j.url, j.issue, j.source]), () => [issueSection(j)]);
+    drawIn(parts.terms, JSON.stringify([j.id, j.status === 'proposed' || j.status === 'open', j.scope, j.acceptance, j.status === 'proposed' || j.status === 'open' ? '' : j.body]), () => [termsSection(j)]);
+    const second = j.status === 'bidding' ? closesIn(j.bidsCloseAt, now) : '';
+    drawIn(parts.bids, JSON.stringify([j.status, j.bidsCloseAt, d.bids, d.satOut, d.ledger.filter((r) => r.kind === 'job.awarded' || r.kind === 'bid.placed').length, d.runs.map((r) => r.outcome), firms.length, d.nextBids, second]), () => [bidsSection(j, d)]);
+    drawIn(parts.runs, JSON.stringify([d.runs, d.inspections.map((i) => [i.id, i.checks.map((c) => c.status)]), firms.length, Math.floor(now / 60_000)]), () => [runsSection(j, d)]);
+    drawIn(parts.school, JSON.stringify([d.school, firms.length]), () => [schoolSection(d)]);
+    const floors = floorsOf(d.ledger);
+    const pins = floorPins(j, floors);
+    drawIn(parts.floor, JSON.stringify([floors, [...pins]]), () => [floorSection(j, floors, pins)]);
+    drawIn(parts.ledger, JSON.stringify([d.ledger.length, d.ledger.at(-1)?.id, firms.length, new Date().getDate()]), () => [ledgerSection(d)]);
+
+    // The pins: each floor it laid that stands, then the page's subject (its floor, else its repo), locked while no row is.
+    const targets: PinTarget[] = floors
+      .filter((f) => pins.has(f.id))
+      .map((f) => ({ id: pins.get(f.id)!.id, n: pins.get(f.id)!.n, at: subjectKey({ kind: 'floor', repo: j.repo, floorId: f.id }), name: FLOOR_HEAD[f.state], figure: shortName(j.repo), tone: f.state === 'scar' ? ('fail' as const) : f.state === 'waiting' ? ('warn' as const) : ('ok' as const) }));
+    page.setSubject(pageSubject(j, (at) => !!opts.city?.frameOf(at)), { name: shortName(j.repo), figure: figs[0]?.v ?? '' });
+    page.setTargets(targets);
+    page.setStream([shortName(j.repo), rail.said, ...figs.map((f) => f.v)].map((w) => cleanText(w, 40)).filter(Boolean));
+  }
+
+  function clear(): void {
+    detail = null;
+    audit = null;
+    error = '';
+    asking = null;
+    title.textContent = '';
+    title.title = '';
+    slim.title.textContent = '';
+    slim.figs.textContent = '';
+    for (const host of [reads, keys, life, note, ...Object.values(parts)]) forget(host);
+    page.setTargets([]);
   }
 
   return {
@@ -821,29 +952,30 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
       const changed = next !== id;
       id = next;
       if (changed) {
-        detail = null;
-        audit = null;
-        error = '';
-        asking = null;
-        sheet.title.textContent = '';
-        sheet.sub.textContent = '';
-        for (const s of Object.values(slots)) s('', () => null);
+        open.clear();
+        clear();
+        page.setSubject(null);
       }
-      if (!sheet.shown) {
-        sheet.show();
+      if (!page.shown) {
+        page.show();
         unlisten = opts.listen(onEvent);
-        // The clock of an open round and the ages ("started 4 minutes ago") move on by themselves.
+        // The round's clock and the ages ("started 4 minutes ago") move on by themselves.
         timer = setInterval(render, 1000);
       }
-      if (changed) sheet.body.scrollTop = 0;
+      if (changed) body.scrollTop = 0;
       read();
     },
     hide() {
-      sheet.hide();
+      page.hide();
       unlisten?.();
       unlisten = null;
       if (timer) clearInterval(timer);
       timer = null;
+      // Emptied, so reopening never shows the last job before its own arrives.
+      id = null;
+      clear();
+      page.setSubject(null);
     },
   };
 }
+

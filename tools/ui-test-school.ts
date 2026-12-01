@@ -875,7 +875,7 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
       await go(page, `#/jobs/${guessed.id}`);
       const sec = page.locator('.sheet.jobpage .job-school');
       check(await within(page, 8000, async () => /^The master guessed you would accept it: 0\.88, from v5, written down \d+ [A-Z][a-z]+ at \d{1,2}:\d\d\.$/.test(((await sec.locator('.job-school-master').textContent()) ?? '').trim())), `a job page shows the master's guess (${((await sec.locator('.job-school-master').textContent().catch(() => '')) ?? '').trim()})`);
-      check(((await sec.locator('.repos-sec-name').textContent()) ?? '') === 'What the school thinks', 'under What the school thinks');
+      check(((await sec.locator('.fp-sec-name').textContent()) ?? '') === 'What the school thinks', 'under What the school thinks (the page shell’s section head, Task 16)');
       check((await sec.locator('a.job-school-link').getAttribute('href')) === '#/school/master', 'with a way to the master');
       await sec.evaluate((s) => {
         const body = s.closest('.sheet-body') as HTMLElement;
