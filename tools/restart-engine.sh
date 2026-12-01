@@ -6,11 +6,10 @@ set -u
 PORT=${PALIMPSEST_PORT:-4770}
 MAX_WAIT=${MAX_WAIT:-7200}
 live() {
-  curl -s -m5 "127.0.0.1:$PORT/api/jobs" | python3 -c '
-import sys, json
-try: jobs = json.load(sys.stdin)
-except Exception: print(-1); sys.exit()
-print(sum(1 for j in jobs if j.get("status") in ("awarded", "running", "inspecting", "shipping")))'
+  # Runs actually under way: not ended, and not parked on a PR that waits for him (stage waiting).
+  # Awarded jobs still in the queue have no run yet and survive a restart.
+  sqlite3 -readonly "$HOME/Library/Application Support/Palimpsest/palimpsest.db" \
+    "SELECT COUNT(*) FROM runs WHERE json_extract(json, '$.endedAt') IS NULL AND json_extract(json, '$.stage') <> 'waiting'" 2>/dev/null || echo -1
 }
 if [[ "${1:-}" != "--now" ]]; then
   waited=0
@@ -18,8 +17,8 @@ if [[ "${1:-}" != "--now" ]]; then
     n=$(live)
     # Two quiet readings 15 s apart, so a job awarded between the check and the restart is not cut off.
     if [[ "$n" == "0" ]]; then sleep 15; n=$(live); [[ "$n" == "0" ]] && break; fi
-    if (( waited >= MAX_WAIT )); then echo "still $n live job(s) after ${MAX_WAIT}s; not restarting"; exit 1; fi
-    echo "$n live job(s); waiting"
+    if (( waited >= MAX_WAIT )); then echo "still $n run(s) under way after ${MAX_WAIT}s; not restarting"; exit 1; fi
+    echo "$n run(s) under way; waiting"
     sleep 30; waited=$((waited + 30))
   done
 fi
