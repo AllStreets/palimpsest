@@ -19,7 +19,7 @@ import { runsHoldingSlots, windowNowPct } from '../../../shared/market-rules.js'
 import { resetWords } from './time-words.js';
 import { cleanText, githubUrl } from './board.js';
 import { inline, type Inline, type Names } from './detail.js';
-import { marksModel, type Mark } from './os/readout-model.js';
+import { marksModel, type Mark, type Readout } from './os/readout-model.js';
 import { subjectKey } from './os/subject.js';
 import type { Tone } from './os/tokens.js';
 import { figure } from './story.js';
@@ -194,7 +194,19 @@ export interface SpendBeam {
  */
 export function spendBeam(p: SpendPeriod, names: Names): SpendBeam | null {
   const total = finiteOr0(p.total);
-  const payers: SpendBeam['payers'] = [
+  const payers = beamPayers(p, names);
+  if (total <= 0 || payers.length < 2) return null;
+  const models = p.models.filter((m) => finiteOr0(m.credits) > 0).map((m) => ({ key: m.model, label: cleanText(m.model, NAME_MAX), n: m.credits }));
+  return { total, payers, models };
+}
+
+/**
+ * The payers of a period in the beam's order, whether or not there are enough
+ * to draw a beam (Task 5: a row stands for each, under two payers too): each
+ * firm charged, then the city's own kinds, the firms' null row left out.
+ */
+export function beamPayers(p: SpendPeriod, names: Names): SpendBeam['payers'] {
+  return [
     ...p.firms
       .filter((f): f is typeof f & { firmId: string } => f.firmId !== null && finiteOr0(f.credits) > 0)
       .map((f) => {
@@ -205,9 +217,56 @@ export function spendBeam(p: SpendPeriod, names: Names): SpendBeam | null {
       .filter((c) => finiteOr0(c.credits) > 0)
       .map((c) => ({ key: `kind:${c.kind}`, label: CITY_ROWS[c.kind] ?? cleanText(c.kind, NAME_MAX), n: c.credits, at: SCHOOL_KINDS.has(c.kind) ? subjectKey({ kind: 'campus', part: 'clock' }) : null })),
   ];
-  if (total <= 0 || payers.length < 2) return null;
-  const models = p.models.filter((m) => finiteOr0(m.credits) > 0).map((m) => ({ key: m.model, label: cleanText(m.model, NAME_MAX), n: m.credits }));
-  return { total, payers, models };
+}
+
+/** Why no beam is drawn: nothing spent, or one payer alone (one payer is no split). */
+export function noBeamWords(p: SpendPeriod, names: Names, period: 'today' | 'week'): string {
+  const when = period === 'today' ? 'today' : 'in the last 7 days';
+  const payers = beamPayers(p, names);
+  if (finiteOr0(p.total) <= 0 || payers.length === 0) return `Nothing spent ${when}.`;
+  return `Only ${payers[0].label} spent ${when}, so there is no split to draw.`;
+}
+
+/** Hours trained, as a figure: "35 h 44 min", "12 min". */
+export function trainedFigure(seconds: number): string {
+  const s = Math.max(0, Math.floor(finiteOr0(seconds)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`;
+}
+
+/**
+ * Now, as one readout row (Task 5): the runner's slots, the night cap, the
+ * API's dollars today, the school's training this week and keep awake. Each
+ * carries the key the screen marks it with.
+ */
+export function nowReadouts(v: Pick<TreasuryView, 'concurrency' | 'night' | 'api' | 'school' | 'keepAwake' | 'interactiveActive'>): Array<Readout & { key: string }> {
+  const c = v.concurrency;
+  const n = v.night;
+  const out: Array<Readout & { key: string }> = [
+    { key: 'claude', v: `${finiteOr0(c.claude)}/${finiteOr0(c.claudeMax)}`, k: 'Claude slots' },
+    { key: 'local', v: `${finiteOr0(c.local)}/${finiteOr0(c.localMax)}`, k: 'local slots' },
+    { key: 'apiruns', v: String(finiteOr0(c.api)), k: 'API runs' },
+    { key: 'night', v: `${pctOf(finiteOr0(n.usedPct))}/${pctOf(finiteOr0(n.capPct))}`, k: n.unattended ? 'night cap, on now' : 'night cap', ...(finiteOr0(n.usedPct) >= finiteOr0(n.capPct) ? { tone: 'warn' as const } : {}) },
+    v.api.enabled ? { key: 'api', v: `$${finiteOr0(v.api.spentUsdToday).toFixed(2)}/$${finiteOr0(v.api.dailyUsd).toFixed(2)}`, k: 'API today' } : { key: 'api', v: 'off', k: 'API', tone: 'quiet' },
+  ];
+  const sch = v.school;
+  if (sch) out.push(sch.enabled || sch.trainedSeconds > 0 ? { key: 'school', v: trainedFigure(sch.trainedSeconds), k: sch.enabled ? 'trained this week' : 'trained, school off' } : { key: 'school', v: 'off', k: 'school', tone: 'quiet' });
+  const k = v.keepAwake;
+  out.push({ key: 'awake', v: k.on ? (k.held ? 'holding' : 'on') : 'off', k: 'keep awake', ...(k.on ? {} : { tone: 'quiet' as const }) });
+  if (v.interactiveActive) out.push({ key: 'interactive', v: 'busy', k: 'your Claude Code, one city run', tone: 'warn' });
+  return out;
+}
+
+/**
+ * A pause as the head's fail readout: its word (Paused, Stopped) and the rest
+ * of its title as the key; the full sentence waits behind a hover.
+ */
+export function pauseReadout(p: PauseWords): { v: string; k: string; why: string } {
+  const at = p.title.indexOf(': ');
+  if (at >= 0) return { v: p.title.slice(0, at), k: p.title.slice(at + 2), why: p.text };
+  const words = p.title.split(' ');
+  return { v: words[0], k: words.slice(1).join(' '), why: p.text };
 }
 
 /** A pin's figure: what the city spent today, "12.40 cr today". */

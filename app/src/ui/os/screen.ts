@@ -51,10 +51,19 @@ export interface OsScreen {
   readonly shown: boolean;
 }
 
-/** The row element of a target, by its data-target id. */
+/**
+ * The row element of a target, by its data-target id. An element marked data-alias (Treasury's beam segments,
+ * stage 5 Task 5) aims at its target as a row does, but the row itself takes the lock's mark and the leader: the
+ * first element of the id that is no alias, else the first alias.
+ */
 function rowOf(list: HTMLElement, id: string): HTMLElement | null {
-  for (const r of list.querySelectorAll<HTMLElement>('[data-target]')) if (r.dataset.target === id) return r;
-  return null;
+  let alias: HTMLElement | null = null;
+  for (const r of list.querySelectorAll<HTMLElement>('[data-target]')) {
+    if (r.dataset.target !== id) continue;
+    if (!r.hasAttribute('data-alias')) return r;
+    alias ??= r;
+  }
+  return alias;
 }
 
 /** The row an event happened in: the nearest element up from it that carries data-target, inside the list. */

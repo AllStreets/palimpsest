@@ -1629,7 +1629,7 @@ async function main(): Promise<void> {
   });
 
   // The treasury: his plan's windows, what the city spends of them, and the daily report (Task 39).
-  const treasuryPage = createTreasury(document.body, { listen, onDismiss: toCity });
+  const treasuryPage = createTreasury(document.body, { listen, onDismiss: toCity, city: osCity, flyToQuarter });
 
   // A district's own page: its market switches, label, checks, network, halt, jobs and floors (Task 40).
   const districtPage = createDistrictPage(document.body, { listen, onDismiss: toCity });

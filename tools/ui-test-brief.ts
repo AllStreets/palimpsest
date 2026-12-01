@@ -421,8 +421,8 @@ export async function briefChecks(page: Page, check: Check, shots: string): Prom
       check(await within(page, 3000, async () => /today's limit of 60%, set by you until midnight/.test((await sheet.locator('.brief-usage').textContent()) ?? '')), 'the usage line says so');
       check((await usageRow.locator('.brief-act[data-action="cap"]').count()) === 1, 'and he can change it again from here while it holds');
       await go(page, '#/treasury');
-      const five = page.locator('.sheet.treasury .meter[data-window="five"]');
-      check(await within(page, 6000, async () => /today's limit 60%/i.test((await five.textContent()) ?? '')), `the treasury shows "today's limit 60%" beside the five-hour meter (${((await five.locator('.meter-today').textContent().catch(() => '')) ?? '').trim()})`);
+      const five = page.locator('.sheet.treasury .treasury-window[data-window="five"]');
+      check(await within(page, 6000, async () => /today's limit 60%/i.test((await five.textContent()) ?? '')), `the treasury shows "today's limit 60%" beside the five-hour window (${((await five.locator('.treasury-window-note').textContent().catch(() => '')) ?? '').trim()})`);
       check(/set by you/.test((await five.textContent()) ?? ''), 'set by him');
       await go(page, '#/brief');
       await within(page, 4000, async () => (await sheet.locator('.brief-item').count()) > 0);

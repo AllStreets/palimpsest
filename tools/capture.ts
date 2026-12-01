@@ -2057,9 +2057,9 @@ function shots(city: District[]): Record<string, (page: Page) => Promise<void>> 
     },
 
     async treasury(page) {
-      // A fresh reading of the sample plan, so the meters read as they do in use: the one reading Settings shows too.
+      // A fresh reading of the sample plan, so the windows read as they do in use: the one reading Settings shows too.
       await freshReading();
-      await openHash(page, '#/treasury', '.sheet.treasury .meter');
+      await openHash(page, '#/treasury', '.sheet.treasury .treasury-window');
       await shoot(page, 'treasury');
       await openHash(page, '#/', 'body[data-route="city"]');
     },

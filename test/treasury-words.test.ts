@@ -269,3 +269,37 @@ function sampleView(): import('../shared/types.js').TreasuryView {
     school: { enabled: false, trainedSeconds: 0 },
   } as import('../shared/types.js').TreasuryView;
 }
+
+// ---------------------------------------------------------------- stage 5 Task 5: the rebuilt screen's words
+
+test('beamPayers: the rows stand under two payers too, in the beam’s order; noBeamWords says why there is no beam', () => {
+  const one = { ...sampleWeek(), total: 40, firms: [{ firmId: 'quickset', credits: 40, usd: 0, entries: 6 }], city: [], models: [] };
+  assert.deepEqual(voiceOf.beamPayers(one, NAMES).map((p) => p.key), ['firm:quickset']);
+  assert.deepEqual(voiceOf.beamPayers(sampleWeek(), NAMES).map((p) => p.key), voiceOf.spendBeam(sampleWeek(), NAMES)!.payers.map((p) => p.key));
+  assert.equal(voiceOf.noBeamWords(one, NAMES, 'today'), 'Only Quickset spent today, so there is no split to draw.');
+  assert.equal(voiceOf.noBeamWords({ ...one, total: 0, firms: [] }, NAMES, 'week'), 'Nothing spent in the last 7 days.');
+});
+
+test('nowReadouts: one readout each, marked by key; a figure never NaN; the school in hours', () => {
+  const v = sampleView();
+  const r = voiceOf.nowReadouts({ ...v, school: { enabled: true, trainedSeconds: 35 * 3600 + 44 * 60 } });
+  assert.deepEqual(r.map((x) => x.key), ['claude', 'local', 'apiruns', 'night', 'api', 'school', 'awake']);
+  assert.equal(r.find((x) => x.key === 'school')!.v, '35 h 44 min');
+  assert.equal(voiceOf.trainedFigure(12 * 60), '12 min');
+  assert.equal(voiceOf.trainedFigure(3600), '1 h');
+  for (const x of r) assert.ok(x.v !== '' && !/NaN|null|undefined/.test(x.v), `${x.key}: ${x.v}`);
+  const busy = voiceOf.nowReadouts({ ...v, interactiveActive: true });
+  assert.equal(busy.at(-1)!.key, 'interactive');
+  assertVoice([...r, ...busy].flatMap((x) => [x.v, x.k ?? '']), 'treasury-words');
+});
+
+test('pauseReadout: the word, then the rest of the title; the sentence behind a hover', () => {
+  const stale = voiceOf.pauseReadout(pauseWords({ reason: 'stale', detail: '' }, { at: NOW - 6 * H, stale: true }, NOW)!);
+  assert.equal(stale.v, 'Paused');
+  assert.equal(stale.k, 'your last usage reading is 6 hours old');
+  assert.match(stale.why, /resume anyway/);
+  const hard = voiceOf.pauseReadout(pauseWords({ reason: 'hard', detail: 'At 90%.' }, null, NOW)!);
+  assert.deepEqual([hard.v, hard.k], ['Paused', 'at the hard stop']);
+  const stopped = voiceOf.pauseReadout(pauseWords({ reason: 'stopped', detail: '' }, null, NOW)!);
+  assert.deepEqual([stopped.v, stopped.k], ['Stopped', 'the stop switch is on']);
+});

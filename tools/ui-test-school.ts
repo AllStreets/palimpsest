@@ -746,23 +746,26 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     await go(page, '#/treasury');
     const t = await api<{ spend: { week: { city: Array<{ kind: string; credits: number; entries: number }> } }; school: { enabled: boolean; trainedSeconds: number } }>(page, '/api/treasury');
     const tsheet = page.locator('.sheet.treasury');
+    // The week's payers: the school's rows stand among them (screens redesign stage 5, Task 5).
+    await tsheet.locator('.treasury-period .os-radio[data-value="week"]').click({ timeout: 8000 }).catch(() => undefined);
     for (const kind of ['school', 'train']) {
       const k = t.spend.week.city.find((x) => x.kind === kind);
-      const row = tsheet.locator(`.spend-firms .spend-row[data-kind="${kind}"]`);
+      const row = tsheet.locator(`.treasury-row[data-payer="kind:${kind}"]`);
       check(!!k && k.entries > 0 && (await within(page, 8000, async () => (await row.count()) === 1)), `the treasury lists the ${kind} spend from its credits rows (${k ? `${k.credits} credits, ${k.entries} entries` : 'none'})`);
-      if (k) check(((await row.locator('.c-n').textContent()) ?? '').trim() === String(k.entries), `with its entries (${await row.locator('.c-n').textContent()})`);
+      if (k) check(new RegExp(`(^|\\D)${k.entries}\\s*entr`).test((await row.locator('.treasury-reads').textContent()) ?? ''), `with its entries (${await row.locator('.treasury-reads').textContent()})`);
+      if (k) check((await row.getAttribute('data-target')) === `kind:${kind}`, 'and pins the campus clock');
     }
     {
-      const row = tsheet.locator('.spend-firms .spend-row[data-kind="school"]');
-      await row.locator('.spend-open').click();
-      const entries = row.locator('xpath=following-sibling::*[1]').locator('.entry');
+      const row = tsheet.locator('.treasury-row[data-payer="kind:school"]');
+      await row.locator('.treasury-open').click();
+      const entries = row.locator('.treasury-entries .entry');
       check(await within(page, 6000, async () => (await entries.count()) > 0 && /School call/.test((await entries.first().textContent()) ?? '')), `the school's row opens to its own entries (${await entries.count()})`);
-      await row.locator('.spend-open').click();
+      await row.locator('.treasury-open').click();
     }
-    const line = ((await tsheet.locator('.now-row[data-now="school"] .now-val').textContent()) ?? '').trim();
+    const line = ((await tsheet.locator('.treasury-now .os-readout[data-now="school"]').textContent()) ?? '').trim();
     const h = Math.floor(t.school.trainedSeconds / 3600);
     const m = Math.floor((t.school.trainedSeconds % 3600) / 60);
-    check(t.school.trainedSeconds > 0 && line === `Trained ${h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`} on power this week.`, `the treasury says how long the school trained (${line})`);
+    check(t.school.trainedSeconds > 0 && line.startsWith(h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`), `the treasury says how long the school trained (${line})`);
     await tsheet.locator('.treasury-now').evaluate((s) => {
       const body = s.closest('.sheet-body') as HTMLElement;
       body.scrollTop += s.getBoundingClientRect().top - body.getBoundingClientRect().top - 24;
