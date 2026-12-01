@@ -31,6 +31,13 @@
  * estimate and its EV are worked out fresh. His edit of the job, or the
  * school changing the agent, changes the key and buys a new plan.
  *
+ * Price shading (Dec 1): at the award, a bid, fresh or kept, whose expected
+ * value is not above zero at its asked price is shaded down to the largest
+ * whole price that leaves SHADE_MARGIN, if that is still no lower than the
+ * firm's expected cost for the work (`expectedCost`). The shaded bid keeps
+ * `askedPrice`; its `price` is what the firm is paid, and the stored bid is
+ * rewritten so the treasury, the run and replay read it.
+ *
  * Storage: each bid, and each agent that sat out, is a row in `bids` keyed
  * to the job and to the round (the window's `bidsCloseAt`), so a job that
  * reopens starts its next round clean.
@@ -42,15 +49,15 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 
-import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, expectedValue, planInput, roundOpen } from '../../shared/market-rules.js';
+import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadedPrice } from '../../shared/market-rules.js';
 import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { query, record } from '../ledger.js';
-import { appraise } from '../school/hooks.js';
+import { appraise, appraiseCost } from '../school/hooks.js';
 import { getSettings } from '../settings.js';
 import { chargesItself } from './anthropic-api.js';
-import { acquire, callPaused, charge, creditsFor, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, unattended } from './budget.js';
+import { acquire, callPaused, charge, creditsFor, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, SPEND_KINDS, unattended } from './budget.js';
 import { agent as agentById, firm, listAgents } from './firms.js';
 import { job as storedJob, transition } from './jobs.js';
 import { EXCHANGE, siteOf, startTrip, whereIs } from './trips.js';
@@ -406,7 +413,8 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
     // It calls nothing, but a re-bid that won could not start while the budget holds its model: it sits out as a fresh plan would.
     const held = callPaused(a.model, PLAN_ESTIMATE * votes(a), now, 'plan');
     if (held) return sitOut(cur, round, a, refusalText(held), clock());
-    const again = { plan: kept.plan, price: kept.price, confidence: kept.confidence };
+    // A kept bid the award shaded is bid again at what the agent asked; the award shades it afresh.
+    const again = { plan: kept.plan, price: kept.askedPrice ?? kept.price, confidence: kept.confidence };
     return place(cur, round, a, again, { planKey, reusedFrom: kept.reusedFrom ?? kept.id, cost: 0, calls: 0, by: 'budget' }, clock);
   }
 
@@ -595,12 +603,84 @@ function weighed(j: Job, bids: readonly Bid[]): Weighed[] | null {
   return out;
 }
 
+/** The firm's expected cost for a bid's work, and where the figure came from, in words for the award's `why`. */
+interface Cost {
+  cost: number;
+  source: NonNullable<Bid['shadeCostSource']>;
+  words: string;
+}
+
+/**
+ * What the work of a bid is expected to cost its firm (Dec 1, price
+ * shading): the trusted cost appraiser's estimate; else the mean of what
+ * the agent's last RUN_COST_WINDOW finished runs on the job's tier cost its
+ * firm; else DEFAULT_RUN_COST for the tier.
+ */
+export function expectedCost(j: Job, b: Pick<Bid, 'firmId' | 'agentId' | 'plan' | 'price' | 'confidence'>): Cost {
+  const est = appraiseCost(j, b);
+  if (est !== null) return { cost: cents(est), source: 'appraiser', words: "the appraiser's estimate" };
+  const kinds = SPEND_KINDS.map(() => '?').join(', ');
+  const runs = openDb()
+    .prepare(
+      `SELECT COALESCE((SELECT SUM(c.amount) FROM credits c WHERE c.run_id = r.id AND c.firm_id = ? AND c.kind IN (${kinds})), 0) AS credits
+       FROM runs r JOIN jobs j ON j.id = r.job_id
+       WHERE json_extract(r.json, '$.agentId') = ? AND r.stage IN ('waiting', 'done') AND json_extract(j.json, '$.tier') = ?
+       ORDER BY json_extract(r.json, '$.startedAt') DESC, r.id DESC LIMIT ?`,
+    )
+    .all(b.firmId, ...SPEND_KINDS, b.agentId, j.tier, RUN_COST_WINDOW) as Array<{ credits: number }>;
+  if (runs.length > 0) {
+    const mean = runs.reduce((s, r) => s + r.credits, 0) / runs.length;
+    const words = runs.length === 1 ? `the agent's one ${j.tier} run` : `the mean of the agent's last ${runs.length} ${j.tier} runs`;
+    return { cost: cents(mean), source: 'record', words };
+  }
+  return { cost: DEFAULT_RUN_COST[j.tier], source: 'default', words: `the default for a ${j.tier} job` };
+}
+
+function cents(x: number): number {
+  return Math.round(x * 100) / 100;
+}
+
+/** A bid as the award ranks it after shading: the bid (shaded or not), the pass probability it was ranked on and its EV there, and a line for the `why`. */
+interface Shaded {
+  bid: Bid;
+  p: number;
+  ev: number;
+  line: string | null;
+}
+
+/**
+ * Shades a bid at the award (Dec 1) on pass probability `p` (its calibrated
+ * one, or the school-weighed one when that decides the award). A bid whose
+ * EV at its asked price is above zero is left alone. Otherwise it is shaded
+ * to the largest whole price that leaves SHADE_MARGIN, when that price is
+ * no lower than the firm's expected cost; when it would be, the bid is left
+ * at its asked price and the `why` says so. `cost` reads each bid's expected
+ * cost once per award.
+ */
+function shade(j: Job, b: Bid, p: number, cost: (b: Bid) => Cost): Shaded {
+  const ev = expectedValue(p, j.value, b.price);
+  if (ev > 0) return { bid: b, p, ev, line: null };
+  const reach = Math.floor(tidy(p * j.value - SHADE_MARGIN));
+  if (reach < MIN_PRICE || reach >= b.price) return { bid: b, p, ev, line: null };
+  const c = cost(b);
+  const name = nameOf(b.agentId);
+  const price = shadedPrice(p, j.value, b.price, c.cost);
+  if (price === null) return { bid: b, p, ev, line: `${name} could not be shaded: ${reach} would be below the expected cost of ${creditsText(c.cost)} (${c.words}).` };
+  const shaded: Bid = { ...b, askedPrice: b.price, price, ev: expectedValue(b.calibrated, j.value, price), shadeCost: c.cost, shadeCostSource: c.source };
+  return {
+    bid: shaded,
+    p,
+    ev: expectedValue(p, j.value, price),
+    line: `${name} asked ${creditsText(b.price)} and was shaded to ${price}, still above the expected cost of ${creditsText(c.cost)} (${c.words}).`,
+  };
+}
+
 function nameOf(agentId: string): string {
   return listAgents().find((x) => x.id === agentId)?.name ?? agentId;
 }
 
 function describe(b: Bid): string {
-  return `${nameOf(b.agentId)} (${b.firmId}) at ${b.price} credits, confidence ${b.confidence}, calibrated ${b.calibrated}, EV ${b.ev}`;
+  return `${nameOf(b.agentId)} (${b.firmId}) at ${b.price} credits${b.askedPrice !== undefined ? ` (asked ${b.askedPrice})` : ''}, confidence ${b.confidence}, calibrated ${b.calibrated}, EV ${b.ev}`;
 }
 
 /**
@@ -619,14 +699,22 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
   const everyone = eligibleAgents(cur).every((a) => answered.has(a.id));
   if (now < Date.parse(cur.bidsCloseAt) && !everyone) return null;
 
-  const phase2 = [...bids].sort(better);
+  // Price shading (Dec 1): each bid, fresh or kept, is shaded on the pass probability the award ranks it by, before it is ranked.
+  const costs = new Map<string, Cost>();
+  const costOf = (b: Bid): Cost => costs.get(b.id) ?? (costs.set(b.id, expectedCost(cur, b)), costs.get(b.id)!);
+  const phase2Shaded = bids.map((b) => shade(cur, b, b.calibrated, costOf));
+  const phase2 = phase2Shaded.map((s) => s.bid).sort(better);
   const plain = phase2.find((b) => b.ev > 0) ?? null;
   // Decision 14: with a trusted appraiser and the school on, each bid's pass probability is the mean of its calibrated confidence and the appraisal.
-  const school = weighed(cur, bids);
+  const school = weighed(cur, bids)?.map((w) => shade(cur, w.bid, w.p, costOf)) ?? null;
   const schoolRanked = school ? [...school].sort(betterWeighed) : null;
   const ranked = schoolRanked ? schoolRanked.map((w) => w.bid) : phase2;
   const chosen = schoolRanked ? (schoolRanked.find((w) => w.ev > 0)?.bid ?? null) : plain;
   const moved = school !== null && (chosen?.id ?? null) !== (plain?.id ?? null);
+  const shadeLines = (school ?? phase2Shaded)
+    .filter((s) => s.line !== null)
+    .sort((x, y) => ranked.indexOf(x.bid) - ranked.indexOf(y.bid))
+    .map((s) => s.line as string);
   // Rounds in a row with no award, this one included, and the wait they earn (economy change A).
   // A round the budget held a firm out of does not count: the same firms might bid once it opens.
   // Its wait still grows with the empty rounds in a row, held ones included, or the firms that can bid
@@ -652,6 +740,7 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
     if (budgetHeld) parts.push('The budget held some firms out of this round, so it does not count toward the run of empty rounds, and the job opens again early once the budget lets those firms bid.');
     if (bids.length) parts.push(`Considered: ${ranked.map(describe).join('; ')}.`);
   }
+  parts.push(...shadeLines);
   if (satOut.length) parts.push(`Sat out: ${satOut.map((s) => `${nameOf(s.agentId)} (${s.reason})`).join('; ')}.`);
   if (moved) parts.push(`The appraiser moved the award: without it, ${plain ? describe(plain) : 'no bid'} would have been chosen.`);
   const why = parts.join(' ');
@@ -675,6 +764,8 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
     ...(school ? { appraisals: Object.fromEntries(school.map((w) => [w.bid.id, w.bid.appraisal])) } : {}),
     ...(moved ? { appraiserMoved: true } : {}),
   };
+  // A shaded winner is stored as shaded, so the run, the treasury and replay read the price it is paid.
+  if (chosen?.askedPrice !== undefined) saveRow(chosen.id, cur.id, { round: cur.bidsCloseAt, bid: chosen });
   if (chosen) transition(cur, 'awarded', { awardedBid: chosen.id });
   else transition(cur, 'open', { bidsCloseAt: null, awardedBid: null });
   record('job.awarded', data);

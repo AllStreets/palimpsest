@@ -57,7 +57,7 @@ import { PR_CLOSED_REASON } from '../market/ship.js';
 import { getRepo } from '../repos.js';
 import { getSettings } from '../settings.js';
 import { bidRaw, durabilityRaw, latestInspection, repoAcceptShare, repoApprovalShare, runDiff, setDistilPredict, tasteRaw } from './datasets.js';
-import { acting, noteRevert, setAppraiserHook, setPendingHook, suspendPair } from './hooks.js';
+import { acting, noteRevert, setAppraiserHook, setCostHook, setPendingHook, suspendPair } from './hooks.js';
 import { loadCurrent, skewedKinds } from './nets.js';
 import { ci } from './stats.js';
 
@@ -265,6 +265,23 @@ export function appraiseBid(job: Job, bid: Pick<Bid, 'firmId' | 'agentId' | 'pla
     const a = agent(bid.agentId);
     const got = predict('appraiser-pass', bidRaw(job, bid, a, getRepo(job.repo), standingOf(bid.firmId), a?.model ?? ''));
     return got ? Math.min(1, Math.max(0, got.p)) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The appraiser's estimate of the credits a bid's run would cost (Dec 1,
+ * price shading), or null: the school off, no trusted `appraiser-cost`, or
+ * a failure inside it. The net learns log1p of a run's credits, so its
+ * answer is turned back with expm1.
+ */
+export function appraiseBidCost(job: Job, bid: Pick<Bid, 'firmId' | 'agentId' | 'plan' | 'price' | 'confidence'>): number | null {
+  try {
+    if (!getSettings().school.enabled) return null;
+    const a = agent(bid.agentId);
+    const got = predict('appraiser-cost', bidRaw(job, bid, a, getRepo(job.repo), standingOf(bid.firmId), a?.model ?? ''));
+    return got ? Math.max(0, Math.expm1(got.p)) : null;
   } catch {
     return null;
   }
@@ -657,5 +674,6 @@ setPendingHook((job, r, now, inspection) => {
   registerPrediction(job, r, now, inspection);
 });
 setAppraiserHook(appraiseBid);
+setCostHook(appraiseBidCost);
 // ... and distillation asks the real master, on what it would read before his decision.
 setDistilPredict(predict, (job, r, _kind, now, inspection) => masterInputs(job, r, now, inspection));

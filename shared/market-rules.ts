@@ -153,6 +153,37 @@ export function expectedValue(calibratedP: number, value: number, price: number)
 }
 
 /**
+ * Price shading (Dec 1): the least expected value a bid shaded at the award
+ * must keep, in credits. A bid whose expected value is not above zero at
+ * its asked price is shaded down to the largest whole price that leaves at
+ * least this much.
+ */
+export const SHADE_MARGIN = 0.5;
+/** How many of an agent's latest finished runs on a tier its expected cost there is the mean of. */
+export const RUN_COST_WINDOW = 10;
+/**
+ * What the work is taken to cost a firm when neither a trusted appraiser
+ * nor the agent's own runs on the tier say: half the tier's value. The real
+ * runs have cost about 5 credits on low and normal jobs, so this is high on
+ * purpose, and a firm with no record is rarely shaded.
+ */
+export const DEFAULT_RUN_COST: Record<Tier, number> = { low: 10, normal: 30, high: 75 };
+
+/**
+ * The price a bid is shaded to at the award, or null when it is not shaded
+ * (Dec 1). Only a bid whose expected value at `asked` is not above zero is
+ * shaded: to the largest whole price at which p x value - price is at least
+ * SHADE_MARGIN. It is null when that price is not below `asked`, is under
+ * MIN 1, or is below `cost`, the firm's expected cost for the work.
+ */
+export function shadedPrice(p: number, value: number, asked: number, cost: number): number | null {
+  if (expectedValue(p, value, asked) > 0) return null;
+  const price = Math.floor(tidy(p * value - SHADE_MARGIN));
+  if (!Number.isFinite(price) || price < 1 || price >= asked || price < cost) return null;
+  return price;
+}
+
+/**
  * Mean of (confidence - outcome) over the last OVERCLAIM_WINDOW resolved bids
  * (oldest first, most recent last), clamped to [0, 1]. NEW_AGENT_OVERCLAIM
  * when there are none. A firm's, for its page.

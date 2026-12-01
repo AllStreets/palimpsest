@@ -41,6 +41,8 @@ export type ActingHook = (jobId: string) => boolean;
 let pending: PendingHook | null = null;
 let actingNow: ActingHook | null = null;
 let appraiser: AppraiserHook | null = null;
+/** The trusted `appraiser-cost` net's estimate of a run's credits for a bid, or null (Dec 1, price shading). */
+let costAppraiser: AppraiserHook | null = null;
 let suspending: SuspendHook | null = null;
 let reverted: RevertHook | null = null;
 
@@ -52,6 +54,11 @@ export function setPendingHook(fn: PendingHook | null): void {
 /** Installs the appraiser the award asks (decisions.ts does, once), or `null` for none. */
 export function setAppraiserHook(fn: AppraiserHook | null): void {
   appraiser = fn;
+}
+
+/** Installs the cost appraiser the award's price shading asks (decisions.ts does, once), or `null` for none. */
+export function setCostHook(fn: AppraiserHook | null): void {
+  costAppraiser = fn;
 }
 
 /** Installs what suspends a pair (autonomy.ts does, once; decisions.ts cannot import it without a cycle), or `null` for nothing. */
@@ -110,6 +117,17 @@ export function notePending(job: Job, run: Run | null, now: number = Date.now(),
 }
 
 /** The appraiser's estimate for a bid, or null: none installed, nothing to say, or a failure. Never throws. */
+/** The trusted cost appraiser's estimate of the credits the work would cost the firm, or null: nothing installed, nothing to say, or a throw. */
+export function appraiseCost(job: Job, bid: Parameters<AppraiserHook>[1]): number | null {
+  if (!costAppraiser) return null;
+  try {
+    const c = costAppraiser(job, bid);
+    return typeof c === 'number' && Number.isFinite(c) ? Math.max(0, c) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function appraise(job: Job, bid: Parameters<AppraiserHook>[1]): number | null {
   if (!appraiser) return null;
   try {

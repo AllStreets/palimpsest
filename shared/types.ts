@@ -288,6 +288,17 @@ export interface Bid {
   planKey?: string;
   /** The bid whose plan, price and confidence this one bids again with no plan call (Dec 1); absent on a bid that made its own. */
   reusedFrom?: string;
+  /**
+   * The price the agent asked, on a bid the award shaded (Dec 1): its EV was
+   * not above zero there, so the award took the largest whole price that
+   * keeps SHADE_MARGIN, no lower than `shadeCost`. `price` is then the
+   * shaded price, the one the firm is paid. Absent on a bid not shaded.
+   */
+  askedPrice?: number;
+  /** The firm's expected cost for the work that floored the shading. */
+  shadeCost?: number;
+  /** Where `shadeCost` came from: the trusted cost appraiser, the agent's own runs on the tier, or the tier's default. */
+  shadeCostSource?: 'appraiser' | 'record' | 'default';
 }
 
 /**

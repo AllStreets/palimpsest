@@ -15,8 +15,8 @@ import type { PlanInput, Provider, Usage } from '../engine/market/provider.js';
 import { resetProviders, setProvider } from '../engine/market/providers.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { agentCalibration } from '../engine/market/reputation.js';
-import { calibrated, expectedValue, planInput, repoMarketDefaults } from '../shared/market-rules.js';
-import type { Agent, Firm, Job, ModelRef, Repo, Tier } from '../shared/types.js';
+import { calibrated, expectedValue, planInput, repoMarketDefaults, TIER_VALUE } from '../shared/market-rules.js';
+import type { Agent, Bid, Firm, Job, ModelRef, Repo, Tier } from '../shared/types.js';
 import { broken, installNet, netOf } from './school-fixtures.js';
 
 const MIN = 60_000;
@@ -308,7 +308,8 @@ test('award waits for the window unless every agent has bid or sat out', async (
 
 test('no positive EV moves the job back to open', async () => {
   addAgent('dear', 'alpha', 'ollama:qwen');
-  script({ dear: { price: 60, confidence: 0.6 } });
+  // 0.3 x 0.85 x 60 is 15.3: even shaded to 14 it is under the 30 a normal job is taken to cost a firm with no record.
+  script({ dear: { price: 60, confidence: 0.3 } });
   const j = bidding();
   await collectBids(j, NOW);
   assert.equal(award(job(j.id) as Job, NOW + 1), null);
@@ -851,8 +852,8 @@ test('a round that the budget held a firm out of is not counted, but its wait st
   nightHeld();
   addAgent('claudia', 'alpha', 'claude:sonnet');
   addAgent('local', 'beta', 'ollama:qwen');
-  // The one local firm bids far above the job's worth, so no bid is worth its price.
-  script({ local: { price: 500, confidence: 0.9 } });
+  // The one local firm bids far above the job's worth and too unsure to be shaded under it, so no bid is worth its price.
+  script({ local: { price: 500, confidence: 0.3 } });
   const j = bidding('normal');
   let t = NOW;
   for (let k = 1; k <= 4; k++) {
@@ -872,7 +873,7 @@ test('a round that the budget held a firm out of is not counted, but its wait st
 test('a real empty round still escalates', async () => {
   const { coolOff } = await import('../engine/market/bids.js');
   addAgent('local', 'beta', 'ollama:qwen');
-  script({ local: { price: 500, confidence: 0.9 } });
+  script({ local: { price: 500, confidence: 0.3 } });
   const j = bidding('normal');
   let t = NOW;
   const waits: number[] = [];
@@ -933,7 +934,7 @@ test('a held job reopens as soon as a blocked kind of firm can bid again', async
   nightHeld();
   addAgent('claudia', 'alpha', 'claude:sonnet');
   addAgent('local', 'beta', 'ollama:qwen');
-  script({ local: { price: 500, confidence: 0.9 } });
+  script({ local: { price: 500, confidence: 0.3 } });
   const j = bidding('normal');
   const at = await round(j, NOW, true);
   assert.equal(coolOff(j.id).budgetHeld, true);
@@ -950,7 +951,7 @@ test('a stale reading that holds the Claude firms out lengthens the wait each ro
   // No usage reading: the Claude firm is held out as stale. The local firm bids every round, never worth its price.
   addAgent('ashlar', 'alpha', 'claude:sonnet');
   addAgent('kiln', 'beta', 'ollama:qwen');
-  script({ kiln: { price: 500, confidence: 0.9 } });
+  script({ kiln: { price: 500, confidence: 0.3 } });
   const j = bidding('normal');
   let t = NOW;
   let at = NOW;
@@ -1026,6 +1027,8 @@ function reopen(j: Job, t: number): number {
 test('an agent bids its kept plan again when the job reopens unchanged: no plan call, nothing charged, the award math fresh', async () => {
   reading();
   addAgent('sabine', 'meridian', 'claude:sonnet');
+  // Her normal runs cost 45, so the award cannot shade her 50 to the 40 that would clear zero.
+  pastRuns('sabine', 'meridian', 'normal', [45]);
   const seen = script({ sabine: { plan: '1. Read the header.\n2. Fix it.', price: 50, confidence: 0.8, usage: { weightedTokens: 4200, credits: 0.7 } } });
   const j = bidding('normal');
   const first = await collectBid(j, eligibleAgents(j)[0], NOW);
@@ -1064,6 +1067,7 @@ test('an agent bids its kept plan again when the job reopens unchanged: no plan 
 test('a kept plan sits out while the budget holds its model, as a fresh plan would, and is bid again once it opens', async () => {
   reading();
   addAgent('sabine', 'meridian', 'claude:sonnet');
+  pastRuns('sabine', 'meridian', 'normal', [45]);
   const seen = script({ sabine: { price: 50, confidence: 0.8 } });
   const j = bidding('normal');
   await collectBid(j, eligibleAgents(j)[0], NOW);
@@ -1103,7 +1107,9 @@ test('his edit of the job, or a change to the agent, buys a new plan', async () 
   const { setTier } = await import('../engine/market/jobs.js');
   reading();
   addAgent('sabine', 'meridian', 'claude:sonnet');
-  // Priced at the job's whole value, so no round awards it.
+  // Priced at the job's whole value, and her runs cost too much to shade it, so no round awards it.
+  pastRuns('sabine', 'meridian', 'normal', [45]);
+  pastRuns('sabine', 'meridian', 'high', [110]);
   const seen = script({ sabine: { price: 500, confidence: 0.8, usage: { weightedTokens: 4200, credits: 0.7 } } });
   const j = bidding('normal');
   await collectBid(j, eligibleAgents(j)[0], NOW);
@@ -1170,4 +1176,166 @@ test('the key a plan is kept under reads the job and the agent, not the firm exa
   ]) {
     assert.notEqual(other, key);
   }
+});
+
+// ---------------------------------------------------------------- price shading at the award (Dec 1)
+
+/** Finished runs by `agentId` on merged jobs of `tier`, each costing its firm the credits given, oldest first. */
+function pastRuns(agentId: string, firmId: string, tier: Tier, costs: number[], from = NOW - 10 * HOUR): void {
+  costs.forEach((credits, k) => {
+    const id = `past-${agentId}-${tier}-${k}-${from}`;
+    const runId = `run-${id}`;
+    const at = new Date(from + k * MIN).toISOString();
+    const pastJob: Job = {
+      id,
+      repo: FULL,
+      source: 'manual',
+      issue: null,
+      url: null,
+      title: `An earlier job ${id}`,
+      body: '',
+      scope: ['**'],
+      acceptance: [],
+      tier,
+      value: TIER_VALUE[tier],
+      status: 'merged',
+      attempts: 1,
+      postedAt: at,
+      bidsCloseAt: null,
+      awardedBid: null,
+      runId,
+      floorId: null,
+      closedAt: at,
+      excludedFirms: [],
+      haltedFrom: null,
+    };
+    openDb().prepare('INSERT INTO jobs (id, repo, status, json) VALUES (?, ?, ?, ?)').run(id, FULL, 'merged', JSON.stringify(pastJob));
+    openDb().prepare('INSERT INTO runs (id, job_id, repo, stage, json) VALUES (?, ?, ?, ?, ?)').run(runId, id, FULL, 'done', JSON.stringify({ id: runId, jobId: id, agentId, firmId, stage: 'done', startedAt: at }));
+    openDb().prepare('INSERT INTO credits (at, firm_id, run_id, kind, amount, usd, json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(at, firmId, runId, 'run', credits, 0, '{}');
+  });
+}
+
+/** Sabine of Dec 1: twenty resolved bids of her own that put her overclaim at 0.261, so 0.78 calibrates to 0.57642. */
+function sabine(over: Partial<Agent> = {}): Agent {
+  history('meridian', 'sabine', 0.87, false, 6);
+  history('meridian', 'sabine', 1, true, 14);
+  return addAgent('sabine', 'meridian', 'ollama:qwen', { name: 'Sabine Okoro', ...over });
+}
+
+const awardEntry = (jobId: string) => entries().filter((e) => e.kind === 'job.awarded' && (e.data as { jobId: string }).jobId === jobId).at(-1)!.data as { why: string; chosen: Bid | null; considered: Bid[] };
+
+test('the live case of Dec 1: Sabine asks 12 on a low job at EV -0.47 and is shaded to 11, EV 0.53, still above her cost', async () => {
+  sabine();
+  pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
+  script({ sabine: { price: 12, confidence: 0.78 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  const placed = bidList(j.id).bids[0];
+  assert.equal(placed.calibrated, 0.57642);
+  assert.equal(placed.ev, -0.4716);
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.ok(chosen);
+  assert.equal(chosen.price, 11);
+  assert.equal(chosen.askedPrice, 12);
+  assert.equal(chosen.ev, 0.5284);
+  assert.equal(chosen.shadeCost, 6);
+  assert.equal(chosen.shadeCostSource, 'record');
+  assert.equal(job(j.id)?.status, 'awarded');
+  const d = awardEntry(j.id);
+  assert.equal(d.chosen?.price, 11);
+  assert.equal(d.chosen?.askedPrice, 12);
+  assert.match(d.why, /Sabine Okoro asked 12 and was shaded to 11, still above the expected cost of 6 \(the mean of the agent's last 3 low runs\)\./);
+  assert.doesNotMatch(d.why, /—|--|\p{Extended_Pictographic}/u);
+  // The firm is paid the shaded price: the stored bid the treasury reads carries it, and the advance is half of it.
+  const { winningBid, advanceMicro } = await import('../engine/market/treasury.js');
+  assert.equal(winningBid(job(j.id) as Job)?.price, 11);
+  assert.equal(advanceMicro(11), 5_500_000);
+  // Replay rebuilds the shaded bid as the store keeps it.
+  const { verifyReplay } = await import('../engine/market/replay.js');
+  assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
+});
+
+test('a bid that would have to go below its firm’s expected cost is not shaded, and loses', async () => {
+  sabine();
+  pastRuns('sabine', 'meridian', 'low', [11.5, 12, 12.5]);
+  script({ sabine: { price: 12, confidence: 0.78 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  assert.equal(award(job(j.id) as Job, NOW + 1), null);
+  assert.equal(job(j.id)?.status, 'open');
+  const d = awardEntry(j.id);
+  assert.equal(d.considered[0].price, 12);
+  assert.equal(d.considered[0].askedPrice, undefined);
+  assert.match(d.why, /Sabine Okoro could not be shaded: 11 would be below the expected cost of 12 \(the mean of the agent's last 3 low runs\)\./);
+});
+
+test('a bid with a positive expected value at its asked price is not shaded', async () => {
+  sabine();
+  pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
+  script({ sabine: { price: 10, confidence: 0.78 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.equal(chosen?.price, 10);
+  assert.equal(chosen?.ev, 1.5284);
+  assert.equal(chosen?.askedPrice, undefined);
+  assert.doesNotMatch(awardEntry(j.id).why, /shaded/);
+});
+
+test('a kept plan is shaded too, and an agent with no runs on the tier is floored at the tier default', async () => {
+  sabine();
+  // Her low runs have cost 12 a time: the first round cannot shade her.
+  pastRuns('sabine', 'meridian', 'low', [12, 12, 12]);
+  const seen = script({ sabine: { price: 12, confidence: 0.78 } });
+  const j = bidding('low');
+  const first = await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.ok(first);
+  const t = reopen(j, NOW + 1);
+  // Cheaper runs since: her last ten now average (3 x 12 + 7 x 2) / 10 = 5.
+  pastRuns('sabine', 'meridian', 'low', [2, 2, 2, 2, 2, 2, 2], NOW - HOUR);
+  const again = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
+  assert.equal(again?.reusedFrom, first.id);
+  assert.equal(again?.price, 12);
+  assert.equal(seen.length, 1);
+  const chosen = award(job(j.id) as Job, t + 1);
+  assert.equal(chosen?.id, again?.id);
+  assert.equal(chosen?.price, 11);
+  assert.equal(chosen?.askedPrice, 12);
+  assert.equal(chosen?.shadeCost, 5);
+
+  // A new hire with no runs: the floor is half a low job's value, 10.
+  sabine({ retired: true, retiredReason: 'out of the way' });
+  addAgent('nova', 'kiln', 'ollama:qwen', { name: 'Nova Reyes' });
+  script({ nova: { price: 12, confidence: 0.7 } });
+  const k = bidding('low');
+  await collectBids(k, NOW);
+  // The new agent overclaim: 0.7 x 0.85 = 0.595, so 11.9 - 12 is below zero and 11 leaves 0.9.
+  const nova = award(job(k.id) as Job, NOW + 2);
+  assert.equal(nova?.price, 11);
+  assert.equal(nova?.ev, 0.9);
+  assert.equal(nova?.shadeCost, 10);
+  assert.equal(nova?.shadeCostSource, 'default');
+  assert.match(awardEntry(k.id).why, /Nova Reyes asked 12 and was shaded to 11, still above the expected cost of 10 \(the default for a low job\)\./);
+});
+
+test('with a trusted appraiser the shading reads the school-weighed pass probability, and its cost estimate is the floor', async () => {
+  reading();
+  schoolOn(true);
+  sabine();
+  // Her own runs would floor her at 12; the trusted cost appraiser says 3.
+  pastRuns('sabine', 'meridian', 'low', [12, 12, 12]);
+  installNet(netOf('appraiser-pass', 1, [], Math.log(0.4 / 0.6)));
+  installNet(netOf('appraiser-cost', 1, [], Math.log1p(3)));
+  script({ sabine: { price: 12, confidence: 0.78 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  // Weighed: (0.57642 + 0.4) / 2 = 0.48821, so 9.76 breaks even and 9 leaves 0.76.
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.equal(chosen?.price, 9);
+  assert.equal(chosen?.askedPrice, 12);
+  assert.equal(chosen?.shadeCost, 3);
+  assert.equal(chosen?.shadeCostSource, 'appraiser');
+  assert.match(awardEntry(j.id).why, /Sabine Okoro asked 12 and was shaded to 9, still above the expected cost of 3 \(the appraiser's estimate\)\./);
+  const { verifyReplay } = await import('../engine/market/replay.js');
+  assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
 });

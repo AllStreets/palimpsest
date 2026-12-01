@@ -14,6 +14,8 @@ import {
   CREDITS_PER_USD,
   eraForScore,
   expectedValue,
+  shadedPrice,
+  SHADE_MARGIN,
   HARNESS_KEY,
   HIRE_FEE,
   isBankrupt,
@@ -434,4 +436,19 @@ test('a benched firm is never bankrupt, and its clock stands where the bench beg
   assert.equal(isBankrupt(since, now), true);
   assert.equal(isBankrupt(since, now, new Date(now - 50 * H).toISOString()), false, 'benched: the clock is paused');
   assert.equal(isBankrupt(since, now, null), true);
+});
+
+test('shadedPrice shades a bid just short of break-even to the largest whole price that keeps the margin, never below cost', () => {
+  assert.equal(SHADE_MARGIN, 0.5);
+  // The live case of Dec 1: 0.57642 x 20 = 11.53, so 11 leaves 0.53.
+  assert.equal(shadedPrice(0.57642, 20, 12, 6), 11);
+  assert.ok(expectedValue(0.57642, 20, 11) >= SHADE_MARGIN);
+  // Below the firm's expected cost: not shaded.
+  assert.equal(shadedPrice(0.57642, 20, 12, 11.5), null);
+  // A bid already above zero is left alone.
+  assert.equal(shadedPrice(0.57642, 20, 10, 0), null);
+  // Exactly at break-even it is shaded too, since the award takes only a value above zero.
+  assert.equal(shadedPrice(0.6, 20, 12, 0), 11);
+  // It never goes under 1.
+  assert.equal(shadedPrice(0.05, 20, 5, 0), null);
 });
