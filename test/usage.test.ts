@@ -596,3 +596,37 @@ test('a session reading missing a window, or with a bad number, is never recorde
   assert.equal(sessionReadingAt(), null);
   assert.equal(latestReading(), null);
 });
+
+// ---------------------------------------------------------------- the reading his statusline takes one second after a reset
+
+test('a reading taken just after the five-hour window reset, which leaves that window out, reads it as reset to zero', () => {
+  // What his statusline really writes: 12% at 01:38, then at 01:50:01, a second after the reset, no five_hour at all.
+  const reset = Math.floor(Date.UTC(2026, 10, 20, 1, 50, 0) / 1000);
+  const week = { used_percentage: 70, resets_at: 1795280400 };
+  mkdirSync(join(tempDir, 'usage'), { recursive: true });
+  const full = { at: reset - 12 * 60, rate_limits: { five_hour: { used_percentage: 12, resets_at: reset }, seven_day: week } };
+  const partial = { at: reset + 1, rate_limits: { seven_day: week } };
+  writeFileSync(join(tempDir, 'usage', 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(partial)}\n`);
+  writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify(partial)}\n`);
+  const r = latestReading();
+  assert.equal(r?.at, (reset + 1) * 1000);
+  assert.deepEqual(r?.fiveHour, { usedPercentage: 0, resetsAt: reset });
+  assert.deepEqual(r?.sevenDay, { usedPercentage: 70, resetsAt: 1795280400 });
+});
+
+test('a window left out long after its last reset, or one that never reset, stays missing', () => {
+  const reset = Math.floor(Date.UTC(2026, 10, 20, 1, 50, 0) / 1000);
+  const week = { used_percentage: 70, resets_at: 1795280400 };
+  mkdirSync(join(tempDir, 'usage'), { recursive: true });
+  const full = { at: reset - 12 * 60, rate_limits: { five_hour: { used_percentage: 12, resets_at: reset }, seven_day: week } };
+  // Twenty minutes past the reset: not the statusline's moment at a reset, so nothing is assumed.
+  const late = { at: reset + 20 * 60, rate_limits: { seven_day: week } };
+  writeFileSync(join(tempDir, 'usage', 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(late)}\n`);
+  writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify(late)}\n`);
+  assert.equal(latestReading()?.fiveHour, null);
+  // Before the window's reset: the window is simply missing.
+  const early = { at: reset - 60, rate_limits: { seven_day: week } };
+  writeFileSync(join(tempDir, 'usage', 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(early)}\n`);
+  writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify(early)}\n`);
+  assert.equal(latestReading()?.fiveHour, null);
+});

@@ -204,6 +204,31 @@ test('a probe past a stale reading still keeps to the city cap', async () => {
   if (!r.ok) assert.equal(r.reason.reason, 'cap');
 });
 
+test('the reading his statusline takes a second after the five-hour reset is no false hard stop', () => {
+  // 12% twelve minutes before the reset, then the reading a second after it, with no five_hour (Nov 18 and 20).
+  const reset = Math.floor(NOW / 1000);
+  const week = { used_percentage: 70, resets_at: Math.floor((NOW + 3 * 24 * HOUR) / 1000) };
+  const full = { at: reset - 12 * 60, rate_limits: { five_hour: { used_percentage: 12, resets_at: reset }, seven_day: week } };
+  const partial = { at: reset + 1, rate_limits: { seven_day: week } };
+  writeFileSync(join(paths().usage, 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(partial)}\n`);
+  writeFileSync(join(paths().usage, 'latest.json'), `${JSON.stringify(partial)}\n`);
+  // He was busy in Claude Code before the reset: 90% of a window at the assumed rate, which the reading already counted.
+  const dir = join(tempDir, 'projects', '-Users-someone-code');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'session.jsonl'),
+    `${JSON.stringify({
+      type: 'assistant',
+      timestamp: new Date(NOW - 2 * HOUR).toISOString(),
+      requestId: 'r',
+      message: { id: 'm', model: 'claude-opus-4-1', usage: { input_tokens: 5_400_000, output_tokens: 0 } },
+    })}\n`,
+  );
+  const t = treasury(NOW + 2000);
+  assert.equal(t.paused, null, JSON.stringify(t.paused));
+  assert.ok(t.fiveHour.estimatedPct < 1, `estimated ${t.fiveHour.estimatedPct}`);
+});
+
 test('no reading at all counts as stale', () => {
   assert.equal(treasury(NOW).paused?.reason, 'stale');
   assert.equal(treasury(NOW).fiveHour.usedPct, null);

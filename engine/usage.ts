@@ -336,11 +336,40 @@ export function sessionReadingAt(): number | null {
 
 /** The newest usage reading: his hook's (`hookReading`) or the city's own sessions', whichever was taken later. */
 export function latestReading(): UsageReading | null {
-  const hook = hookReading();
+  const hook = withResetWindows(hookReading());
   const session = sessionReading();
   if (!session) return hook;
   if (!hook) return session;
   return session.at > hook.at ? session : hook;
+}
+
+/** How soon after a window's reset his statusline may leave that window out of a reading. */
+const RESET_GAP_MS = 10 * 60 * 1000;
+
+/**
+ * Fills a window his statusline left out because it had only just reset.
+ * Claude Code's statusline drops `five_hour` from `rate_limits` for its
+ * first refresh after the window resets (every reset in readings.jsonl, a
+ * second after it). Read as missing, that window went blind and counted five
+ * hours of tokens at the uncalibrated rate, a false hard stop that killed
+ * runs at 12% (Nov 18 and Nov 20). When the last reading that had the window
+ * says it reset at or before this reading, and no more than RESET_GAP_MS
+ * before, the window is read as reset: zero used, from that reset. Anything
+ * else stays missing (and so stale).
+ */
+function withResetWindows(r: UsageReading | null): UsageReading | null {
+  if (!r || (r.fiveHour && r.sevenDay)) return r;
+  const earlier = readings(r.at - 2 * FIVE_HOURS_MS).filter((x) => x.at < r.at);
+  const fill = (pick: (x: UsageReading) => UsageWindow | null): UsageWindow | null => {
+    for (let i = earlier.length - 1; i >= 0; i--) {
+      const w = pick(earlier[i]);
+      if (!w) continue;
+      const resetMs = w.resetsAt * 1000;
+      return resetMs <= r.at && r.at - resetMs <= RESET_GAP_MS ? { usedPercentage: 0, resetsAt: w.resetsAt } : null;
+    }
+    return null;
+  };
+  return { at: r.at, fiveHour: r.fiveHour ?? fill((x) => x.fiveHour), sevenDay: r.sevenDay ?? fill((x) => x.sevenDay) };
 }
 
 /** The last reading his statusline hook recorded: `<usage>/latest.json`, falling back to the last line of readings.jsonl. */
