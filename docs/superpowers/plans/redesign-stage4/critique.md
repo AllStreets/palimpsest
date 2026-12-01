@@ -239,3 +239,31 @@ Left, below the anti-goal level:
 
 - The capture's own over-the-board still rests on "City", a page, so it shows no lock. The lock over a screen is shown by the ui-test's hostile-job shot, where the tower stands behind the panel and so is rightly not locked. No still shows a lock right of a screen's panel. The rule is held by a unit test (`over a screen: a pane that starts at the screen's panel keeps the lock off it`).
 - A tower whose head stands under the palette's own box locks with its brackets partly behind the panel, and its tag drops below the panel whole.
+
+## Task 11: the perf gate
+
+Verdict: inconclusive. The machine never stayed quiet long enough for three clean interleaved pairs per screen, so no pass or fail is called on frame times. The load-independent checks pass.
+
+Method: `REDESIGN_UNCAPPED=1 tools/redesign-screens.ts frames <s>` on a detached worktree of origin/main (75bc621, with this branch's `tools/redesign-screens.ts` copied in, since main has only the harness) and on this branch (39e8b8b), BASE then NEW, port 4789, scratch `REDESIGN_HOME`, under the GPU lock. Each cell is the median over 3 runs of 5 s. Started 22:06 on Nov 30 with the Docker VM idle (2-3%), no Spotlight, Safari's WebKit at about 40%.
+
+Jobs, uncapped median frame time in ms (BASE / NEW, change):
+
+| pair | high city | high jobs | medium city | medium jobs | state |
+|---|---|---|---|---|---|
+| 1 (22:06) | 9.2 / 8.6, -6.5% | 8.9 / 8.2, -7.9% | 4.8 / 4.8, 0.0% | 4.5 / 4.8, +6.7% | quiet |
+| 2 | 10.3 / 10.7, +3.9% | 8.8 / 9.2, +4.5% | 5.2 / 5.6, +7.7% | 5.2 / 6.0, +15.4% | load rising (city alone up 8% on BASE) |
+| 3 | 11.2 / 16.1 | 9.9 / 17.8 | 9.2 / 8.7 | 9.0 / 9.0 | another agent's `npm test`; discarded |
+| gated 1 (22:21) | 8.7 / 9.8 | 7.7 / 14.1 | 4.7 / 8.1 | 4.4 / 8.1 | load arrived mid-NEW (city alone 4.7 to 8.1 ms, a path this branch does not touch); discarded |
+
+Repos: one pair taken during the `npm test` load, discarded. Firms: not measured.
+
+After 22:24 a gate that waits for no test run, no foreign headless Chrome and nothing above 50% CPU held for 25 minutes without a quiet window: iCloud (fileproviderd 90-125%, bird, cloudd), a local llama-server at about 160%, then mds_stores at 100% and further node test runs from other worktrees.
+
+What the data does say: in the one quiet pair, NEW is within the 10% gate at both tiers with Jobs open (-7.9% high, +6.7% medium) and city alone is -6.5% high and 0.0% medium. Pair 2's +15.4% on medium Jobs came with BASE's own city alone already 8% above pair 1, so it is load, not the branch; it still needs a clean re-measure before it can be ruled out.
+
+Load-independent checks:
+
+- The Jobs rail's `jobs-rail-flow` animation: 4 running with the board open, 0 once it closes (the sheet goes to `display: none`), from `document.getAnimations()`. The deferred minor from Task 6 is closed.
+- `PERF_TIERS=high,medium npm run perf` (PERF_PORT=4789) holds the home guard: high home 630 calls and 8.77M triangles, medium home 514 calls and 5.44M, with the shadow map redrawn (under 850 and 12M). Every one of high's 62 views held 58 fps despite the load.
+
+Next: re-run three interleaved pairs per screen (jobs, repos, firms) when the Mac is quiet (iCloud sync done, no Spotlight, no other agent's test suite). Raw data is in the scratchpad `perf-s4/` of session 261ca3a3.
