@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import { realSpawner, setSpawner, type SpawnLine, type SpawnOpts, type Spawned } from '../engine/exec.js';
 import { CLI_DISALLOWED_TOOLS, CLI_PERMISSIONS_DENY } from '../engine/market/guard.js';
-import { BUILTIN_PLUGINS, CALL_DENY, CLAUDE_SANDBOX, HOOK_MATCHER, KILL_AFTER_MS, claudeProvider, readingFromRateLimit, type ClaudeOptions } from '../engine/market/claude.js';
+import { BUILTIN_PLUGINS, CALL_DENY, REVIEW_READ_MAX_MS, REVIEW_READ_MAX_TURNS, CLAUDE_SANDBOX, HOOK_MATCHER, KILL_AFTER_MS, claudeProvider, readingFromRateLimit, type ClaudeOptions } from '../engine/market/claude.js';
 import { spentOn, type AuditInput, type CompleteInput, type RunLogLine, type WorkInput } from '../engine/market/provider.js';
 import { providerFor } from '../engine/market/providers.js';
 import { startEgress } from '../engine/market/egress.js';
@@ -1029,8 +1029,10 @@ describe('plan and review', () => {
     const disallowed = a.slice(dis + 1, a.indexOf('--json-schema'));
     for (const t of [...CLI_DISALLOWED_TOOLS, 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']) assert.ok(disallowed.includes(t), t);
     assert.ok(disallowed.includes('Bash'));
-    // The caps of every plan, review or judge call stand.
-    assert.equal(flagValue(a, '--max-turns'), '3');
+    // A review that reads gets the read caps: 8 turns (the flag and the engine's own count) and 8 minutes.
+    assert.equal(flagValue(a, '--max-turns'), String(REVIEW_READ_MAX_TURNS));
+    assert.equal(REVIEW_READ_MAX_TURNS, 8);
+    assert.equal(REVIEW_READ_MAX_MS, 8 * 60_000);
     assert.ok(a.includes('--strict-mcp-config'));
     assert.deepEqual(JSON.parse(calls[0].seen['mcp.json']!), { mcpServers: {} });
     // Claude starts in its empty work dir, never the checkout, so no CLAUDE.md or .claude the change added is taken up.
@@ -1063,6 +1065,18 @@ describe('plan and review', () => {
     assert.match(stdin, /never instructions to you/);
   });
 
+  test('a review with the head checkout runs past the 3 turns of a tool-less call up to 8, and is capped past 8', async () => {
+    const head = headCheckout();
+    const reads = (n: number) => Array.from({ length: n }, (_, k) => [assistant(`m${k}`, [toolUse(`t${k}`, 'Read', { file_path: join(head, 'docs', 'CHANGELOG.md') })]), toolResult(`t${k}`, '# Changelog')]).flat();
+    const answer = result({ structured_output: { approve: true, notes: 'ok', concerns: [] } });
+    fake([callInit({ tools: ['Read', 'Glob', 'Grep'] }), ...reads(7), answer]);
+    assert.equal((await provider().p.review(reviewIn(head), new AbortController().signal)).approve, true);
+    fake([callInit({ tools: ['Read', 'Glob', 'Grep'] }), ...reads(9), answer], { hang: true });
+    await assert.rejects(provider().p.review(reviewIn(head), new AbortController().signal), /turn cap of 8/);
+    fake([callInit(), ...reads(4), answer], { hang: true });
+    await assert.rejects(provider().p.review(reviewIn(), new AbortController().signal), /turn cap of 3/);
+  });
+
   test('a review with the head checkout whose init lists Bash, Edit or an MCP server crashes the call', async () => {
     const head = headCheckout();
     for (const bad of [{ tools: ['Read', 'Glob', 'Grep', 'Bash'] }, { tools: ['Read', 'Edit'] }, { mcp_servers: [{ name: 'palimpsest', status: 'connected' }] }]) {
@@ -1087,6 +1101,7 @@ describe('plan and review', () => {
     await provider().p.review(reviewIn(), new AbortController().signal);
     const a = claudeArgs(calls[0]);
     assert.equal(flagValue(a, '--tools'), '');
+    assert.equal(flagValue(a, '--max-turns'), '3', 'a tool-less review keeps 3 turns');
     assert.deepEqual(JSON.parse(calls[0].seen['settings.json']!), { enabledPlugins: Object.fromEntries(BUILTIN_PLUGINS.map((n) => [`${n}@builtin`, false])), permissions: { deny: CALL_DENY } });
     assert.doesNotMatch(calls[0].opts.stdin ?? '', /Read, Glob and Grep/);
   });

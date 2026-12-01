@@ -349,7 +349,7 @@ test('only a reviewer handed the head checkout is told it can read the repositor
   assert.match(claude, /Read, Glob and Grep/);
   assert.ok(claude.includes('/data/runs/run-1/ship'));
   assert.match(claude, /no shell/i);
-  assert.match(claude, /three turns/);
+  assert.match(claude, /8 turns in all/);
   assert.doesNotMatch(claude, /You see only the diff/);
   // The checks, the job and the rules still come after the diff.
   assert.ok(claude.indexOf('Read, Glob and Grep') > claude.indexOf('+x'));
