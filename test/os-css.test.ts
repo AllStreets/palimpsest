@@ -271,9 +271,17 @@ test('only the grant weight is red', () => {
   }
 });
 
-test('Settings: red is the grant\'s alone, a pair\'s designator while its grant stands', () => {
-  // The grant keys and the API switch are drawn red by control.css alone (above); Settings' own sheet may name red
-  // only for a granted pair's designator, and nothing in it is coloured by hand.
+test('Settings: red is the grant\'s alone: the Grant and Grant it again keys at rest, the API switch while on, a pair\'s designator while its grant stands', async () => {
+  // The grant action, the Grant and Grant it again keys, is red at rest as the Brief's grant key is; the API switch
+  // turns red only while on. control.css draws both by weight (above), so they are red only because their weight is
+  // grant. Settings' own sheet may name red only for a granted pair's designator, nothing in it coloured by hand.
+  const { SETTINGS_WEIGHT } = await import('../app/src/ui/settings-words.js');
+  assert.deepEqual(
+    Object.entries(SETTINGS_WEIGHT).filter(([, w]) => w === 'grant').map(([k]) => k).sort(),
+    ['apiEnabled', 'grant', 'regrant'],
+    'only Grant, Grant it again and the API switch weigh grant',
+  );
+  assert.match(read(join(OS, 'control.css')), /\.os-switch\[data-weight='grant'\]\[aria-checked='true'\]/, 'a grant switch is red only while on');
   const all = rules(uncomment(read(SETTINGS_CSS))).filter(([sel]) => !/^\s*(from|to|\d+%)/.test(sel));
   const granted = "[data-state='granted']";
   let reds = 0;

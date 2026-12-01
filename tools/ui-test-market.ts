@@ -573,9 +573,9 @@ async function settingsSteps(
   const settingsNow = (): Promise<{ auditOnConnect: boolean; auditModel: string; auditMaxCredits: number }> => api(page, '/api/settings');
   check((await analysis.count()) === 1 && (await analysis.locator('h2 .set-sec-name').textContent()) === 'Analysis', 'Settings has an Analysis section');
   {
-    // The sections in their order, autonomy under the governor (screens redesign stage 5, Task 11).
+    // The sections in their order: the governor first, the authority column under it (screens redesign stage 5, Task 11).
     const order = (await sheet.locator('.set-sec').evaluateAll((s) => s.map((x) => (x as HTMLElement).dataset.sec))).join(',');
-    check(order === 'providers,caps,autonomy,analysis,school,quality,stop,privacy', `which stands under Caps and the authority column (${order})`);
+    check(order === 'caps,autonomy,providers,analysis,school,quality,stop,privacy', `the governor first, then the authority column, the providers and Analysis (${order})`);
   }
   const auditSw = analysis.locator('[role="switch"].audit-on');
   check(

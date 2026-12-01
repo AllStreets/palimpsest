@@ -142,3 +142,10 @@ Weaknesses left:
 2. Two "Grant it again" keys for the sample's two revoked pairs are the loudest things on the screen. That is the grant weight doing its job, but with more pairs taken back the authority column would read as a wall of red keys. If that happens, a revoked pair's Grant it again could wait behind the row's own hover.
 3. The API row's Replace key wraps under the key's field at 1600 when a key is stored (`settings-api-on.webp`). It still reads, but it is not aligned.
 4. The suspended pair's state is the engine's whole sentence, four lines in the warn ink. That is the contract's word; Why cannot shorten it.
+
+### Fix round 1 (after review)
+
+- **The governor now stands first**, by ruling: the governor, the authority column, then the providers. Weakness 1 above is gone: at 1280 by 800 the scale, its fields and the start of the authority column are on the first screen (`settings-1280.webp`, re-shot; the whole set is re-shot from this build).
+- **The grant keys' red is ruled the grant action's**, red at rest as the Brief's grant key is. The red scan and the CSS test now name them, apart from the two red states (the API switch while on, a standing grant's designator).
+- **Quality:** a pick on its way is no longer overwritten by a re-read. A refused pick puts the radio back to what the engine holds, so a second click retries.
+- **The engine-down check asserts the open trouble line** is visible, not just text behind Why.

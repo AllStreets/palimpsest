@@ -248,8 +248,9 @@ export async function settingsWeights(page: Page): Promise<{ wrong: string[]; mi
 
 /**
  * Every element drawn in Settings whose ink, ground, edge, glow or shadow is the red, the grant's alone (Review Focus
- * 2): the API switch while it is on, the Grant and Grant it again keys, and a pair's designator while its grant
- * stands. Answers the elements that are red but none of these, and the ones that are.
+ * 2): the grant action, the Grant and Grant it again keys, red at rest; and the two states of authority standing, the
+ * API switch while on and a pair's designator while its grant stands. Answers the elements that are red but none of
+ * these, and the ones that are.
  */
 export async function settingsRed(page: Page): Promise<{ stray: string[]; grant: string[] }> {
   // A plain string, so the bundler's name helpers never reach the page.
@@ -261,7 +262,9 @@ export async function settingsRed(page: Page): Promise<{ stray: string[]; grant:
     const grant = [];
     for (const e of document.querySelectorAll('.sheet.settings, .sheet.settings *')) {
       if (!e.getClientRects().length) continue;
-      const ok = !!e.closest('.os-key[data-weight="grant"]') || !!e.closest('.os-switch[data-weight="grant"][aria-checked="true"]') || !!e.closest('.grant-entry[data-state="granted"] .grant-entry-des');
+      // The grant action (Grant and Grant it again, red at rest as the Brief's grant key is), and the two red states:
+      // the API switch while on, a pair's designator while its grant stands.
+      const ok = !!e.closest('.os-key.grant-move[data-weight="grant"]:is([data-move="grant"], [data-move="regrant"])') || !!e.closest('.os-switch.apikey-enable[data-weight="grant"][aria-checked="true"]') || !!e.closest('.grant-entry[data-state="granted"] .grant-entry-des');
       for (const pseudo of [null, '::before', '::after']) {
         const cs = getComputedStyle(e, pseudo);
         if (pseudo && (cs.content === 'none' || cs.content === 'normal')) continue;
@@ -785,7 +788,7 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
     const w = await settingsWeights(page);
     check(w.wrong.length === 0 && w.missing.length === 0, `every control's data-weight is Task 10's (${w.seen.length} controls; wrong ${w.wrong.join(', ') || 'none'}; missing ${w.missing.join(', ') || 'none'})`);
     const red = await settingsRed(page);
-    check(red.stray.length === 0, `nothing on Settings is red but a grant (${red.stray.join(', ') || 'none'})`);
+    check(red.stray.length === 0, `nothing on Settings is red but the Grant and Grant it again keys, the API switch while on, and a standing grant's designator (${red.stray.join(', ') || 'none'})`);
     const faces = await settingsOldFaces(page);
     check(faces.length === 0, `IBM Plex and Newsreader have left Settings (${faces.join(', ') || 'none'})`);
     // The signature: one usage scale, By day, By night and the hard stop standing on it, each field under its mark.
@@ -990,7 +993,7 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
   await page.route('**/api/settings', (r) => r.abort());
   await page.locator('.runhead a[data-route="settings"]').click();
   await page.waitForTimeout(600);
-  check(/did not answer/.test((await page.locator('.hook-state').textContent()) ?? ''), 'settings that fail to load say the engine did not answer');
+  check(/did not answer/.test((await page.locator('.hook-state').textContent()) ?? '') && (await page.locator('.sheet.settings .settings-trouble').isVisible()) && /did not answer/.test((await page.locator('.sheet.settings .settings-trouble').textContent()) ?? ''), 'settings that fail to load say the engine did not answer, in the open');
   check(!(await page.locator('.hook-install').isVisible()) && !(await page.locator('.hook-remove').isVisible()), 'and show neither hook button');
   check(!(await page.locator('input.cap-day').isVisible()), 'and no empty cap fields');
   await page.screenshot({ path: join(SHOTS, 'settings-down.png') });

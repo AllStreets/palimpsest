@@ -949,12 +949,20 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
   qRow.side.append(qPicker.root);
   qRow.main.append(qNote, ...QUALITIES.map(([, name, what]) => whyText(`${name}: ${what}.`)));
 
+  /** The quality as the engine last confirmed it, and how many picks are on their way. */
+  let qSaved: Settings['quality'] = 'high';
+  let qSending = 0;
   async function pickQuality(q: Settings['quality']): Promise<void> {
+    qSending++;
     try {
       const s = await api.patchSettings({ quality: q });
+      qSaved = s.quality;
       fillQualityNote(s.quality);
     } catch {
-      /* the choice stays as shown; the next open reads the stored value */
+      // Refused or unanswered: the radio goes back to what the engine holds, so a second click tries again.
+      qPicker.set(qSaved);
+    } finally {
+      qSending--;
     }
   }
 
@@ -1004,6 +1012,9 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
 
   const privacy = section('Privacy', 'privacy', false);
   privacy.sec.classList.add('settings-privacy');
+  // The signature first, so the governor and the authority column stand on the first screen (ruling, Task 11 fix
+  // round 1): the governor, the authority column, then the providers and the rest in their order.
+  body.append(trouble, caps.sec, autonomy.sec, providers.sec, analysis.sec, schoolSec.sec, quality.sec, stop.sec, privacy.sec);
   const DATA_PATH = '~/Library/Application Support/Palimpsest';
   for (const [label, text] of PRIVACY) {
     const p = el('p', 'set-text');
@@ -1065,8 +1076,12 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
     creditsField.hidden = false;
     fillApiSettings(s);
     apiControls.hidden = false;
-    qPicker.set(s.quality);
-    fillQualityNote(s.quality);
+    // A pick on its way keeps what it shows until the engine answers it (Review Focus 1).
+    qSaved = s.quality;
+    if (!qSending) {
+      qPicker.set(s.quality);
+      fillQualityNote(s.quality);
+    }
     qPicker.root.hidden = false;
     capsDown.hidden = true;
     trouble.hidden = true;
