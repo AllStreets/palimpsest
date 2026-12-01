@@ -13,12 +13,21 @@ import {
   mergePR,
   MergeMethodError,
   openIssues,
+  prTitle,
   removeLabel,
 } from '../engine/github.js';
 import { setUp, tearDown } from './guild-fixtures.js';
 
 afterEach(() => {
   setRunner(realRunner);
+});
+
+test('prTitle drops an emoji cut in half at 240 units', () => {
+  const t = prTitle('a'.repeat(239) + '😀');
+  assert.equal(t.length, 239);
+  assert.doesNotMatch(t, /[\ud800-\udbff](?![\udc00-\udfff])/);
+  assert.equal(prTitle('  '), 'Palimpsest change');
+  assert.equal(prTitle('a  b'), 'a b');
 });
 
 test('availableRepos maps gh json', async () => {
