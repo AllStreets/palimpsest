@@ -214,6 +214,15 @@ export async function treasuryChecks(page: Page, check: Check, shots: string): P
       await row.scrollIntoViewIfNeeded();
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(shots, 'treasury-spend.png') });
+      // The period changed with the row open: its entries are read again for the new period at once, never left
+      // reading until the half-minute read (task 5 review, Important).
+      const weekRead = page.waitForRequest((r) => r.method() === 'GET' && /\/api\/treasury\/credits\?/.test(r.url()) && new URL(r.url()).searchParams.get('period') === 'week' && new URL(r.url()).searchParams.get('firm') === busiest.firmId, { timeout: 3000 }).then(() => true, () => false);
+      await sheet.locator('.treasury-period .os-radio[data-value="week"]').click();
+      const asked = await weekRead;
+      const weekShown = await within(page, 3000, async () => (await entries.count()) > 0 && !/Reading its entries/.test((await row.locator('.treasury-entries').textContent()) ?? ''));
+      check(asked && weekShown, `switching the period with a row open reads its entries for the new period at once (asked ${asked}, shown ${weekShown}: ${((await row.locator('.treasury-entries').textContent().catch(() => '')) ?? '').slice(0, 60)})`);
+      await sheet.locator('.treasury-period .os-radio[data-value="today"]').click();
+      await within(page, 3000, async () => (await entries.count()) > 0);
       await open.click();
     }
     // The week: the beam redrawn on the other period.

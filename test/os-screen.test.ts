@@ -111,3 +111,17 @@ test('an explicit null fallback is no lock at all, and no targets is no lock', a
   assert.equal(pickActive({ hoverId: 'r0', focusId: null, fallbackId: undefined, targets: [] }), null);
   assert.equal(pickActive({ hoverId: null, focusId: null, fallbackId: 'r0', targets: [] }), null);
 });
+
+test('rowOf: an alias carrying a target aims at the row of the same id, never at itself while the row stands', async () => {
+  const { rowOf } = await import('../app/src/ui/os/screen.js');
+  const el = (target: string, alias = false) => ({ dataset: { target }, hasAttribute: (a: string) => alias && a === 'data-alias' });
+  const seg = el('firm:kiln', true);
+  const row = el('firm:kiln');
+  const other = el('firm:quickset');
+  const list = { querySelectorAll: () => [seg, other, row] } as unknown as HTMLElement;
+  assert.equal(rowOf(list, 'firm:kiln'), row, 'the row, though the alias comes first');
+  assert.equal(rowOf(list, 'firm:quickset'), other, 'no alias: the first match, as before');
+  const onlyAlias = { querySelectorAll: () => [seg] } as unknown as HTMLElement;
+  assert.equal(rowOf(onlyAlias, 'firm:kiln'), seg, 'an id with only its alias falls back to the alias');
+  assert.equal(rowOf(list, 'firm:none'), null);
+});

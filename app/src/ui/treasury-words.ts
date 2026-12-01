@@ -227,6 +227,15 @@ export function noBeamWords(p: SpendPeriod, names: Names, period: 'today' | 'wee
   return `Only ${payers[0].label} spent ${when}, so there is no split to draw.`;
 }
 
+/**
+ * The open rows whose entries must be read for `period` now (task 5 review): those with nothing cached under it,
+ * not even a read in flight. A period switched with a row open reads its entries at once, never waiting for the
+ * half-minute read. The cache is keyed `${period}|${payer key}`.
+ */
+export function entriesToRead(open: Iterable<string>, cache: { has(k: string): boolean }, period: 'today' | 'week'): string[] {
+  return [...open].filter((k) => !cache.has(`${period}|${k}`));
+}
+
 /** Hours trained, as a figure: "35 h 44 min", "12 min". */
 export function trainedFigure(seconds: number): string {
   const s = Math.max(0, Math.floor(finiteOr0(seconds)));

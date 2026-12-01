@@ -329,8 +329,8 @@
   background: rgba(var(--os-amber-rgb), 0.2);
 }
 .beam-payer[data-kind='city'] {
-  background: rgba(201, 180, 156, 0.1);
-  box-shadow: inset -2px 0 0 var(--os-ground), inset 0 -1px 0 rgba(201, 180, 156, 0.45);
+  background: color-mix(in srgb, var(--os-ink2) 10%, transparent);
+  box-shadow: inset -2px 0 0 var(--os-ground), inset 0 -1px 0 color-mix(in srgb, var(--os-ink2) 45%, transparent);
 }
 .beam-payer:is(:hover, :focus-visible, .is-lit) {
   background: rgba(var(--os-amber-rgb), 0.3);

@@ -303,3 +303,10 @@ test('pauseReadout: the word, then the rest of the title; the sentence behind a 
   const stopped = voiceOf.pauseReadout(pauseWords({ reason: 'stopped', detail: '' }, null, NOW)!);
   assert.deepEqual([stopped.v, stopped.k], ['Stopped', 'the stop switch is on']);
 });
+
+test('entriesToRead: switching the period re-reads every open row with nothing cached for the new period (task 5 review)', () => {
+  const cache = new Map<string, unknown>([['today|firm:kiln', {}], ['week|firm:quickset', 'loading']]);
+  assert.deepEqual(voiceOf.entriesToRead(['firm:kiln', 'firm:quickset'], cache, 'week'), ['firm:kiln']);
+  assert.deepEqual(voiceOf.entriesToRead(['firm:kiln', 'firm:quickset'], cache, 'today'), ['firm:quickset']);
+  assert.deepEqual(voiceOf.entriesToRead([], cache, 'week'), []);
+});

@@ -12,7 +12,7 @@ import { figure as headFigure, rangefinder, readoutRow, type Readout } from './o
 import { mountScreen } from './os/screen';
 import { coalesce, namesOf, outLink, refusal } from './pages';
 import { figure } from './story';
-import { beamPayers, calibrationLine, KIND_WORDS, noBeamWords, nowReadouts, pauseReadout, pauseWords, reportBlocks, resetWords, spendBeam, streamWords, treasuryFigures, treasuryPinFigure, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
+import { beamPayers, calibrationLine, entriesToRead, KIND_WORDS, noBeamWords, nowReadouts, pauseReadout, pauseWords, reportBlocks, resetWords, spendBeam, streamWords, treasuryFigures, treasuryPinFigure, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
 import { clock } from './time-words';
 import './market.css';
 import './firms.css';
@@ -114,6 +114,8 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   let period: Period = 'today';
   const periodRadios = osRadios<Period>('Period', [{ value: 'today', text: 'Today' }, { value: 'week', text: '7 days' }], period, (v) => {
     period = v;
+    // The open rows' entries for the new period are read at once (task 5 review).
+    for (const key of entriesToRead(open, entryCache, period)) void loadEntries(key);
     render();
   }, 'treasury-period');
   spendHead.el.append(periodRadios.root);

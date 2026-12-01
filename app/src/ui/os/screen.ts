@@ -56,7 +56,7 @@ export interface OsScreen {
  * stage 5 Task 5) aims at its target as a row does, but the row itself takes the lock's mark and the leader: the
  * first element of the id that is no alias, else the first alias.
  */
-function rowOf(list: HTMLElement, id: string): HTMLElement | null {
+export function rowOf(list: HTMLElement, id: string): HTMLElement | null {
   let alias: HTMLElement | null = null;
   for (const r of list.querySelectorAll<HTMLElement>('[data-target]')) {
     if (r.dataset.target !== id) continue;
