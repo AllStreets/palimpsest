@@ -68,9 +68,8 @@ const HOME_ROOT = redesignHome();
  *   open: what shows once it is open.  row: one row of its list.
  *   scroll: the element its list scrolls in.  search: its find field, if any.
  *   at: the parts its extras point at or open.
- * Settings points at its old screen's rows until it is rebuilt (Stage 5 Task
- * 11 changes its own line); Treasury's is its new rows (Task 5), School's its
- * new rows and the master's row (Task 7).
+ * Treasury's is its new rows (Task 5), School's its new rows and the
+ * master's row (Task 7), Settings' its governor and its pairs (Task 11).
  */
 const SCREENS = {
   jobs: { hash: '#/jobs', key: null, open: '.sheet.jobs .job-row', row: '.sheet.jobs .job-row', scroll: '.sheet.jobs .sheet-body', search: null },
@@ -79,7 +78,7 @@ const SCREENS = {
   palette: { hash: null, key: 'Meta+K', open: '.palette:not([hidden])', row: '.palette .palette-row', scroll: '.palette .palette-list', search: '.palette .palette-input' },
   school: { hash: '#/school', key: null, open: '.sheet.school .sch-row', row: '.sheet.school .sch-row', scroll: '.sheet.school .sheet-body', search: null, at: { master: '.sheet.school .net-row[data-net="master"]', net: '.sheet.school .net-page', voyage: '.sheet.school .voyage-page', graduate: '.sheet.school .graduate-page' } },
   treasury: { hash: '#/treasury', key: null, open: '.sheet.treasury .treasury-row', row: '.sheet.treasury .treasury-row', scroll: '.sheet.treasury .sheet-body', search: null, at: { stale: '.sheet.treasury .treasury-pause[data-reason="stale"]', open: '.sheet.treasury .treasury-row .treasury-open:not([disabled])', entries: '.sheet.treasury .treasury-entries .entry', firm: '.sheet.treasury .treasury-row[data-target^="firm:"]' } },
-  settings: { hash: '#/settings', key: null, open: '.sheet.settings .set-row', row: '.sheet.settings .set-row', scroll: '.sheet.settings .sheet-body', search: null, at: { caps: '.sheet.settings .set-sec.caps', autonomy: '.sheet.settings .set-sec.autonomy', grant: '.sheet.settings .grant-entry', api: '.sheet.settings .prov:has(.apikey-row)', stop: '.sheet.settings .set-sec.stop' } },
+  settings: { hash: '#/settings', key: null, open: '.sheet.settings .settings-governor', row: '.sheet.settings .grant-entry', scroll: '.sheet.settings .sheet-body', search: null, at: { caps: '.sheet.settings .set-sec.caps', autonomy: '.sheet.settings .set-sec.autonomy', grant: '.sheet.settings .grant-entry', api: '.sheet.settings .prov[data-provider="anthropic-api"]', stop: '.sheet.settings .set-sec.stop' } },
 } as const;
 type ScreenName = keyof typeof SCREENS;
 type Screen = (typeof SCREENS)[ScreenName];

@@ -12,9 +12,11 @@ import { api } from '../api';
 import { placeHref } from '../router';
 import { cleanText } from './board';
 import { grantMoves, grantState, MOVE_LABEL, type GrantMove } from './brief-words';
-import { el, plural, textButton } from './controls';
+import { el, plural } from './controls';
+import { osKey, weighKey } from './os/control';
 import { refusal } from './pages';
 import { fixed, kindLabel } from './school-words';
+import { SETTINGS_WEIGHT } from './settings-words';
 
 /** A pair's key: its kind and its repo. */
 export const pairKey = (g: Pick<Grant, 'kind' | 'repo'>): string => `${g.kind} ${g.repo}`;
@@ -31,7 +33,15 @@ export interface GrantsOptions {
   busy?: ReadonlySet<string>;
   errors?: ReadonlyMap<string, string>;
   now?: number;
+  /**
+   * Settings (screens redesign stage 5, Task 11): each row carries its pin's number in a designator and aims at its
+   * pin (data-target `pair:<kind> <repo>`, settings-words pairTargets), and the grant key says Grant.
+   */
+  designate?: boolean;
 }
+
+/** A move's words on its key: Settings' grant is the one red key, Grant; the district page keeps its long words until its own redesign. */
+export const moveLabel = (m: GrantMove, designate: boolean): string => (designate && m === 'grant' ? 'Grant' : MOVE_LABEL[m]);
 
 /**
  * The master's agreement beside a pair. On a district page, that repo's own
@@ -62,7 +72,7 @@ export function renderGrants(grants: Grant[], agreements: Agreement[], opts: Gra
   const now = opts.now ?? Date.now();
   const list = el('ol', 'grant-book');
   list.setAttribute('aria-label', opts.repo ? `Autonomy on ${opts.repo}` : 'Autonomy by kind and repo');
-  for (const g of mine) {
+  for (const [i, g] of mine.entries()) {
     const key = pairKey(g);
     const busy = opts.busy?.has(key) ?? false;
     const li = el('li', 'grant-entry');
@@ -71,6 +81,13 @@ export function renderGrants(grants: Grant[], agreements: Agreement[], opts: Gra
     li.dataset.state = g.state;
     li.dataset.pair = key;
     if (busy) li.setAttribute('aria-busy', 'true');
+    if (opts.designate) {
+      // The pin's number in its designator, red only while the grant stands (settings.css).
+      li.dataset.target = `pair:${key}`;
+      const des = el('span', 'grant-entry-des os-figs', String(i + 1).padStart(2, '0'));
+      des.setAttribute('aria-hidden', 'true');
+      li.append(des);
+    }
 
     const name = el('div', 'grant-entry-name');
     name.append(el('span', 'grant-entry-kind', kindLabel(g.kind)));
@@ -85,7 +102,7 @@ export function renderGrants(grants: Grant[], agreements: Agreement[], opts: Gra
     const figure = el('div', 'grant-entry-fig');
     const agree = g.state === 'declined' ? null : agreementOf(g, agreements, !!opts.repo);
     if (agree) {
-      figure.append(el('span', 'grant-entry-rate', agree.rate), el('span', 'grant-entry-of', agree.of), el('span', 'grant-entry-where', `on ${agree.where}`));
+      figure.append(el('span', 'grant-entry-rate os-figs', agree.rate), el('span', 'grant-entry-of os-figs', agree.of), el('span', 'grant-entry-where', `on ${agree.where}`));
       figure.setAttribute('aria-label', `The master agreed with you on ${agree.of} ${kindLabel(g.kind).toLowerCase()} on ${agree.where}: ${agree.rate}`);
     }
 
@@ -94,16 +111,21 @@ export function renderGrants(grants: Grant[], agreements: Agreement[], opts: Gra
     for (const m of grantMoves(g, where)) {
       const fn = handler[m];
       if (!fn) continue;
-      const b = textButton('grant-move', MOVE_LABEL[m], () => fn(g));
+      // Each move a key at Task 10's weight: Grant and Grant it again the grant, Not yet and Take it back decide.
+      const label = moveLabel(m, !!opts.designate);
+      const b = osKey(label, SETTINGS_WEIGHT[m], () => fn(g), { className: 'grant-move' });
       b.dataset.move = m;
-      b.setAttribute('aria-label', `${MOVE_LABEL[m]}: ${kindLabel(g.kind)} on ${g.repo}`);
+      b.dataset.setting = m;
+      b.setAttribute('aria-label', `${label}: ${kindLabel(g.kind)} on ${g.repo}`);
       b.disabled = busy;
+      if (busy) b.style.cursor = 'progress';
       acts.append(b);
     }
     // On a district page a revoked pair is granted again only from Settings: say where.
     if (g.state === 'revoked' && where === 'district') {
       const to = el('a', 'grant-entry-to', 'Grant it again in Settings');
       to.href = placeHref('settings');
+      weighKey(to, 'look');
       acts.append(to);
     }
 
@@ -159,7 +181,7 @@ export function grantsBlock(o: { where: 'settings' | 'district'; changed(): void
       if (data) data = { ...data, grants: data.grants.map((x) => (pairKey(x) === key ? next : x)) };
       focusNext = { key, move: null };
     } catch (err) {
-      errors.set(key, refusal(MOVE_LABEL[m], err));
+      errors.set(key, refusal(moveLabel(m, o.where === 'settings'), err));
       focusNext = { key, move: m };
     } finally {
       busy.delete(key);
@@ -180,7 +202,7 @@ export function grantsBlock(o: { where: 'settings' | 'district'; changed(): void
           onGrant: (g) => void move(g, 'grant'),
           onDecline: (g) => void move(g, 'decline'),
           onRevoke: (g) => void move(g, 'revoke'),
-          ...(o.where === 'settings' ? { onRegrant: (g: Grant) => void move(g, 'regrant') } : {}),
+          ...(o.where === 'settings' ? { onRegrant: (g: Grant) => void move(g, 'regrant'), designate: true } : {}),
           busy,
           errors,
         })

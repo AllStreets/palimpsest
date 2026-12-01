@@ -6,7 +6,8 @@ import * as voiceOf from '../app/src/ui/settings-words.js';
 import { assertVoice, exportedStrings } from './voice.js';
 
 import { API_DAILY_NOTE, API_NEEDS_KEY, apiControlsOff, HOOK_NOTE, KEYCHAIN_NOTE, qualityNote, settingsWindow, windowSentence } from '../app/src/ui/settings-words.js';
-import { governorModel, LEAVES, NUMBERS, PRIVACY, providerReadouts, SETTINGS_WEIGHT, settingsFigures } from '../app/src/ui/settings-words.js';
+import { governorMarks, governorModel, governorRun, governorSlots, LEAVES, NUMBERS, pairRest, pairTargets, PRIVACY, providerReadouts, SETTINGS_WEIGHT, settingsFigures, settingsStream } from '../app/src/ui/settings-words.js';
+import type { GovernorField } from '../app/src/ui/settings-words.js';
 import type { SettingsControl } from '../app/src/ui/settings-words.js';
 import { WEIGHTS } from '../app/src/ui/os/control.js';
 import type { Weight } from '../app/src/ui/os/control.js';
@@ -71,24 +72,26 @@ test('the API switch and daily limit stay off until a key is stored, and say so 
 test('with no key stored the toggle and the dollar field look disabled, and the reason sits right beside them', () => {
   const root = new URL('../app/src/ui/', import.meta.url);
   const ts = readFileSync(new URL('settings.ts', root), 'utf8');
-  const css = readFileSync(new URL('screens.css', root), 'utf8');
-  // The reason follows the dollar field directly, before the limit's own note.
-  assert.match(ts, /apiControls\.append\(enableWrap, dailyLine, needsKey, dailyNote\)/);
+  // Since stage 5 Task 11 the screen's own sheet, settings.css, holds its rules.
+  const css = readFileSync(new URL('settings.css', root), 'utf8');
+  // The reason follows the dollar field directly, in the open; the limit's own note waits behind Why.
+  assert.match(ts, /apiControls\.append\(enableWrap, dailyField, needsKey\)/);
   // The field is read only as well as disabled while no key is stored.
   assert.match(ts, /daily\.readOnly = off/);
   // Greyed out, with a not-allowed cursor over the switch, the field and its label.
   // Every declaration of the rules whose selector list names `sel`.
   const rule = (sel: string): string =>
     [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)]
-      .filter((m) => m[1].split(',').some((x) => x.trim() === sel))
+      .filter((m) => m[1].replace(/\/\*[\s\S]*?\*\//g, '').split(',').some((x) => x.trim() === sel))
       .map((m) => m[2])
       .join('\n');
-  for (const sel of ['.apikey-controls.needs-key .apikey-enable-wrap', '.apikey-controls.needs-key .apikey-daily-line']) {
+  // The switch is held by the os layer (aria-disabled, its slot dimmed); its words and the field go to the quiet ink,
+  // never below 4.5:1, with a not-allowed cursor, and the field's rule turns dashed.
+  for (const sel of ['.apikey-controls.needs-key .apikey-enable-text', '.apikey-controls.needs-key .apikey-daily']) {
     assert.match(rule(sel), /cursor: not-allowed/, sel);
-    assert.match(rule(sel), /grayscale/, sel);
-    assert.match(rule(sel), /opacity/, sel);
+    assert.match(rule(sel), /color: var\(--os-dim\)/, sel);
   }
-  assert.match(rule('.apikey-controls.needs-key .apikey-daily'), /cursor: not-allowed/);
+  assert.match(ts, /enable\.setDisabled\(off\)/);
   assert.match(rule('.apikey-controls.needs-key .apikey-daily'), /dashed/);
 });
 
@@ -302,4 +305,81 @@ test('grant only where authority is given: the API switch, Grant and Grant it ag
   // The caps, the hard stop, Audit on connect and School on spend inside his caps (F20); the kill switch decides (A22).
   for (const c of ['dayCapPct', 'nightCapPct', 'hardStopPct', 'auditOnConnect', 'schoolEnabled'] as const) assert.equal(SETTINGS_WEIGHT[c], 'spend', c);
   assert.equal(SETTINGS_WEIGHT.kill, 'decide');
+});
+
+// ---------------------------------------------------------------- Task 11: the governor drawn, the pairs pinned, the stream
+
+test("the governor's marks: By day and By night stand as caps, the hard stop as the stop, today's limit as his own", () => {
+  const g = governorModel(caps({ todayCapPct: { day: localDay(NOW), pct: 70 } }), { fiveHour: 40, sevenDay: 10 }, NOW);
+  assert.deepEqual(governorMarks(g), [
+    { key: 'dayCapPct', at: 60, kind: 'cap', label: 'By day 60%' },
+    { key: 'nightCapPct', at: 20, kind: 'cap', label: 'By night 20%' },
+    { key: 'hardStopPct', at: 85, kind: 'stop', label: 'Hard stop 85%' },
+    { key: 'todayCapPct', at: 70, kind: 'limit', label: "Today's limit 70%" },
+  ]);
+  // The run stands at the hard stop at most: it cannot pass the bracket, though the figure says how far over it is.
+  assert.equal(governorRun({ now: 92, marks: g.marks, over: true }), 85);
+  assert.equal(governorRun({ now: 40, marks: g.marks, over: false }), 40);
+  assert.equal(governorRun({ now: null, marks: g.marks, over: false }), 0);
+});
+
+test('each field stands under its mark, two close marks on two lanes, the ends held inside the scale', () => {
+  const at = (marks: Array<{ key: GovernorField; at: number }>) => governorSlots(marks).map((s) => [s.key, s.lane, s.anchor]);
+  // Far apart: one lane, each centred under its mark.
+  assert.deepEqual(at([{ key: 'dayCapPct', at: 60 }, { key: 'nightCapPct', at: 20 }, { key: 'hardStopPct', at: 85 }]), [
+    ['dayCapPct', 0, 'mid'],
+    ['nightCapPct', 0, 'mid'],
+    ['hardStopPct', 0, 'mid'],
+  ]);
+  // Day and night five points apart: the later one drops to the second lane, so neither field covers the other.
+  assert.deepEqual(at([{ key: 'dayCapPct', at: 50 }, { key: 'nightCapPct', at: 45 }, { key: 'hardStopPct', at: 85 }]), [
+    ['dayCapPct', 1, 'mid'],
+    ['nightCapPct', 0, 'mid'],
+    ['hardStopPct', 0, 'mid'],
+  ]);
+  // At the scale's ends a field reads inward from its mark.
+  assert.deepEqual(at([{ key: 'nightCapPct', at: 0 }, { key: 'hardStopPct', at: 95 }]), [
+    ['nightCapPct', 0, 'start'],
+    ['hardStopPct', 0, 'end'],
+  ]);
+  // All three on one point: three lanes would be one too many, so the third shares the emptier lane.
+  const piled = governorSlots([{ key: 'dayCapPct', at: 50 }, { key: 'nightCapPct', at: 50 }, { key: 'hardStopPct', at: 50 }]);
+  assert.deepEqual(piled.map((s) => s.lane).sort(), [0, 0, 1]);
+  for (const s of governorSlots([{ key: 'dayCapPct', at: Number.NaN }])) assert.ok(Number.isFinite(s.at));
+});
+
+const pair = (kind: string, repo: string, state: Grant['state']): Grant => ({ ...grant(state), kind, repo }) as unknown as Grant;
+
+test('a pin per pair on its district: the standing grant in red, every other pair quiet', () => {
+  const pairs = [pair('merge:low', 'hoshi/kumo', 'suspended'), pair('propose:readme-gap', 'tidewater/harbor-ledger', 'granted'), pair('merge:ui', 'lantern/assay-kit', 'asked')];
+  const t = pairTargets(pairs);
+  assert.deepEqual(
+    t.map((x) => [x.id, x.n, x.at, x.name, x.tone]),
+    [
+      ['pair:merge:low hoshi/kumo', 1, 'repo:hoshi/kumo', 'kumo', 'quiet'],
+      ['pair:propose:readme-gap tidewater/harbor-ledger', 2, 'repo:tidewater/harbor-ledger', 'harbor-ledger', 'grant'],
+      ['pair:merge:ui lantern/assay-kit', 3, 'repo:lantern/assay-kit', 'assay-kit', 'quiet'],
+    ],
+  );
+  assert.deepEqual(
+    t.map((x) => x.figure),
+    ['suspended', 'granted', 'asked'],
+  );
+  // The lock rests on the standing grant; with none, on nothing.
+  assert.equal(pairRest(t), 'pair:propose:readme-gap tidewater/harbor-ledger');
+  assert.equal(pairRest(pairTargets([pairs[0]])), null);
+  // A hostile repo name reaches the pin as plain text, cut, never as markup.
+  const odd = pairTargets([pair('merge:low', `x/${'‮<b>'.repeat(40)}`, 'asked')])[0];
+  assert.ok(odd.name.length <= 40 && !/‮/.test(odd.name), odd.name);
+  assert.deepEqual(pairTargets([]), []);
+});
+
+test("the stream says the providers' states and the head's figures, as words", () => {
+  const words = settingsStream(
+    [provider({ provider: 'claude', status: 'ready' }), provider({ provider: 'anthropic-api', status: 'off' }), provider({ provider: 'gemini', status: 'not-found' })],
+    settingsFigures(caps(), true, [grant('granted')]),
+  );
+  assert.deepEqual(words, ['Claude ready', 'Anthropic API off', 'Gemini not found', 'the city stopped', 'by day 60%', 'hard stop 85%', '1 grant standing']);
+  assert.deepEqual(settingsStream(null, []), ['providers not read']);
+  assertVoice(words, 'settingsStream');
 });

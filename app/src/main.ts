@@ -887,7 +887,8 @@ async function main(): Promise<void> {
     runhead.setStopped(s);
     city.setStopped(s);
   };
-  const settings = createSettings(document.body, { listen, onDismiss: toCity, onStopped: setStopped, drawn: () => ({ quality: city.quality(), drop: droppedAt }) });
+  // Settings on the screens' shell (stage 5 Task 11): each autonomy pair pinned over its district.
+  const settings = createSettings(document.body, { listen, onDismiss: toCity, onStopped: setStopped, drawn: () => ({ quality: city.quality(), drop: droppedAt }), city: osCity });
   // The job board on the screens' shell (stage 4 Task 6): each job in flight pinned over its floor in the city.
   const jobBoard = createJobs(document.body, { listen, onDismiss: toCity, city: osCity });
   void api.health().then((h) => setStopped(h.stopped), () => {});

@@ -105,3 +105,40 @@ Weaknesses left:
 1. A voyage's generation 2 lists eight "racing now" lines. Until they race, the list is long and says little. It is the data, and a sailing voyage finishes them within the night.
 2. The graduate's plate is drawn on a 0 to 1 scale, so two intervals 0.14 apart sit close together. The figures beside it carry the reading.
 3. The trail is still School's own (F14). Task 14 moves it into the shell; `pageTrail` in school.ts is the one call to repoint.
+
+## Task 11
+
+Stills: `stills/task-11/`, from `tools/redesign-screens.ts stills settings` on the redesign harness (port 4789, a scratch home, the sample keychain in front of its spawner), under the GPU lock. The finals are `settings.webp`, `-scrolled`, `-overview`, `-1280`, `-reduced-motion`, `-hover`, `-closed`, plus `settings-caps.webp` (scrolled to the governor), `settings-grant-on.webp` (a pair granted: its red designator and the red lock on its tower), `settings-api-on.webp` (the API switch on, red, with that grant still standing) and `settings-stopped.webp` (the kill switch on). Rounds 1 and 2 are kept in `round1/` and `round2/`.
+
+Set beside Treasury (`task-5/treasury.webp`) and School (`task-7/school.webp`): it is one of the family. It has the same near plate and head (the `h1`, then four figures on one line), the same folded slim bar, the same section heads (a name, its count, a rule, Why), the same row rhythm (display name, mono readouts, the control at the right), and pins only on its subjects, the autonomy pairs. Newsreader and Plex are gone from the sheet (the ui-tests check every element's face). What is its own is the governor: one usage scale across the panel, the live run on it, By day and By night struck through it, the hard stop a hard bracket the run cannot pass, and under each mark its field. Directly under it stands the authority column, one row per pair, quiet except a standing grant's designator, which is the screen's one red besides the grant keys and the API switch while on.
+
+Honestly against them: Treasury opens on its beam and School on its map, while Settings opens on the providers (the brief keeps their order), so its signature is the second thing seen. At 1600 by 1000 the governor stands on the first screen; at 1280 by 800 it does not (weakness 1).
+
+### Round 1
+
+- **The providers filled the first screen and the governor stood below the fold** (round 0 `settings.webp`). Every provider carried its "how" line, its detail sentence, its agents and (Ollama) five model chips in the open. Fix: those sentences go behind Why; a provider is a name, its readouts and its key. The six rows now take about 330 px, and the governor stands on the first screen at 1600.
+- **The governor's end stole the scale's width.** With Claude at once and Local at once in a column at its right, the scale was about 420 px across a 700 px panel. Fix: the scale runs the panel's full width, and the two strips stand at its end under it, behind a hairline.
+- **The Grant key's words were faint on its red.** market.css still set `.grant-move` (once a text button) in the light ink. Fix: its two rules go. The district page uses the same keys now (preflight F15), so it is fixed there too.
+- **Audit with and An audit may spend stood at different lefts.** Fix: both fields stand in the row's middle column, one over the other.
+
+### Round 2
+
+- **The concurrency wells stretched to their labels' width**, leaving the tick strip far from its number. Fix: a well is as wide as what it holds.
+- **A long repo name was cut beside the Grant key** ("tidewater/harbor-led…"). Fix: the repo wraps under its kind instead.
+- **The API row ran five lines with no key stored** (the switch, its words, the limit and its words on lines of their own). Fix: "a day" sits inside the limit's well, opposite the dollar sign. The switch's sentence waits behind Why, so the switch and its limit share one line.
+
+### Round 3 (final)
+
+- **The agreement figures did not line up down the authority column.** Each pair's key column took its own key's width, so 0.96 and 0.98 stood 50 px apart. Fix: the figure and key columns are fixed widths (84 px and 148 px).
+
+What works:
+- **The governor** reads at a glance: the run at 45% has passed By night (20) and stops short of By day (50), and the hard stop's bracket at 90 is the scale's one heavy mark. The fields stand under their marks, so the number and the place it sets are one thing. Typing a value moves its mark when the engine answers, and the ui-test checks the field and the mark move together. A drag across a mark sends nothing; the ui-test drags one to prove it. Claude at once and Local at once are a number and a strip of four, the slots not in use hollow in the quiet ink, not the miss's.
+- **Red means authority.** The API switch is amber off and red on (`settings-api-on.webp`); the Grant and Grant it again keys are red; a pair's designator is red only while its grant stands (`settings-grant-on.webp`: 01, with the red lock and leader on harbor-ledger's tower). Nothing else on the sheet is red: a source check holds settings.css to it, and a computed-colour scan in three ui-tests holds the page to it.
+- **Stopped is a fail readout**, in the head and on the switch's row, with a fail rule at the row's edge (`settings-stopped.webp`), never red.
+- **The privacy promises** stand in the open, word for word, in the mono at reading size, the screen's one block of prose.
+
+Weaknesses left:
+1. At 1280 by 800 the six providers fill the first screen and the governor is below the fold. Putting the governor first would cure it, but the brief keeps providers first. The rulings name the cost.
+2. Two "Grant it again" keys for the sample's two revoked pairs are the loudest things on the screen. That is the grant weight doing its job, but with more pairs taken back the authority column would read as a wall of red keys. If that happens, a revoked pair's Grant it again could wait behind the row's own hover.
+3. The API row's Replace key wraps under the key's field at 1600 when a key is stored (`settings-api-on.webp`). It still reads, but it is not aligned.
+4. The suspended pair's state is the engine's whole sentence, four lines in the warn ink. That is the contract's word; Why cannot shorten it.

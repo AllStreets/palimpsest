@@ -8,13 +8,21 @@
  * checked there (engine/school/api.ts): a refusal stands under the field in
  * the engine's own sentence, and nothing refused is kept. The base model
  * comes down only through `POST /api/school/download-base`, on his click.
+ *
+ * On the screens' layer since stage 5 Task 11: each switch an osSwitch, each
+ * field an osField, each button an osKey, at Task 10's weights
+ * (settings-words SETTINGS_WEIGHT; the six settings that are neither the
+ * switch nor the credits share `schoolOther`). Every sentence that says what
+ * a row does waits behind the section's Why (`.set-why`); the gate, the
+ * refusals and the states stand in the open.
  */
 import type { SchoolSettings } from '../../../shared/types';
 import { api, ApiError, type SchoolView } from '../api';
 import { cleanText } from './board';
-import { button, createSwitch, el, markBusy, textButton } from './controls';
+import { el, markBusy, type Switch } from './controls';
+import { osField, osKey, osSwitch } from './os/control';
 import { refusal } from './pages';
-import { SCHOOL_LINES } from './settings-words';
+import { SCHOOL_LINES, SETTINGS_WEIGHT, type SettingsControl } from './settings-words';
 import { baseButton, dailyCreditsText, downloadLine, gateLine, lowPowerNote, trainerLine, trainNowHeld, untilLine } from './school-words';
 
 type Row = { row: HTMLElement; main: HTMLElement; side: HTMLElement };
@@ -29,6 +37,23 @@ export interface SchoolSettingsBlock {
 
 /** The engine's sentence from a refused call, as it wrote it. */
 const said = (err: unknown): string => (err instanceof ApiError || err instanceof Error ? err.message : String(err));
+
+/** Marks a control with its name in Task 10's table and the weight the table gives it. */
+function weigh<E extends HTMLElement>(node: E, control: SettingsControl): E {
+  node.dataset.setting = control;
+  node.dataset.weight = SETTINGS_WEIGHT[control];
+  return node;
+}
+
+/** Sets a key's words, leaving its reticle and seal in place. */
+export function relabel(key: HTMLElement, text: string): void {
+  const label = key.querySelector('.os-key-label');
+  if (label) label.textContent = text;
+  else key.textContent = text;
+}
+
+/** A sentence that waits behind its section's Why. */
+const whyText = (text: string, cls = ''): HTMLElement => el('p', `set-why${cls ? ` ${cls}` : ''}`, text);
 
 /** "1:00" as "01:00", so a time typed without its leading zero reaches the engine as it reads times. */
 const padTime = (s: string): string => (/^\d:\d\d$/.test(s.trim()) ? `0${s.trim()}` : s.trim());
@@ -64,12 +89,12 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     return p;
   };
 
-  /** A switch row: the label on the left, what it does beneath, the switch on the right. */
-  function switchRow(key: 'enabled' | 'allowLowPower' | 'commitsAsWork' | 'understudy', label: string, text: string | null, cls: string): { sw: ReturnType<typeof createSwitch>; main: HTMLElement; note: HTMLElement } {
+  /** A switch row: the label on the left, the switch on the right, what it does behind Why. */
+  function switchRow(key: 'enabled' | 'allowLowPower' | 'commitsAsWork' | 'understudy', label: string, text: string | null, cls: string): { sw: Switch; main: HTMLElement; note: HTMLElement } {
     const r = row(label);
     r.row.classList.add('set-school', cls);
     const why = whyLine(`${cls}-why`);
-    const sw = createSwitch(cls, label, (on) => {
+    const sw = osSwitch(cls, label, SETTINGS_WEIGHT[key === 'enabled' ? 'schoolEnabled' : 'schoolOther'], (on) => {
       sw.set(on);
       markBusy(sw.el, true);
       void send({ [key]: on }, why).then((ok) => {
@@ -77,31 +102,29 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
         if (!ok && saved) sw.set(saved[key]);
       });
     });
-    const note = el('p', 'set-note');
-    if (text) {
-      const t = el('p', 'set-text', text);
-      t.addEventListener('click', () => sw.el.click());
-      r.main.append(t);
-    }
+    sw.el.dataset.setting = key === 'enabled' ? 'schoolEnabled' : 'schoolOther';
+    // A state of the Mac's, said where it holds (Low Power now): in the open, beside the switch.
+    const note = el('p', 'set-state');
+    if (text) r.main.append(whyText(text));
     r.main.append(note, why);
     r.side.append(sw.el);
     sw.el.hidden = true;
     return { sw, main: r.main, note };
   }
 
-  /** A typed field under a rule, as Caps and Analysis set theirs: sent on Enter or on leaving it, Escape puts it back. */
-  function field(cls: string, aria: string, o: { width: string; maxLength: number; numeric?: boolean; left?: boolean }): { wrap: HTMLElement; input: HTMLInputElement } {
-    const wrap = el('label', `cap-field school-field ${cls}-field`);
-    const input = el('input', `cap school-cap ${cls}`);
+  /** A typed field in a readout well, as Caps and Analysis set theirs: sent on Enter or on leaving it, Escape puts it back. */
+  function field(cls: string, aria: string, label: string, control: SettingsControl, o: { maxLength: number; numeric?: boolean; left?: boolean }): { wrap: HTMLElement; input: HTMLInputElement } {
+    const input = el('input', `school-cap ${cls}`);
     input.type = 'text';
     input.spellcheck = false;
     input.autocomplete = 'off';
     input.maxLength = o.maxLength;
     if (o.numeric) input.inputMode = 'numeric';
-    input.style.width = o.width;
-    if (o.left) input.style.textAlign = 'left';
+    if (o.left) input.classList.add('is-left');
     input.setAttribute('aria-label', aria);
-    wrap.append(input);
+    weigh(input, control);
+    const wrap = osField(input, label);
+    wrap.classList.add('school-field', `${cls}-field`);
     return { wrap, input };
   }
 
@@ -166,12 +189,13 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   const winRow = row(SCHOOL_LINES.window);
   winRow.row.classList.add('set-school', 'school-window-row');
-  const from = field('school-from', 'Training window from, as HH:MM', { width: '4.4ch', maxLength: 5 });
-  const to = field('school-to', 'Training window to, as HH:MM', { width: '4.4ch', maxLength: 5 });
+  const from = field('school-from', 'Training window from, as HH:MM', 'from', 'schoolOther', { maxLength: 5 });
+  const to = field('school-to', 'Training window to, as HH:MM', 'to', 'schoolOther', { maxLength: 5 });
   const winWhy = whyLine('school-window-why');
   const winLine = el('div', 'school-window');
-  winLine.append(from.wrap, el('span', 'school-to-word', 'to'), to.wrap, el('span', 'cap-of', SCHOOL_LINES.windowOf));
-  winRow.main.append(winLine, winWhy);
+  winLine.append(from.wrap, to.wrap);
+  winRow.side.append(winLine);
+  winRow.main.append(whyText(SCHOOL_LINES.windowOf), winWhy);
   wire([from.input, to.input], winWhy, {
     part: () => ({ window: { from: padTime(from.input.value), to: padTime(to.input.value) } }),
     same: () => !!saved && padTime(from.input.value) === saved.window.from && padTime(to.input.value) === saved.window.to,
@@ -184,11 +208,10 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   const idleRow = row(SCHOOL_LINES.idle);
   idleRow.row.classList.add('set-school', 'school-idle-row');
-  const idle = field('school-idle', 'Idle minutes before heavy training, 5 to 120', { width: '3.6ch', maxLength: 3, numeric: true });
+  const idle = field('school-idle', 'Idle minutes before heavy training, 5 to 120', 'minutes', 'schoolOther', { maxLength: 3, numeric: true });
   const idleWhy = whyLine('school-idle-why');
-  const idleLine = el('div', 'school-window');
-  idleLine.append(idle.wrap, el('span', 'cap-of', SCHOOL_LINES.idleOf));
-  idleRow.main.append(idleLine, idleWhy);
+  idleRow.side.append(idle.wrap);
+  idleRow.main.append(whyText(SCHOOL_LINES.idleOf), idleWhy);
   wire([idle.input], idleWhy, {
     part: () => {
       const raw = idle.input.value.trim();
@@ -209,16 +232,16 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   const nowRow = row(SCHOOL_LINES.now);
   nowRow.row.classList.add('set-school', 'school-now-row');
-  const gateP = el('p', 'set-text school-gate');
+  const gateP = el('p', 'set-state school-gate');
   gateP.setAttribute('aria-live', 'polite');
-  const heldP = el('p', 'set-note school-held');
+  const heldP = el('p', 'set-state school-held');
   heldP.id = 'school-held';
-  const nowNote = el('p', 'set-note', SCHOOL_LINES.nowNote);
+  const nowNote = whyText(SCHOOL_LINES.nowNote);
   const nowWhy = whyLine('school-now-why');
   nowRow.main.append(gateP, heldP, nowNote, nowWhy);
-  const trainNow = button('school-train-now', SCHOOL_LINES.now, () => void pressTrainNow());
-  const until = el('span', 'school-until');
-  const stopNow = textButton('school-stop', 'Stop', () => void pressStop());
+  const trainNow = weigh(osKey(SCHOOL_LINES.now, SETTINGS_WEIGHT.trainNow, () => void pressTrainNow(), { className: 'school-train-now' }), 'trainNow');
+  const until = el('span', 'school-until os-figs');
+  const stopNow = weigh(osKey('Stop', SETTINGS_WEIGHT.stopTraining, () => void pressStop(), { className: 'school-stop' }), 'stopTraining');
   const nowSide = el('div', 'school-now-side');
   nowSide.append(trainNow, until, stopNow);
   nowRow.side.append(nowSide);
@@ -263,12 +286,11 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   const creditsRow = row(SCHOOL_LINES.credits);
   creditsRow.row.classList.add('set-school', 'school-credits-row');
-  const credits = field('school-credits', 'Credits the school may spend on Claude each day, 0 to 100', { width: '3.6ch', maxLength: 3, numeric: true });
-  const creditsOf = el('span', 'cap-of school-credits-of');
+  const credits = field('school-credits', 'Credits the school may spend on Claude each day, 0 to 100', 'credits a day', 'schoolCredits', { maxLength: 3, numeric: true });
+  const creditsOf = el('span', 'set-state school-credits-of os-figs');
   const creditsWhy = whyLine('school-credits-why');
-  const creditsLine = el('div', 'school-window');
-  creditsLine.append(credits.wrap, creditsOf);
-  creditsRow.main.append(creditsLine, el('p', 'set-note', SCHOOL_LINES.creditsNote), creditsWhy);
+  creditsRow.side.append(credits.wrap);
+  creditsRow.main.append(creditsOf, whyText(SCHOOL_LINES.creditsNote), creditsWhy);
   wire([credits.input], creditsWhy, {
     part: () => {
       const raw = credits.input.value.trim();
@@ -284,9 +306,10 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   const designRow = row(SCHOOL_LINES.designer);
   designRow.row.classList.add('set-school', 'school-designer-row');
-  const designer = field('school-designer', 'Model that designs agents: ollama:name or claude:name', { width: '30ch', maxLength: 130, left: true });
+  const designer = field('school-designer', 'Model that designs agents: ollama:name or claude:name', 'model', 'schoolOther', { maxLength: 130, left: true });
   const designWhy = whyLine('school-designer-why');
-  designRow.main.append(designer.wrap, el('p', 'set-note', SCHOOL_LINES.designerNote), designWhy);
+  designRow.side.append(designer.wrap);
+  designRow.main.append(whyText(SCHOOL_LINES.designerNote), designWhy);
   wire([designer.input], designWhy, {
     part: () => ({ designer: designer.input.value.trim() as SchoolSettings['designer'] }),
     same: () => !!saved && designer.input.value.trim() === saved.designer,
@@ -304,12 +327,12 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   const baseRow = row(SCHOOL_LINES.base);
   baseRow.row.classList.add('set-school', 'school-base-row');
-  const baseState = el('p', 'set-text school-base-state');
+  const baseState = el('p', 'set-state school-base-state');
   baseState.setAttribute('aria-live', 'polite');
   const baseWhy = whyLine('school-base-why');
-  baseRow.main.append(baseState, el('p', 'set-note', SCHOOL_LINES.baseNote), baseWhy);
-  const download = button('school-download', 'Download, about 4.3 GB', () => void pressDownload());
-  const ready = el('span', 'school-ready', 'Ready');
+  baseRow.main.append(baseState, whyText(SCHOOL_LINES.baseNote), baseWhy);
+  const download = weigh(osKey('Download, about 4.3 GB', SETTINGS_WEIGHT.downloadBase, () => void pressDownload(), { className: 'school-download' }), 'downloadBase');
+  const ready = el('span', 'school-ready os-figs', 'Ready');
   baseRow.side.append(download, ready);
   download.hidden = true;
   ready.hidden = true;
@@ -334,10 +357,10 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   const trainerRow = row(SCHOOL_LINES.trainer);
   trainerRow.row.classList.add('set-school', 'school-trainer-row');
-  const trainerP = el('p', 'set-text school-trainer');
-  trainerRow.main.append(trainerP, el('p', 'set-note', SCHOOL_LINES.trainerNote));
+  const trainerP = el('p', 'set-state school-trainer');
+  trainerRow.main.append(trainerP, whyText(SCHOOL_LINES.trainerNote));
 
-  sec.append(el('p', 'set-foot', SCHOOL_LINES.foot));
+  sec.append(whyText(SCHOOL_LINES.foot, 'set-foot'));
 
   // ---------------------------------------------------------------- fill
 
@@ -381,7 +404,8 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     const g = v.gate.heavy;
     const lp = lowPowerNote(g);
     low.note.textContent = lp ?? SCHOOL_LINES.lowPowerOff;
-    low.note.classList.toggle('school-lowpower-now', lp !== null);
+    // Low Power now is a state of the Mac's, in the open; the default is a sentence, behind Why.
+    low.note.className = lp !== null ? 'set-state school-lowpower-now' : 'set-why';
 
     gateP.textContent = gateLine(g, s.window);
     const live = g.trainNowUntil;
@@ -413,7 +437,7 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     baseState.textContent = downloadLine(v.lora, cleanText(s.baseModel, 80).replace(/-/g, '\u2011'));
     download.hidden = b.state === 'ready';
     ready.hidden = b.state !== 'ready';
-    download.textContent = b.label;
+    relabel(download, b.label);
     if (b.state === 'running') download.setAttribute('aria-disabled', 'true');
     else download.removeAttribute('aria-disabled');
     download.dataset.state = b.state;

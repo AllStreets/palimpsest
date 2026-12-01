@@ -18,7 +18,7 @@ import type { Page, Response } from 'playwright';
 import { SAMPLE_USED } from '../engine/sample.js';
 import { PUSH_MODE_NEEDS } from '../shared/market-rules.js';
 import type { Job, ProviderUsage, Repo } from '../shared/types.js';
-import { answered, holdReposContract, holdSettingsContract, KEY_SHAPE, pushRefusedByEngine, type ReposCall, reposRecorder, type SettingsCall, settingsRecorder } from './ui-test-screens.js';
+import { answered, holdReposContract, holdSettingsContract, KEY_SHAPE, pushRefusedByEngine, type ReposCall, reposRecorder, type SettingsCall, settingsRecorder, settingsRed } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -371,7 +371,8 @@ async function settingsSteps(
 
   const codex = providers.find((p) => p.provider === 'openai');
   const openai = sheet.locator('.prov[data-provider="openai"]');
-  const wins = await openai.locator('.prov-window').evaluateAll((ws) => ws.map((w) => (w.textContent ?? '').replace(/\s+/g, ' ').trim()));
+  // Each window the Codex CLI reports is a readout on its row (screens redesign stage 5, Task 11).
+  const wins = await openai.locator('.os-readout').evaluateAll((ws) => ws.map((w) => (w.textContent ?? '').replace(/\s+/g, ' ').trim()));
   check(codex?.status === 'ready' && codex.windows.length === 2, `the sample fixture gives Codex two windows (${codex?.windows.map((w) => `${w.label} ${w.usedPct}%`).join(', ')})`);
   for (const w of codex?.windows ?? []) check(wins.some((t) => t.includes(`${Math.round(w.usedPct ?? -1)}%`)), `Settings shows the Codex ${w.label} window at ${w.usedPct}% (${wins.join(' | ')})`);
   check(/tokens/i.test((await openai.textContent()) ?? ''), 'and its tokens');
@@ -448,6 +449,28 @@ async function settingsSteps(
   check(await within(page, 5000, async () => /stored in your keychain/i.test((await apiProv.locator('.apikey-state').textContent()) ?? '')), `the page says a key is stored (${await apiProv.locator('.apikey-state').textContent()})`);
   check(keySet(), 'the stand-in keychain holds a key');
   check((await keyInput.inputValue()) === '', 'the field empties');
+  // The keychain refusing a key: the engine's sentence stands under the form, and nothing is kept. Outside the
+  // contract, since it is a refusal the page cannot plant through a control (the stand-in's security exits 1).
+  {
+    const { getSpawner, setSpawner } = await import('../engine/exec.js');
+    const spawner = getSpawner();
+    setSpawner((cmd, args, o) => (/(^|\/)security$/.test(cmd) ? { pid: null, lines: { [Symbol.asyncIterator]: async function* () {} }, kill: () => {}, done: Promise.resolve({ code: 1, signal: null }) } : spawner(cmd, args, o)));
+    const refusedKey = FAKE_KEY.replace('UITESTONLY', 'UITESTONLYX');
+    let said = '';
+    try {
+      const sent = await recorder.without(async () => {
+        await keyInput.fill(refusedKey);
+        await answered(page, 'POST', /^\/api\/providers\/anthropic\/key$/, () => apiProv.locator('button.apikey-save').click());
+        await within(page, 4000, async () => (await apiProv.locator('.apikey-error').isVisible()) && /stored in your keychain/i.test((await apiProv.locator('.apikey-state').textContent()) ?? ''));
+      });
+      said = ((await apiProv.locator('.apikey-error').textContent()) ?? '').trim();
+      check(sent.length === 1 && /^The keychain did not store the key: security exited 1/.test(said) && (await apiProv.locator('.apikey-error').isVisible()), `the keychain's refusal stands under the form in the engine's words (${said})`);
+      check(!said.includes(refusedKey) && (await keyInput.inputValue()) === '', 'the refused key is nowhere on the page, and the field is empty');
+      check(keySet() && /stored in your keychain/i.test((await apiProv.locator('.apikey-state').textContent()) ?? ''), 'the key stored before is still the one held');
+    } finally {
+      setSpawner(spawner);
+    }
+  }
   const status = await api<{ set: boolean }>(page, '/api/providers/anthropic/key');
   check(status.set === true && Object.keys(status).join() === 'set', `GET says only that a key is set (${JSON.stringify(status)})`);
   // Every API answer the page has read since, and a fresh read of each route the page uses.
@@ -472,6 +495,13 @@ async function settingsSteps(
   await answered(page, 'PATCH', /^\/api\/settings$/, () => enable.click());
   mean('PATCH', '/api/settings', { anthropicApi: { enabled: true } });
   check((await apiNow()).anthropicApi.enabled && (await enable.getAttribute('aria-checked')) === 'true', 'the API switch stores on');
+  // The API switch weighs grant, and is red only while on; nothing else on the screen is (Review Focus 2).
+  const switchInk = (): Promise<string> => enable.locator('.os-switch-word').evaluate((w) => getComputedStyle(w).color).catch(() => '');
+  check((await enable.getAttribute('data-weight')) === 'grant' && /255, 85, 50/.test(await switchInk()), `on, the API switch is red (${await switchInk()})`);
+  {
+    const red = await settingsRed(page);
+    check(red.stray.length === 0 && red.grant.some((x) => x.includes('os-switch')), `and nothing else on Settings is red (${red.stray.join(', ') || 'none'})`);
+  }
   await daily.fill('7.5');
   await answered(page, 'PATCH', /^\/api\/settings$/, () => daily.press('Enter'));
   mean('PATCH', '/api/settings', { anthropicApi: { dailyUsd: 7.5 } });
@@ -482,6 +512,7 @@ async function settingsSteps(
   await answered(page, 'PATCH', /^\/api\/settings$/, () => enable.click());
   mean('PATCH', '/api/settings', { anthropicApi: { enabled: false } });
   check(!(await apiNow()).anthropicApi.enabled && (await apiNow()).anthropicApi.dailyUsd === wasDaily, 'and back off, at its limit as it was');
+  check(await within(page, 2000, async () => !/255, 85, 50/.test(await switchInk())), `off, it is not red (${await switchInk()})`);
   // Outside the contract, since latestWins coalesces by timing: on, off, on at once ends on, with at most two requests.
   const burst = await recorder.without(async () => {
     await enable.evaluate((b) => {
@@ -540,11 +571,12 @@ async function settingsSteps(
   // Analysis: the audit switch, the model and the credit cap, each checked by the page before it is sent.
   const analysis = sheet.locator('.set-sec.analysis');
   const settingsNow = (): Promise<{ auditOnConnect: boolean; auditModel: string; auditMaxCredits: number }> => api(page, '/api/settings');
-  check((await analysis.count()) === 1 && (await analysis.locator('h2').textContent()) === 'Analysis', 'Settings has an Analysis section');
-  check(
-    (await sheet.locator('.set-sec').evaluateAll((s) => s.map((x) => x.className.replace('set-sec ', '')))).join(',').includes('caps,analysis'),
-    'which stands under Caps',
-  );
+  check((await analysis.count()) === 1 && (await analysis.locator('h2 .set-sec-name').textContent()) === 'Analysis', 'Settings has an Analysis section');
+  {
+    // The sections in their order, autonomy under the governor (screens redesign stage 5, Task 11).
+    const order = (await sheet.locator('.set-sec').evaluateAll((s) => s.map((x) => (x as HTMLElement).dataset.sec))).join(',');
+    check(order === 'providers,caps,autonomy,analysis,school,quality,stop,privacy', `which stands under Caps and the authority column (${order})`);
+  }
   const auditSw = analysis.locator('[role="switch"].audit-on');
   check(
     /Audit a repo's README once, when you turn its market on/.test((await analysis.textContent()) ?? '') &&

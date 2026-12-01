@@ -19,7 +19,7 @@ import type { Browser, Page } from 'playwright';
 
 import type { Graduate, Grant, NetCard, VoyageView, WorkKind } from '../shared/types.js';
 import type { SchoolView } from '../app/src/api.js';
-import { answered, holdSettingsContract, type SettingsCall, settingsRecorder } from './ui-test-screens.js';
+import { answered, holdSettingsContract, type SettingsCall, settingsOldFaces, settingsRecorder, settingsRed } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -515,8 +515,9 @@ async function keyFocus(page: Page, sel: string): Promise<boolean> {
 /** Every action in `scope` is a button or a link in the tab order (none taken out of it). */
 async function tabbable(page: Page, scope: string): Promise<{ all: boolean; n: number }> {
   return page.locator(scope).evaluate((root) => {
-    const acts = [...root.querySelectorAll<HTMLElement>('button, a[href]')];
-    return { all: acts.every((a) => a.tabIndex >= 0 && !a.closest('[hidden]') && !a.hasAttribute('inert')), n: acts.length };
+    // What is drawn: a key standing in a hidden line (Settings' Run the school while the school is on) is not offered.
+    const acts = [...root.querySelectorAll<HTMLElement>('button, a[href]')].filter((a) => !a.closest('[hidden]'));
+    return { all: acts.every((a) => a.tabIndex >= 0 && !a.hasAttribute('inert')), n: acts.length };
   });
 }
 
@@ -569,6 +570,11 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
     check(await within(second, 15_000, async () => (await second.locator(pairSel('.sheet.district')).count()) === 1), 'the harbor’s district page lists its ask');
     check((await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'asked' && /^asked (today|yesterday)$/.test(((await second.locator(`${pairSel('.sheet.district')} .grant-entry-state`).textContent()) ?? '').trim()), `as asked (${((await second.locator(`${pairSel('.sheet.district')} .grant-entry-state`).textContent()) ?? '').trim()})`);
     check((await district2.locator('.district-note').count()) === 0, 'the Phase 3 note is gone');
+    {
+      // The district's moves are the screens' keys at Task 10's weights (screens redesign stage 5, Task 11; preflight F15).
+      const moves = await second.locator(`${pairSel('.sheet.district')} [data-move]`).evaluateAll((bs) => bs.map((b) => `${(b as HTMLElement).dataset.move}=${(b as HTMLElement).dataset.weight}${b.classList.contains('os-key') ? '' : ' (no key)'}`));
+      check(moves.join() === 'grant=grant,decline=decide', `the district's ask offers Grant and Decline as keys of their weights (${moves.join(', ')})`);
+    }
 
     // ------------------------------------------------------------ the brief: the ask, granted by the keyboard
     await go(page, '#/brief');
@@ -618,6 +624,32 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
       check(await within(page, 8000, async () => (await settings.locator('.grant-entry').count()) === now.grants.length), `Settings lists every pair (${await settings.locator('.grant-entry').count()} of ${now.grants.length})`);
       const srow = page.locator(pairSel('.sheet.settings'));
       check((await srow.getAttribute('data-state')) === 'granted', 'the harbor’s pair reads granted in Settings');
+      // The authority column: a pin per pair on its district, the standing grant locked in red, and red nowhere else.
+      await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
+      const desInk = (): Promise<string> => srow.locator('.grant-entry-des').evaluate((d) => getComputedStyle(d).color).catch(() => '');
+      check(/255, 85, 50/.test(await desInk()), `the granted pair carries the red designator (${await desInk()})`);
+      {
+        const pinned = await page.evaluate(() => {
+          const layer = [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden])')];
+          const pins = layer.flatMap((l) => [...l.querySelectorAll<HTMLElement>('.os-pin')]).filter((p) => !p.classList.contains('quiet'));
+          return { at: pins.map((p) => p.dataset.at ?? ''), grant: pins.filter((p) => p.classList.contains('grant')).map((p) => p.dataset.at ?? ''), lock: layer.some((l) => !!l.querySelector('.os-lock.on.grant')), layers: layer.length };
+        });
+        const repos = [...new Set(now.grants.map((g) => `repo:${g.repo}`))];
+        check(pinned.layers === 1 && pinned.at.length > 0 && pinned.at.every((a) => repos.includes(a)) && pinned.at.includes(`repo:${harbor}`), `a pin per pair, on its district (${pinned.at.join(', ')})`);
+        // The lock rests on the standing grant in red (drawn on the tower whenever the camera frames it).
+        const lockName = async (): Promise<string> => page.evaluate(() => document.querySelector('.os-pins:not([hidden]) .os-lock.grant .os-lock-name')?.textContent ?? '');
+        check(pinned.grant.includes(`repo:${harbor}`) && (await within(page, 3000, async () => (await lockName()) === 'harbor-ledger')), `the granted pair's tower takes the red lock (${pinned.grant.join(', ')}; lock on ${await lockName() || 'nothing'})`);
+        const rows = await page.locator('.sheet.settings .grant-entry').evaluateAll((rs) => rs.map((r) => (r as HTMLElement).dataset.target ?? ''));
+        check(rows.every((t) => /^pair:/.test(t)), 'every pair row pins, and no other row of Settings does');
+        check((await page.locator('.sheet.settings [data-target]:not(.grant-entry)').count()) === 0, 'no other row has a subject');
+      }
+      {
+        const red = await settingsRed(page);
+        check(red.stray.length === 0 && red.grant.some((x) => x.includes('grant-entry-des')), `nothing else on Settings is red (${red.stray.join(', ') || 'none'})`);
+        const faces = await settingsOldFaces(page);
+        check(faces.length === 0, `no pair is set in IBM Plex or Newsreader (${faces.join(', ') || 'none'})`);
+      }
+      check((await srow.locator('[data-move="revoke"]').getAttribute('data-weight')) === 'decide', 'Take it back weighs decide');
       check((await srow.locator('.grant-entry-repo').getAttribute('href')) === '#/repos/tidewater/harbor-ledger', 'its repo links to the district page');
       check(/^\d\.\d\d$/.test(((await srow.locator('.grant-entry-rate').textContent()) ?? '').trim()) && /^\d+ of \d+$/.test(((await srow.locator('.grant-entry-of').textContent()) ?? '').trim()), `with the master's agreement on the kind (${((await srow.locator('.grant-entry-fig').textContent()) ?? '').trim()})`);
       check(((await srow.locator('.grant-entry-where').textContent()) ?? '').trim() === 'on all repos', 'Settings labels it the kind’s, on all repos');
@@ -643,6 +675,8 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
       moveOn(kind, harbor, 'revoke');
       const quiet = dayMonth(Date.now() + 30 * 86_400_000);
       check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === `you took it back; quiet until ${quiet}`), `Take it back revokes it and shows the quiet date (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
+      check(!/255, 85, 50/.test(await desInk()), `taken back, its designator is quiet (${await desInk()})`);
+      check((await srow.locator('[data-move="regrant"]').getAttribute('data-weight')) === 'grant', 'Grant it again weighs grant');
       check((await page.evaluate(() => document.activeElement?.closest('[data-pair]')?.getAttribute('data-pair') ?? '')) === `${kind} ${harbor}`, 'focus stays on the pair after the move');
       check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'revoked'), 'the district page shows it taken back, live');
       check((await second.locator(`${pairSel('.sheet.district')} [data-move]`).count()) === 0 && (await second.locator(`${pairSel('.sheet.district')} .grant-entry-to`).getAttribute('href')) === '#/settings', 'and there sends him to Settings to grant it again');
@@ -854,15 +888,28 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
 
     await go(page, '#/settings');
     const sec = page.locator('.sheet.settings .set-sec.school');
-    check(await within(page, 8000, async () => (await sec.locator('.slide.school-on').isVisible()) && ((await sec.locator('.school-gate').textContent()) ?? '').length > 0), 'Settings has its School section, read from the engine');
+    check(await within(page, 8000, async () => (await sec.locator('[role="switch"].school-on').isVisible()) && ((await sec.locator('.school-gate').textContent()) ?? '').length > 0), 'Settings has its School section, read from the engine');
     const labels = (await sec.locator('.set-label-name').allTextContents()).map((s) => s.trim());
     const want = ['Run the school', 'Train between', 'Only after the Mac has been idle for', 'Train in Low Power mode on power', 'Train now', 'The school may spend on Claude each day', 'Design agents with', 'Count my own commits as verified work', 'Read your taste from Understudy', 'Base model for coders', 'Trainer'];
     check(want.every((w, i) => labels[i] === w), `its rows in order (${labels.join(' | ')})`);
-    check(((await sec.locator('.school-on-row .set-text, .set-row.school-on .set-text').first().textContent()) ?? '').trim() === 'Off by default. While on, the city trains its nets at night, races agents on arenas you build, and trains coders on this Mac.', 'the switch says what the school does');
+    // Every sentence that is no privacy promise waits behind the section's Why (screens redesign stage 5, Task 11).
+    check(((await sec.locator('.set-row.school-on .set-why').first().textContent()) ?? '').trim() === 'Off by default. While on, the city trains its nets at night, races agents on arenas you build, and trains coders on this Mac.', 'the switch says what the school does, behind Why');
     check(((await sec.locator('.school-credits-of').textContent()) ?? '').trim() === `${getSettings().school.claudeCreditsPerDay} credits, ${Math.round(getSettings().school.claudeCreditsPerDay * 0.1 * 10) / 10}% of a window`, `the daily Claude credits read against a window (${await sec.locator('.school-credits-of').textContent()})`);
-    check((await sec.locator('.set-note', { hasText: "It takes one of the city's Claude slots and waits while you are using Claude." }).count()) === 1, 'and say they take a Claude slot and wait for him');
-    check((await sec.locator('.set-text', { hasText: 'Commits that touched source, lasted 30 days with no revert or fix, and pass their tests. This goes beyond changes the guild inspected.' }).count()) === 1, 'his commits say what counts');
-    check((await sec.locator('.set-text', { hasText: 'Read only, on this Mac. Your taste statements are also added to the bar every UI change in the market is judged against.' }).count()) === 1, 'Understudy says it is read only');
+    check((await sec.locator('.set-why', { hasText: "It takes one of the city's Claude slots and waits while you are using Claude." }).count()) === 1, 'and say they take a Claude slot and wait for him');
+    check((await sec.locator('.set-why', { hasText: 'Commits that touched source, lasted 30 days with no revert or fix, and pass their tests. This goes beyond changes the guild inspected.' }).count()) === 1, 'his commits say what counts');
+    check((await sec.locator('.set-why', { hasText: 'Read only, on this Mac. Your taste statements are also added to the bar every UI change in the market is judged against.' }).count()) === 1, 'Understudy says it is read only');
+    {
+      // Behind Why until asked: closed, the sentences take no room; the key opens them.
+      const why = sec.locator('.set-why-key');
+      const shut = !(await sec.locator('.set-why').first().isVisible());
+      await why.click();
+      const open = await within(page, 2000, async () => (await sec.locator('.set-why').first().isVisible()) && (await why.getAttribute('aria-expanded')) === 'true');
+      await why.click();
+      check(shut && open && (await why.getAttribute('data-weight')) === 'look', 'the school\'s sentences wait behind its Why, a look key');
+      const weights = await sec.locator('[data-setting]').evaluateAll((cs) => cs.map((c) => `${(c as HTMLElement).dataset.setting}=${(c as HTMLElement).dataset.weight}`));
+      const want: Record<string, string> = { schoolEnabled: 'spend', schoolOther: 'decide', schoolCredits: 'spend', trainNow: 'spend', stopTraining: 'decide', downloadBase: 'decide' };
+      check(weights.length >= 10 && weights.every((w) => want[w.split('=')[0]] === w.split('=')[1]), `each school control at its weight (${weights.join(', ')})`);
+    }
     check(/^Training (waits|may run): /.test(((await sec.locator('.school-gate').textContent()) ?? '').trim()), `the heavy gate's line (${((await sec.locator('.school-gate').textContent()) ?? '').trim()})`);
     check(((await sec.locator('.school-trainer').textContent()) ?? '').trim().length > 0, `the trainer's line (${((await sec.locator('.school-trainer').textContent()) ?? '').trim()})`);
     const privacy = ((await page.locator('.sheet.settings .settings-privacy .set-row[data-privacy="Training"] .set-text').textContent()) ?? '').trim();
@@ -873,7 +920,7 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
 
     // ------------------------------------------------------------ each switch patches its own field, and back
     for (const [cls, key] of [['school-on', 'enabled'], ['school-lowpower', 'allowLowPower'], ['school-commits', 'commitsAsWork'], ['school-understudy', 'understudy']] as const) {
-      const sw = sec.locator(`.slide.${cls}`);
+      const sw = sec.locator(`[role="switch"].${cls}`);
       const was = getSettings().school[key];
       await answered(page, 'PATCH', settingsPath, () => sw.click());
       mean('PATCH', '/api/settings', { school: { [key]: !was } });
@@ -979,7 +1026,7 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     await go(page, '#/settings');
     const dl = sec.locator('.school-download');
     check(await within(page, 8000, async () => ((await dl.textContent()) ?? '').trim() === 'Download, about 4.3 GB' && (await dl.isVisible())), `with the base model not there, Download says its size (${((await dl.textContent()) ?? '').trim()})`);
-    check(((await sec.locator('.school-base-state').textContent()) ?? '').includes('is not downloaded') && (await sec.locator('.set-note', { hasText: 'Your Hugging Face login is not sent.' }).count()) === 1, 'it says the base is not downloaded, and that his login is not sent');
+    check(((await sec.locator('.school-base-state').textContent()) ?? '').includes('is not downloaded') && (await sec.locator('.set-why', { hasText: 'Your Hugging Face login is not sent.' }).count()) === 1, 'it says the base is not downloaded, and that his login is not sent');
     await sec.locator('.school-base-row').scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'settings-school-base.png') });

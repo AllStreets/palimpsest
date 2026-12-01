@@ -227,6 +227,66 @@ export function holdSettingsContract(key: SettingsContractKey, made: SettingsCal
   }
 }
 
+/** The controls Settings always draws, shown or held; the four moves on a pair stand only while a pair offers them. */
+const SETTINGS_ALWAYS = ['apiEnabled', 'apiDaily', 'keyStore', 'keyRemove', 'hook', 'keepAwake', 'dayCapPct', 'nightCapPct', 'hardStopPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'auditOnConnect', 'auditModel', 'auditMaxCredits', 'schoolEnabled', 'schoolOther', 'schoolCredits', 'trainNow', 'stopTraining', 'downloadBase', 'quality', 'kill'];
+
+/**
+ * Each Settings control's data-weight against Task 10's table (settings-words SETTINGS_WEIGHT): every element marked
+ * data-setting (its name in the table), and which of the always-drawn controls are missing (screens redesign stage 5, Task 11).
+ */
+export async function settingsWeights(page: Page): Promise<{ wrong: string[]; missing: string[]; seen: string[] }> {
+  const { SETTINGS_WEIGHT } = await import('../app/src/ui/settings-words.js');
+  const got = await page.evaluate((table: Record<string, string>) => {
+    const els = [...document.querySelectorAll<HTMLElement>('.sheet.settings [data-setting]')];
+    return {
+      wrong: els.filter((e) => table[e.dataset.setting ?? ''] === undefined || e.dataset.weight !== table[e.dataset.setting ?? '']).map((e) => `${e.dataset.setting}=${e.dataset.weight ?? 'none'}`),
+      seen: [...new Set(els.map((e) => e.dataset.setting ?? ''))],
+    };
+  }, SETTINGS_WEIGHT as Record<string, string>);
+  return { ...got, missing: SETTINGS_ALWAYS.filter((c) => !got.seen.includes(c)) };
+}
+
+/**
+ * Every element drawn in Settings whose ink, ground, edge, glow or shadow is the red, the grant's alone (Review Focus
+ * 2): the API switch while it is on, the Grant and Grant it again keys, and a pair's designator while its grant
+ * stands. Answers the elements that are red but none of these, and the ones that are.
+ */
+export async function settingsRed(page: Page): Promise<{ stray: string[]; grant: string[] }> {
+  // A plain string, so the bundler's name helpers never reach the page.
+  return page.evaluate(`(() => {
+    // The red token (#ff5532) as the browser computes it, in rgb() or in srgb's 0 to 1 channels.
+    const RED = /\\b255,\\s*85,\\s*50\\b|srgb 1 0\\.33\\d* 0\\.19\\d*/;
+    const props = ['color', 'background-color', 'background-image', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color', 'box-shadow', 'outline-color', 'fill', 'stroke', 'text-shadow', 'filter'];
+    const stray = [];
+    const grant = [];
+    for (const e of document.querySelectorAll('.sheet.settings, .sheet.settings *')) {
+      if (!e.getClientRects().length) continue;
+      const ok = !!e.closest('.os-key[data-weight="grant"]') || !!e.closest('.os-switch[data-weight="grant"][aria-checked="true"]') || !!e.closest('.grant-entry[data-state="granted"] .grant-entry-des');
+      for (const pseudo of [null, '::before', '::after']) {
+        const cs = getComputedStyle(e, pseudo);
+        if (pseudo && (cs.content === 'none' || cs.content === 'normal')) continue;
+        const hit = props.find((p) => RED.test(cs.getPropertyValue(p)));
+        if (!hit) continue;
+        (ok ? grant : stray).push(e.tagName.toLowerCase() + '.' + [...e.classList].join('.') + (pseudo || '') + ' ' + hit);
+        break;
+      }
+    }
+    return { stray: [...new Set(stray)], grant: [...new Set(grant)] };
+  })()`);
+}
+
+/** Every element drawn in Settings set in IBM Plex or Newsreader, which leave this screen (Task 11): none, or their names. */
+export async function settingsOldFaces(page: Page): Promise<string[]> {
+  return page.evaluate(`(() => {
+    const out = [];
+    for (const e of document.querySelectorAll('.sheet.settings, .sheet.settings *')) {
+      if (!e.getClientRects().length || !(e.textContent || '').trim()) continue;
+      if (/plex|newsreader/i.test(getComputedStyle(e).fontFamily)) out.push(e.tagName.toLowerCase() + '.' + [...e.classList].join('.'));
+    }
+    return [...new Set(out)];
+  })()`);
+}
+
 // ---------------------------------------------------------------- repos
 
 const rowSel = (fullName: string): string => `.repo-row[data-repo="${fullName}"]`;
@@ -720,6 +780,21 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
   await page.screenshot({ path: join(SHOTS, 'settings-full.png'), fullPage: false });
 
   check(recorder.calls.length === 0, `opening Settings sends no write (${recorder.calls.map((c) => `${c.method} ${c.path}`).join(', ') || 'none'})`);
+  // Every control at Task 10's weight, and nothing red on the screen while no grant stands (Task 11).
+  {
+    const w = await settingsWeights(page);
+    check(w.wrong.length === 0 && w.missing.length === 0, `every control's data-weight is Task 10's (${w.seen.length} controls; wrong ${w.wrong.join(', ') || 'none'}; missing ${w.missing.join(', ') || 'none'})`);
+    const red = await settingsRed(page);
+    check(red.stray.length === 0, `nothing on Settings is red but a grant (${red.stray.join(', ') || 'none'})`);
+    const faces = await settingsOldFaces(page);
+    check(faces.length === 0, `IBM Plex and Newsreader have left Settings (${faces.join(', ') || 'none'})`);
+    // The signature: one usage scale, By day, By night and the hard stop standing on it, each field under its mark.
+    const gov = page.locator('.sheet.settings .set-sec.caps .settings-governor');
+    check((await gov.count()) === 1 && (await gov.locator('.os-range[role="img"]').count()) === 1, 'Caps is the governor: one usage scale');
+    const fields = await gov.locator('.gov-field').evaluateAll((fs) => fs.map((f) => (f as HTMLElement).dataset.key));
+    check(fields.join() === 'dayCapPct,nightCapPct,hardStopPct', `By day, By night and the hard stop each stand under their mark (${fields.join(', ')})`);
+    check((await gov.locator('.gov-end svg.os-ticks').count()) === 2, 'Claude at once and Local at once sit at its end as strips of four');
+  }
   const meant: SettingsCall[] = [];
   const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
     meant.push({ method, path, body });
@@ -759,6 +834,10 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
     check(capPatches === 1, `Enter then leaving the field sends one PATCH (${capPatches})`);
     let st = (await page.evaluate(() => fetch('/api/settings').then((r) => r.json()))) as { dayCapPct: number; quality: string };
     check(st.dayCapPct === 40, `the day cap is stored (${st.dayCapPct})`);
+    // Its mark moves once the engine answers: the field under it and the mark on the scale.
+    const govAt = (key: string): Promise<string> => page.locator(`.settings-governor .gov-field[data-key="${key}"]`).evaluate((e) => (e as HTMLElement).style.getPropertyValue('--at')).catch(() => '');
+    const markAt = (key: string): Promise<string> => page.locator(`.settings-governor .os-range-mark[data-key="${key}"]`).evaluate((e) => (e as HTMLElement).style.getPropertyValue('--os-mark')).catch(() => '');
+    check(await within(page, 3000, async () => (await govAt('dayCapPct')) === '40%' && (await markAt('dayCapPct')) === '40%'), `typing By day moves its mark when the engine answers (${await govAt('dayCapPct')}, ${await markAt('dayCapPct')})`);
     await day.focus();
     await answered(page, 'PATCH', settingsPath, () => page.keyboard.press('ArrowUp'));
     mean('PATCH', '/api/settings', { dayCapPct: 45 });
@@ -782,9 +861,40 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
       mean('PATCH', '/api/settings', { [key]: value });
       check(ok && getSettings()[key] === value, `${key} is stored by Enter (${getSettings()[key]})`);
     }
+    // The marks are drawn, never dragged: a drag across one sends nothing.
+    {
+      const sent = recorder.calls.length;
+      const mark = page.locator('.settings-governor .os-range-mark[data-key="nightCapPct"]');
+      const box = await mark.boundingBox().catch(() => null);
+      if (box) {
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.mouse.move(box.x + 160, box.y + box.height / 2, { steps: 6 });
+        await page.mouse.up();
+        await page.waitForTimeout(400);
+      }
+      check(!!box && recorder.calls.length === sent && getSettings().nightCapPct === 25, `a mark cannot be dragged: a drag sends nothing (${recorder.calls.length - sent} sent)`);
+    }
+    // A field half typed survives an engine event: the screen reads the settings again, and leaves his typing alone.
+    {
+      const { emit } = await import('../engine/events.js');
+      const night = page.locator('input.cap-night');
+      await night.fill('3');
+      const reread = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/settings', { timeout: 4000 }).then(
+        () => true,
+        () => false,
+      );
+      emit('brief.action', { action: 'todayCap', at: new Date().toISOString() });
+      const heard = await reread;
+      await page.waitForTimeout(300);
+      const kept = await night.evaluate((i) => ({ value: (i as HTMLInputElement).value, focused: document.activeElement === i }));
+      check(heard && kept.value === '3' && kept.focused, `a half-typed field survives an engine event (${heard ? 'read again' : 'not read again'}; ${JSON.stringify(kept)})`);
+      await page.keyboard.press('Escape');
+      check(await within(page, 2000, async () => (await night.inputValue()) === '25'), 'and Escape puts it back as saved, sending nothing');
+    }
 
     // Quality.
-    await answered(page, 'PATCH', settingsPath, () => page.locator('[role="radio"][data-quality="medium"]').click());
+    await answered(page, 'PATCH', settingsPath, () => page.locator('.quality-picker [role="radio"][data-value="medium"]').click());
     mean('PATCH', '/api/settings', { quality: 'medium' });
     await page.waitForTimeout(200);
     st = (await page.evaluate(() => fetch('/api/settings').then((r) => r.json()))) as { dayCapPct: number; quality: string };
@@ -792,7 +902,7 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
     // The city draws at high (no drop): a stored Medium waits for a reopen, and High again has nothing to reopen.
     const qNote = page.locator('.quality-note');
     check(/Takes effect when the city reopens\./.test((await qNote.textContent()) ?? '') && (await qNote.locator('.quality-reload').textContent()) === 'Reopen now', 'a stored Medium, with the city at high, offers Reopen now');
-    await answered(page, 'PATCH', settingsPath, () => page.locator('[role="radio"][data-quality="high"]').click());
+    await answered(page, 'PATCH', settingsPath, () => page.locator('.quality-picker [role="radio"][data-value="high"]').click());
     mean('PATCH', '/api/settings', { quality: 'high' });
     await page.waitForTimeout(200);
     check((await qNote.textContent()) === 'Read when the city opens.' && (await qNote.locator('.quality-reload').count()) === 0, 'the stored High, with the city at high, has nothing to reopen');
@@ -804,6 +914,14 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
     await page.waitForTimeout(300);
     check(existsSync(paths().stop), 'the kill switch writes the stop file');
     check(/stopped/i.test((await page.locator('.runhead').textContent()) ?? ''), 'the running head says the city is stopped');
+    // Stopped is a fail readout, in the head's figures and on the switch's row (preflight F9).
+    {
+      const fig = page.locator('.sheet.settings .settings-figs .os-figure[data-tone="fail"]');
+      check(await within(page, 3000, async () => (await fig.count()) === 1 && /^stopped/.test(((await fig.textContent()) ?? '').trim())), `the head says stopped as a fail figure (${((await fig.textContent().catch(() => '')) ?? '').trim()})`);
+      const row = page.locator('.sheet.settings .stop-state .os-readout-v');
+      check((await row.textContent().catch(() => '')) === 'stopped' && (await row.evaluate((e) => (e as HTMLElement).style.color).catch(() => '')) === 'var(--os-fail)', `and its row reads stopped in the fail ink (${await row.textContent().catch(() => 'none')})`);
+      check((await kill.getAttribute('data-weight')) === 'decide', 'the kill switch weighs decide');
+    }
     await kill.scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(SHOTS, 'settings-stopped.png') });
     await answered(page, 'POST', /^\/api\/stop$/, () => kill.click());

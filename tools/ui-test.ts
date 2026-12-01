@@ -4742,7 +4742,8 @@ async function main(): Promise<void> {
       await siteChecks(page);
       await reposChecks(page);
       await earnedChecks(page);
-      await excuse409(page, () => marketChecks(page, check, SHOTS));
+      // The one 502 is the keychain refusing a key on purpose (Settings, stage 5 Task 11); any other stays a console error.
+      await excuseStatus(consoleErrors, page, 502, () => excuse409(page, () => marketChecks(page, check, SHOTS)).then(() => 1));
     } else if (process.env.UI_ONLY === 'settings' && ready) {
       // The Settings screen alone (screens redesign stage 5's rounds), where the full run takes it: on the sample
       // city, before the economy, against the temp claude settings file.
@@ -4967,7 +4968,8 @@ async function main(): Promise<void> {
         await noticeChecks(page, check, SHOTS);
         // The market switches on Repos, the district page and the provider settings (Task 40).
         // The Repos screen's stubbed push refusal (Task 8) is a 409 on purpose, excused here.
-        await excuse409(page, () => marketChecks(page, check, SHOTS));
+        // The one 502 is the keychain refusing a key on purpose (Settings, stage 5 Task 11); any other stays a console error.
+        await excuseStatus(consoleErrors, page, 502, () => excuse409(page, () => marketChecks(page, check, SHOTS)).then(() => 1));
         // The README audit on the district page, its own page, proposals with their claims and the scope editor (Phase 3 Task 10).
         await excuse409(page, () => auditChecks(page, check, SHOTS));
         // The morning brief: the day's first open, every action in place, a second window (Phase 3 Task 11).

@@ -302,3 +302,83 @@ export function providerReadouts(p: ProviderUsage): Readout[] {
   if (p.models) out.push({ v: String(p.models.length), k: p.models.length === 1 ? 'model' : 'models' });
   return out;
 }
+
+// ---------------------------------------------------------------- screens redesign stage 5, Task 11
+
+/** A cap that stands as a field under its mark on the governor. Today's limit is set from the Brief, so it has none. */
+export type GovernorField = 'dayCapPct' | 'nightCapPct' | 'hardStopPct';
+
+const MARK_KIND: Record<GovernorMark['key'], 'cap' | 'stop' | 'limit'> = { dayCapPct: 'cap', nightCapPct: 'cap', hardStopPct: 'stop', todayCapPct: 'limit' };
+
+/**
+ * The governor's marks as the shared rangefinder draws them (os/readout-model
+ * marksModel): By day and By night as caps, the hard stop as the stop, and
+ * today's limit as the limit he set. Each label names its figure.
+ */
+export function governorMarks(g: { marks: GovernorMark[] }): Array<{ key: GovernorMark['key']; at: number; kind: 'cap' | 'stop' | 'limit'; label: string }> {
+  return g.marks.map((m) => ({ key: m.key, at: m.at, kind: MARK_KIND[m.key], label: `${m.label} ${Math.round(m.at)}%` }));
+}
+
+/** How far the governor's run is drawn: the reading, held at the hard stop, which it cannot pass. No reading, no run. */
+export function governorRun(g: { now: number | null; marks: GovernorMark[]; over?: boolean }): number {
+  if (g.now === null || !finite(g.now)) return 0;
+  const stop = g.marks.find((m) => m.key === 'hardStopPct')?.at;
+  return clampPct(Math.min(g.now, stop ?? 100));
+}
+
+/** Points apart, on a 0 to 100 scale, at which two fields under their marks would touch. */
+const SLOT_GAP = 14;
+
+/**
+ * Where each field stands under the governor: at its mark, on the first of
+ * two lanes that keeps it clear of the field before it (a third crowding
+ * field shares the emptier lane), and read inward from its mark at either
+ * end of the scale. Given back in the order given.
+ */
+export function governorSlots(marks: Array<{ key: GovernorField; at: number }>): Array<{ key: GovernorField; at: number; lane: 0 | 1; anchor: 'start' | 'mid' | 'end' }> {
+  const held = marks.map((m, i) => ({ key: m.key, at: finite(m.at) ? clampPct(m.at) : 0, i }));
+  const last = [-Infinity, -Infinity];
+  const lanes = new Map<number, 0 | 1>();
+  for (const m of [...held].sort((a, b) => a.at - b.at || a.i - b.i)) {
+    const lane: 0 | 1 = m.at - last[0] >= SLOT_GAP ? 0 : m.at - last[1] >= SLOT_GAP ? 1 : last[0] <= last[1] ? 0 : 1;
+    last[lane] = m.at;
+    lanes.set(m.i, lane);
+  }
+  return held.map((m) => ({ key: m.key, at: m.at, lane: lanes.get(m.i) ?? 0, anchor: m.at < 8 ? 'start' : m.at > 92 ? 'end' : 'mid' }));
+}
+
+/** A pair's state on its pin, in a word or two. */
+const PAIR_STATE: Record<Grant['state'], string> = { asked: 'asked', granted: 'granted', suspended: 'suspended', revoked: 'taken back', declined: 'declined' };
+
+/** Text from a repo name for a pin's tag: no control or direction marks, cut at 40. Set as text, never markup. */
+const plainName = (s: string): string => s.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, '').slice(0, 40);
+
+/**
+ * Settings' pins (its one kind of city subject): each autonomy pair on its
+ * repo's district, numbered in the list's order. A pair whose grant stands
+ * is the grant's tone, red on the city; every other pair is quiet.
+ */
+export function pairTargets(grants: Grant[]): Array<{ id: string; n: number; at: string; name: string; figure: string; tone: 'grant' | 'quiet' }> {
+  return grants.map((g, i) => ({
+    id: `pair:${g.kind} ${g.repo}`,
+    n: i + 1,
+    at: `repo:${g.repo}`,
+    name: plainName(g.repo.split('/').pop() ?? g.repo),
+    figure: PAIR_STATE[g.state] ?? '',
+    tone: g.state === 'granted' ? 'grant' : 'quiet',
+  }));
+}
+
+/** Where the lock rests while no pair is aimed at: the first standing grant, else nowhere. */
+export const pairRest = (targets: Array<{ id: string; tone: string }>): string | null => targets.find((t) => t.tone === 'grant')?.id ?? null;
+
+/**
+ * The stream behind Settings' list: each provider's state, then the head's
+ * figures, in words. A count leads its words ("1 grant standing"); any other
+ * figure follows its label ("by day 60%").
+ */
+export function settingsStream(providers: ProviderUsage[] | null, figures: Array<{ value: string; label: string }>): string[] {
+  const out = providers ? providers.map((p) => `${PROVIDER_HOW[p.provider]?.[0] ?? p.provider} ${PROVIDER_STATE[p.status]?.v ?? 'not read'}`) : ['providers not read'];
+  for (const f of figures) out.push(/^\d+$/.test(f.value) ? `${f.value} ${f.label}` : `${f.label} ${f.value}`);
+  return out;
+}
