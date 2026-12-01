@@ -496,7 +496,8 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     const unfound = await namesPrecheck(ship, base as string, head as string, patch, note);
     halt();
     // A push-mode repo merges only past a Claude review, so it asks for one first (ship.ts).
-    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode });
+    // The reviewer may read the head checkout the checks ran in (a Claude reviewer does, read-only; claude.ts).
+    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode, dir: ship });
     halt();
     // Every reviewer who could read it was busy or paused for now, and nothing else failed: no verdict yet.
     // The runner parks the run with these checks and takes the review up once a reviewer is free.

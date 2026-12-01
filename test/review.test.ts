@@ -14,6 +14,7 @@ import { acquire, claimLocalForSchool, liveLeaseCount } from '../engine/market/b
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { firm } from '../engine/market/firms.js';
 import type { ReviewInput } from '../engine/market/provider.js';
+import type { CheckResult } from '../shared/types.js';
 import { setProvider } from '../engine/market/providers.js';
 import { patchSettings } from '../engine/settings.js';
 import { addAgent, checks, makeRepo, makeRun, noReading, postJob, setUp, tearDown, workLease, write } from './guild-fixtures.js';
@@ -298,7 +299,74 @@ test('the review prompt says a preexisting check with no new failures is the bas
   // The rest of the reviewer's rules stay.
   assert.match(prompt, /weakens, skips or deletes a check/);
   assert.match(prompt, /Name each one that does not exist as a concern/);
-  assert.match(prompt, /Approve only if the change meets every acceptance line/);
+  assert.match(prompt, /Approve when the change meets every acceptance line/);
+});
+
+const PASSED: CheckResult[] = [
+  { name: 'install', status: 'pass', detail: 'npm ci exited 0', durationMs: 1, logPath: null, testsRun: null },
+  { name: 'test', status: 'pass', detail: 'npm test exited 0', durationMs: 1, logPath: null, testsRun: 40 },
+  { name: 'typecheck', status: 'skipped', detail: 'No typecheck command: skipped, never counted as a pass.', durationMs: 0, logPath: null, testsRun: null },
+  { name: 'lint', status: 'skipped', detail: 'No lint command: skipped, never counted as a pass.', durationMs: 0, logPath: null, testsRun: null },
+  { name: 'build', status: 'pass', detail: 'npm run build exited 0', durationMs: 1, logPath: null, testsRun: null },
+  { name: 'scope', status: 'pass', detail: 'Every changed file is in scope.', durationMs: 0, logPath: null, testsRun: null },
+];
+
+test('the review prompt says what the engine already ran, each check with its result', async () => {
+  const { reviewPrompt } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  const prompt = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: PASSED });
+  assert.match(prompt, /The engine already ran/);
+  assert.match(prompt, /install, test, typecheck, lint, build and scope/);
+  for (const line of ['install: pass', 'test: pass', 'typecheck: skipped', 'lint: skipped', 'build: pass', 'scope: pass']) assert.ok(prompt.includes(line), line);
+  assert.match(prompt, /skipped .*proves nothing/i);
+});
+
+test('the review prompt refuses only on a concrete defect the reviewer names, never on what it could not verify, and a failed check stays a failure', async () => {
+  const { reviewPrompt } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  for (const prompt of [
+    reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: PASSED }),
+    reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: PASSED }, { readDir: '/data/runs/run-1/ship' }),
+  ]) {
+    assert.match(prompt, /Approve when the change meets every acceptance line, stays inside the job and you find no concrete defect/);
+    assert.match(prompt, /Refuse only for a concrete defect you name/);
+    assert.match(prompt, /"I could not verify" is not a defect/);
+    // A real gap against the acceptance is still a reason to refuse.
+    assert.match(prompt, /an acceptance line the change does not meet/);
+    assert.match(prompt, /A check that failed is still a failure/);
+  }
+});
+
+test('only a reviewer handed the head checkout is told it can read the repository; the others are told they see the diff alone', async () => {
+  const { reviewPrompt } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  const i = { job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: PASSED, dir: '/data/runs/run-1/ship' };
+  const local = reviewPrompt(i);
+  assert.doesNotMatch(local, /Read, Glob and Grep/);
+  assert.doesNotMatch(local, /run-1\/ship/);
+  assert.match(local, /You see only the diff/);
+  const claude = reviewPrompt(i, { readDir: '/data/runs/run-1/ship' });
+  assert.match(claude, /Read, Glob and Grep/);
+  assert.ok(claude.includes('/data/runs/run-1/ship'));
+  assert.match(claude, /no shell/i);
+  assert.match(claude, /three turns/);
+  assert.doesNotMatch(claude, /You see only the diff/);
+  // The checks, the job and the rules still come after the diff.
+  assert.ok(claude.indexOf('Read, Glob and Grep') > claude.indexOf('+x'));
+});
+
+test('the reviewer is handed the head checkout the inspection gives it', { timeout: 60_000 }, async () => {
+  const { job, run } = await setting({ id: 'ann', firmId: 'aaa', model: 'claude:sonnet' });
+  addAgent('bea', 'bbb', 'claude:sonnet');
+  const lease = await workLease();
+  try {
+    await review(run, job, '+x\n', [], lease, { dir: '/data/runs/run-1/ship' });
+    await review(run, job, '+x\n', [], lease);
+  } finally {
+    lease.release();
+  }
+  assert.equal(reviewed[0].dir, '/data/runs/run-1/ship');
+  assert.equal(reviewed[1].dir, undefined);
 });
 
 test("a preexisting check with no new failures reaches the reviewer marked as the base's state", { timeout: 60_000 }, async () => {

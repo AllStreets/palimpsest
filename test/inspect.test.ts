@@ -5,7 +5,7 @@
  * `node --test` suite (rule 5), every model the fake provider (rule 6).
  */
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -67,6 +67,33 @@ test('a missing test command is skipped, never passed', { timeout: 60_000 }, asy
   } finally {
     lease.release();
   }
+});
+
+test('the reviewer is handed the head checkout the checks ran in, holding the change', { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ test: null, build: null }), { 'src/header.ts': 'export const header = 1;\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/header.ts', 'export const header = 2;\n'));
+  let seen: string | null = null;
+  setProvider(
+    'claude',
+    fakeProvider({
+      review: (i) => {
+        reviewed.push(i);
+        seen = i.dir && existsSync(join(i.dir, 'src', 'header.ts')) ? readFileSync(join(i.dir, 'src', 'header.ts'), 'utf8') : null;
+        return { approve: true, notes: 'Fine.', concerns: [], usage: { weightedTokens: 400, seconds: 1, usd: 0, credits: 1 } };
+      },
+    }),
+  );
+  const lease = await workLease();
+  try {
+    await inspect(run, job, repo, diff, lease);
+  } finally {
+    lease.release();
+  }
+  assert.equal(reviewed.length, 1);
+  assert.equal(reviewed[0].dir, join(paths().runs, run.id, 'ship'));
+  assert.equal(seen, 'export const header = 2;\n');
 });
 
 test('a test failing before and after is preexisting: PR allowed, push refused', { timeout: 120_000 }, async () => {

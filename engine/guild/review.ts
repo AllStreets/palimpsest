@@ -284,8 +284,10 @@ export function checksForReviewer(checks: CheckResult[]): CheckResult[] {
  * `preferClaude` (a push-mode repo, where only a Claude review lets a change
  * merge itself) tries the Claude reviewers first, in rank order; one whose
  * sub-lease is refused (the pool paused or full) gives way to the rest.
+ * `dir` is the head checkout the checks ran in, handed on for a reviewer
+ * whose backend can read it (claude.ts).
  */
-export async function review(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: { unfound?: Unfound[]; preferClaude?: boolean } = {}): Promise<ReviewOutcome> {
+export async function review(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: { unfound?: Unfound[]; preferClaude?: boolean; dir?: string } = {}): Promise<ReviewOutcome> {
   const started = Date.now();
   const unfound = (pre.unfound ?? []).slice(0, MAX_UNFOUND);
   // The engine's own findings stand in the verdict whatever the reviewer answers.
@@ -340,7 +342,7 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
     // The reviewer goes to the site, and home once it has read the change.
     startTrip(a, 'inspect', job.id, whereIs(a), siteOf(run.repo));
     try {
-      const out = await provider.review({ job, agent: a, persona: a.persona, diff, acceptance: job.acceptance, checks: shown, ...(unfound.length ? { unfound } : {}) }, sub.signal);
+      const out = await provider.review({ job, agent: a, persona: a.persona, diff, acceptance: job.acceptance, checks: shown, ...(unfound.length ? { unfound } : {}), ...(pre.dir ? { dir: pre.dir } : {}) }, sub.signal);
       const u = cleanUsage(out.usage);
       usage = add(usage, u);
       bill(u, 0);

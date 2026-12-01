@@ -320,7 +320,7 @@ describe('ollama', () => {
     const at = (s: string) => prompt.indexOf(s);
     assert.ok(at('PADDING') > 0);
     assert.ok(at('the changelog has an entry') > at('PADDING'), 'acceptance after the diff');
-    assert.ok(at('Approve only if') > at('PADDING'), 'instructions after the diff');
+    assert.ok(at('Approve when') > at('PADDING'), 'instructions after the diff');
     const judge = judgeText({ bar: 'Hairline rules.', before: [], after: [], diff: '+PADDING' }, 0, 0);
     assert.ok(judge.indexOf('Hairline rules.') > judge.indexOf('PADDING'), 'the bar after the diff');
   });

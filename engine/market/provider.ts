@@ -45,6 +45,13 @@ export interface ReviewInput {
   checks: CheckResult[];
   /** Names the change relies on that the engine's pre-check could not find (review.ts namesCheck), each with why. */
   unfound?: Array<{ id: string; why: string }>;
+  /**
+   * The head checkout the inspection ran its checks in (`<runs>/<runId>/ship`).
+   * The claude backend lets its reviewer read it (Read, Glob, Grep, confined
+   * to it by the read-only hook and the CLI profile); the other backends make
+   * one tool-less call and leave it unread.
+   */
+  dir?: string;
 }
 
 /** Base64 PNGs per route, before and after. */
