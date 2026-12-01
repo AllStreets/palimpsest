@@ -230,7 +230,7 @@ export const LEGAL_MOVES: Record<JobStatus, JobStatus[]> = {
   awarded: ['running', 'open', 'failed', 'withdrawn', 'halted'], // open: killed before it started; failed: crashed in preparing or installing
   running: ['inspecting', 'open', 'failed', 'withdrawn', 'halted'], // open: killed (no attempt); failed: crashed or capped
   inspecting: ['shipping', 'failed', 'open', 'withdrawn', 'halted'], // open: killed mid-inspection
-  shipping: ['waiting', 'merged', 'failed', 'open', 'halted'], // open: push rejected twice, no scar
+  shipping: ['waiting', 'merged', 'failed', 'open', 'halted'], // open: back on the board with no scar
   waiting: ['merged', 'closed', 'withdrawn', 'halted'],
   failed: ['open'], // only while attempts < MAX_ATTEMPTS
   halted: ['open', 'waiting', 'withdrawn'], // resume: back to waiting if halted from waiting (PR still open), else open (ruling 30)

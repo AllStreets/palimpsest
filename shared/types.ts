@@ -29,6 +29,12 @@ export interface Repo {
   joinedAt: string | null;
   /** When the README audit last ended on this repo (Phase 3); null until one has. */
   auditedAt: string | null;
+  /**
+   * Push mode found the default branch protected (it takes changes only
+   * through a pull request): the next push-mode ship opens the PR and merges
+   * it instead of pushing first. Cleared when a direct push goes through again.
+   */
+  protectedBranch?: { branch: string; at: string; detail: string } | null;
 }
 
 export interface RepoChecks {
