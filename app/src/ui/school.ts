@@ -723,7 +723,6 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       reads: [
         v.settings.enabled ? (v.gate.heavy.ok ? { v: 'open', k: 'training may run', tone: 'ok' } : { v: 'shut', k: 'training waits', tone: 'quiet' }) : { v: 'off', k: 'school', tone: 'quiet' },
         { v: hoursText(Math.max(0, v.trainedSeconds || 0)), k: 'trained this week' },
-        { v: `${hours.hours} h`, k: 'window a week' },
       ],
       inst: range,
       why: gateWhy,
@@ -1143,7 +1142,8 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       };
     });
     const scoredGens = new Set(vv.scores.filter((s) => s.scored !== false).map((s) => s.generation)).size;
-    const lead = scoredGens >= 2 ? genplot(vv) : vv.queued ? null : el('p', 'netplot-none', scoredGens === 1 ? 'One generation scored so far; a plate needs two.' : 'No generation has been scored yet.');
+    // The plate from two scored generations; before that each generation's ticks already say how far it has raced.
+    const lead = scoredGens >= 2 ? genplot(vv) : null;
     const sections: PageSection[] = [
       {
         sec: 'generations',

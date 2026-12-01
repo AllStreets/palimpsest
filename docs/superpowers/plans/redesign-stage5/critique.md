@@ -74,3 +74,34 @@ Weaknesses left:
 1. The gate's rangefinder reads 102% on the sample economy, which trains more than its five-hour window holds in a week (the sample's trains run outside the window). With no cap it shows no "over" word. That is what the data says.
 2. The net, voyage and graduate pages are the old ledger in the new faces (`school-net.webp`). Their section heads still slant and their tables are the old grid. Task 8 rebuilds them.
 3. The net readouts say "78/40 labels" for a net with more labels than it needs. That is the contract's reading (Task 6), and the arc is full.
+
+## Task 8
+
+Stills: `stills/task-8/`, from `tools/redesign-screens.ts stills school` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are the School screen's set again plus `school-net.webp` (the master's page), `school-voyage.webp` (the sailing voyage) and `school-graduate.webp` (Ada Quarry), a still the tool now takes too. Rounds 1 and 2 are kept in `round1/` and `round2/`.
+
+Set beside the School screen (`task-7/school.webp`) the pages are the same screen: the same head (the trail, an `h1`, then the subject's readouts as figures on one line), the same section heads (a name, its count, a rule, Why), the same rows (a designator in corner ticks, a meta line, a display headline, mono readouts) and the same lock. Task 7's `school-net.webp` and `school-voyage.webp` were the old ledger in the new faces: slanted italic section heads, a four-column grid, the sentence under the title. All of that is gone. The sentence is now the title's hover and the first section's Why. The plate of a net's versions stays as the page's instrument, redrawn in the os inks.
+
+### Round 1
+
+- **Every version row carried its own small plate** under its readouts: its interval against its baseline on a 0 to 0.3 scale, 260 px wide. That is the plate above, drawn five times smaller. Fix: the rows are headline and figures only, and the versions' plate above draws the intervals once.
+- **The graduate's agent row read backwards:** "mlx:grad-qwen25c7-1 served as", a model id set as a figure with its key after it. Fix: "served as mlx:grad-qwen25c7-1" moves to the meta line, and the row's headline is the agent's name as a link.
+- **Generations not yet reached, and genomes not yet raced, were stroked in the miss's ink** (the tick strip's `off`), a warm red on a voyage that is simply still sailing. Fix: on School a generation's hollow ticks are dim. They are what is still to come, not a miss. This also fixes the ledger's voyage rows.
+
+### Round 2
+
+- **The gate said its hours twice:** "35 h window a week" as a readout, and "of 35 h" on the rangefinder's reading (Task 7's minor, taken here). Fix: the readout goes, and the rangefinder reads "102% of 35 h over".
+- **A sailing voyage opened on "One generation scored so far; a plate needs two."** That is a sentence about a missing chart, in the first place he reads. Each generation's ticks already say how far it has raced. Fix: before two generations are scored, there is no plate and no sentence. A net with one version keeps its line, because its single row cannot show a trend.
+- Considered and declined: putting the master's Agreement section above its Versions. The agreement is already the master page's third figure, and every net page leads with its versions, so the pages stay uniform.
+
+### Round 3 (final)
+
+What works:
+- **The head carries the claim:** each page's figures are its readouts. A net shows its labels, its score held out (lit when trusted), the master's agreement, its baseline, and its version trusted or not. A voyage shows its generation, runs, champion, credits and state. A graduate shows its sealed score, its base's, the margin and the changes it was taught on.
+- **The pins:** each page pins its subject and locks it while no row is aimed at, as the page shell will (Task 14). A net locks the observatory with the current version's row as its leader. A voyage locks the library from the generation racing now, and its arena's row pins harbor-ledger's district. Ada Quarry locks her own tower. Nothing else is pinned.
+- **The trail** is the os mono, the page itself in amber, and is hidden on School itself. The `[hidden]` rule holds, and the ui-test checks it.
+- **The gate** reads "102% of 35 h over", and a school switched off shows "Turn it on in Settings" on the gate's row, not behind Why.
+
+Weaknesses left:
+1. A voyage's generation 2 lists eight "racing now" lines. Until they race, the list is long and says little. It is the data, and a sailing voyage finishes them within the night.
+2. The graduate's plate is drawn on a 0 to 1 scale, so two intervals 0.14 apart sit close together. The figures beside it carry the reading.
+3. The trail is still School's own (F14). Task 14 moves it into the shell; `pageTrail` in school.ts is the one call to repoint.
