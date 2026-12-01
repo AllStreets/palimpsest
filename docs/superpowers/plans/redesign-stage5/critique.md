@@ -149,3 +149,37 @@ Weaknesses left:
 - **The grant keys' red is ruled the grant action's**, red at rest as the Brief's grant key is. The red scan and the CSS test now name them, apart from the two red states (the API switch while on, a standing grant's designator).
 - **Quality:** a pick on its way is no longer overwritten by a re-read. A refused pick puts the radio back to what the engine holds, so a second click retries.
 - **The engine-down check asserts the open trouble line** is visible, not just text behind Why.
+
+## Task 12: the perf gate
+
+Verdict: **pass, provisional.** With the screen open every screen is within 10% of main at both tiers (worst +3.9%, Treasury on high). City alone is within 3% (worst +1.1%). The home guard holds, and no hidden screen keeps an animation. Every screen has at least two interleaved pairs. They are provisional because Spotlight never let up. The quiet gate (no test run, no foreign headless Chrome, nothing above 50% for 10 s) never opened in 45 minutes (08:36 to 09:18), with `mds_stores` at a flat ~100% of one core the whole time. From 09:18 the gate let `mds_stores` alone through, and held every other rule. The city's own agent runs (`npm test` from `runs/*/repo`) and a `llama-server` burst still held runs back, from 09:34 to 10:13.
+
+Method: `REDESIGN_UNCAPPED=1 tools/redesign-screens.ts frames <s>` on a detached worktree of origin/main (9cbf354, which holds Stage 4) and on this branch (d4bcb12). The runs went BASE, NEW, BASE, NEW, on port 4789 with a scratch `REDESIGN_HOME`, under the GPU lock, and both trees were built first. Main's harness has only jobs, repos, firms and the palette, so BASE ran this branch's `tools/redesign-screens.ts` with School, Treasury and Settings opening on main's rows (`.net-row`, `.spend-row`, `.set-row`). Each run is 3 × 5 s per mode per tier. A cell is the median over the pairs of each run's median frame time in ms (BASE / NEW).
+
+| screen | pairs | high city | high open | medium city | medium open |
+|---|---|---|---|---|---|
+| School | 2 | 8.70 / 8.65, -0.6% | 7.75 / 7.80, +0.6% | 4.75 / 4.75, 0.0% | 4.55 / 4.55, 0.0% |
+| Treasury | 3 | 8.80 / 8.80, 0.0% | 7.70 / 8.00, +3.9% | 4.70 / 4.70, 0.0% | 4.50 / 4.50, 0.0% |
+| Settings | 3 | 8.90 / 8.90, 0.0% | 7.90 / 7.90, 0.0% | 4.70 / 4.70, 0.0% | 4.60 / 4.70, +2.2% |
+| Jobs (re-measure) | 2 | 9.05 / 9.10, +0.6% | 8.00 / 7.95, -0.6% | 4.70 / 4.65, -1.1% | 4.60 / 4.55, -1.1% |
+| Repos (re-measure) | 3 | 9.00 / 9.00, 0.0% | 8.00 / 7.90, -1.2% | 4.70 / 4.70, 0.0% | 4.60 / 4.60, 0.0% |
+| Firms (re-measure) | 2 | 8.95 / 8.95, 0.0% | 7.95 / 8.05, +1.3% | 4.70 / 4.75, +1.1% | 4.50 / 4.55, +1.1% |
+
+Pairs, NEW against BASE, city alone and open, on high and on medium:
+
+- School: 1 (-2.3, +1.3, +2.1, +2.2), 2 (+1.2, 0.0, -2.1, -2.2).
+- Treasury: 1 (0, 0, 0, 0); 2 (+4.5, +3.9, -2.1, -4.3), taken across a `llama-server` burst; 3 (-1.1, +2.6, 0, 0).
+- Settings: 1 (+3.5, -1.3, 0, +2.2), 2 (-2.2, -1.2, +2.2, +2.2), 3 (0, 0, 0, 0).
+- Jobs: 1 (+1.1, -1.2, 0, 0), 2 (0, 0, -2.1, -2.2).
+- Repos: 1 (-1.1, 0, +2.2, 0), 2 (0, -1.2, +4.3, 0), 3 (0, -1.2, 0, 0).
+- Firms: 1 (-1.1, +1.3, +2.1, +2.2), 2 (+1.1, +1.3, 0, 0).
+
+Three single pairs read city alone over 3%: Treasury 2 on high, Settings 1 on high and Repos 2 on medium. A third pair was taken for each, and each third pair came back at 0.0% city alone. The frame log reads to 0.1 ms, so one step is 1.1% on high's ~9 ms and 2.1% on medium's ~4.7 ms. A 3% gate on medium is about one step. City alone is also the same code on both trees. The branch's only city change is `campusFrame`, which runs only when a pin asks for it, and the frames tool measures city alone before any screen opens. The pins hook `city.onFrame` only while shown (`pins.ts` doHide unhooks). Settings' BASE high city alone moved 9% between its pairs (8.5 to 9.3 ms), which is load between pairs, not inside them.
+
+Load-independent checks:
+
+- With the screen hidden (back to the city, the sheet at `display: none`), `document.getAnimations()` holds 0 for the sheet's elements and 0 for the whole document, for School, Treasury, Settings, Jobs, Repos and Firms. Open, Settings runs 17 (`os-fall`, `os-breathe`, `os-turn`), Jobs 8 (with `jobs-rail-flow`), and the rest 2 (`os-fall`).
+- `PERF_TIERS=high,medium npm run perf` (PERF_PORT=4789) exits 0 and holds the home guard. High home draws 630 calls and 8.79M triangles, and medium home 514 calls and 5.45M, both with the shadow map redrawn (under 850 and 12M). Every named view holds 58 fps on both tiers (62 views).
+- **The tram LOD read fails on main too.** `UI_ONLY=close` on the origin/main worktree (9cbf354) gives "lod-400 frames differ by under 2% in mean luminance (2.65% …)". Stage 4 Task 1's 2.26% is not this branch's. It is a check that misses on main.
+
+Re-measure list for the first quiet window after merge (Spotlight idle, no agent runs): all six screens, two pairs each, under the strict gate.
