@@ -4553,7 +4553,8 @@ interface Responses {
  * Runs `during` and then takes out of `errors` one "status of <status>" console
  * line for each <status> response the page saw while it ran: a refusal a check
  * provokes on purpose shows in the console as a failed load, and only those
- * are excused, never one from before or after. Returns how many it excused.
+ * are excused, never one from before or after, and never more than `during`
+ * returns when it returns a count. Returns how many it excused.
  */
 export async function excuseStatus(errors: string[], page: Responses, status: number, during: () => Promise<unknown>): Promise<number> {
   let seen = 0;
@@ -4563,11 +4564,14 @@ export async function excuseStatus(errors: string[], page: Responses, status: nu
   // Only lines logged from here on: one from before the call is never taken for its refusal.
   const from = errors.length;
   page.on('response', count);
+  let said: unknown;
   try {
-    await during();
+    said = await during();
   } finally {
     page.off('response', count);
   }
+  // A check that says how many refusals it provoked caps the excusal: any other 409 stays a console error.
+  if (typeof said === 'number') seen = Math.min(seen, said);
   const line = new RegExp(`status of ${status}\\b`);
   let excused = 0;
   for (let i = 0; i < seen; i++) {

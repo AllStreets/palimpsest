@@ -31,12 +31,47 @@ test('the harness refuses a keychain outside its scratch run folder', async () =
   }
 });
 
-test('the harness hands its engine that keychain and the sample keychain in front of it', () => {
+test('the harness hands its engine that keychain and the sample spawner, checked once the engine is up', () => {
   const src = uncomment(read('tools/redesign-harness.ts'));
-  assert.match(src, /installKeychainStandIn\(\)/, 'the sample keychain stands in front of the spawner');
+  assert.match(src, /installSampleSpawner\(\)/, 'the sample spawner is installed');
+  assert.ok(!/installKeychainStandIn/.test(src), 'not the ui-test stand-in, which wraps whatever spawner stands (the real one)');
   assert.match(src, /startServer\(\{\s*port,\s*claudeSettingsPath,\s*keychain\s*\}\)/, 'the engine is named the scratch keychain');
   assert.match(src, /guardKeychain\(/, 'and the guard runs before it starts');
-  assert.ok(src.indexOf('installKeychainStandIn()') < src.indexOf('startServer('), 'the stand-in is installed before the engine starts');
+  assert.ok(src.indexOf('installSampleSpawner()') < src.indexOf('startServer('), 'the sample spawner is installed before the engine starts');
+  assert.match(src.slice(src.indexOf('startServer(')), /getSpawner\(\) !== spawner/, 'and checked again after it starts');
+});
+
+test('in the harness setup a spawn of claude, gh, git or caffeinate starts nothing, and security is answered in memory', async () => {
+  const { installSampleSpawner } = await import('../tools/redesign-harness.js');
+  const exec = await import('../engine/exec.js');
+  const was = exec.getSpawner();
+  try {
+    const spawner = await installSampleSpawner();
+    assert.equal(exec.getSpawner(), spawner);
+    assert.notEqual(spawner, exec.realSpawner);
+    for (const cmd of ['claude', 'gh', '/usr/bin/git', 'python3', 'caffeinate']) {
+      const child = exec.getSpawner()(cmd, ['--version'], {});
+      assert.equal(child.pid, null, `${cmd} has no process`);
+      const end = await child.done;
+      assert.match(end.error ?? '', /is not started in a sample engine/, `${cmd} goes to the sample spawner`);
+    }
+    const sec = exec.getSpawner()('/usr/bin/security', ['-i'], { stdin: 'find-generic-password -s x -w\n' });
+    assert.equal(sec.pid, null, 'security has no process: the sample keychain answers it');
+  } finally {
+    exec.setSpawner(was);
+  }
+});
+
+test('the harness refuses a relative REDESIGN_HOME before it removes or makes anything', async () => {
+  const h = await import('../tools/redesign-harness.js');
+  const was = process.env.REDESIGN_HOME;
+  process.env.REDESIGN_HOME = 'scratch/redesign';
+  try {
+    assert.throws(() => h.redesignHome(), /absolute/);
+  } finally {
+    if (was === undefined) delete process.env.REDESIGN_HOME;
+    else process.env.REDESIGN_HOME = was;
+  }
 });
 
 test('the stills tool knows School, Treasury and Settings, writes WebP and keeps its first close failure', () => {
@@ -78,6 +113,22 @@ test('excuseStatus takes out one console line for each refusal the page saw whil
   // A 409 seen after the call is not counted.
   page.respond(409);
   assert.equal(errors.length, 3);
+});
+
+test('excuseStatus excuses no more than the refusals the check says it provoked', async () => {
+  const { excuseStatus } = await import('../tools/ui-test.js');
+  const page = new FakePage();
+  const line = 'Failed to load resource: the server responded with a status of 409 (Conflict)';
+  const errors: string[] = [];
+  const excused = await excuseStatus(errors, page, 409, async () => {
+    for (let i = 0; i < 2; i++) {
+      page.respond(409);
+      errors.push(line);
+    }
+    return 1;
+  });
+  assert.equal(excused, 1);
+  assert.deepEqual(errors, [line], 'the 409 it did not provoke on purpose stays a console error');
 });
 
 test('excuseStatus takes the listener off even when the call throws', async () => {
