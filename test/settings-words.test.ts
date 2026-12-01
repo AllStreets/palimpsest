@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/settings-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import { API_DAILY_NOTE, API_NEEDS_KEY, apiControlsOff, HOOK_NOTE, KEYCHAIN_NOTE, qualityNote, settingsWindow, windowSentence } from '../app/src/ui/settings-words.js';
 
 test('Settings shows a window as it stands now, the figure the brief shows, not the reading alone', () => {
@@ -81,4 +84,9 @@ test('with no key stored the toggle and the dollar field look disabled, and the 
   }
   assert.match(rule('.apikey-controls.needs-key .apikey-daily'), /cursor: not-allowed/);
   assert.match(rule('.apikey-controls.needs-key .apikey-daily'), /dashed/);
+});
+
+test('every string settings-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  assertVoice(words, 'settings-words');
 });

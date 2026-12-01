@@ -7,6 +7,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/audit-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import { renderAudit } from '../engine/audit/schema.js';
 import { auditedBecause, auditHeld, auditStage, canProposeAgain, evidenceHref, evidenceText, leadOf, proposalWord, verdictMark, verdictWord, whatToBuild } from '../app/src/ui/audit-words.js';
 import type { Audit, Finding, Job, Verdict } from '../shared/types.js';
@@ -155,4 +158,9 @@ test('every proposal states where it stands in one sentence of one kind, waiting
   // The cost is a choice he makes in words before he accepts: what the city would pay, and the Accept that names it.
   assert.deepEqual(tierChoiceWords('high'), { lead: 'The city pays at most', accept: 'Accept at 150 credits' });
   assert.deepEqual(tierChoiceWords('low'), { lead: 'The city pays at most', accept: 'Accept at 20 credits' });
+});
+
+test('every string audit-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  assertVoice(words, 'audit-words');
 });

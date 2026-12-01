@@ -8,6 +8,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/school-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import type { Agreement, GateState, Grant, Interval, NetCard, Prediction, TrainState, VoyageView } from '../shared/types.js';
 import {
   agreementLine,
@@ -348,4 +351,9 @@ test('a kind with no score yet says it is not offerable yet, with its reason, in
   assert.deepEqual(kindScore(skewed), { text: 'not offerable', reason: 'you approve nearly all of these' });
   assert.deepEqual(kindScore(agreement({})), { text: '48 of 50', reason: null });
   for (const k of [none, skewed]) assert.doesNotMatch(JSON.stringify(kindScore(k)), /—|--|·|\p{Extended_Pictographic}/u);
+});
+
+test('every string school-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  assertVoice(words, 'school-words');
 });

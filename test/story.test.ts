@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { bankruptIn, benchMark, benchNote, benchWords, bookLines, figure, firmsFacts, firmsKey, floorsBuilt, lineageWords, roundWords, soldTowers, stepPath, stipendLine, workflowWords } from '../app/src/ui/story.js';
+import { bankruptIn, benchNote, benchWords, bookLines, figure, firmsKey, floorsBuilt, lineageWords, roundWords, soldTowers, stepPath, stipendLine, workflowWords } from '../app/src/ui/story.js';
 import type { Agent, Bid, BookRow, Floor, FirmRound, Quarter, TowerSpec } from '../shared/types.js';
 
 const H = 3_600_000;
@@ -153,12 +153,7 @@ test('a stipend reads in plain words on the books', () => {
   assert.equal(benchNote(), 'benched, clock paused');
 });
 
-test('the firms list counts the benched among its firms and the footer explains the bench', () => {
-  const f = (status: 'active' | 'bankrupt', balance: number) => ({ status, balance });
-  const firms = [f('active', 240), f('active', 505.5), f('active', 285), f('active', 312), f('active', -190), f('bankrupt', -70)];
-  assert.equal(firmsFacts(firms), '6 firms: 4 trading, 1 benched, 1 bankrupt. 1,152.50 credits on the books of the firms still open.');
-  assert.equal(firmsFacts([f('active', 10), f('active', 20)]), '2 firms: 2 trading. 30 credits on the books of the firms still open.');
-  assert.equal(firmsFacts([]), '');
+test('the firms footer explains the bench', () => {
   const key = firmsKey();
   assert.match(key, /72 hours/);
   assert.match(key, /at or below −150 credits/);
@@ -166,5 +161,4 @@ test('the firms list counts the benched among its firms and the footer explains 
   assert.match(key, /15 credits a day/);
   assert.match(key, /clock pauses until it recovers/);
   assert.doesNotMatch(key, /—|--|\p{Extended_Pictographic}/u);
-  assert.equal(benchMark(), 'benched');
 });

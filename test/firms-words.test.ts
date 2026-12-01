@@ -9,6 +9,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+
+import * as voiceOf from '../app/src/ui/firms-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
 import { fileURLToPath } from 'node:url';
 
 import { BANKRUPT_HOURS, BENCH_AT, STIPEND } from '../shared/market-rules.js';
@@ -18,7 +21,6 @@ import { cssTokens, GROUND } from '../app/src/ui/os/tokens.js';
 
 const NOW = Date.parse('2026-11-21T12:00:00Z');
 const HOUR = 3_600_000;
-const EMOJI = /\p{Extended_Pictographic}/u;
 
 function rep(over: Partial<Reputation> = {}): Reputation {
   return {
@@ -228,7 +230,7 @@ test('no word on the Firms screen carries an em dash, a double hyphen or an emoj
   const all = states.map((s, i) => aFirm(`f${i}`, s));
   for (const f of w.firmsFigures(all)) said.push(f.value, f.label);
   said.push(...w.streamWords(all));
-  for (const x of said) assert.ok(!x.includes('—') && !x.includes('--') && !EMOJI.test(x), x);
+  assertVoice(said, 'firms-words');
 });
 
 test("a bankrupt firm's rangefinder dims, but the names of its marks keep 4.5:1 on the thinnest panel", () => {
@@ -256,4 +258,9 @@ test("a bankrupt firm's rangefinder dims, but the names of its marks keep 4.5:1 
     const r = contrast(hex(tokens[ink]), panel);
     assert.ok(r >= 4.5, `${ink} is ${r.toFixed(2)}:1`);
   }
+});
+
+test('every string firms-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  assertVoice(words, 'firms-words');
 });

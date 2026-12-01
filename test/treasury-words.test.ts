@@ -7,6 +7,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/treasury-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import { runsHoldingSlots } from '../shared/market-rules.js';
 import { calibrationLine, pauseWords, reportBlocks, resetWords, runningWords, spendFigure } from '../app/src/ui/treasury-words.js';
 
@@ -107,4 +110,13 @@ test('the Running row never says runs are under way while the slot line says non
   assert.equal(real.slots, 'Slots the runner holds: Claude 2 of 2, local 1 of 1, API 0.');
   assert.deepEqual(runsHoldingSlots({ total: 3, claude: 2, local: 1, api: 0 }, { ...none, claude: 1, local: 1 }), { total: 2, claude: 1, local: 1, api: 0 });
   assert.equal(runningWords({ total: 1, claude: 0, local: 0, api: 1 }, { ...none, api: 1 }).runs, '1 run under way: API 1.');
+});
+
+test('every string treasury-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  // Its main sentences: the calibration, the runs under way, a spend and a reset.
+  words.push(voiceOf.calibrationLine({ tokensPerPct: 58_000, samples: 14, calibrated: true }), voiceOf.calibrationLine({ tokensPerPct: 60_000, samples: 0, calibrated: false }));
+  const r = voiceOf.runningWords({ total: 3, claude: 2, local: 1, api: 0 }, { claude: 2, local: 1, api: 0, claudeMax: 2, localMax: 1 });
+  words.push(r.runs, r.slots, voiceOf.spendFigure(12.5), voiceOf.resetWords(null, NOW));
+  assertVoice(words, 'treasury-words');
 });
