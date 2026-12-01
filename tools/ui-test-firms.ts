@@ -106,7 +106,11 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
     const [shownBal, nowBal] = await Promise.all([qrow.locator('.firm-bal-num').textContent(), api<FirmView[]>(page, '/api/firms').then((fs) => fs.find((f) => f.id === 'quickset')!.balance)]);
     check(num(shownBal) === nowBal, `a firm's balance reads as its books do (${shownBal} against ${nowBal})`);
     check((await qrow.locator('.firm-motto').textContent()) === qs.motto, 'and its motto');
-    check((await qrow.locator('.firm-motto').evaluate((m) => Number(getComputedStyle(m).opacity))) < 0.1, 'which waits behind a hover');
+    // Neither the pointer nor the focus on any row, wherever an earlier check left them: the motto shows on hover or focus.
+    const view = page.viewportSize();
+    await page.mouse.move(view ? view.width - 4 : 4, view ? view.height - 4 : 4);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.closest('.firm-row') && (document.activeElement as HTMLElement).blur());
+    check(await within(page, 1500, async () => (await qrow.locator('.firm-motto').evaluate((m) => Number(getComputedStyle(m).opacity))) < 0.1), 'which waits behind a hover');
     await qrow.hover();
     check(await within(page, 1500, async () => (await qrow.locator('.firm-motto').evaluate((m) => Number(getComputedStyle(m).opacity))) > 0.9), 'and shows on hover');
     // The pins: every firm with a tower standing, on its tower, and none for a firm whose towers are gone.

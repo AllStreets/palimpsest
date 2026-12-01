@@ -15,7 +15,7 @@
  */
 import { join } from 'node:path';
 
-import type { Browser, Page } from 'playwright';
+import type { Browser, Locator, Page } from 'playwright';
 
 import type { Graduate, Grant, NetCard, VoyageView, WorkKind } from '../shared/types.js';
 import type { SchoolView } from '../app/src/api.js';
@@ -45,6 +45,17 @@ async function go(page: Page, hash: string): Promise<void> {
 }
 
 const text = async (page: Page, sel: string): Promise<string> => ((await page.locator(sel).first().textContent()) ?? '').trim();
+
+/** A locator's first text, trimmed, or '' when it is not there within 3 s: a missing part fails its check, never throws. */
+const quick = async (l: Locator): Promise<string> => ((await l.first().textContent({ timeout: 3000 }).catch(() => null)) ?? '').trim();
+
+/** A page row's readouts as key to value ("sealed" to "0.61"). */
+async function readouts(row: Locator): Promise<Record<string, string>> {
+  return row
+    .locator('.os-readout')
+    .evaluateAll((cells) => Object.fromEntries(cells.map((c) => [(c.querySelector('.os-readout-k')?.textContent ?? '').trim(), (c.querySelector('.os-readout-v')?.textContent ?? '').trim()])))
+    .catch(() => ({}));
+}
 
 /**
  * School only reads (screens redesign stage 5, Task 6): every key on it is look, so from its opening to the end
@@ -1183,21 +1194,29 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
     check(!!commissioned, 'Quickset commissioned the voyage');
     await go(page, '#/agents/grad-qwen25c7-1');
     const sheet = page.locator('.sheet.agentpage');
-    const sec = sheet.locator('.agent-school[data-school="graduate"]');
+    // The agent page on the page shell (stage 5 Task 15): the school is a section, its one row the graduate's, with
+    // its figures as readouts and its sentences behind Why; the genome's fields stand in the lineage section.
+    const sec = sheet.locator('.fp-part.agent-school [data-school="graduate"]');
+    const lineageSec = sheet.locator('.fp-part.agent-lineage');
     check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) === 'Ada Quarry' && (await sec.count()) === 1), 'Ada Quarry’s page has where it came from');
-    if (g) {
-      const val = async (f: string) => ((await sec.locator(`.design-row[data-field="${f}"] .design-val`).textContent()) ?? '').trim();
-      check((await val('base')) === g.base, `its base model (${await val('base')})`);
-      check((await val('adapter')) === g.loraId, `its adapter (${await val('adapter')})`);
-      check((await val('examples')) === String(g.examples), `the examples it was taught on (${await val('examples')})`);
-      const gloss = ((await sec.locator('.design-row[data-field="examples"] .design-gloss').textContent()) ?? '').trim();
-      check(gloss === 'Taught on 112 verified changes, and raced sealed on the planted bugs arena on tidewater/harbor-ledger.', `the arena of its sealed race (${gloss})`);
-      const diff = ((await sec.locator('.agent-school-diff').textContent()) ?? '').trim();
-      check(diff === 'Beat its base by +0.14, 95% interval +0.06 to +0.22 on the sealed race, so it graduated.', `its difference against its base with the interval (${diff})`);
-      const nums = (await sec.locator('.master-num').allTextContents()).map((s) => s.trim());
-      check(nums.join(' ') === '0.61 0.47', `its sealed score beside its base's (${nums.join(' ')})`);
-      check(/Score 0\.61, 95% interval 0\.52 to 0\.70, on 15 sealed tasks/.test((await sec.locator('.master-note').first().textContent()) ?? ''), 'each with its interval and n');
-      check((await sec.locator('a.agent-school-link').getAttribute('href')) === '#/school/graduates/grad-qwen25c7-1', 'and a way to its record in the school');
+    if (g && (await sec.count()) === 1) {
+      const reads = await readouts(sec);
+      const meta = await quick(sec.locator('.fp-meta'));
+      const adapter = await quick(sec.locator('.agent-school-adapter'));
+      check(meta.includes(`on ${g.base}`) && adapter.includes(`trained on ${g.base} on this Mac`), `its base model (${g.base}: ${meta})`);
+      check(adapter.startsWith(`Its LoRA ${g.loraId},`), `its adapter (${adapter})`);
+      check(reads.examples === String(g.examples), `the examples it was taught on (${reads.examples})`);
+      check(adapter.includes('Taught on 112 verified changes, and raced sealed on the planted bugs arena on tidewater/harbor-ledger.'), `the arena of its sealed race (${adapter})`);
+      const diff = await quick(sec.locator('.agent-school-diff'));
+      check(diff.startsWith('Beat its base by +0.14, 95% interval +0.06 to +0.22 on the sealed race, so it graduated.') && reads['against its base'] === '+0.14, 95% interval +0.06 to +0.22', `its difference against its base with the interval (${diff})`);
+      check(reads.sealed === '0.61' && reads['its base'] === '0.47', `its sealed score beside its base's (${reads.sealed} ${reads['its base']})`);
+      check(/Score 0\.61, 95% interval 0\.52 to 0\.70, on 15 sealed tasks/.test(diff), 'each with its interval and n');
+      check((await sec.locator('a.agent-school-link').getAttribute('href', { timeout: 3000 }).catch(() => null)) === '#/school/graduates/grad-qwen25c7-1', 'and a way to its record in the school');
+      // Its genome and lineage: the model it serves as, and no parents, since a graduate is taught and not bred.
+      const model = await quick(lineageSec.locator('.design-row[data-field="model"] .design-val'));
+      check(model === g.model, `its genome names the model it serves as (${model})`);
+      const chain = await quick(lineageSec.locator('.lineage-chain'));
+      check(chain.startsWith('Parents: none, taught and not bred.'), `and says it has no parents (${chain})`);
     }
     await toTop(page, '.sheet.agentpage .agent-lineage');
     await page.screenshot({ path: join(shots, 'agent-graduate.png') });
@@ -1255,19 +1274,31 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
     check(locals.length === 2 && !!bredAgent, `a firm with room hires the bred champion (${room ?? 'none'})`);
     if (bredAgent) {
       await go(page, `#/agents/${bredAgent}`);
-      const bred = sheet.locator('.agent-school[data-school="bred"]');
+      const bred = sheet.locator('.fp-part.agent-school [data-school="bred"]');
       check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) === 'Harbor 2.1' && (await bred.count()) === 1), 'the bred specialist’s page has where it came from');
-      const links = bred.locator('.agent-school-parents a.agent-school-parent');
-      const hrefs = await links.evaluateAll((as) => as.map((a) => a.getAttribute('href')));
+      // Its parents are links in the genome and lineage section (stage 5 Task 15); the school row says them in words.
+      const links = lineageSec.locator('.lineage-chain a.lineage-link');
+      const hrefs = await links.evaluateAll((as) => as.map((a) => a.getAttribute('href'))).catch(() => [] as Array<string | null>);
       check(hrefs.length === 2 && locals.every((a) => hrefs.includes(`#/agents/${a.id}`)), `it links its two parents (${hrefs.join(', ')})`);
-      check(((await bred.locator('.agent-school-parents').textContent()) ?? '').trim() === `Bred from ${locals[0].name} and ${locals[1].name}.`, `in words (${((await bred.locator('.agent-school-parents').textContent()) ?? '').trim()})`);
-      const origin = ((await bred.locator('.agent-school-origin').textContent()) ?? '').trim();
+      const parentsSaid = await quick(bred.locator('.agent-school-parents'));
+      check(parentsSaid === `Bred from ${locals[0].name} and ${locals[1].name}.`, `in words (${parentsSaid})`);
+      const origin = await quick(bred.locator('.agent-school-origin'));
       check(origin === `Bred in generation 2 of a voyage on the planted bugs arena on ${arena.repo}, commissioned by Quickset.`, `its voyage, generation and commissioner (${origin})`);
-      check((await bred.locator('.master-num').first().textContent())?.trim() === '0.58' && /Score 0\.58, 95% interval 0\.46 to 0\.70, on 15 sealed tasks/.test((await bred.locator('.master-note').first().textContent()) ?? ''), 'its sealed score with interval and n');
-      const rows = bred.locator('.vslocal-row');
-      check((await rows.count()) === 2 && /^\+0\.19$/.test(((await rows.first().locator('.net-score').textContent()) ?? '').trim()) && ((await rows.first().locator('.net-ci').textContent()) ?? '').trim() === '+0.11 to +0.27', `against each seeded local agent, with the interval (${await rows.count()} rows)`);
-      check((await rows.first().locator('a').getAttribute('href')) === `#/agents/${locals[0].id}`, 'each local agent a link');
-      check((await bred.locator('a.agent-school-link').getAttribute('href')) === `#/school/voyages/${bredVoyage}`, 'and a way to its voyage');
+      const reads = await readouts(bred);
+      const schoolCount = await quick(sheet.locator('.fp-part.agent-school .fp-sec-count'));
+      const genomeCount = await quick(lineageSec.locator('.fp-sec-count'));
+      check(reads.generation === '2' && schoolCount === 'generation 2' && genomeCount === 'generation 2', `its generation, on its row and on its genome (${reads.generation}; ${schoolCount}; ${genomeCount})`);
+      check(reads.sealed === '0.58', `its sealed score (${reads.sealed})`);
+      const vs = bred.locator('.vslocal-row');
+      const firstVs = await quick(vs);
+      check((await vs.count()) === 2 && firstVs === `Against ${locals[0].name}: +0.19, 95% interval +0.11 to +0.27.` && reads['local agents beaten'] === '2/2', `against each seeded local agent, with the interval (${await vs.count()} lines; ${firstVs})`);
+      // Its genome, field by field, as the engine holds it for the hired agent.
+      const gen = (await api<{ genome: { tools: string[]; workflow: { shape: string }; memory: { examples: number } } }>(page, `/api/agents/${bredAgent}`)).genome;
+      const tools = (await lineageSec.locator('.design-row[data-field="tools"] .design-tool').allTextContents().catch(() => [] as string[])).map((t) => t.trim());
+      const shape = await quick(lineageSec.locator('.design-row[data-field="workflow.shape"] .design-val'));
+      const examples = await quick(lineageSec.locator('.design-row[data-field="memory.examples"] .design-val'));
+      check(tools.length > 0 && tools.join(' ') === gen.tools.join(' ') && shape === gen.workflow.shape && examples === String(gen.memory.examples), `its genome rows read its genome (${tools.join(' ')}; ${shape}; ${examples})`);
+      check((await bred.locator('a.agent-school-link').getAttribute('href', { timeout: 3000 }).catch(() => null)) === `#/school/voyages/${bredVoyage}`, 'and a way to its voyage');
       check((await api<{ school: { voyage: VoyageView | null } }>(page, `/api/agents/${bredAgent}`)).school.voyage?.champion?.body === undefined, 'its voyage is served without the genome’s body');
       await toTop(page, '.sheet.agentpage .agent-lineage');
       await page.screenshot({ path: join(shots, 'agent-bred.png') });
@@ -1282,6 +1313,9 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
     check(errors.length === 0, `the agent pages have no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
     const written = stopWatch();
     check(written.length === 0, `the school's agent pages send only GETs (${written.join(', ') || 'none other'})`);
+  } catch (e) {
+    // A wait that fails is a FAIL here, never a throw: the run goes on to the checks after this one.
+    check(false, `the school's agent pages: a wait failed (${String(e).split('\n')[0]})`);
   } finally {
     stopWatch();
     page.off('console', onConsole);
