@@ -1057,6 +1057,8 @@ describe('plan and review', () => {
       const writes = profile.split('\n').filter((l) => l.startsWith('(allow file-write*'));
       assert.ok(!writes.some((l) => l.includes(real)), 'no write allow names the checkout');
     }
+    // No CLAUDE.md or .claude/rules of the checkout loads, not even nested beside a file it reads (claude 2.1.319 honours this switch).
+    assert.equal(calls[0].opts.env?.CLAUDE_CODE_DISABLE_CLAUDE_MDS, '1');
     // The prompt tells the reviewer what it may read and where.
     const stdin = calls[0].opts.stdin ?? '';
     assert.match(stdin, /Read, Glob and Grep/);
@@ -1102,6 +1104,7 @@ describe('plan and review', () => {
     const a = claudeArgs(calls[0]);
     assert.equal(flagValue(a, '--tools'), '');
     assert.equal(flagValue(a, '--max-turns'), '3', 'a tool-less review keeps 3 turns');
+    assert.equal(calls[0].opts.env?.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined, 'a tool-less call keeps its environment as it was');
     assert.deepEqual(JSON.parse(calls[0].seen['settings.json']!), { enabledPlugins: Object.fromEntries(BUILTIN_PLUGINS.map((n) => [`${n}@builtin`, false])), permissions: { deny: CALL_DENY } });
     assert.doesNotMatch(calls[0].opts.stdin ?? '', /Read, Glob and Grep/);
   });
