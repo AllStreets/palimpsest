@@ -6,11 +6,12 @@ set -u
 PORT=${PALIMPSEST_PORT:-4770}
 MAX_WAIT=${MAX_WAIT:-7200}
 live() {
-  # Runs actually under way: not ended, not parked on a PR that waits for him (stage waiting), and not
+  # Runs actually under way, and audits waiting or running (a restart kills an audit too): not ended, not parked on a PR that waits for him (stage waiting), and not
   # a change waiting for a reviewer (stage awaiting-reviewer, which holds no slot and survives a restart).
   # Awarded jobs still in the queue have no run yet and survive a restart.
   sqlite3 -readonly "$HOME/Library/Application Support/Palimpsest/palimpsest.db" \
-    "SELECT COUNT(*) FROM runs WHERE json_extract(json, '$.endedAt') IS NULL AND json_extract(json, '$.stage') NOT IN ('waiting', 'awaiting-reviewer')" 2>/dev/null || echo -1
+    "SELECT (SELECT COUNT(*) FROM runs WHERE json_extract(json, '$.endedAt') IS NULL AND json_extract(json, '$.stage') NOT IN ('waiting', 'awaiting-reviewer'))
+          + (SELECT COUNT(*) FROM audits WHERE json_extract(json, '$.status') IN ('waiting', 'running'))" 2>/dev/null || echo -1
 }
 if [[ "${1:-}" != "--now" ]]; then
   waited=0
