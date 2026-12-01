@@ -1324,18 +1324,37 @@ test('with a trusted appraiser the shading reads the school-weighed pass probabi
   sabine();
   // Her own runs would floor her at 12; the trusted cost appraiser says 3.
   pastRuns('sabine', 'meridian', 'low', [12, 12, 12]);
-  installNet(netOf('appraiser-pass', 1, [], Math.log(0.4 / 0.6)));
+  installNet(netOf('appraiser-pass', 1, [], Math.log(0.6 / 0.4)));
   installNet(netOf('appraiser-cost', 1, [], Math.log1p(3)));
   script({ sabine: { price: 12, confidence: 0.78 } });
   const j = bidding('low');
   await collectBids(j, NOW);
-  // Weighed: (0.57642 + 0.4) / 2 = 0.48821, so 9.76 breaks even and 9 leaves 0.76.
+  // Weighed: (0.57642 + 0.6) / 2 = 0.58821, so 11.76 breaks even and 11 leaves 0.76.
   const chosen = award(job(j.id) as Job, NOW + 1);
-  assert.equal(chosen?.price, 9);
+  assert.equal(chosen?.price, 11);
   assert.equal(chosen?.askedPrice, 12);
   assert.equal(chosen?.shadeCost, 3);
   assert.equal(chosen?.shadeCostSource, 'appraiser');
-  assert.match(awardEntry(j.id).why, /Sabine Okoro asked 12 and was shaded to 9, still above the expected cost of 3 \(the appraiser's estimate\)\./);
+  assert.match(awardEntry(j.id).why, /Sabine Okoro asked 12 and was shaded to 11, still above the expected cost of 3 \(the appraiser's estimate\)\./);
   const { verifyReplay } = await import('../engine/market/replay.js');
   assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
+});
+
+test('only a near-miss is shaded: not a bid more likely to fail than pass, and not a cut of more than a tenth', async () => {
+  sabine();
+  pastRuns('sabine', 'meridian', 'low', [2, 2, 2]);
+  // Wren of Dec 1: ten failures of his own put 0.8 at about 0.25, so 15 would need shading to 4.
+  history('sparrow', 'wren', 0.9, false, 10);
+  addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
+  pastRuns('wren', 'sparrow', 'low', [0, 0, 0]);
+  // Sabine asks 14: 11 would be a cut of 3, more than a tenth.
+  script({ sabine: { price: 14, confidence: 0.78 }, wren: { price: 15, confidence: 0.8 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  assert.equal(award(job(j.id) as Job, NOW + 1), null);
+  const d = awardEntry(j.id);
+  assert.ok(d.considered.every((b) => b.askedPrice === undefined));
+  assert.match(d.why, /Sabine Okoro asked 14 and was not shaded: 11 would cut more than a tenth off the price\./);
+  assert.match(d.why, /Wren Sparrow asked 15 and was not shaded: at a \d+% chance of passing, the work is more likely to fail than pass\./);
+  assert.doesNotMatch(d.why, /—|--|\p{Extended_Pictographic}/u);
 });

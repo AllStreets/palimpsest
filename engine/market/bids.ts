@@ -33,8 +33,10 @@
  *
  * Price shading (Dec 1): at the award, a bid, fresh or kept, whose expected
  * value is not above zero at its asked price is shaded down to the largest
- * whole price that leaves SHADE_MARGIN, if that is still no lower than the
- * firm's expected cost for the work (`expectedCost`). The shaded bid keeps
+ * whole price that leaves SHADE_MARGIN, if its pass probability is at least
+ * SHADE_MIN_P, the cut is no more than SHADE_MAX_CUT of its asked price, and
+ * the price is still no lower than the firm's expected cost for the work
+ * (`expectedCost`). The shaded bid keeps
  * `askedPrice`; its `price` is what the firm is paid, and the stored bid is
  * rewritten so the treasury, the run and replay read it.
  *
@@ -49,7 +51,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 
-import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadedPrice } from '../../shared/market-rules.js';
+import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck } from '../../shared/market-rules.js';
 import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -652,20 +654,24 @@ interface Shaded {
  * Shades a bid at the award (Dec 1) on pass probability `p` (its calibrated
  * one, or the school-weighed one when that decides the award). A bid whose
  * EV at its asked price is above zero is left alone. Otherwise it is shaded
- * to the largest whole price that leaves SHADE_MARGIN, when that price is
- * no lower than the firm's expected cost; when it would be, the bid is left
- * at its asked price and the `why` says so. `cost` reads each bid's expected
- * cost once per award.
+ * to the largest whole price that leaves SHADE_MARGIN, within the limits of
+ * market-rules shadeCheck: a chance of passing of at least one half, a cut
+ * of at most a tenth, and no lower than the firm's expected cost. A bid it
+ * could reach but may not is left at its asked price and the `why` says
+ * why. `cost` reads each bid's expected cost once per award.
  */
 function shade(j: Job, b: Bid, p: number, cost: (b: Bid) => Cost): Shaded {
   const ev = expectedValue(p, j.value, b.price);
-  if (ev > 0) return { bid: b, p, ev, line: null };
-  const reach = Math.floor(tidy(p * j.value - SHADE_MARGIN));
-  if (reach < MIN_PRICE || reach >= b.price) return { bid: b, p, ev, line: null };
-  const c = cost(b);
+  const check = shadeCheck(p, j.value, b.price, () => cost(b).cost);
+  if (check.kind === 'positive' || check.kind === 'hopeless') return { bid: b, p, ev, line: null };
   const name = nameOf(b.agentId);
-  const price = shadedPrice(p, j.value, b.price, c.cost);
-  if (price === null) return { bid: b, p, ev, line: `${name} could not be shaded: ${reach} would be below the expected cost of ${creditsText(c.cost)} (${c.words}).` };
+  const asked = creditsText(b.price);
+  if (check.kind === 'chance') return { bid: b, p, ev, line: `${name} asked ${asked} and was not shaded: at a ${Math.round(p * 100)}% chance of passing, the work is more likely to fail than pass.` };
+  if (check.kind === 'cut') return { bid: b, p, ev, line: `${name} asked ${asked} and was not shaded: ${check.reach} would cut more than a tenth off the price.` };
+  // The cost was read for the check; `cost` keeps it for the award, so this is the same figure.
+  const c = cost(b);
+  if (check.kind === 'cost') return { bid: b, p, ev, line: `${name} could not be shaded: ${check.reach} would be below the expected cost of ${creditsText(c.cost)} (${c.words}).` };
+  const price = check.price;
   const shaded: Bid = { ...b, askedPrice: b.price, price, ev: expectedValue(b.calibrated, j.value, price), shadeCost: c.cost, shadeCostSource: c.source };
   return {
     bid: shaded,

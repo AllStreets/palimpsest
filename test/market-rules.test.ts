@@ -14,8 +14,11 @@ import {
   CREDITS_PER_USD,
   eraForScore,
   expectedValue,
+  shadeCheck,
   shadedPrice,
   SHADE_MARGIN,
+  SHADE_MAX_CUT,
+  SHADE_MIN_P,
   HARNESS_KEY,
   HIRE_FEE,
   isBankrupt,
@@ -449,6 +452,20 @@ test('shadedPrice shades a bid just short of break-even to the largest whole pri
   assert.equal(shadedPrice(0.57642, 20, 10, 0), null);
   // Exactly at break-even it is shaded too, since the award takes only a value above zero.
   assert.equal(shadedPrice(0.6, 20, 12, 0), 11);
+  // Only near-misses: a chance under one half is not shaded (Wren of Dec 1, 15 asked at about 0.08), nor is a cut of more than a tenth.
+  assert.equal(SHADE_MIN_P, 0.5);
+  assert.equal(SHADE_MAX_CUT, 0.1);
+  assert.equal(shadedPrice(0.0775, 20, 15, 0), null);
+  assert.deepEqual(shadeCheck(0.0775, 20, 15, () => 0), { kind: 'chance', reach: 1 });
+  // 0.6 x 20 - 0.5 reaches 11: from 13.75 that is a cut of 20%, refused; from 12.2 it is 9.8%, taken.
+  assert.equal(shadedPrice(0.6, 20, 13.75, 0), null);
+  assert.deepEqual(shadeCheck(0.6, 20, 13.75, () => 0), { kind: 'cut', reach: 11 });
+  assert.equal(shadedPrice(0.6, 20, 12.2, 0), 11);
+  // The cost is read last, and only when the chance and the cut allow it.
+  let read = 0;
+  assert.deepEqual(shadeCheck(0.6, 20, 13.75, () => ++read), { kind: 'cut', reach: 11 });
+  assert.equal(read, 0);
+  assert.deepEqual(shadeCheck(0.57642, 20, 12, () => 11.5), { kind: 'cost', reach: 11 });
   // It never goes under 1.
   assert.equal(shadedPrice(0.05, 20, 5, 0), null);
 });

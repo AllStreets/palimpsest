@@ -170,17 +170,48 @@ export const RUN_COST_WINDOW = 10;
 export const DEFAULT_RUN_COST: Record<Tier, number> = { low: 10, normal: 30, high: 75 };
 
 /**
- * The price a bid is shaded to at the award, or null when it is not shaded
- * (Dec 1). Only a bid whose expected value at `asked` is not above zero is
- * shaded: to the largest whole price at which p x value - price is at least
- * SHADE_MARGIN. It is null when that price is not below `asked`, is under
- * MIN 1, or is below `cost`, the firm's expected cost for the work.
+ * The most of its asked price a shaded bid may lose: shading is for a bid
+ * just short of break-even. Over the week to Dec 1, shading with no cap
+ * would have cut a median of 14 credits and paid a local agent 1 credit for
+ * a low job; at 10% it takes only the near-misses.
  */
+export const SHADE_MAX_CUT = 0.1;
+/** The least pass probability a bid may have to be shaded: an agent more likely to fail than pass is not bought cheap. */
+export const SHADE_MIN_P = 0.5;
+
+/** Why a bid is or is not shaded (Dec 1): `price` when it is; else what stopped it, with the price it would have needed (`reach`). */
+export type ShadeCheck =
+  | { kind: 'positive' }
+  | { kind: 'hopeless' }
+  | { kind: 'chance'; reach: number }
+  | { kind: 'cut'; reach: number }
+  | { kind: 'cost'; reach: number }
+  | { kind: 'shaded'; price: number };
+
+/**
+ * Whether a bid is shaded at the award (Dec 1), and to what. A bid whose
+ * expected value at `asked` is above zero is left alone (`positive`).
+ * Otherwise its reach is the largest whole price at which p x value -
+ * price is at least SHADE_MARGIN; under 1 or not below `asked` it is
+ * `hopeless`. It is then refused when p is under SHADE_MIN_P (`chance`),
+ * when the reach cuts more than SHADE_MAX_CUT of `asked` (`cut`), or when
+ * the reach is below `cost()`, the firm's expected cost for the work
+ * (`cost`; read last, and only then). Else it is shaded to the reach.
+ */
+export function shadeCheck(p: number, value: number, asked: number, cost: () => number): ShadeCheck {
+  if (expectedValue(p, value, asked) > 0) return { kind: 'positive' };
+  const reach = Math.floor(tidy(p * value - SHADE_MARGIN));
+  if (!Number.isFinite(reach) || reach < 1 || reach >= asked) return { kind: 'hopeless' };
+  if (p < SHADE_MIN_P) return { kind: 'chance', reach };
+  if (asked - reach > tidy(SHADE_MAX_CUT * asked)) return { kind: 'cut', reach };
+  if (reach < cost()) return { kind: 'cost', reach };
+  return { kind: 'shaded', price: reach };
+}
+
+/** The price a bid is shaded to at the award, or null when it is not shaded (shadeCheck). */
 export function shadedPrice(p: number, value: number, asked: number, cost: number): number | null {
-  if (expectedValue(p, value, asked) > 0) return null;
-  const price = Math.floor(tidy(p * value - SHADE_MARGIN));
-  if (!Number.isFinite(price) || price < 1 || price >= asked || price < cost) return null;
-  return price;
+  const c = shadeCheck(p, value, asked, () => cost);
+  return c.kind === 'shaded' ? c.price : null;
 }
 
 /**
