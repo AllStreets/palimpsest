@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, relative, resolve, isAbsolute, sep } from 'node:path';
 
@@ -285,8 +285,66 @@ function mapRecord(raw: RawRecord): UsageReading {
   };
 }
 
-/** The last recorded usage reading: `<usage>/latest.json`, falling back to the last line of readings.jsonl. */
+/** Where the last reading from one of the city's own Claude sessions is kept. */
+function sessionReadingPath(): string {
+  return join(paths().usage, 'session.json');
+}
+
+function goodWindow(w: UsageWindow | null | undefined): w is UsageWindow {
+  return !!w && Number.isFinite(w.usedPercentage) && w.usedPercentage >= 0 && Number.isFinite(w.resetsAt) && w.resetsAt > 0;
+}
+
+/**
+ * Records a reading of his plan taken from one of the city's own Claude
+ * sessions: claude -p reports both windows of the plan it runs on in a
+ * `rate_limit_event` (the same anthropic-ratelimit-unified headers his
+ * statusline reads), so a reading stays fresh while the city works and he is
+ * away. Only a reading with both windows whole is kept. It goes to its own
+ * file, never to readings.jsonl, so calibration still pairs only his hook's
+ * readings.
+ */
+export function recordSessionReading(r: UsageReading): void {
+  if (!Number.isFinite(r.at) || !goodWindow(r.fiveHour) || !goodWindow(r.sevenDay)) return;
+  const path = sessionReadingPath();
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    mkdirSync(paths().usage, { recursive: true });
+    writeFileSync(tmp, `${JSON.stringify({ at: r.at, fiveHour: r.fiveHour, sevenDay: r.sevenDay })}\n`);
+    renameSync(tmp, path);
+  } catch {
+    // A reading that cannot be kept is only a lost reading: the hook's, or the stale pause, still stands.
+    rmSync(tmp, { force: true });
+  }
+}
+
+function sessionReading(): UsageReading | null {
+  const path = sessionReadingPath();
+  if (!existsSync(path)) return null;
+  try {
+    const v = JSON.parse(readFileSync(path, 'utf8')) as UsageReading;
+    if (!Number.isFinite(v.at) || !goodWindow(v.fiveHour) || !goodWindow(v.sevenDay)) return null;
+    return { at: v.at, fiveHour: v.fiveHour, sevenDay: v.sevenDay };
+  } catch {
+    return null;
+  }
+}
+
+/** When the last reading from one of the city's own Claude sessions was taken (ms), or null when none ever was. */
+export function sessionReadingAt(): number | null {
+  return sessionReading()?.at ?? null;
+}
+
+/** The newest usage reading: his hook's (`hookReading`) or the city's own sessions', whichever was taken later. */
 export function latestReading(): UsageReading | null {
+  const hook = hookReading();
+  const session = sessionReading();
+  if (!session) return hook;
+  if (!hook) return session;
+  return session.at > hook.at ? session : hook;
+}
+
+/** The last reading his statusline hook recorded: `<usage>/latest.json`, falling back to the last line of readings.jsonl. */
+function hookReading(): UsageReading | null {
   const usageDir = paths().usage;
   const latestPath = join(usageDir, 'latest.json');
 

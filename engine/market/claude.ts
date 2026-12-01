@@ -34,10 +34,10 @@ import { homedir, userInfo } from 'node:os';
 import { join } from 'node:path';
 
 import { claudeCredits, DEFAULT_TOKENS_PER_PCT, weightedTokens } from '../../shared/credits.js';
-import type { RunProgress } from '../../shared/types.js';
+import type { RunProgress, UsageReading } from '../../shared/types.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { home as dataHomeDir, paths } from '../home.js';
-import { storedCalibration } from '../usage.js';
+import { recordSessionReading, storedCalibration } from '../usage.js';
 import { brokerMcpServer, enginePort, guardHookCommand, MAX_TOOL_MS, protectPids, reapRun, runQuiet } from './broker.js';
 import { CLAUDE_HOSTS, isAnthropicHost, refusedHosts, startEgress } from './egress.js';
 import { record } from '../ledger.js';
@@ -162,6 +162,8 @@ export interface ClaudeOptions {
   tokensPerPct?: () => number;
   /** SIGKILL delay after the SIGTERM on a cap or an abort. Default KILL_AFTER_MS. */
   killAfterMs?: number;
+  /** Where a reading of his plan from a session's `rate_limit_event` goes. Default recordSessionReading. */
+  onReading?: (r: UsageReading) => void;
 }
 
 /* ------------------------------------------------------------------ */
@@ -169,6 +171,31 @@ export interface ClaudeOptions {
 /* ------------------------------------------------------------------ */
 
 const now = () => new Date().toISOString();
+
+/**
+ * The reading of his plan a `rate_limit_event` carries (claude 2.1.319
+ * emits one when a session starts and whenever the limits change): each
+ * window of `rate_limit_info.unifiedWindows` has `utilization` (a fraction,
+ * read from the anthropic-ratelimit-unified headers his statusline also
+ * reads) and `resetsAt` (epoch seconds). Null unless both windows are whole.
+ */
+export function readingFromRateLimit(e: Record<string, unknown>, at: number): UsageReading | null {
+  const info = e.rate_limit_info;
+  if (!info || typeof info !== 'object') return null;
+  const windows = (info as { unifiedWindows?: unknown }).unifiedWindows;
+  if (!windows || typeof windows !== 'object') return null;
+  const one = (w: unknown) => {
+    if (!w || typeof w !== 'object') return null;
+    const { utilization, resetsAt } = w as { utilization?: unknown; resetsAt?: unknown };
+    if (typeof utilization !== 'number' || !Number.isFinite(utilization) || utilization < 0) return null;
+    if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt) || resetsAt <= 0) return null;
+    return { usedPercentage: Math.round(utilization * 100 * 1e6) / 1e6, resetsAt };
+  };
+  const fiveHour = one((windows as Record<string, unknown>).five_hour);
+  const sevenDay = one((windows as Record<string, unknown>).seven_day);
+  if (!fiveHour || !sevenDay) return null;
+  return { at, fiveHour, sevenDay };
+}
 
 function clip(s: string, n = LOG_CHARS): string {
   return s.length > n ? s.slice(0, n) + ` [${s.length - n} more]` : s;
@@ -292,6 +319,7 @@ interface SessionSpec {
   quiet?: (runRoot: string) => Promise<void | number[]>;
   tokensPerPct: number;
   killAfterMs: number;
+  onReading: (r: UsageReading) => void;
 }
 
 interface SessionOut {
@@ -505,6 +533,19 @@ async function session(s: SessionSpec): Promise<SessionOut> {
         if (initSeen) stop('crashed', 'malformed stream-json after init');
         continue;
       }
+      // A reading of his plan is the truth whatever became of the call, so it is kept even after a stop.
+      if (e.type === 'rate_limit_event') {
+        const reading = readingFromRateLimit(e, Date.now());
+        if (reading) {
+          try {
+            s.onReading(reading);
+            log('system', `usage reading: ${reading.fiveHour?.usedPercentage}% of the five-hour window, ${reading.sevenDay?.usedPercentage}% of the week`);
+          } catch {
+            // A reading that cannot be kept never stops the call.
+          }
+        }
+        continue;
+      }
       if (stopped) continue; // keep draining, act on nothing
       if (e.type === 'system' && e.subtype === 'init') {
         onInit(e);
@@ -687,6 +728,7 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
   const reap = o.reap ?? reapRun;
   const tokensPerPct = () => (o.tokensPerPct ?? defaultTokensPerPct)();
   const killAfterMs = o.killAfterMs ?? KILL_AFTER_MS;
+  const onReading = o.onReading ?? recordSessionReading;
 
   /** The common head of every argv. */
   const head = (model: string, ctl: string): string[] => [
@@ -840,6 +882,7 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
       quiet,
       tokensPerPct: tokensPerPct(),
       killAfterMs,
+      onReading,
     });
     const refusedLogin = out.ended === 'finished' ? null : (refusedHosts(d.runId).find(isAnthropicHost) ?? null);
     return { ...out, loginRefused: refusedLogin };
@@ -963,6 +1006,7 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
         log,
         tokensPerPct: tokensPerPct(),
         killAfterMs,
+        onReading,
       });
       // A cut-short session still spent its tokens so far: they travel with the error for the caller to charge.
       if (out.ended === 'aborted') throw withSpent(new Error(`claude ${kind} aborted`), out.usage);

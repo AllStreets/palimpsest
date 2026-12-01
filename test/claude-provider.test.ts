@@ -21,7 +21,7 @@ import { protectedPidsOf } from '../engine/market/reaper.js';
 import { AUDIT_SCHEMA } from '../engine/audit/schema.js';
 import { SANDBOX_EXEC } from '../engine/market/sandbox.js';
 import { weightedTokens, claudeCredits } from '../shared/credits.js';
-import type { Agent, Job, Repo, RunProgress } from '../shared/types.js';
+import type { Agent, Job, Repo, RunProgress, UsageReading } from '../shared/types.js';
 
 const ENV_KEYS = ['PALIMPSEST_HOME', 'PALIMPSEST_SANDBOX', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK'];
 let previousEnv: Record<string, string | undefined>;
@@ -742,7 +742,52 @@ describe('work', () => {
   test('the claude provider is registered for claude: models', () => {
     assert.equal(providerFor('claude:sonnet').kind, 'claude');
   });
+
+  test("a rate_limit_event's two windows become a usage reading of his plan, and the run log notes it", async () => {
+    const readings: UsageReading[] = [];
+    fake([init(), assistant('m1', [{ type: 'text', text: 'ok' }]), rateLimitEvent(0.03, 0.12), result()]);
+    const { p } = provider({ onReading: (r) => readings.push(r) });
+    const { input, logs } = workInput();
+    const before = Date.now();
+    const out = await p.work(input);
+    assert.equal(out.ended, 'finished', out.reason ?? '');
+    assert.equal(readings.length, 1);
+    const r = readings[0];
+    assert.ok(r.at >= before && r.at <= Date.now());
+    assert.deepEqual(r.fiveHour, { usedPercentage: 3, resetsAt: 1796115000 });
+    assert.deepEqual(r.sevenDay, { usedPercentage: 12, resetsAt: 1796490000 });
+    assert.ok(logs.some((l) => /usage reading: 3% of the five-hour window, 12% of the week/.test(l.text)));
+  });
+
+  test('a rate_limit_event without both windows gives no reading', async () => {
+    const readings: UsageReading[] = [];
+    const noWeek = rateLimitEvent(0.03, 0.12) as { rate_limit_info: { unifiedWindows: Record<string, unknown> } };
+    delete noWeek.rate_limit_info.unifiedWindows.seven_day;
+    fake([init(), { type: 'rate_limit_event', rate_limit_info: { status: 'allowed', resetsAt: 1796115000 } }, noWeek, assistant('m1', [{ type: 'text', text: 'ok' }]), result()]);
+    const { p } = provider({ onReading: (r) => readings.push(r) });
+    const out = await p.work(workInput().input);
+    assert.equal(out.ended, 'finished', out.reason ?? '');
+    assert.deepEqual(readings, []);
+  });
 });
+
+function rateLimitEvent(five: number, week: number) {
+  return {
+    type: 'rate_limit_event',
+    rate_limit_info: {
+      status: 'allowed',
+      resetsAt: 1796115000,
+      rateLimitType: 'five_hour',
+      isUsingOverage: false,
+      unifiedWindows: {
+        five_hour: { utilization: five, resetsAt: 1796115000, status: 'allowed' },
+        seven_day: { utilization: week, resetsAt: 1796490000, status: 'allowed' },
+      },
+    },
+    uuid: 'u-1',
+    session_id: 's-1',
+  };
+}
 
 /* ------------------------------------------------------------------ */
 /* plan() and review()                                                 */
@@ -787,6 +832,15 @@ describe('plan and review', () => {
     const env = calls[0].opts.env ?? {};
     assert.equal(calls[0].opts.clearEnv, true);
     for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK']) assert.equal(env[k], undefined, k);
+  });
+
+  test('a plan call hands on its rate_limit_event as a reading too', async () => {
+    const readings: UsageReading[] = [];
+    fake([callInit(), rateLimitEvent(0.5, 0.25), result({ structured_output: { plan: 'p', price: 10, confidence: 0.5 } })]);
+    await provider({ onReading: (r) => readings.push(r) }).p.plan(planInput, new AbortController().signal);
+    assert.equal(readings.length, 1);
+    assert.equal(readings[0].fiveHour?.usedPercentage, 50);
+    assert.equal(readings[0].sevenDay?.usedPercentage, 25);
   });
 
   test('plan passes --max-turns 3 by default and leaves it out when told the CLI lacks it', async () => {

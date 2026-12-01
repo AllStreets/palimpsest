@@ -15,7 +15,9 @@ import {
   latestReading,
   projectsDir,
   readings,
+  recordSessionReading,
   resetTranscriptCache,
+  sessionReadingAt,
   transcriptCacheSize,
   transcriptTokens,
   uninstallHook,
@@ -555,4 +557,42 @@ test('a deleted transcript leaves the cache', () => {
   rmSync(join(projects, '-Users-someone-code-thing', 'gone.jsonl'));
   assert.deepEqual(transcriptTokens(T0, T0 + HOUR), { weighted: 20, messages: 1 });
   assert.equal(transcriptCacheSize(), 1);
+});
+
+// ---------------------------------------------------------------- readings from the city's own Claude sessions
+
+const SESSION_AT = Date.UTC(2026, 10, 22, 4, 0, 0);
+
+function hookLatest(atMs: number, five: number): void {
+  mkdirSync(join(tempDir, 'usage'), { recursive: true });
+  writeFileSync(
+    join(tempDir, 'usage', 'latest.json'),
+    JSON.stringify({ at: Math.floor(atMs / 1000), rate_limits: { five_hour: { used_percentage: five, resets_at: 1796115000 }, seven_day: { used_percentage: 4, resets_at: 1796490000 } } }),
+  );
+}
+
+test("a reading from the city's own Claude session is the latest reading when it is newer than the hook's", () => {
+  hookLatest(SESSION_AT - 6 * 3600_000, 20);
+  assert.equal(sessionReadingAt(), null);
+  recordSessionReading({ at: SESSION_AT, fiveHour: { usedPercentage: 3, resetsAt: 1796115000 }, sevenDay: { usedPercentage: 1, resetsAt: 1796490000 } });
+  assert.equal(sessionReadingAt(), SESSION_AT);
+  const r = latestReading();
+  assert.equal(r?.at, SESSION_AT);
+  assert.equal(r?.fiveHour?.usedPercentage, 3);
+  assert.equal(r?.sevenDay?.usedPercentage, 1);
+  // Calibration reads only the hook's readings: a session reading never lands in readings.jsonl.
+  assert.deepEqual(readings(0), []);
+});
+
+test("the hook's reading wins when it is the newer one", () => {
+  recordSessionReading({ at: SESSION_AT, fiveHour: { usedPercentage: 3, resetsAt: 1796115000 }, sevenDay: { usedPercentage: 1, resetsAt: 1796490000 } });
+  hookLatest(SESSION_AT + 60_000, 7);
+  assert.equal(latestReading()?.fiveHour?.usedPercentage, 7);
+});
+
+test('a session reading missing a window, or with a bad number, is never recorded', () => {
+  recordSessionReading({ at: SESSION_AT, fiveHour: { usedPercentage: 3, resetsAt: 1796115000 }, sevenDay: null });
+  recordSessionReading({ at: SESSION_AT, fiveHour: { usedPercentage: Number.NaN, resetsAt: 1796115000 }, sevenDay: { usedPercentage: 1, resetsAt: 1796490000 } });
+  assert.equal(sessionReadingAt(), null);
+  assert.equal(latestReading(), null);
 });
