@@ -1,0 +1,51 @@
+{
+ "plates": {
+  ".plate-name": "Newsreader, \"Iowan Old Style\", Georgia, serif | normal 400",
+  ".plate-sub": "\"IBM Plex Sans\", -apple-system, system-ui, sans-serif | normal 400",
+  "body": "\"IBM Plex Sans\", -apple-system, system-ui, sans-serif | normal 400",
+  "#veil": "absent",
+  ".city-notice": "\"IBM Plex Sans\", -apple-system, system-ui, sans-serif | normal 400"
+ },
+ "inspector": {
+  ".inspector": "\"IBM Plex Sans\", -apple-system, system-ui, sans-serif | normal 400",
+  ".insp-name": "Newsreader, \"Iowan Old Style\", Georgia, serif | normal 400",
+  ".insp-owner": "\"IBM Plex Sans\", -apple-system, system-ui, sans-serif | normal 400",
+  ".insp-ride": "\"IBM Plex Sans\", -apple-system, system-ui, sans-serif | normal 400",
+  ".insp-ride-key": "\"IBM Plex Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".insp-datum-name": "Newsreader, \"Iowan Old Style\", Georgia, serif | italic 400",
+  ".insp-era-name": "Newsreader, \"Iowan Old Style\", Georgia, serif | italic 400",
+  ".insp-ref": "\"IBM Plex Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".insp-more": "absent"
+ },
+ "inspectorOverflow": [
+  "li.insp-floor.insp-earned.claude 371>343",
+  "li.insp-floor.insp-earned 371>343",
+  "li.insp-floor.insp-earned.scar.claude 371>343",
+  "li.insp-floor.insp-earned.claude.marked 371>343",
+  "li.insp-floor 371>343",
+  "li.insp-floor.claude 371>343"
+ ],
+ "audit": {
+  ".sheet.auditpage": "\"IBM Plex Sans\", -apple-system, system-ui, sans-serif | normal 400",
+  ".sheet.auditpage .sheet-title": "Newsreader, \"Iowan Old Style\", Georgia, serif | normal 400",
+  ".audit-lead": "Newsreader, \"Iowan Old Style\", Georgia, serif | normal 400",
+  ".audit-sha": "\"IBM Plex Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".audit-stage": "absent",
+  ".claim-text": "Newsreader, \"Iowan Old Style\", Georgia, serif | normal 400",
+  ".claim-ref": "\"IBM Plex Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".claim-unfound": "Newsreader, \"Iowan Old Style\", Georgia, serif | italic 400",
+  ".prop-label": "Newsreader, \"Iowan Old Style\", Georgia, serif | italic 400",
+  ".prop-tier-value": "Newsreader, \"Iowan Old Style\", Georgia, serif | normal 400",
+  ".audit-past-head": "absent",
+  ".md-code": "absent"
+ },
+ "auditOverflow": [],
+ "loadedFonts": [
+  "Newsreader normal 400 500 loaded",
+  "Newsreader italic 400 loaded",
+  "IBM Plex Sans normal 400 500 loaded",
+  "IBM Plex Mono normal 400 loaded",
+  "Big Shoulders normal 100 900 loaded",
+  "Azeret Mono normal 100 900 loaded"
+ ]
+}

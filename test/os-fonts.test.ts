@@ -50,3 +50,44 @@ test('fonts.css points only at files that exist', () => {
     assert.match(body, /font-display:\s*swap\s*;/);
   }
 });
+
+/** style.css with its comments gone. */
+const STYLE = readFileSync(join(ROOT, 'app', 'src', 'ui', 'style.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+/** The declarations of the first rule whose selector list is exactly `sel`. */
+function rule(css: string, sel: string): string {
+  const m = [...css.matchAll(/([^{}]+)\{([^}]*)\}/g)].find((x) => x[1].trim() === sel);
+  assert.ok(m, `no ${sel} rule`);
+  return m[2];
+}
+const decl = (body: string, prop: string): string => (body.match(new RegExp(`(?:^|;)\\s*${prop}\\s*:\\s*([^;]+);`)) ?? [])[1]?.trim() ?? '';
+
+test("the sheet's variables resolve to the screens' faces", () => {
+  const root = rule(STYLE, ':root');
+  assert.equal(decl(root, '--serif'), 'var(--os-display)');
+  assert.equal(decl(root, '--sans'), 'var(--os-mono)');
+  assert.equal(decl(root, '--mono'), 'var(--os-mono)');
+});
+
+test('the window itself names neither old face', () => {
+  const html = readFileSync(join(ROOT, 'app', 'index.html'), 'utf8');
+  assert.doesNotMatch(html, /IBM Plex|Newsreader/);
+});
+
+test("the city's plates keep the city's own lettering", () => {
+  const root = rule(STYLE, ':root');
+  assert.match(decl(root, '--city-serif'), /^'Newsreader'/);
+  assert.match(decl(root, '--city-sans'), /^'IBM Plex Sans'/);
+  assert.equal(decl(rule(STYLE, '.plate-name'), 'font-family'), 'var(--city-serif)');
+  assert.equal(decl(rule(STYLE, '.plate-sub'), 'font-family'), 'var(--city-sans)');
+});
+
+test('every old face the app loads is one the city letters in', () => {
+  const city = readdirSync(join(ROOT, 'app', 'src', 'city'))
+    .filter((f) => f.endsWith('.ts'))
+    .map((f) => readFileSync(join(ROOT, 'app', 'src', 'city', f), 'utf8'))
+    .join('\n');
+  const plates = `${decl(rule(STYLE, ':root'), '--city-serif')} ${decl(rule(STYLE, ':root'), '--city-sans')}`;
+  const families = [...STYLE.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => (m[1].match(/font-family:\s*'([^']+)'/) ?? [])[1]);
+  assert.ok(families.length > 0);
+  for (const fam of families) assert.ok(city.includes(fam) || plates.includes(fam), `${fam} is loaded but the city never letters in it`);
+});

@@ -1,0 +1,51 @@
+{
+ "plates": {
+  ".plate-name": "Newsreader, \"Iowan Old Style\", Georgia, serif | normal 400",
+  ".plate-sub": "\"IBM Plex Sans\", -apple-system, system-ui, sans-serif | normal 400",
+  "body": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  "#veil": "absent",
+  ".city-notice": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400"
+ },
+ "inspector": {
+  ".inspector": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".insp-name": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | normal 600",
+  ".insp-owner": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".insp-ride": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".insp-ride-key": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".insp-datum-name": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | italic 600",
+  ".insp-era-name": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | italic 600",
+  ".insp-ref": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".insp-more": "absent"
+ },
+ "inspectorOverflow": [
+  "li.insp-floor.insp-earned.claude 371>343",
+  "li.insp-floor.insp-earned 371>343",
+  "li.insp-floor.insp-earned.scar.claude 371>343",
+  "li.insp-floor.insp-earned.claude.marked 371>343",
+  "li.insp-floor 371>343",
+  "li.insp-floor.claude 371>343"
+ ],
+ "audit": {
+  ".sheet.auditpage": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".sheet.auditpage .sheet-title": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | normal 600",
+  ".audit-lead": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | normal 500",
+  ".audit-sha": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".audit-stage": "absent",
+  ".claim-text": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | normal 500",
+  ".claim-ref": "\"Azeret Mono\", ui-monospace, Menlo, monospace | normal 400",
+  ".claim-unfound": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | italic 500",
+  ".prop-label": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | italic 600",
+  ".prop-tier-value": "\"Big Shoulders\", \"Avenir Next Condensed\", system-ui, sans-serif | normal 600",
+  ".audit-past-head": "absent",
+  ".md-code": "absent"
+ },
+ "auditOverflow": [],
+ "loadedFonts": [
+  "Newsreader normal 400 500 loaded",
+  "Newsreader italic 400 unloaded",
+  "IBM Plex Sans normal 400 500 loaded",
+  "IBM Plex Mono normal 400 loaded",
+  "Big Shoulders normal 100 900 loaded",
+  "Azeret Mono normal 100 900 loaded"
+ ]
+}

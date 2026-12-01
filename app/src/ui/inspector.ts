@@ -433,7 +433,7 @@ export function floorList(tower: TowerSpec, opts: FloorListOptions): { list: HTM
 
 /**
  * The tower inspector: a printed index beside the city. The repo's name
- * set in Newsreader, its root and founding floor count, then every floor
+ * set in the screens' display face, its root and founding floor count, then every floor
  * from the top down in hairline rows grouped under their era, ending at the
  * root. Clicking a row (or Enter on it) flies to that floor; arrow keys move
  * between floors; Escape closes.

@@ -347,3 +347,29 @@ Weaknesses left:
 1. The parked, held and capped states are planted in the ui-test's own home, not in the redesign harness, so the stills of them are the ui-test's shots, not the 2x stills.
 2. The terminal is 880 px wide at most, so a route's two shots stand at about 500 px each; each is a link to the full image.
 3. The empty designator column (a dash on a row with no pin) is the shell's, as on the firm and job pages.
+
+## Task 19
+
+Stills: `stills/task-19/`, from a one-off script on the redesign harness (port 4789, a scratch home), under the GPU lock: the city closed over the screens framing and over the overview, the harbor tower's inspector (top, scrolled, and at 1280 by 800), and the harbor audit's page (top, middle, end, and at 1280 by 800). `before/` is HEAD 9c39287; `round1/` is the repoint alone; `round2/` is the final. The script also read each element's computed face and the app's font list, and every element that overflows its box.
+
+What changed: `--serif`, `--sans` and `--mono` in style.css now point at `--os-display`, `--os-mono` and `--os-mono`, as the job and repo pages already did on their own sheets. So everything not rebuilt (the inspector, the audit page, the ride's caption, the city's notices) takes the screens' two faces. The window's own body face and the loading veil ("Pouring concrete") left IBM Plex and Newsreader too. The city keeps its lettering: the canvas signs name their faces literally in `app/src/city/*.ts`, and the name plates now name `--city-serif` and `--city-sans` (Newsreader and IBM Plex Sans), so the repoint cannot reach them. The four old `@font-face` rules stay because the city letters in all four: Newsreader on the exchange, quarters, transit signs and facades, IBM Plex Sans on the river and facades and the plates' second line, IBM Plex Mono on the transit signs, and Newsreader's italic on a disabled plate. That italic is now loaded only when a disabled plate draws (the font list reads it "unloaded" over the sample city, where before the veil and the inspector's era names loaded it).
+
+### Round 1 (the repoint alone)
+
+- **The display face was thin.** Big Shoulders at the serif's 400 read as a weak hairline condensed face: the audit's claims and lead, the inspector's name. Fix: the display uses on these two surfaces take the shell's weights: 600 for names and heads (the inspector's name, its eras, the sheet title, the past audits' head, a proposal's label and its tier figures), 500 for running lines (the audit lead, a claim, an unfound note, the ride's claim), each a size or two up, since the condensed face sets narrower than the serif at the same size.
+- **Leaned type.** Neither screen face has an italic, so every `font-style: italic` the old rules ask for (the inspector's eras, "Proposed", an unfound note) was a browser oblique of a condensed grotesque. Fix: `font-synthesis-style: none` on the root, so they stand upright, as the shell's own heads do. Newsreader's italic is a real face, so a disabled plate still slants.
+- **The inspector's rows were cramped in mono.** At 13.5 px Azeret Mono, a floor's title cut at about 20 characters ("Tide tables cache misse..."). Fix: a floor's title is the row's headline in the display face at 17 px, 500, as a shell row is a headline plus figures; it now carries about 30 characters ("Tide tables cache misses on every re..."). The ref, the date and the meta line stay in mono.
+
+### Round 2 (final)
+
+What works:
+- **The city is untouched by eye.** `city-closed` and `city-overview` against `before/`: every plate is the same Newsreader name over the same IBM Plex Sans line, at the same place. The computed faces say so too.
+- **The inspector reads as the shell.** The repo's name is a display head, the eras ("Built in the market", "Brick era") are upright display section names with their floor counts in mono, and each floor is a display headline over mono figures. The hairlines, the bronze rules and the inks have not moved.
+- **The audit page reads.** The title, the lead and each claim are display; the evidence, the file refs and the engine's sentences are mono. Nothing overflows the sheet (the script's overflow list for `.sheet.auditpage` is empty at 1600 and 1280).
+- **Contrast.** No ink changed. The faintest ink on either surface is `--ink-3` (#847e74): 4.89:1 on the inspector's paper and 4.62:1 on the sheet's ground. `--ink-2` is 8.75:1 or better. Letter spacing is at most 0.02em.
+
+Weaknesses left:
+1. **Mono is wide for prose.** The audit's sentences ("dayOf() slices the ISO string, ...") and the inspector's market key wrap to more lines than in IBM Plex Sans, because `--sans` is Azeret Mono, as the rebuilt pages ruled. F18 offered a readable body face for prose; there is none among the two screen faces, so it is accepted: the lines stay readable at their size, and the audit page's rebuild is where its prose gets its measure.
+2. **The inspector's meta line still clips a firm name** ("Priya Rao, Qui... with Claude Dec 1, 2026"): the mono date and "with Claude" take the room. It clipped before too ("Hal Meridian, Meridian Wor..."), just later. The full name is on the row's hover and the agent's page.
+3. The inspector's floor rows report a scrollWidth of 371 in a 343 box at every round, before included: it is the row's hover and selection ground (`.insp-floor::after`, inset 28 px past each side to reach the panel's edges), not text, and nothing shows past the panel.
+4. The inspector and the audit page are still the old layouts in the new faces, not rebuilt; that is the plan's scope for this task.

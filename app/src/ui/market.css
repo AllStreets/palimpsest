@@ -522,7 +522,8 @@ body[data-route='audit'] {
   margin-top: 16px;
   max-width: 58ch;
   font-family: var(--serif);
-  font-size: 19.5px;
+  font-weight: 500;
+  font-size: 22px;
   line-height: 1.4;
   color: var(--ink);
 }
@@ -554,7 +555,8 @@ body[data-route='audit'] {
 .audit-stage {
   font-family: var(--serif);
   font-style: italic;
-  font-size: 16.5px;
+  font-weight: 500;
+  font-size: 18px;
   color: var(--ink-2);
 }
 .audit-stage::before {
@@ -615,7 +617,8 @@ body[data-route='audit'] {
 .claim-text {
   max-width: 64ch;
   font-family: var(--serif);
-  font-size: 16px;
+  font-weight: 500;
+  font-size: 19px;
   line-height: 1.38;
   color: var(--ink);
 }
@@ -672,7 +675,8 @@ a.claim-evidence:focus-visible,
 .claim-unfound {
   font-family: var(--serif);
   font-style: italic;
-  font-size: 13.5px;
+  font-weight: 500;
+  font-size: 15px;
   color: var(--ink-2);
 }
 .claim-source {
@@ -713,7 +717,8 @@ a.claim-evidence:focus-visible,
   flex-shrink: 0;
   font-family: var(--serif);
   font-style: italic;
-  font-size: 13.5px;
+  font-weight: 600;
+  font-size: 15px;
   color: var(--ink-3);
 }
 .prop-title {
@@ -798,7 +803,8 @@ a.prop-title:hover {
 }
 .prop-tier-value {
   font-family: var(--serif);
-  font-size: 15px;
+  font-weight: 600;
+  font-size: 18px;
   line-height: 1;
   color: var(--ink-2);
   font-variant-numeric: lining-nums tabular-nums;
@@ -859,7 +865,7 @@ a.prop-title:hover {
   margin-top: 24px;
 }
 .audit-past-head {
-  font-weight: 400;
+  font-weight: 600;
   font-family: var(--serif);
   font-style: italic;
   font-size: 15px;
