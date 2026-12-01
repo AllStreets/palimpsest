@@ -41,6 +41,7 @@
  */
 import { existsSync } from 'node:fs';
 
+import { claudeReviewed } from '../../shared/market-rules.js';
 import { AGREE, BEAGLE_REPO, isBeagle, itemKey, WORK_KINDS, workKind } from '../../shared/school-rules.js';
 import type { Grant, Job, Repo, Run, WorkKind } from '../../shared/types.js';
 import { openDb } from '../db.js';
@@ -288,7 +289,7 @@ function prRun(job: Job): Run | null {
  * with the reason, to be asked afresh); the master current and trusted; a
  * guess on the key at `AGREE.actP` or more from the current master or one
  * no older than `AGREE.staleDays`; for a merge the inspection passed and
- * pushable and the PR open at the inspected head; then, for every kind, a
+ * pushable, reviewed by a Claude model, and the PR open at the inspected head; then, for every kind, a
  * forced revert read of the repo (a failed read refuses; a revert found
  * revokes first). After each await the checks that need no network run
  * again, so nothing he did meanwhile is missed. Anything thrown answers
@@ -401,6 +402,10 @@ async function check(kind: WorkKind, repo: string, jobId: string, now: number): 
     if (!inspection) return no(`No inspection of ${run.id} is on record.`);
     if (!inspection.passed) return no(`The inspection of ${run.id} did not pass.`);
     if (!inspection.pushable) return no(`The inspection of ${run.id} is not pushable.`);
+    // Only a Claude review may be the gate a change merges itself past (as push mode, ship.ts); none on record is not one.
+    if (!claudeReviewed(inspection.reviewerModel)) {
+      return no(`${run.id} was reviewed by ${inspection.reviewerModel ?? 'a model not on record'}, not a Claude model; only a Claude review can merge a change by itself.`);
+    }
     const pr = await prState(repo, run.prNumber as number);
     if (pr.state !== 'OPEN') return no(`PR #${run.prNumber} on ${repo} is ${pr.state.toLowerCase()}.`);
     if (!run.headSha || pr.headRefOid !== run.headSha) return no(`The head of PR #${run.prNumber} on ${repo} moved: it is ${short(pr.headRefOid)}, not the inspected ${short(run.headSha)}.`);

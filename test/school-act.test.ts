@@ -146,6 +146,7 @@ function inspectionOf(r: Run, over: Partial<Inspection> = {}): Inspection {
     repo: r.repo,
     reviewerAgentId: null,
     reviewerFirmId: null,
+    reviewerModel: 'claude:sonnet',
     checks: [],
     passed: true,
     pushable: true,

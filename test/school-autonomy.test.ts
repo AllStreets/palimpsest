@@ -134,6 +134,7 @@ function inspectionOf(r: Run, over: Partial<Inspection> = {}): Inspection {
     repo: r.repo,
     reviewerAgentId: null,
     reviewerFirmId: null,
+    reviewerModel: 'claude:sonnet',
     checks: [],
     passed: true,
     pushable: true,
@@ -526,6 +527,10 @@ test('mayAct refuses a merge not passed, not pushable, a closed PR, a moved head
   await refused('merge:normal', FULL, notPassed.job.id, 'The inspection of run-np did not pass.');
   const notPushable = waitingPR('npu', { inspection: { pushable: false } });
   await refused('merge:normal', FULL, notPushable.job.id, 'The inspection of run-npu is not pushable.');
+  const local = waitingPR('lr', { inspection: { reviewerModel: 'ollama:coder:7b' } });
+  await refused('merge:normal', FULL, local.job.id, 'run-lr was reviewed by ollama:coder:7b, not a Claude model; only a Claude review can merge a change by itself.');
+  const unknown = waitingPR('ur', { inspection: { reviewerModel: null } });
+  await refused('merge:normal', FULL, unknown.job.id, 'run-ur was reviewed by a model not on record, not a Claude model; only a Claude review can merge a change by itself.');
   const none = waitingPR('ni', { inspection: null });
   await refused('merge:normal', FULL, none.job.id, 'No inspection of run-ni is on record.');
   const a = waitingPR('a');
