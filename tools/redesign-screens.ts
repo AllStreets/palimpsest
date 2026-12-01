@@ -28,7 +28,8 @@
  * ("or" typed), firms-benched (a firm planted at -155), palette-query
  * ("quick" typed), palette-lock ("harbor-ledger" typed: its lock and leader),
  * palette-over-jobs; school-net (#/school/nets/master), school-voyage (the
- * sailing voyage), school-hover-dome (the pointer on the master's row);
+ * sailing voyage), school-graduate (the first graduate's page),
+ * school-hover-dome (the pointer on the master's row);
  * treasury-stale (a stale reading planted, so the pause and Resume show),
  * treasury-open (the first spend row opened to its entries),
  * treasury-hover-firm (the pointer on a firm's row); settings-caps (scrolled
@@ -76,7 +77,7 @@ const SCREENS = {
   repos: { hash: '#/repos', key: null, open: '.sheet.repos .repo-row', row: '.sheet.repos .repo-row', scroll: '.sheet.repos .sheet-body', search: '.sheet.repos .repos-search' },
   firms: { hash: '#/firms', key: null, open: '.sheet.firms .firm-row', row: '.sheet.firms .firm-row', scroll: '.sheet.firms .sheet-body', search: null },
   palette: { hash: null, key: 'Meta+K', open: '.palette:not([hidden])', row: '.palette .palette-row', scroll: '.palette .palette-list', search: '.palette .palette-input' },
-  school: { hash: '#/school', key: null, open: '.sheet.school .sch-row', row: '.sheet.school .sch-row', scroll: '.sheet.school .sheet-body', search: null, at: { master: '.sheet.school .net-row[data-net="master"]', net: '.sheet.school .net-page', voyage: '.sheet.school .voyage-page' } },
+  school: { hash: '#/school', key: null, open: '.sheet.school .sch-row', row: '.sheet.school .sch-row', scroll: '.sheet.school .sheet-body', search: null, at: { master: '.sheet.school .net-row[data-net="master"]', net: '.sheet.school .net-page', voyage: '.sheet.school .voyage-page', graduate: '.sheet.school .graduate-page' } },
   treasury: { hash: '#/treasury', key: null, open: '.sheet.treasury .treasury-row', row: '.sheet.treasury .treasury-row', scroll: '.sheet.treasury .sheet-body', search: null, at: { stale: '.sheet.treasury .treasury-pause[data-reason="stale"]', open: '.sheet.treasury .treasury-row .treasury-open:not([disabled])', entries: '.sheet.treasury .treasury-entries .entry', firm: '.sheet.treasury .treasury-row[data-target^="firm:"]' } },
   settings: { hash: '#/settings', key: null, open: '.sheet.settings .set-row', row: '.sheet.settings .set-row', scroll: '.sheet.settings .sheet-body', search: null, at: { caps: '.sheet.settings .set-sec.caps', autonomy: '.sheet.settings .set-sec.autonomy', grant: '.sheet.settings .grant-entry', api: '.sheet.settings .prov:has(.apikey-row)', stop: '.sheet.settings .set-sec.stop' } },
 } as const;
@@ -377,6 +378,12 @@ async function schoolExtras(page: Page, f: Framed, shot: Shot): Promise<void> {
     await openAt(page, f.screens, `#/school/voyages/${encodeURIComponent(sailing.id)}`, s.at.voyage);
     await shot(page, 'school-voyage');
   } else console.log(`  school-voyage.webp skipped: no voyage is sailing (${voyages.map((v) => v.status).join(', ') || 'none'})`);
+  // A graduate's page: the sealed race and its lineage, its agent's tower pinned.
+  const { graduates } = await engine<{ graduates: Array<{ id: string }> }>('/api/school');
+  if (graduates[0]) {
+    await openAt(page, f.screens, `#/school/graduates/${encodeURIComponent(graduates[0].id)}`, s.at.graduate);
+    await shot(page, 'school-graduate');
+  } else console.log('  school-graduate.webp skipped: no graduate');
 }
 
 async function treasuryExtras(page: Page, f: Framed, shot: Shot): Promise<void> {

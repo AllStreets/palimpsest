@@ -3546,19 +3546,7 @@ li:focus-within > .term-remove,
 }
 
 /* ================================================================ the school (Phase 4 Task 30) */
-/* What the school's pages (a net, a voyage, a graduate) and an agent's page still read; the ledger is school.css's (stage 5 Task 7). */
-
-.school-sec {
-  margin-top: 4px;
-}
-.school-h3 {
-  margin-top: 26px;
-  font-family: var(--serif);
-  font-style: italic;
-  font-weight: 400;
-  font-size: 15.5px;
-  color: var(--ink-2);
-}
+/* What an agent's page still reads of the school's old ledger; the School screen and its pages are school.css's (stage 5 Tasks 7 and 8). */
 
 .school-table {
   margin-top: 14px;
@@ -3586,20 +3574,6 @@ li:focus-within > .term-remove,
   min-width: 0;
 }
 
-/* A score with its interval, and the plate against the baseline. */
-
-.grant-repo:hover {
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-decoration-color: var(--ink-3);
-  text-underline-offset: 4px;
-}
-.grant-repo:focus-visible,
-.gate-settings:focus-visible {
-  outline: 1px solid var(--focus);
-  outline-offset: 3px;
-}
-
 .school-cell.c-score {
   display: flex;
   flex-direction: column;
@@ -3615,67 +3589,16 @@ li:focus-within > .term-remove,
   color: #d9b48a;
 }
 .net-ci {
-  white-space: nowrap;
-}
-.net-ci,
-.net-base {
   margin-top: 3px;
+  white-space: nowrap;
   font-family: var(--mono);
   font-size: 11px;
   line-height: 1.4;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
 }
-.net-none {
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.school-cell.c-plate {
-  padding-top: 2px;
-}
-.school-cell.c-plate .net-base {
-  display: block;
-}
 
-/* An interval on a ruled scale: the score's interval in bronze with its pointer, the baseline's beneath in faint ink. */
-.ciplate {
-  display: block;
-  overflow: visible;
-}
-.ciplate-rule {
-  stroke: rgba(236, 230, 218, 0.28);
-  stroke-width: 1;
-}
-.ciplate-tick {
-  stroke: rgba(236, 230, 218, 0.3);
-  stroke-width: 1;
-}
-.ciplate-ref {
-  stroke: rgba(236, 230, 218, 0.26);
-  stroke-width: 3;
-}
-.ciplate-ref-mark {
-  stroke: rgba(236, 230, 218, 0.7);
-  stroke-width: 1;
-}
-.ciplate-ci {
-  stroke: var(--bronze);
-  stroke-width: 2;
-}
-.ciplate-cap {
-  stroke: var(--bronze);
-  stroke-width: 1;
-}
-.ciplate-pointer {
-  fill: #d9b48a;
-}
-.ciplate-mark {
-  stroke: var(--bronze);
-  stroke-width: 1;
-  stroke-dasharray: 2 2;
-}
-
-/* A figure large, its name and note: the graduate's page and an agent's. */
+/* A figure large, its name and note: an agent's page. */
 
 .graduate-score {
   display: flex;
@@ -3713,148 +3636,17 @@ li:focus-within > .term-remove,
   margin-top: 8px;
 }
 
-.grant-repo {
-  font-family: var(--mono);
-  font-size: 13px;
-  color: var(--ink);
-  text-decoration: none;
-}
+/* A bred agent's page: its champion against each local agent. */
 
-.gate-settings {
-  color: var(--ink);
-  text-decoration: underline;
-  text-decoration-color: rgba(236, 230, 218, 0.3);
-  text-underline-offset: 3px;
-}
-
-/* A net's page: the plate of its versions, then every version. */
-.netplot {
-  display: block;
-  width: 100%;
-  height: auto;
-  margin-top: 18px;
-  overflow: visible;
-}
-.netplot-grid {
-  stroke: rgba(236, 230, 218, 0.1);
-  stroke-width: 1;
-  stroke-dasharray: 2 3;
-}
-.netplot-rule {
-  stroke: var(--rule-strong);
-  stroke-width: 1;
-}
-.netplot-axis,
-.netplot-tick-label {
-  fill: var(--ink-3);
-  font-family: var(--mono);
-  font-size: 11px;
-}
-.netplot-tick-label.current {
-  fill: var(--ink);
-}
-.netplot-base {
-  fill: none;
-  stroke: rgba(236, 230, 218, 0.4);
-  stroke-width: 1;
-  stroke-dasharray: 3 3;
-  stroke-linejoin: round;
-}
-.netplot-line {
-  fill: none;
-  stroke: #d9b48a;
-  stroke-width: 1.25;
-  stroke-linejoin: round;
-}
-.netplot-whisker {
-  fill: none;
-  stroke: rgba(217, 180, 138, 0.7);
-  stroke-width: 1;
-}
-.netplot-point {
-  fill: #0a0b0f;
-  stroke: #d9b48a;
-  stroke-width: 1.25;
-}
-.netplot-point.trusted {
-  fill: #d9b48a;
-}
-.netplot-none {
-  margin-top: 16px;
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 15px;
-  color: var(--ink-3);
-}
-.version-ledger .school-head,
-.version-ledger .school-row {
-  grid-template-columns: 112px 150px 168px minmax(0, 1fr);
-}
-.school-cell.c-v,
-.school-cell.c-rows {
-  display: flex;
-  flex-direction: column;
-  padding-top: 2px;
-}
-.version-num {
-  font-family: var(--serif);
-  font-size: 19px;
-  line-height: 1.2;
-  color: var(--ink);
-}
-.version-when,
-.version-rows,
-.version-secs {
-  margin-top: 3px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ink-3);
-}
-.version-rows {
-  margin-top: 6px;
-  color: var(--ink-2);
-}
-.version-trust {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.version-trust.yes {
-  color: var(--bronze);
-}
-
-/* A voyage's page: its generations, each genome with its mean and interval; the champion against each local agent. */
-.voyage-gen {
-  margin-top: 4px;
-}
-.genome-ledger .school-head,
-.genome-ledger .school-row,
 .vslocal-ledger .school-head,
 .vslocal-ledger .school-row {
   grid-template-columns: minmax(0, 1fr) 190px;
 }
-.genome-ledger .school-row,
 .vslocal-ledger .school-row {
   padding: 9px 0 10px;
 }
-.genome-name {
-  font-size: 13.5px;
-  color: var(--ink);
-}
-.genome-parents {
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.genome-promoted {
-  margin-top: 3px;
-  font-size: 12px;
-  color: var(--bronze);
-}
-.voyage-champion {
-  padding-top: 14px;
-}
 
-/* A graduate's page: its sealed score beside its base's. */
+/* A graduate agent's page: its sealed score beside its base's. */
 .graduate-sealed {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3863,11 +3655,6 @@ li:focus-within > .term-remove,
 }
 .graduate-score.base .master-num {
   color: var(--ink-2);
-}
-.graduate-page .graduate-diff {
-  margin-top: 0;
-  max-width: 66ch;
-  font-size: 13.5px;
 }
 
 /* ================================================================ autonomy where he decides (Phase 4 Task 31) */

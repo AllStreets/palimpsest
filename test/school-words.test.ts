@@ -583,7 +583,10 @@ test("a train's readouts: its state, how long it ran, its credits", () => {
 test("the gate's hours: the share of this week's window the school trained, on a scale named by the window", () => {
   const s = home().settings;
   // 01:00 to 06:00 is five hours a night, 35 a week; 3.5 hours trained is a tenth.
-  assert.deepEqual(voiceOf.gateHours(s, 3.5 * 3600), { label: '01:00 to 06:00', pct: 10, hours: 35 });
+  assert.deepEqual(voiceOf.gateHours(s, 3.5 * 3600), { label: '01:00 to 06:00', pct: 10, hours: 35, of: 'of 35 h', over: false });
+  // Past the week's window hours (Task 7's minor): the reading says over, in a word, and of how many hours.
+  assert.equal(voiceOf.gateHours(s, 36 * 3600).over, true);
+  assert.equal(voiceOf.gateHours(s, 35 * 3600).over, false, 'the whole window is full, not over');
   // A window across midnight, and one whole day.
   assert.equal(voiceOf.gateHours({ ...s, window: { from: '22:00', to: '07:00' } }, 0).hours, 63);
   assert.equal(voiceOf.gateHours({ ...s, window: { from: '00:00', to: '00:00' } }, 0).hours, 168);
@@ -602,4 +605,102 @@ test('the campus buildings are named for their pins, and the stage 5 Task 7 word
   const read = (rs: Array<{ v: string; k?: string }>) => rs.forEach((r) => said.push(r.v, r.k ?? ''));
   read(voiceOf.loraReadouts(home().lora));
   assertVoice(said, 'school-words (Task 7)');
+});
+
+// ---------------------------------------------------------------- screens redesign stage 5, Task 8: the pages' words
+
+test("a net's page head: its labels, then once it has a version its score, the master's agreement, the baseline, and its version trusted or not", () => {
+  assert.deepEqual(voiceOf.netPageFigures(card({ labels: 18, needs: 40 })), [
+    { value: '18/40', label: 'labels', tone: 'quiet' },
+    { value: 'none', label: 'version', tone: 'quiet' },
+  ]);
+  assert.deepEqual(voiceOf.netPageFigures(trustedTriage()), [
+    { value: '120/40', label: 'labels' },
+    { value: '0.14', label: 'Brier, held out', tone: 'ok' },
+    { value: '0.22', label: 'baseline' },
+    { value: 'v4', label: 'trusted' },
+  ]);
+  const m = voiceOf.netPageFigures(master());
+  assert.deepEqual(m[2], { value: '0.92', label: 'agreement' });
+  assert.equal(m.length, 5);
+  const router = card({ net: 'router', status: 'trained', reason: null, cause: null, labels: 77, current: version({ net: 'router', version: 3, trusted: false, metric: 'mae' }) });
+  assert.deepEqual(voiceOf.netPageFigures(router).slice(1), [
+    { value: '0.14', label: 'Error, held out' },
+    { value: '0.22', label: 'baseline' },
+    { value: 'v3', label: 'not trusted', tone: 'quiet' },
+  ]);
+});
+
+test("a version's row: its score with the interval, trusted or not, its margin on its baseline, its held-out rows", () => {
+  assert.deepEqual(voiceOf.versionReadouts(version()), [
+    { v: '0.14', k: 'Brier 0.10 to 0.19', tone: 'ok' },
+    { v: 'trusted', tone: 'ok' },
+    { v: '−0.08', k: 'on baseline 0.22' },
+    { v: '64', k: 'held out' },
+  ]);
+  assert.deepEqual(voiceOf.versionReadouts(version({ trusted: false }))[1], { v: 'not trusted', tone: 'quiet' });
+});
+
+test("a voyage's page head: its generation, runs, champion, credits and state", () => {
+  const at = Date.parse('2026-11-08T03:34:00.000Z');
+  assert.deepEqual(voiceOf.voyagePageFigures(voyage({}), at, true), [
+    { value: '2/4', label: 'generation' },
+    { value: '137/480', label: 'runs' },
+    { value: 'none', label: 'champion', tone: 'quiet' },
+    { value: '12.00', label: 'credits' },
+    { value: 'sailing', label: 'state', tone: 'ok' },
+  ]);
+  const champion = { genome: 'g', name: 'Harbor 2.1', model: 'ollama:qwen', generation: 2, parents: [] };
+  assert.deepEqual(voiceOf.voyagePageFigures(voyage({ status: 'done', champion, sealed: I(0.58, 0.46, 0.7, 15), claim: true }), at, true)[2], { value: '0.58', label: 'champion, sealed' });
+  // Queued: no runs yet, so no runs figure.
+  const q = voiceOf.voyagePageFigures(voyage({ status: 'paused', generation: 0, scores: [], queued: true }), at, true);
+  assert.deepEqual(q.map((f) => f.label), ['generation', 'champion', 'credits', 'state']);
+  assert.doesNotMatch(JSON.stringify(voiceOf.voyagePageFigures(voyage({ credits: Number.NaN }), at, true)), /NaN/);
+});
+
+test("a generation's row: how many raced of those bred, its best; a genome's line: its mean with the interval, or racing now, and kept", () => {
+  const rows = [
+    { genome: 'a', name: 'Harbor 2.1', generation: 2, mean: 0.62, lo: 0.53, hi: 0.71, parents: [] },
+    { genome: 'b', name: 'Harbor 2.2', generation: 2, mean: 0.4, lo: 0.3, hi: 0.5, parents: [] },
+    { genome: 'c', name: 'Harbor 2.3', generation: 2, mean: 0, lo: 0, hi: 0, parents: [], scored: false },
+  ];
+  assert.deepEqual(voiceOf.generationReadouts(rows), [{ v: '2/3', k: 'raced' }, { v: '0.62', k: 'best, Harbor 2.1' }]);
+  assert.deepEqual(voiceOf.generationReadouts([rows[2]]), [{ v: '0/1', k: 'raced', tone: 'quiet' }]);
+  assert.equal(voiceOf.generationMeta(1, 4), 'the seeded local agents');
+  assert.equal(voiceOf.generationMeta(2, 8), '8 children bred');
+  assert.equal(voiceOf.generationMeta(3, 1), '1 child bred');
+  assert.deepEqual(voiceOf.genomeReadouts(rows[0], null), [{ v: '0.62', k: '0.53 to 0.71' }]);
+  assert.deepEqual(voiceOf.genomeReadouts(rows[0], { diff: 0.21, lo: 0.12, hi: 0.3 }), [{ v: '0.62', k: '0.53 to 0.71' }, { v: 'kept', k: 'beat its parent by +0.21', tone: 'ok' }]);
+  assert.deepEqual(voiceOf.genomeReadouts(rows[2], null), [{ v: 'racing now', tone: 'quiet' }]);
+});
+
+test("a champion's readouts, and its margin on each seeded local agent", () => {
+  const champion = { genome: 'g', name: 'Harbor 2.1', model: 'ollama:qwen', generation: 2, parents: [] };
+  assert.deepEqual(voiceOf.championReadouts(voyage({ status: 'done', champion, sealed: I(0.58, 0.46, 0.7, 15), claim: true })), [{ v: '0.58', k: 'sealed, 0.46 to 0.70' }, { v: 'claim stands', tone: 'ok' }]);
+  assert.deepEqual(voiceOf.championReadouts(voyage({ status: 'done', champion, claim: false })), [{ v: '0.50', k: 'its own mean' }, { v: 'no claim', tone: 'quiet' }]);
+  assert.deepEqual(voiceOf.vsLocalReadouts({ diff: 0.19, lo: 0.11, hi: 0.27 }), [{ v: '+0.19', k: '+0.11 to +0.27', tone: 'ok' }]);
+  assert.deepEqual(voiceOf.vsLocalReadouts({ diff: 0.05, lo: -0.02, hi: 0.12 }), [{ v: '+0.05', k: '−0.02 to +0.12' }]);
+});
+
+test("a graduate's page head: its sealed score, its base's, the margin, the changes it was taught on", () => {
+  assert.deepEqual(voiceOf.graduatePageFigures(graduate()), [
+    { value: '0.61', label: 'sealed' },
+    { value: '0.47', label: 'its base' },
+    { value: '+0.14', label: 'against its base', tone: 'ok' },
+    { value: '112', label: 'verified changes' },
+  ]);
+  assert.deepEqual(voiceOf.sealedReadouts(graduate().sealed), [{ v: '0.61', k: '0.52 to 0.70' }, { v: '15', k: 'sealed tasks' }]);
+});
+
+test("the pages' words keep his voice (Task 8)", () => {
+  const said: string[] = [];
+  const read = (rs: Array<{ v: string; k?: string }>) => rs.forEach((r) => said.push(r.v, r.k ?? ''));
+  const fig = (fs: Array<{ value: string; label: string }>) => fs.forEach((f) => said.push(f.value, f.label));
+  fig(voiceOf.netPageFigures(master()));
+  fig(voiceOf.voyagePageFigures(voyage({}), Date.now(), true));
+  fig(voiceOf.graduatePageFigures(graduate()));
+  read(voiceOf.versionReadouts(version()));
+  read(voiceOf.genomeReadouts({ genome: 'a', name: 'Harbor 2.1', generation: 2, mean: 0.62, lo: 0.53, hi: 0.71, parents: [] }, { diff: 0.21, lo: 0.12, hi: 0.3 }));
+  said.push(voiceOf.generationMeta(1, 4), voiceOf.gateHours(home().settings, 0).of);
+  assertVoice(said, 'school-words (Task 8)');
 });

@@ -303,64 +303,131 @@ export async function schoolChecks(page: Page, check: Check, shots: string): Pro
     check(/^The trainer /.test(await text(page, '.school-part[data-sec="training"] .trainer-line')), `the trainer says where it stands (${await text(page, '.school-part[data-sec="training"] .trainer-line')})`);
     check((await sheet.locator('.sheet-body').evaluate((b) => /\b(undefined|NaN)\b/.test(b.textContent ?? ''))) === false, 'no undefined or NaN anywhere on the school');
 
-    // ------------------------------------------------------------ a net's page
+    // ------------------------------------------------------------ a net's page (stage 5 Task 8: on the screens' layer)
     await go(page, '#/school/nets/appraiser-pass');
-    const detail = await api<NetCard & { versions: unknown[] }>(page, '/api/school/nets/appraiser-pass');
-    check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'net' && (await sheet.locator('.sheet-title').textContent()) === 'Appraiser, pass'), `a net's address opens its page (${await sheet.locator('.sheet-title').textContent()})`);
+    const detail = await api<NetCard & { versions: Array<{ version: number; current: boolean; trusted: boolean }> }>(page, '/api/school/nets/appraiser-pass');
+    const netPage = sheet.locator('.school-page.net-page');
+    check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'net' && (await sheet.locator('.sheet-title').textContent()) === 'Appraiser, pass' && (await netPage.locator('.version-row').count()) > 0), `a net's address opens its page (${await sheet.locator('.sheet-title').textContent()})`);
     check(!(await region.isVisible()), 'the net map stands only on the school itself');
-    const plot = sheet.locator('svg.netplot');
+    // The head: the trail, the net's name, then its readouts as figures.
+    check(/School/.test((await sheet.locator('.detail-trail').textContent()) ?? '') && /The nets/.test((await sheet.locator('.detail-trail').textContent()) ?? ''), 'with the trail back to the school');
+    check(await sheet.locator('.detail-trail').isVisible(), 'the trail shows on a page');
+    const trailFont = await sheet.locator('.detail-trail').evaluate((e) => getComputedStyle(e).fontFamily);
+    check(!/Plex|Newsreader/i.test(trailFont), `the trail is set in the screens' faces (${trailFont})`);
+    const netFigs = (await sheet.locator('.school-figs .os-figure').allTextContents()).map((t) => t.trim());
+    check((await sheet.locator('.school-figs').isVisible()) && /^\d+\/\d+Labels$/.test(netFigs[0] ?? '') && netFigs.some((f) => /^\d\.\d\dBrier, held out$/.test(f)) && netFigs.some((f) => /^v\d+(Trusted|Not trusted)$/.test(f)), `the net's figures stand under its name (${netFigs.join(' | ')})`);
+    check((await sheet.locator('.detail-sub').count()) === 0, 'no paragraph stands under the title');
+    // The plate, kept: one point per version, each with its whisker, the baseline across.
+    const plot = netPage.locator('svg.netplot');
     check((await plot.count()) === 1 && (await plot.locator('.netplot-point').count()) === detail.versions.length && detail.versions.length >= 2, `the net's plate carries one point per version (${await plot.locator('.netplot-point').count()} of ${detail.versions.length})`);
     check((await plot.locator('.netplot-whisker').count()) === detail.versions.length, 'each with its interval as a whisker');
     check((await plot.locator('.netplot-base').count()) >= 1, 'and the baseline ruled across it');
-    check((await sheet.locator('.version-row').count()) === detail.versions.length, 'and every version listed beneath');
-    check(/School/.test((await sheet.locator('.detail-trail').textContent()) ?? '') && /The nets/.test((await sheet.locator('.detail-trail').textContent()) ?? ''), 'with the trail back to the school');
-    check(await sheet.locator('.detail-trail').isVisible(), 'the trail shows on a page');
     for (const sel of ['.netplot-axis', '.netplot-tick-label']) {
       const style = await plot.locator(sel).first().evaluate((e) => getComputedStyle(e).fontSize);
       check(style === '11px', `${sel} is set at 11 px (${style})`);
     }
+    // The versions as rows: the version, its score with the interval, trusted or not.
+    const versions = netPage.locator('.school-part[data-sec="versions"] .sch-row.version-row');
+    check((await versions.count()) === detail.versions.length, `every version is a row (${await versions.count()} of ${detail.versions.length})`);
+    const cur = detail.versions.find((v) => v.current);
+    if (cur) {
+      const row = netPage.locator(`.version-row[data-version="${cur.version}"]`);
+      const reads = ((await row.locator('.os-readouts').textContent()) ?? '').trim();
+      check(((await row.locator('.sch-title').textContent()) ?? '').trim() === `v${cur.version}` && /^\d\.\d\dBrier \d\.\d\d to \d\.\d\d(trusted|not trusted)/.test(reads), `the current version reads its score with the interval and its trust (${reads})`);
+      check((await row.locator('svg').count()) === 0, 'and no second plate: the versions\' plate above draws the intervals');
+    }
+    check((await netPage.locator('.version-row[data-trusted="true"]').count()) === detail.versions.filter((v) => v.trusted).length, 'the trusted versions say so');
+    // The sentence waits behind Why.
+    const netKey = netPage.locator('.school-part[data-sec="versions"] .school-key');
+    check(!(await netKey.isVisible()) && /labels|held-out|interval/.test((await netKey.textContent()) ?? ''), `the net's sentence waits behind Why (${((await netKey.textContent()) ?? '').slice(0, 80)})`);
+    await netPage.locator('.school-part[data-sec="versions"] .school-why-key').click();
+    check(await within(page, 2000, () => netKey.isVisible()), 'and Why shows it');
+    const pageWeights = await sheet.locator('.school-page [data-weight]').evaluateAll((ns) => [...new Set(ns.map((n) => (n as HTMLElement).dataset.weight))]);
+    check(pageWeights.length > 0 && pageWeights.every((w) => w === 'look'), `every key on a page is a look (${pageWeights.join(', ')})`);
+    // The pin: the observatory's dome, locked while no row is aimed at.
+    const pinsAt = async () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden]) .os-pin')].map((p) => p.dataset.at ?? ''));
+    const lockName = async () => ((await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()) ?? '').trim();
+    if (campus) {
+      check(await within(page, 4000, async () => (await pinsAt()).includes('campus:dome') && (await lockName()) === 'Observatory'), `a net's page pins the dome and locks it (${(await pinsAt()).join(', ')}; ${await lockName()})`);
+      check((await pinsAt()).every((a) => a === 'campus:dome'), 'and pins nothing else');
+    } else check((await pinsAt()).length === 0, 'no campus: a net’s page pins nothing');
+    await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'school-net.png') });
+    // The master's page: its agreement with him on the agreement scales.
+    await go(page, '#/school/nets/master');
+    const agreeSec = sheet.locator('.school-page .school-part[data-sec="agreement"]');
+    check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) === 'Master' && (await agreeSec.count()) === 1), 'the master’s page has its agreement');
+    check((await agreeSec.locator('.os-agree').count()) >= 1 && (await agreeSec.locator('.kind-row').count()) === 6, `on the agreement scales, every kind of work a row (${await agreeSec.locator('.os-agree').count()} scales, ${await agreeSec.locator('.kind-row').count()} kinds)`);
     // Back on the school, the page's trail is gone: hidden means hidden (stage 5 Task 3's finding, market.css's flex beat it).
     await go(page, '#/school');
     check(await within(page, 4000, async () => (await sheet.getAttribute('data-page')) === 'school'), 'back on the school');
     check(!(await sheet.locator('.detail-trail').isVisible()) && (await sheet.locator('.detail-trail').evaluate((e) => getComputedStyle(e).display)) === 'none', 'and the page’s trail does not stand over the school’s title');
     check((await sheet.locator('.sheet-title').textContent()) === 'School' && (await region.isVisible()), 'the title and the map are the school’s again');
+    check(/^\d of 7Nets trusted$/.test(((await sheet.locator('.school-figs .os-figure').first().textContent()) ?? '').trim()), 'and the school’s own figures');
     // A net with one version draws no plate: the sentence stands instead.
     const one = view.nets.find((n) => n.history.length === 1 && n.current);
     if (one) {
       await go(page, `#/school/nets/${one.net}`);
-      check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) !== 'Appraiser, pass' && (await sheet.locator('.version-row').count()) === 1), `a net with one version opens (${one.net})`);
+      check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) !== 'Appraiser, pass' && (await sheet.locator('.school-page .version-row').count()) === 1), `a net with one version opens (${one.net})`);
       check((await sheet.locator('svg.netplot').count()) === 0 && /one version/i.test((await sheet.locator('.netplot-none').textContent()) ?? ''), `and says a plate needs two (${await text(page, '.netplot-none')})`);
     }
-    // A thin net's page says why, and draws nothing.
+    // A thin net's page says why, and draws nothing: none yet.
     await go(page, '#/school/nets/taste');
     check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) === 'Taste'), 'a thin net opens its page');
-    check((await sheet.locator('.school-page svg').count()) === 0 && /labels/.test((await sheet.locator('.detail-sub').textContent()) ?? ''), `with its counts and cause, no plate (${await text(page, '.sheet.school .detail-sub')})`);
+    check((await sheet.locator('.school-page svg').count()) === 0 && /labels/.test((await sheet.locator('.school-page .school-part[data-sec="versions"] .school-key').textContent()) ?? ''), `with its counts and cause behind Why, no plate (${await text(page, '.school-page .school-part[data-sec="versions"] .school-key')})`);
+    check(((await sheet.locator('.school-page .school-part[data-sec="versions"] .school-sec-count').textContent()) ?? '').trim() === 'none yet' && (await sheet.locator('.school-page .school-empty').count()) === 1, 'its versions say none yet');
 
     // ------------------------------------------------------------ a voyage's page
     if (sailing) {
       await go(page, `#/school/voyages/${sailing.id}`);
-      check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'voyage' && (await sheet.locator('.voyage-gen').count()) >= 2), `the sailing voyage's page lists its generations (${await sheet.locator('.voyage-gen').count()})`);
-      check((await sheet.locator('.voyage-gen[data-generation="1"] .genome-row').count()) === 4, 'generation 1 is the four seeded local agents');
-      check((await sheet.locator('.genome-row[data-scored="false"]').count()) > 0 && /racing now/.test((await sheet.locator('.genome-row[data-scored="false"]').first().textContent()) ?? ''), 'the generation racing now says so instead of a number');
-      check(/Sailing: generation/.test((await sheet.locator('.detail-sub').textContent()) ?? ''), 'its line stands under the title');
+      const vp = sheet.locator('.school-page.voyage-page');
+      const gens = vp.locator('.school-part[data-sec="generations"] .sch-row.gen-row');
+      check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'voyage' && (await gens.count()) >= 2), `the sailing voyage's page lists its generations as rows (${await gens.count()})`);
+      check((await vp.locator('.gen-row[data-generation="1"] .genome-row').count()) === 4, 'generation 1 is the four seeded local agents');
+      check((await vp.locator('.gen-row svg.os-ticks').count()) === (await gens.count()), 'each generation with its ticks');
+      check((await vp.locator('.genome-row[data-scored="false"]').count()) > 0 && /racing now/.test((await vp.locator('.genome-row[data-scored="false"]').first().textContent()) ?? ''), 'the generation racing now says so instead of a number');
+      check(/Sailing: generation/.test((await vp.locator('.school-part[data-sec="generations"] .school-key').textContent()) ?? ''), 'its line waits behind Why');
+      const vf = (await sheet.locator('.school-figs .os-figure').allTextContents()).map((t) => t.trim());
+      check(vf.some((f) => /^\d+\/\d+Generation$/.test(f)) && vf.some((f) => /^\d+\.\d\dCredits$/.test(f)), `its figures: generation, runs, champion, credits, state (${vf.join(' | ')})`);
+      const arenaRow = vp.locator('.school-part[data-sec="arena"] .arena-row');
+      check((await arenaRow.count()) === 1 && (await vp.locator('.school-part[data-sec="arena"] .cost-row').count()) === 1, 'the arena and the cost as rows');
+      if (campus) check(await within(page, 4000, async () => (await pinsAt()).includes('campus:library') && (await lockName()) === 'Library'), `a voyage's page pins the library and locks it (${(await pinsAt()).join(', ')}; ${await lockName()})`);
+      const arenaAim = await arenaRow.getAttribute('data-target');
+      if (arenaAim) {
+        check((await pinsAt()).some((a) => a.startsWith('repo:')), 'and the arena’s district');
+        await arenaRow.locator('.sch-title').hover();
+        check(await within(page, 3000, async () => (await arenaRow.getAttribute('class'))?.includes('is-active') === true), 'hovering the arena’s row moves the lock to its district');
+      }
+      check((await pinsAt()).every((a) => /^(campus:library|repo:)/.test(a)), `and pins nothing else (${(await pinsAt()).join(', ')})`);
+      await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(shots, 'school-voyage.png') });
     }
     if (done) {
       await go(page, `#/school/voyages/${done.id}`);
-      check(await within(page, 8000, async () => (await sheet.locator('.voyage-champion').count()) === 1), 'the finished voyage shows its champion');
-      check((await sheet.locator('.vslocal-row').count()) === (done.vsLocal?.length ?? 0) && (done.vsLocal?.length ?? 0) > 0, `against each seeded local agent (${await sheet.locator('.vslocal-row').count()})`);
+      check(await within(page, 8000, async () => (await sheet.locator('.school-page .champion-row').count()) === 1), 'the finished voyage shows its champion');
+      check((await sheet.locator('.school-page .vslocal-row').count()) === (done.vsLocal?.length ?? 0) && (done.vsLocal?.length ?? 0) > 0, `against each seeded local agent (${await sheet.locator('.school-page .vslocal-row').count()})`);
       check((await sheet.locator('svg.genplot').count()) === 1 && (await sheet.locator('svg.genplot .genplot-point').count()) === done.of, 'with the best of each generation as a plate');
     }
 
     // ------------------------------------------------------------ a graduate's page
     if (g) {
       await go(page, `#/school/graduates/${g.id}`);
-      check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'graduate' && (await sheet.locator('.sheet-title').textContent()) === 'Ada Quarry'), `the graduate's page is named for the agent (${await sheet.locator('.sheet-title').textContent()})`);
-      check(/Score 0\.61, 95% interval 0\.52 to 0\.70/.test((await sheet.locator('.graduate-sealed').textContent()) ?? '') && /Score 0\.47, 95% interval 0\.38 to 0\.56/.test((await sheet.locator('.graduate-sealed').textContent()) ?? ''), 'its sealed score stands against the base’s');
-      check((await sheet.locator('a[href^="#/agents/"]').count()) >= 1, 'and links to the agent it became');
+      const gp = sheet.locator('.school-page.graduate-page');
+      check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'graduate' && (await sheet.locator('.sheet-title').textContent()) === 'Ada Quarry' && (await gp.count()) === 1), `the graduate's page is named for the agent (${await sheet.locator('.sheet-title').textContent()})`);
+      const sealedSec = gp.locator('.school-part[data-sec="sealed"]');
+      check(((await sealedSec.locator('.school-sec-count').textContent()) ?? '').trim() === '15 sealed tasks', `the sealed race counts its tasks (${await sealedSec.locator('.school-sec-count').textContent()})`);
+      const its = ((await sealedSec.locator('.sealed-row[data-who="graduate"] .os-readouts').textContent()) ?? '').trim();
+      const base = ((await sealedSec.locator('.sealed-row[data-who="base"] .os-readouts').textContent()) ?? '').trim();
+      check(/^0\.610\.52 to 0\.70/.test(its) && /^0\.470\.38 to 0\.56/.test(base), `its sealed score stands against the base's (${its} | ${base})`);
+      check((await sealedSec.locator('.sealed-row[data-who="graduate"] svg.ciplate').count()) === 1, 'the two intervals on one plate');
+      check((await gp.locator('.school-part[data-sec="lineage"] .lineage-row a[href="#/agents/grad-qwen25c7-1"]').count()) === 1, 'and its lineage links to the agent it became');
+      const gf = (await sheet.locator('.school-figs .os-figure').allTextContents()).map((t) => t.trim());
+      check(gf[0] === '0.61Sealed' && gf[2] === '+0.14Against its base', `its figures (${gf.join(' | ')})`);
+      await within(page, 4000, async () => (await pinsAt()).length > 0);
+      const at = await pinsAt();
+      check(campus ? at.length === 1 && (at[0] === `agent:${g.agentId}` || at[0] === 'campus:library') : at.every((a) => a === `agent:${g.agentId}`), `a graduate's page pins its agent's tower, else the library (${at.join(', ') || 'none'})`);
     }
     const written = stopWatch();
     check(written.length === 0, `School and its pages send only GETs (${written.join(', ') || 'none other'})`);
@@ -419,7 +486,10 @@ export async function schoolEmptyChecks(browser: Browser, origin: string, check:
     await page.screenshot({ path: join(shots, 'school-empty.png') });
     await go(page, '#/school/nets/master');
     check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'net' && (await sheet.locator('.sheet-title').textContent()) === 'Master'), 'a thin net’s page opens on the empty home');
-    check((await sheet.locator('.school-page svg').count()) === 0 && /^0 of 40 labels\. /.test(await text(page, '.sheet.school .detail-sub')), `with its counts and cause, no plate (${await text(page, '.sheet.school .detail-sub')})`);
+    const emptyKey = '.sheet.school .school-page .school-part[data-sec="versions"] .school-key';
+    check((await sheet.locator('.school-page svg').count()) === 0 && /^0 of 40 labels\. /.test(await text(page, emptyKey)), `with its counts and cause behind Why, no plate (${await text(page, emptyKey)})`);
+    check((await text(page, '.sheet.school .school-page .school-part[data-sec="versions"] .school-sec-count')) === 'none yet', 'its versions say none yet');
+    check((await page.locator('.os-pins:not([hidden]) .os-pin[data-at^="campus:"]').count()) === 0, 'and with no campus, no pin');
     check(errors.length === 0, `the empty school has no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
   } finally {
     await page.close();
@@ -960,6 +1030,13 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
     }
     await toTop(page, '.sheet.agentpage .agent-lineage');
     await page.screenshot({ path: join(shots, 'agent-graduate.png') });
+    // Its record in the school, and back: the graduate's page names its lineage, the agent a link (stage 5 Task 8).
+    await sheet.locator('a.agent-school-link').click();
+    const school = page.locator('.sheet.school');
+    const lineage = school.locator('.school-page.graduate-page .school-part[data-sec="lineage"]');
+    check(await within(page, 8000, async () => (await school.getAttribute('data-page')) === 'graduate' && (await lineage.count()) === 1), 'the way to its record opens the graduate’s page');
+    check((await lineage.locator('.lineage-row[data-kind="agent"] a[href="#/agents/grad-qwen25c7-1"]').count()) === 1, 'whose lineage links back to the agent');
+    if (g) check(((await lineage.locator('.lineage-row[data-kind="lora"] .sch-title').textContent()) ?? '').trim() === g.loraId && (await lineage.locator('.lineage-row[data-kind="arena"]').count()) === g.arenas.length, `and names its adapter and the arenas it raced on (${g.loraId})`);
 
     // ------------------------------------------------------------ a seeded agent's page is unchanged
     const seeded = firms.flatMap((f) => f.agents).find((a) => a.lineage.origin === 'seeded');
@@ -1023,6 +1100,13 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
       check((await api<{ school: { voyage: VoyageView | null } }>(page, `/api/agents/${bredAgent}`)).school.voyage?.champion?.body === undefined, 'its voyage is served without the genome’s body');
       await toTop(page, '.sheet.agentpage .agent-lineage');
       await page.screenshot({ path: join(shots, 'agent-bred.png') });
+      // Its voyage in the school: the champion named, each parent's line, the margin on each seeded local agent (stage 5 Task 8).
+      await bred.locator('a.agent-school-link').click();
+      const vp = page.locator('.sheet.school .school-page.voyage-page');
+      check(await within(page, 8000, async () => ((await vp.locator('.champion-row .sch-title').textContent()) ?? '').trim() === 'Harbor 2.1'), 'the way to its voyage opens the voyage’s page, its champion named');
+      check((await vp.locator('.champion-row .vslocal-row').count()) === 2, 'with its margin on each seeded local agent');
+      const bredLine = ((await vp.locator(`.genome-row[data-genome="${genome}"] .genome-parents`).textContent()) ?? '').trim();
+      check(bredLine === `from ${locals[0].name} and ${locals[1].name}`, `and the champion's line names its two parents (${bredLine})`);
     }
     check(errors.length === 0, `the agent pages have no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
     const written = stopWatch();

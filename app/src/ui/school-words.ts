@@ -6,7 +6,7 @@
  */
 import { pctFor } from '../../../shared/credits.js';
 import { AGREE, LORA, NET_MIN, SEALED_USES, SURVIVE_DAYS } from '../../../shared/school-rules.js';
-import type { Agreement, ArenaInfo, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, Prediction, SchoolSettings, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
+import type { Agreement, ArenaInfo, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, NetVersion, Prediction, SchoolSettings, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
 import type { SchoolView } from '../api.js';
 import type { SCHOOL_SECTIONS } from '../router.js';
 import { cleanText } from './board.js';
@@ -655,15 +655,16 @@ const minutesOf = (hm: string): number | null => {
  * opens a week, and the share of them the school trained this week (the engine's own seconds). A window it cannot
  * read has no reading.
  */
-export function gateHours(s: Pick<SchoolSettings, 'window'>, trainedSeconds: number): { label: string; pct: number | null; hours: number } {
+export function gateHours(s: Pick<SchoolSettings, 'window'>, trainedSeconds: number): { label: string; pct: number | null; hours: number; of: string; over: boolean } {
   const label = `${s.window.from} to ${s.window.to}`;
   const from = minutesOf(s.window.from);
   const to = minutesOf(s.window.to);
-  if (from === null || to === null) return { label, pct: null, hours: 0 };
+  if (from === null || to === null) return { label, pct: null, hours: 0, of: '', over: false };
   const nightly = (to - from + 1440) % 1440 || 1440;
   const hours = Math.round((nightly * 7) / 60);
   const pct = Math.round((Math.max(0, finiteOr0(trainedSeconds)) / (nightly * 7 * 60)) * 1000) / 10;
-  return { label, pct, hours };
+  // Past the window's hours (the gate's Train now, or trains that ran on): said in a word, never by colour alone.
+  return { label, pct, hours, of: `of ${hours} h`, over: pct > 100 };
 }
 
 /** The LoRA as figures: the usable changes it has of what it needs (none counted yet, it says so), and its base model. */
@@ -673,5 +674,119 @@ export function loraReadouts(l: SchoolView['lora']): Readout[] {
   return [
     { v: counted ? `${finiteOr0(l.examples)}/${l.needs}` : 'not counted', k: 'usable changes', tone: enough ? 'ok' : 'quiet' },
     l.baseReady ? { v: 'ready', k: 'base model' } : { v: 'not downloaded', k: 'base model', tone: 'quiet' },
+  ];
+}
+
+// ---------------------------------------------------------------- the pages under the school (screens redesign stage 5, Task 8)
+
+/** A figure in a page's head: its value, its label, its tone. */
+export interface HeadFigure {
+  value: string;
+  label: string;
+  tone?: Tone | 'hot';
+}
+
+/**
+ * A net's page head as figures: its labels of what it needs; once it has a version, its score held out (lit when
+ * trusted), the master's agreement with him, the baseline, and the version, trusted or not. Before any, "none".
+ */
+export function netPageFigures(card: NetCard): HeadFigure[] {
+  const out: HeadFigure[] = [{ value: `${finiteOr0(card.labels)}/${card.needs || NEEDS}`, label: 'labels', ...(card.status === 'thin' ? { tone: 'quiet' as const } : {}) }];
+  const cur = card.current;
+  if (!cur) return [...out, { value: 'none', label: 'version', tone: 'quiet' }];
+  out.push({ value: fixed(cur.score.value), label: `${METRIC_WORD[cur.metric]}, held out`, ...(cur.trusted ? { tone: 'ok' as const } : {}) });
+  if (cur.agreement) out.push({ value: fixed(cur.agreement.value), label: 'agreement' });
+  out.push({ value: fixed(cur.baseline.value), label: 'baseline' });
+  out.push({ value: `v${cur.version}`, label: cur.trusted ? 'trusted' : 'not trusted', ...(cur.trusted ? {} : { tone: 'quiet' as const }) });
+  return out;
+}
+
+/** A version's row as figures: its score with the interval, trusted or not, its margin on its baseline, its held-out rows. */
+export function versionReadouts(v: Pick<NetVersion, 'metric' | 'score' | 'baseline' | 'vsBaseline' | 'trusted' | 'rows'>): Readout[] {
+  return [
+    { v: fixed(v.score.value), k: `${METRIC_WORD[v.metric]} ${fixed(v.score.lo)} to ${fixed(v.score.hi)}`, ...(v.trusted ? { tone: 'ok' as const } : {}) },
+    v.trusted ? { v: 'trusted', tone: 'ok' } : { v: 'not trusted', tone: 'quiet' },
+    { v: signed(finiteOr0(v.vsBaseline.diff)), k: `on baseline ${fixed(v.baseline.value)}` },
+    { v: String(finiteOr0(v.rows.heldOut)), k: 'held out' },
+  ];
+}
+
+/** The champion's score: its sealed score when it raced sealed, else its own mean; null before a champion. */
+function championScore(v: VoyageView): { value: string; sealed: Interval | null } | null {
+  if (!v.champion) return null;
+  if (v.sealed) return { value: fixed(v.sealed.value), sealed: v.sealed };
+  const own = v.scores.find((s) => s.genome === v.champion?.genome && s.scored !== false);
+  return own ? { value: fixed(own.mean), sealed: null } : null;
+}
+
+/** A voyage's page head as figures: its generation of generations, its runs once it sails, its champion, its credits and its state. */
+export function voyagePageFigures(v: VoyageView, now: number, gateOpen: boolean): HeadFigure[] {
+  const champ = championScore(v);
+  const state = voyageState(v, now, gateOpen);
+  return [
+    { value: `${v.generation}/${v.of}`, label: 'generation' },
+    ...(v.queued ? [] : [{ value: `${finiteOr0(v.runs.done)}/${finiteOr0(v.runs.of)}`, label: 'runs' }]),
+    champ ? { value: champ.value, label: champ.sealed ? 'champion, sealed' : 'champion' } : { value: 'none', label: 'champion', tone: 'quiet' },
+    { value: finiteOr0(v.credits).toFixed(2), label: 'credits' },
+    { value: state.v, label: 'state', ...(state.tone ? { tone: state.tone } : {}) },
+  ];
+}
+
+type Genome = VoyageView['scores'][number];
+
+/** A generation's row as figures: how many of its genomes have raced, and its best so far. */
+export function generationReadouts(rows: Genome[]): Readout[] {
+  const scored = rows.filter((s) => s.scored !== false);
+  const out: Readout[] = [{ v: `${scored.length}/${rows.length}`, k: 'raced', ...(scored.length ? {} : { tone: 'quiet' as const }) }];
+  if (scored.length) {
+    const best = scored.reduce((a, b) => (b.mean > a.mean ? b : a));
+    out.push({ v: fixed(best.mean), k: `best, ${cleanText(best.name, 40)}` });
+  }
+  return out;
+}
+
+/** What a generation is: the first the seeded local agents, the rest the children bred. */
+export function generationMeta(g: number, n: number): string {
+  return g === 1 ? 'the seeded local agents' : `${n} ${n === 1 ? 'child' : 'children'} bred`;
+}
+
+/** A genome's line as figures: its mean with the interval, or racing now; kept when it beat its parent. */
+export function genomeReadouts(s: Genome, promoted: { diff: number; lo?: number; hi?: number } | null): Readout[] {
+  if (s.scored === false) return [{ v: 'racing now', tone: 'quiet' }];
+  const out: Readout[] = [{ v: fixed(s.mean), k: `${fixed(s.lo)} to ${fixed(s.hi)}` }];
+  if (promoted) out.push({ v: 'kept', k: `beat its parent by ${signed(promoted.diff)}`, tone: 'ok' });
+  return out;
+}
+
+/** The champion as figures: its sealed score with the interval (else its own mean), and whether its claim stands. */
+export function championReadouts(v: VoyageView): Readout[] {
+  const champ = championScore(v);
+  const out: Readout[] = [];
+  if (champ?.sealed) out.push({ v: champ.value, k: `sealed, ${fixed(champ.sealed.lo)} to ${fixed(champ.sealed.hi)}` });
+  else if (champ) out.push({ v: champ.value, k: 'its own mean' });
+  out.push(v.claim ? { v: 'claim stands', tone: 'ok' } : { v: 'no claim', tone: 'quiet' });
+  return out;
+}
+
+/** The champion against one seeded local agent: the difference with its interval, lit when the whole of it lies above zero. */
+export function vsLocalReadouts(x: { diff: number; lo: number; hi: number }): Readout[] {
+  return [{ v: signed(x.diff), k: `${signed(x.lo)} to ${signed(x.hi)}`, ...(x.lo > 0 ? { tone: 'ok' as const } : {}) }];
+}
+
+/** A graduate's page head as figures: its sealed score, its base's, the margin, and the verified changes it was taught on. */
+export function graduatePageFigures(g: Graduate): HeadFigure[] {
+  return [
+    { value: fixed(g.sealed.value), label: 'sealed' },
+    { value: fixed(g.baseSealed.value), label: 'its base' },
+    { value: signed(g.vsBase.diff), label: 'against its base', ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) },
+    { value: String(finiteOr0(g.examples)), label: 'verified changes' },
+  ];
+}
+
+/** A sealed score as figures: the score with its interval, and the tasks it was raced on. */
+export function sealedReadouts(i: Interval): Readout[] {
+  return [
+    { v: fixed(i.value), k: `${fixed(i.lo)} to ${fixed(i.hi)}` },
+    { v: String(finiteOr0(i.n)), k: 'sealed tasks' },
   ];
 }
