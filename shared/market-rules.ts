@@ -129,16 +129,17 @@ function clamp01(x: number): number {
  * with no plan call and pays nothing for it; its calibrated pass probability
  * and EV are worked out fresh each round. It is the job's repo, title, body,
  * scope, acceptance, tier and value, the repo summary, and the agent's model,
- * persona, instructions and workflow. His edit of the job or the school
+ * persona, instructions, workflow and how many firm examples it reads. If the
+ * budget holds its model, a kept plan sits out as a fresh one would. His edit of the job or the school
  * changing the agent buys a new plan. The firm's merged examples are left
  * out, so one merge elsewhere does not buy every open job a new plan.
  */
 export function planInput(
   job: Pick<Job, 'repo' | 'title' | 'body' | 'scope' | 'acceptance' | 'tier' | 'value'>,
-  agent: Pick<Agent, 'model' | 'persona' | 'instructions' | 'workflow'>,
+  agent: Pick<Agent, 'model' | 'persona' | 'instructions' | 'workflow' | 'memory'>,
   repoSummary: string,
 ): string {
-  return JSON.stringify([job.repo, job.title, job.body, job.scope, job.acceptance, job.tier, job.value, repoSummary, agent.model, agent.persona, agent.instructions ?? null, agent.workflow]);
+  return JSON.stringify([job.repo, job.title, job.body, job.scope, job.acceptance, job.tier, job.value, repoSummary, agent.model, agent.persona, agent.instructions ?? null, agent.workflow, agent.memory?.examples ?? 0]);
 }
 
 /** The calibrated pass probability: stated confidence discounted by the bidding agent's overclaim. */

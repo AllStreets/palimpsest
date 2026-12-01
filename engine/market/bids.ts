@@ -15,7 +15,7 @@
  *
  * Money: a bid costs the firm what its plan calls cost (Dec 1): a call that
  * answered its real usage, at least PLAN_FLOOR on any model; a call that
- * threw or was stopped PLAN_ESTIMATE on Claude and the API (what it used is
+ * threw or was stopped, or a Claude answer that reported no tokens, PLAN_ESTIMATE on Claude and the API (what it used is
  * unknown), LOCAL_PLAN_FLOOR on a local model. It is written once as a
  * `credits` row of kind `bid` with the firm's id, through budget `charge()`
  * (the Anthropic API backend writes those rows itself, `chargesItself`).
@@ -26,7 +26,8 @@
  * call read (market-rules planInput). An agent that bid on the job before
  * under the same key, in any round, bids that plan, price and confidence
  * again with no plan call, no lease and no charge (`reusedFrom` names the bid
- * that paid for it); its calibrated pass probability, the firm or appraiser
+ * that paid for it), unless the budget holds its model, when it sits out
+ * with the same reason a fresh plan call would; its calibrated pass probability, the firm or appraiser
  * estimate and its EV are worked out fresh. His edit of the job, or the
  * school changing the agent, changes the key and buys a new plan.
  *
@@ -402,6 +403,9 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
   // The agent planned this job before and nothing the plan read has changed: it bids that plan again, for nothing.
   const kept = keptPlan(cur.id, a.id, planKey);
   if (kept) {
+    // It calls nothing, but a re-bid that won could not start while the budget holds its model: it sits out as a fresh plan would.
+    const held = callPaused(a.model, PLAN_ESTIMATE * votes(a), now, 'plan');
+    if (held) return sitOut(cur, round, a, refusalText(held), clock());
     const again = { plan: kept.plan, price: kept.price, confidence: kept.confidence };
     return place(cur, round, a, again, { planKey, reusedFrom: kept.reusedFrom ?? kept.id, cost: 0, calls: 0, by: 'budget' }, clock);
   }
@@ -443,7 +447,8 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
       }
       const u = cleanUsage((out as { usage?: unknown } | null)?.usage);
       spent = addUsage(spent, u);
-      owed += Math.max(creditsFor(a.model, u), PLAN_FLOOR);
+      // A Claude answer that reports no tokens at all used an unknown amount of his plan: it pays the estimate, as a call that threw does.
+      owed += a.model.startsWith('claude:') && u.weightedTokens === 0 ? unanswered : Math.max(creditsFor(a.model, u), PLAN_FLOOR);
       const ok = checked(out);
       if (ok) answers.push(ok);
     }

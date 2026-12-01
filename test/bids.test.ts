@@ -7,7 +7,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
 import { entries, record } from '../engine/ledger.js';
-import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolingOffUntil, eligibleAgents, firmExamples, openBidding } from '../engine/market/bids.js';
+import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolingOffUntil, eligibleAgents, firmExamples, heldByBudget, openBidding } from '../engine/market/bids.js';
 import { acquire, LOCAL_PLAN_FLOOR, noteSseClients, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, resetBudget, treasury, type Lease } from '../engine/market/budget.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
 import { job, postManualJob, settleJobEffects } from '../engine/market/jobs.js';
@@ -1061,7 +1061,7 @@ test('an agent bids its kept plan again when the job reopens unchanged: no plan 
   assert.equal(seen.length, 1);
 });
 
-test('a kept plan is bid while the budget holds the Claude firms out: it calls nothing', async () => {
+test('a kept plan sits out while the budget holds its model, as a fresh plan would, and is bid again once it opens', async () => {
   reading();
   addAgent('sabine', 'meridian', 'claude:sonnet');
   const seen = script({ sabine: { price: 50, confidence: 0.8 } });
@@ -1071,10 +1071,32 @@ test('a kept plan is bid while the budget holds the Claude firms out: it calls n
   // At the hard stop a plan call is refused.
   reading(95);
   treasury(t);
-  const again = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
-  assert.equal(again?.cost, 0);
+  // A kept plan calls nothing, but a re-bid that won could not start: it sits out for the same reason a fresh one would.
+  assert.equal(await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t), null);
   assert.equal(seen.length, 1);
-  assert.equal(bidList(j.id).satOut.length, 0);
+  const { bids, satOut } = bidList(j.id);
+  assert.equal(bids.length, 0);
+  assert.equal(satOut[0].agentId, 'sabine');
+  assert.match(satOut[0].reason, /^hard: /);
+  assert.equal(heldByBudget(satOut[0].reason), true);
+  // The budget opens: the next round bids the kept plan, for nothing.
+  reading();
+  treasury(t + 1);
+  const t2 = reopen(j, t + 1);
+  const again = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t2);
+  assert.equal(again?.cost, 0);
+  assert.ok(again?.reusedFrom);
+  assert.equal(seen.length, 1);
+});
+
+test('a Claude answer that reports no usage at all is charged the estimate, as before', async () => {
+  reading();
+  addAgent('mute', 'alpha', 'claude:sonnet');
+  script({ mute: { price: 20, confidence: 0.7, usage: { weightedTokens: 0, credits: 0 } } });
+  const j = bidding();
+  await collectBids(j, NOW);
+  assert.deepEqual(creditRows(), [{ firm_id: 'alpha', kind: 'bid', amount: PLAN_ESTIMATE }]);
+  assert.equal(bidList(j.id).bids[0].cost, PLAN_ESTIMATE);
 });
 
 test('his edit of the job, or a change to the agent, buys a new plan', async () => {
@@ -1132,7 +1154,7 @@ test('a plan is kept per agent: a colleague in the same firm makes his own, and 
 
 test('the key a plan is kept under reads the job and the agent, not the firm examples', () => {
   const j = { repo: FULL, title: 'Fix the header', body: 'Change it.', scope: ['src/**'], acceptance: ['tests pass'], tier: 'normal' as Tier, value: 60 };
-  const a = { model: 'claude:sonnet' as ModelRef, persona: 'Careful.', instructions: 'Do good work.', workflow: { shape: 'single' as const } };
+  const a = { model: 'claude:sonnet' as ModelRef, persona: 'Careful.', instructions: 'Do good work.', workflow: { shape: 'single' as const }, memory: { examples: 2 } };
   const key = planInput(j, a, 'acme/widgets (TypeScript)');
   assert.equal(planInput({ ...j }, { ...a }, 'acme/widgets (TypeScript)'), key);
   for (const other of [
@@ -1143,6 +1165,7 @@ test('the key a plan is kept under reads the job and the agent, not the firm exa
     planInput(j, { ...a, model: 'claude:opus' }, 'acme/widgets (TypeScript)'),
     planInput(j, { ...a, instructions: 'Go fast.' }, 'acme/widgets (TypeScript)'),
     planInput(j, { ...a, workflow: { shape: 'vote', n: 3 } }, 'acme/widgets (TypeScript)'),
+    planInput(j, { ...a, memory: { examples: 4 } }, 'acme/widgets (TypeScript)'),
     planInput(j, a, 'acme/widgets (Rust)'),
   ]) {
     assert.notEqual(other, key);
