@@ -6,10 +6,15 @@
  * (shared/market-rules.ts), never copies.
  */
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { BANKRUPT_HOURS, BENCH_AT, STIPEND } from '../shared/market-rules.js';
 import type { Agent, FirmView, Reputation } from '../shared/types.js';
+import { contrast, hex, over } from '../app/src/ui/contrast.js';
+import { cssTokens, GROUND } from '../app/src/ui/os/tokens.js';
 
 const NOW = Date.parse('2026-11-21T12:00:00Z');
 const HOUR = 3_600_000;
@@ -94,6 +99,12 @@ test('the marks sit at the right fractions: the bench line at the scale foot, ze
   const allDown = balanceModel(-40, { best: -40 });
   assert.equal(allDown.zero, 100);
   assert.ok(allDown.pct > 0 && allDown.pct < 100);
+  // A row richer than the best on screen (a bankrupt firm is left out of best) holds at the far end, and its zero
+  // and ticks stay where every other row's stand.
+  const past = balanceModel(900, { best: 450, bankrupt: true });
+  assert.equal(past.pct, 100);
+  assert.equal(past.zero, 25);
+  assert.equal(past.tick, (100 / 600) * 100);
   // Nothing past the ends, and no NaN for a balance that is not a number.
   const bad = balanceModel(Number.NaN, { best: 450 });
   assert.ok(Number.isFinite(bad.pct) && bad.pct >= 0 && bad.pct <= 100);
@@ -218,4 +229,31 @@ test('no word on the Firms screen carries an em dash, a double hyphen or an emoj
   for (const f of w.firmsFigures(all)) said.push(f.value, f.label);
   said.push(...w.streamWords(all));
   for (const x of said) assert.ok(!x.includes('—') && !x.includes('--') && !EMOJI.test(x), x);
+});
+
+test("a bankrupt firm's rangefinder dims, but the names of its marks keep 4.5:1 on the thinnest panel", () => {
+  const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+  const sheet = readFileSync(join(root, 'app', 'src', 'ui', 'firms.css'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+  const rules = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, sel, body]) => ({ sel: sel.trim(), body }));
+  // Anything that holds a label: the label, its mark, the scale, the rangefinder. None fades on a bankrupt row.
+  const holds = /\.firm-range(?:-scale|-mark|-label)?(?![\w-])/;
+  for (const { sel, body } of rules) {
+    if (!/\.bankrupt/.test(sel)) continue;
+    for (const part of sel.split(',')) {
+      const last = part.trim().split(/\s+/).pop() ?? '';
+      if (holds.test(last) && !/:is\(/.test(last)) assert.ok(!/(?:^|;|\s)opacity\s*:/.test(body), `firms.css ${part.trim()} fades a mark's name`);
+    }
+    const inner = /:is\(([^)]*)\)/.exec(sel);
+    if (inner && /opacity\s*:/.test(body)) for (const n of inner[1].split(',')) assert.ok(!holds.test(n.trim()), `firms.css ${sel} fades ${n.trim()}`);
+  }
+  // The run, the needle and the marks' lines still dim.
+  assert.ok(rules.some((r) => /\.bankrupt/.test(r.sel) && /\.firm-range-run/.test(r.sel) && /\.firm-range-head/.test(r.sel) && /opacity:\s*0?\.5/.test(r.body)));
+  assert.ok(rules.some((r) => /\.bankrupt\s+\.firm-range-mark/.test(r.sel) && /color-mix/.test(r.body)));
+  // The names' inks, at full, on the thinnest panel over white.
+  const tokens = cssTokens();
+  const panel = over([255, 255, 255], GROUND.rgb, GROUND.textMinAlpha);
+  for (const ink of ['--os-ink2', '--os-benched']) {
+    const r = contrast(hex(tokens[ink]), panel);
+    assert.ok(r >= 4.5, `${ink} is ${r.toFixed(2)}:1`);
+  }
 });

@@ -247,6 +247,45 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
     await page.locator('.sec-bidding').first().screenshot({ path: join(shots, 'jobs-bidding.png') });
 
+    // A wheel scroll under a still pointer (stage 4 final review I2): the rows move and the pointer does not. The lock
+    // leaves the row that scrolled away, onto the row now under the pointer, or off it when that row cannot be placed.
+    {
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      const board = page.locator('.sheet.jobs .sheet-body');
+      await board.evaluate((e) => e.scrollTo({ top: 0, behavior: 'instant' }));
+      await page.waitForTimeout(200);
+      const rowA = page.locator('.sheet.jobs .sheet-body [data-target]').first();
+      const boxA = await rowA.boundingBox();
+      const idA = await rowA.getAttribute('data-target');
+      const aimAt = boxA ? { x: boxA.x + Math.min(boxA.width / 2, 200), y: boxA.y + Math.min(boxA.height / 2, 24) } : null;
+      if (aimAt) {
+        await page.mouse.move(aimAt.x - 6, aimAt.y);
+        await page.mouse.move(aimAt.x, aimAt.y);
+      }
+      await page.waitForTimeout(250);
+      const activeRow = (): Promise<string | null> => page.evaluate(() => document.querySelector<HTMLElement>('.sheet.jobs .sheet-body .is-active')?.dataset.target ?? null);
+      const before = await activeRow();
+      check(!!aimAt && before === idA, `the hovered first row holds the lock before the scroll (${idA}, lock ${before})`);
+      const top0 = await board.evaluate((e) => e.scrollTop);
+      await page.mouse.wheel(0, 360);
+      await within(page, 2000, async () => (await board.evaluate((e) => e.scrollTop)) > top0);
+      // Chromium sends its over and out events once the scroll settles.
+      await page.waitForTimeout(400);
+      const top1 = await board.evaluate((e) => e.scrollTop);
+      const under = aimAt
+        ? await page.evaluate(({ x, y }) => {
+            const r = document.elementFromPoint(x, y)?.closest<HTMLElement>('.sheet.jobs .sheet-body [data-target]');
+            return r?.dataset.target ?? null;
+          }, aimAt)
+        : null;
+      const after = await activeRow();
+      check(top1 > top0, `the wheel scrolls the board (${top0} then ${top1})`);
+      check(under !== idA && after !== idA, `after a wheel scroll the lock leaves the row that scrolled away (${idA}, lock now ${after}, under the pointer ${under})`);
+      check(under === null || after === under, `and follows the row now under the pointer (${under}, lock ${after})`);
+      await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
+      await board.evaluate((e) => e.scrollTo({ top: 0, behavior: 'instant' }));
+    }
+
     // Post a job: it appears under Bidding, its title shown as plain text however it was written.
     await page.locator('.post-job').scrollIntoViewIfNeeded();
     await page.locator('.post-repo').selectOption('lantern/assay-kit');

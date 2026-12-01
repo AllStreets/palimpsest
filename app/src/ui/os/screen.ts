@@ -64,9 +64,18 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
   // sheet is always shown through sheet.show.
   const panel = dressPanel(sheet);
   const list = panel.list;
+  /** Where the pointer last stood over the list, for the over and out guard below. */
+  let pointerAt = { x: NaN, y: NaN };
+  /** Where the pointer stands while it is inside the list, null once it leaves: a scroll re-reads the row under it. */
+  let pointerIn: { x: number; y: number } | null = null;
+  let rehover = 0;
   // Scrolled, the head folds to its slim bar, and opens again at the top. Only an attribute changes; the fold is
   // opacity and transform, so the list never lays out again.
   list.addEventListener('scroll', () => {
+    // A wheel or trackpad scroll moves the rows under a still pointer, and the browser sends no over or out for it
+    // until the pointer moves. A scroll is him aiming, so the lock follows the row now under the pointer, read once a
+    // frame. A re-render does not scroll the list, so a live redraw still leaves the lock alone (Review Focus 2).
+    if (pointerIn && !rehover) rehover = requestAnimationFrame(hoverUnderPointer);
     const on = list.scrollTop > 4;
     if ((sheet.root.dataset.scrolled === 'true') !== on) sheet.root.dataset.scrolled = String(on);
     capper?.scrolled();
@@ -138,7 +147,6 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
   // A live screen redraws and its rows move under a pointer that has not (a round awarded, a ladder grown), and the
   // browser then sends over and out events of its own. Only a pointer that moved moves the lock: the lock stays on
   // the row he aimed at until he aims again (Review Focus 2).
-  let pointerAt = { x: NaN, y: NaN };
   const aimed = (e: PointerEvent): boolean => {
     const moved = e.clientX !== pointerAt.x || e.clientY !== pointerAt.y;
     pointerAt = { x: e.clientX, y: e.clientY };
@@ -146,7 +154,24 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
   };
   list.addEventListener('pointermove', (e) => {
     pointerAt = { x: e.clientX, y: e.clientY };
+    pointerIn = { x: e.clientX, y: e.clientY };
   }, { passive: true });
+  list.addEventListener('pointerenter', (e) => {
+    pointerIn = { x: e.clientX, y: e.clientY };
+  }, { passive: true });
+  list.addEventListener('pointerleave', () => {
+    pointerIn = null;
+  }, { passive: true });
+  /** After a scroll: the row under the still pointer takes the hover, or none does when it stands between rows. */
+  function hoverUnderPointer(): void {
+    rehover = 0;
+    if (!pointerIn || !sheet.shown) return;
+    const r = rowAt(list, document.elementFromPoint(pointerIn.x, pointerIn.y));
+    const id = r?.dataset.target ?? null;
+    if (id === hoverId) return;
+    hoverId = id;
+    aim();
+  }
   list.addEventListener('pointerover', (e) => {
     if (!aimed(e)) return;
     const r = rowAt(list, e.target);
@@ -195,6 +220,7 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
       activeWas.row?.classList.remove('is-active');
       hoverId = null;
       focusId = null;
+      pointerIn = null;
       activeWas = { id: null, row: null };
     },
     get shown() {

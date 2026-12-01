@@ -104,7 +104,9 @@ const TICK_CREDITS = 100;
  */
 export function balanceModel(balance: number, o: { best?: number; bankrupt?: boolean } = {}): BalanceModel {
   const b = Number.isFinite(balance) ? balance : 0;
-  const hi = Math.max(0, finite(o.best) ? o.best : b, b);
+  // The far end is the best on screen when given, even for a row past it (a bankrupt firm richer than every active
+  // one): that row's head holds at the end, so its zero and its ticks stay in the shared column.
+  const hi = Math.max(0, finite(o.best) ? o.best : b);
   const span = hi - BENCH_AT;
   const at = (v: number): number => clamp100(((v - BENCH_AT) / span) * 100);
   const zero = at(0);

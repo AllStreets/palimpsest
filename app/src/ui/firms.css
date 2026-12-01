@@ -393,6 +393,11 @@
 .firm-row:is(:hover, :focus-within, .is-active) .firms-fly {
   opacity: 1;
 }
+/* The key itself taking focus from the keyboard shows at once, without the fade. */
+.firm-row .firms-fly:focus-visible {
+  opacity: 1;
+  transition: none;
+}
 .sheet.firms .os-key[data-weight] {
   font-size: 15px;
 }
@@ -523,8 +528,22 @@
 .firm-row.bankrupt .firm-root {
   color: var(--os-ink2);
 }
+/* Its rangefinder dims to half: the rule, the run, the needle and the marks' lines. The names of the marks are not
+   dimmed, so they keep full ink, at 4.5:1 over the panel's thinnest ground. No opacity sits on an element that
+   holds a name. */
 .firm-row.bankrupt .firm-range-scale {
+  background:
+    linear-gradient(to right, rgba(var(--os-amber-rgb), 0.2) 0 1px, transparent 1px) var(--zero) bottom / var(--tick) 6px repeat-x,
+    linear-gradient(rgba(var(--os-amber-rgb), 0.15), rgba(var(--os-amber-rgb), 0.15)) left bottom / 100% 1px no-repeat;
+}
+.firm-row.bankrupt :is(.firm-range-run, .firm-range-head) {
   opacity: 0.5;
+}
+.firm-row.bankrupt .firm-range-mark {
+  border-left-color: color-mix(in srgb, var(--os-ink2) 50%, transparent);
+}
+.firm-row.bankrupt .firm-range-mark[data-mark='bench'] {
+  border-left-color: color-mix(in srgb, var(--os-benched) 50%, transparent);
 }
 .sheet.firms .firm-towers {
   grid-area: towers;

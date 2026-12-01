@@ -446,6 +446,11 @@ a.repo-audited:hover .os-readout-v {
 .repo-row:is(:hover, :focus-within, .is-active) .repo-disconnect {
   opacity: 1;
 }
+/* The key itself taking focus from the keyboard shows at once, without the fade. */
+.repo-row .repo-disconnect:focus-visible {
+  opacity: 1;
+  transition: none;
+}
 .repo-error {
   margin: 6px 0 0;
   font-size: 12px;
