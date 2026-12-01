@@ -1296,10 +1296,14 @@ export async function pinsChecks(page: Page, errors: string[]): Promise<void> {
 
 // ---------------------------------------------------------------- terminal mode (screens redesign Task 12)
 
+/** The gallery's terminal, not the run page's or the inspection's, which stand hidden beside it (stage 5 Task 18). */
+const GALLERY_TERMINAL = '.os-terminal:not(.rn-term, .ip-term)';
+
 /** What terminal mode shows: the mode on <html>, the city host's drawn filter, where focus is, and the panel's edges. */
 async function terminalState(page: Page): Promise<{ mode: string | null; filter: string; focus: string; top: number; bottom: number; lines: number; shown: boolean; held: boolean }> {
   return page.evaluate(() => {
-    const term = document.querySelector<HTMLElement>('.os-terminal');
+    // The gallery's own terminal: the run page and the inspection keep theirs, hidden, beside it (stage 5 Task 18).
+    const term = document.querySelector<HTMLElement>('.os-terminal:not(.rn-term, .ip-term)');
     const r = term?.getBoundingClientRect();
     const a = document.activeElement as HTMLElement | null;
     const focus = !a || a === document.body ? 'body' : a.closest('.os-terminal') ? 'terminal' : a.matches('[data-terminal-opener]') ? 'opener' : a.className;
@@ -1330,7 +1334,7 @@ export async function terminalChecks(page: Page, errors: string[]): Promise<void
   await page.waitForSelector('body[data-route="city"]', { timeout: 8000 });
   await gallery(page, 'terminal');
   const mounted = await page
-    .waitForSelector('.os-terminal', { state: 'visible', timeout: 15_000 })
+    .waitForSelector(GALLERY_TERMINAL, { state: 'visible', timeout: 15_000 })
     .then(() => true)
     .catch(() => false);
   check(mounted, 'the gallery\'s terminal kind opens the terminal over the city');
@@ -1359,7 +1363,7 @@ export async function terminalChecks(page: Page, errors: string[]): Promise<void
   await page.waitForTimeout(300);
   s = await terminalState(page);
   check(s.mode === 'terminal' && s.shown, `the opener opens it again (data-os-mode=${s.mode})`);
-  await page.locator('.os-terminal .os-terminal-close').click();
+  await page.locator(`${GALLERY_TERMINAL} .os-terminal-close`).click();
   await page.waitForTimeout(100);
   s = await terminalState(page);
   check(s.mode === null && s.focus === 'opener' && s.filter === 'none' && !s.held, `Close takes it off, hands focus back and lets the city draw (data-os-mode=${s.mode}, focus ${s.focus}, ${s.filter}, held ${s.held})`);
@@ -1371,7 +1375,7 @@ export async function terminalChecks(page: Page, errors: string[]): Promise<void
   await gallery(page, null);
   await page.waitForTimeout(100);
   s = await terminalState(page);
-  check(s.mode === null && s.filter === 'none' && !s.held && (await page.locator('.os-terminal').count()) === 0, `unmounted while open, no mode, filter, hold or panel is left (data-os-mode=${s.mode}, ${s.filter}, held ${s.held})`);
+  check(s.mode === null && s.filter === 'none' && !s.held && (await page.locator(GALLERY_TERMINAL).count()) === 0, `unmounted while open, no mode, filter, hold or panel is left (data-os-mode=${s.mode}, ${s.filter}, held ${s.held})`);
   const fresh = errors.slice(before);
   check(fresh.length === 0, `the terminal raised no console error${fresh.length ? `: ${fresh.join(' | ')}` : ''}`);
 }

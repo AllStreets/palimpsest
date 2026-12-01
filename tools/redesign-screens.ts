@@ -37,7 +37,10 @@
  * to the governor), settings-grant-on (a pair granted: its red),
  * settings-api-on (the API switch on, with a made-up key in the sample
  * keychain), settings-stopped (the kill switch on); repo-tower-hover, repo-push-on,
- * repo-protected and repo-halted (stage 5 Task 17, repoExtras). Everything planted goes
+ * repo-protected and repo-halted (stage 5 Task 17, repoExtras); run-terminal (the log
+ * read in terminal mode), run-terminal-reduced-motion, run-file (a file of a change in
+ * the terminal), inspection-terminal (a check's log) and inspection-shots (a route's
+ * before and after) (stage 5 Task 18). Everything planted goes
  * through the scratch engine's API on REDESIGN_PORT or its scratch home's
  * files (the stale reading), never the real home.
  *
@@ -96,7 +99,7 @@ type Screen = { hash: string | null; key: string | null; open: string; row: stri
 type Jobs = Array<{ id: string; repo: string; status: string; title: string; runId: string | null }>;
 const PAGES = {
   job: { open: '.sheet.jobpage .sheet-title', row: '.sheet.jobpage .bid', scroll: '.sheet.jobpage .sheet-body', route: async () => `#/jobs/${encodeURIComponent((await runningJob()).id)}` },
-  run: { open: '.sheet.runpage .run-log', row: '.sheet.runpage .log-row', scroll: '.sheet.runpage .sheet-body', route: async () => `#/runs/${encodeURIComponent((await runningJob()).runId ?? '')}` },
+  run: { open: '.sheet.runpage .rn-tail-line', row: '.sheet.runpage .fp-part', scroll: '.sheet.runpage .sheet-body', route: async () => `#/runs/${encodeURIComponent((await runningJob()).runId ?? '')}` },
   inspection: {
     open: '.sheet.insppage .check-row',
     row: '.sheet.insppage .check-row',
@@ -377,6 +380,10 @@ async function extras(name: ScreenName | PageName, s: Screen, page: Page, f: { s
     await settingsExtras(page, f, shot);
   } else if (name === 'repo') {
     await repoExtras(page, s, f, shot);
+  } else if (name === 'run') {
+    await runExtras(page, s, f, shot);
+  } else if (name === 'inspection') {
+    await inspectionExtras(page, s, f, shot);
   } else if (name in PAGES) {
     // A page has no extras before its rebuild.
   } else {
@@ -449,6 +456,57 @@ async function repoExtras(page: Page, s: Screen, f: Framed, shot: Shot): Promise
     await shot(page, 'repo-halted');
   } finally {
     await engine(`/api/repos/${harbor}/resume`, 'POST');
+  }
+}
+
+/**
+ * The run page's extras (stage 5 Task 18): run-terminal (Read the log: the transcript in the terminal over a held
+ * city), run-file (the scarred job's failed run, its first file read in the terminal). Nothing is planted.
+ */
+async function runExtras(page: Page, s: Screen, f: Framed, shot: Shot): Promise<void> {
+  await openScreen(page, s, f.screens);
+  await page.locator('.sheet.runpage .run-read-log').click();
+  await page.waitForSelector('.os-terminal.rn-term .run-log .log-row', { timeout: 15_000 });
+  await park(page);
+  await page.waitForTimeout(1500);
+  await shot(page, 'run-terminal');
+  await page.keyboard.press('Escape');
+  const jobs = await engine<Jobs>('/api/jobs');
+  const scarred = jobs.find((j) => j.title === 'Search index rebuild blocks the API for 40 seconds');
+  const d = scarred ? await engine<{ runs: Array<{ id: string; outcome: string | null }> }>(`/api/jobs/${scarred.id}`) : null;
+  const failed = d?.runs.find((r) => r.outcome === 'failed');
+  if (!failed) {
+    console.log('  run-file.png skipped: no failed run');
+    return;
+  }
+  await openAt(page, f.screens, `#/runs/${encodeURIComponent(failed.id)}`, '.sheet.runpage .rn-file');
+  await shot(page, 'run-change');
+  await page.locator('.sheet.runpage .rn-file[data-path="src/search/index.ts"] .rn-read-file, .sheet.runpage .rn-read-file').first().click();
+  await page.waitForSelector('.os-terminal.rn-term .diff-line', { timeout: 15_000 });
+  await park(page);
+  await page.waitForTimeout(1200);
+  await shot(page, 'run-file');
+  await page.keyboard.press('Escape');
+}
+
+/** The inspection's extras (stage 5 Task 18): inspection-terminal (the tests' log in the terminal), inspection-shots (a route's before and after). */
+async function inspectionExtras(page: Page, s: Screen, f: Framed, shot: Shot): Promise<void> {
+  await openScreen(page, s, f.screens);
+  await page.locator('.sheet.insppage .check-row[data-check="test"] .check-log-btn').click();
+  await page.waitForSelector('.os-terminal.ip-term .check-log', { timeout: 15_000 });
+  await park(page);
+  await page.waitForTimeout(1500);
+  await shot(page, 'inspection-terminal');
+  await page.keyboard.press('Escape');
+  const shots = page.locator('.sheet.insppage .insp-shots-btn').first();
+  if ((await shots.count()) === 1) {
+    await shots.scrollIntoViewIfNeeded();
+    await shots.click();
+    await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('.os-terminal.ip-term .insp-img')].filter((i) => i.naturalWidth > 0).length === 2, null, { timeout: 15_000 });
+    await park(page);
+    await page.waitForTimeout(1200);
+    await shot(page, 'inspection-shots');
+    await page.keyboard.press('Escape');
   }
 }
 

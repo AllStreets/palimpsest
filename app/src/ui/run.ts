@@ -1,41 +1,63 @@
 import type { Bid, JobDetail, RunDetail, RunStage } from '../../../shared/types';
 import { api, ApiError, type EngineEvent } from '../api';
 import { placeHref } from '../router';
-import { cleanText, githubUrl, LIVE_STAGES, money, stripStage } from './board';
-import { ago, button, el, plural, textButton } from './controls';
+import { cleanText, githubUrl, money } from './board';
+import { ago, el, plural } from './controls';
 import { blockRanges, blockText, clock, creditsNote, type DiffFile, type Entry, parseDiff, Transcript, verdict } from './detail';
-import { coalesce, detailSheet, keyedSlot, namesOf, outLink, pageLink, refusal, secHead, setTrail } from './pages';
-import './market.css';
+import { drawIn, empty, forget, pageSection, para, slimBar, type PageRow } from './firm';
+import { pageSubject, shortName } from './jobs-words';
+import { osKey, weighKey, type Weight } from './os/control';
+import { mountPage, type OsPage } from './os/page';
+import type { OsCity } from './os/pins';
+import { readoutRow } from './os/readout';
+import { createTerminal } from './os/terminal';
+import { coalesce, namesOf, outLink, pageLink, refusal } from './pages';
+import { LOG_LEGEND, parkedNote, RUN_WORDS, runCounts, runHeld, runRail, runReadouts, type RunRail, shipNotes, checkNotes } from './run-words';
+import './job-page.css';
+import './run-page.css';
 
 export interface RunPage {
   show(id: string): void;
   hide(): void;
 }
 
-const shortName = (fullName: string): string => fullName.split('/')[1] ?? fullName;
+export interface RunPageOptions {
+  listen(fn: (e: EngineEvent) => void): () => void;
+  onDismiss(): void;
+  /** The city under the pins, and held still behind the terminal while it is open. */
+  city?: OsCity;
+}
+
 const LIVE = new Set<RunStage>(['preparing', 'installing', 'working', 'inspecting', 'shipping']);
-const STAGE_NAMES: Record<string, string> = { preparing: 'Preparing', installing: 'Installing', working: 'Working', inspecting: 'Inspection', shipping: 'Shipping' };
-const STAGE_HELP: Record<string, string> = {
-  preparing: 'cloning the repo into its own sandboxed folder',
-  installing: 'installing the dependencies, with the network open to the package registry only',
-  working: 'the agent reads, edits and runs tests inside the sandbox',
-  inspecting: 'the guild runs the checks and another firm reviews the change',
-  shipping: 'opening the pull request from the city’s own clean clone',
-};
-/** What a change waiting for a reviewer is doing, in his words. */
-const PARKED_HELP = 'the checks passed and every reviewer from another firm is busy or paused for now, so the change waits, holding no slot; the review starts when one is free, or the job goes back on the board after a day';
 const ENDED: Record<string, string> = { merged: 'merged', failed: 'failed', killed: 'was stopped', capped: 'hit its credit cap', crashed: 'crashed', closed: 'its pull request was closed' };
 /** How many entries one block of the transcript holds; blocks far from view are emptied and keep their height. */
 const CHUNK = 150;
-/** A diff longer than this opens with its files folded. */
-const DIFF_OPEN_LINES = 2500;
 /** Pages of log read in one go before the page stops and says so. */
 const MAX_PAGES = 60;
+/** The newest lines the page shows of the log before it is opened in the terminal. */
+const TAIL = 5;
 
 /** "12:04:31" in local time. */
 function hms(at: string): string {
   const d = new Date(at);
   return Number.isNaN(d.getTime()) ? '' : `${clock(at)}:${String(d.getSeconds()).padStart(2, '0')}`;
+}
+
+/** A key with its focus mark, so a redraw gives focus back to it. */
+function key(label: string, weight: Weight, cls: string, onClick: () => void, o: { disabled?: boolean } = {}): HTMLButtonElement {
+  const b = osKey(label, weight, onClick, { className: cls });
+  b.dataset.focus = cls;
+  if (o.disabled) b.disabled = true;
+  return b;
+}
+
+/** A link to another page, dressed as a look key. */
+function lookLink(cls: string, label: string, route: Parameters<typeof placeHref>[0], id: string): HTMLAnchorElement {
+  const a = pageLink(cls, label, route, id);
+  a.replaceChildren(el('span', 'os-key-label', label));
+  a.dataset.focus = cls;
+  weighKey(a, 'look');
+  return a;
 }
 
 // ---------------------------------------------------------------- the transcript's view
@@ -295,50 +317,64 @@ function diffFile(f: DiffFile, open: boolean, root: HTMLElement): HTMLElement {
 // ---------------------------------------------------------------- the page
 
 /**
- * A run's own page (#/runs/:id): where it has got to, its real counts,
- * credits spent against the bid, the live transcript (following the tail
- * while live, with a hold), the diff as a unified patch, and the
- * inspection's verdict. Kill stops a live run.
+ * A run's own page (#/runs/:id) on the page shell (screens redesign stage 5, Task 18): the trail back through its
+ * job, the job's title, the head's figures (where it stands, how long, its credits against the bid), the run's stage
+ * rail, and Stop the run in the head, a look that asks first, its yes decide (tools/fixtures/run-act-calls.json).
+ * Then its log, its work, its change split by file, its inspection and its shipping notes.
+ *
+ * Its long reading opens in terminal mode over the city (os/terminal.ts): the transcript, live (new lines append in
+ * place, and Hold keeps the pane still), and each file of the change. The city holds still behind it; Escape and
+ * Close hand focus back to the key that opened it. Its subject is the job's floor while it stands, else its repo.
+ *
+ * The log is the agent's output: it is set as text, line by line, never as markup, and ANSI is never interpreted
+ * (cleanLog takes it out, redactLog the paths and keys); the diff is the repo's own code, set as text.
  */
-export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: EngineEvent) => void): () => void; onDismiss(): void }): RunPage {
-  const sheet = detailSheet(parent, 'runpage', opts.onDismiss);
-  const body = sheet.body;
-  const trouble = el('p', 'detail-trouble');
-  trouble.hidden = true;
-  body.append(trouble);
-  const slots = { head: keyedSlot(sheet.actions), gauge: keyedSlot(body), verdict: keyedSlot(body) };
+export function createRunPage(parent: HTMLElement, opts: RunPageOptions): RunPage {
+  const page: OsPage = mountPage(parent, 'runpage', { title: '', onDismiss: opts.onDismiss, city: opts.city, quietPins: false });
+  page.sheet.root.classList.add('fp', 'jp', 'rn');
+  const { head, list: body } = page;
+  const title = head.querySelector<HTMLElement>('.sheet-title')!;
+  const reads = el('div', 'fp-head-reads');
+  const keys = el('div', 'fp-keys jp-keys rn-keys');
+  const line = el('div', 'fp-head-line');
+  line.append(reads, keys);
+  const life = el('div', 'jp-life-host');
+  const note = el('div', 'jp-head-note');
+  const slim = slimBar();
+  head.append(line, life, note, slim.root);
 
-  // The transcript, built once and fed.
-  const logSec = el('section', 'detail-sec run-transcript');
-  const holdBtn = el('button', 'log-hold');
-  holdBtn.type = 'button';
-  holdBtn.append(el('i', 'log-hold-box'), document.createTextNode('Hold'));
-  holdBtn.title = 'Hold the transcript still while new lines arrive';
+  const trouble = el('p', 'fp-trouble');
+  trouble.hidden = true;
+  const parts = { log: el('div', 'fp-slot'), work: el('div', 'fp-slot'), change: el('div', 'fp-slot'), verdict: el('div', 'fp-slot'), ship: el('div', 'fp-slot') };
+  body.append(trouble, ...Object.values(parts));
+  const open = new Set<string>();
+
+  // The terminal: the log and the change's files are read in it, over a city held still.
+  const term = createTerminal(parent, () => closeTerm(), opts.city);
+  term.el.classList.add('rn-term');
+  const termBody = term.el.querySelector<HTMLElement>('.os-terminal-body')!;
+  const closeTerm = (): void => {
+    term.close();
+    delete term.el.dataset.reading;
+  };
+
+  // The transcript, built once and fed; it lives in the terminal.
+  const logBar = el('div', 'rn-log-bar');
   const logState = el('span', 'log-state');
   logState.setAttribute('aria-live', 'polite');
-  const logAside = el('span', 'log-aside');
-  logAside.append(logState, holdBtn);
-  logSec.append(secHead('Transcript', logAside));
-  const logKey = el('p', 'log-key');
-  for (const [cls, text] of [
-    ['k-assistant', 'the agent'],
-    ['k-call', 'a tool call, folded with its result'],
-    ['k-rule', 'a refusal or a network decision'],
-    ['k-stderr', 'errors'],
-  ]) {
+  const holdBtn = osKey(RUN_WORDS.hold, 'look', () => setHold(!held), { className: 'log-hold' });
+  holdBtn.title = 'Hold the transcript still while new lines arrive';
+  const legend = el('p', 'log-key');
+  for (const [cls, text] of LOG_LEGEND) {
     const s = el('span', `log-key-item ${cls}`);
     s.append(el('i', 'log-key-swatch'), document.createTextNode(text));
-    logKey.append(s);
+    legend.append(s);
   }
-  logSec.append(logKey);
+  logBar.append(logState, holdBtn, legend);
   let transcript = new Transcript();
   const view = new LogView(transcript);
   const logNote = el('p', 'log-note');
   logNote.hidden = true;
-  logSec.append(view.pane, logNote);
-  const diffSec = el('section', 'detail-sec run-diff');
-  body.append(logSec, diffSec);
-  const tail = keyedSlot(body);
 
   let id: string | null = null;
   let run: RunDetail | null = null;
@@ -352,6 +388,8 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
   let held = false;
   let unseen = 0;
   let diffFor = '';
+  let files: DiffFile[] = [];
+  let diffRead = false;
   let lastPage: string | null = null;
 
   const live = (): boolean => !!run && run.outcome === null && LIVE.has(run.stage);
@@ -366,32 +404,49 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
     }
     renderLogState();
   }
-  holdBtn.addEventListener('click', () => setHold(!held));
   view.onUserScroll = () => setHold(true);
+
+  function logStateText(): string {
+    if (!run) return '';
+    if (!live()) return run.outcome === null ? RUN_WORDS.notWorking : RUN_WORDS.ended;
+    if (held) return unseen ? `Held; ${plural(unseen, 'new line')} below` : 'Held';
+    return RUN_WORDS.following;
+  }
 
   function renderLogState(): void {
     holdBtn.hidden = !live();
-    let text: string;
-    if (!run) text = '';
-    else if (!live()) text = run.outcome === null ? 'Not working now' : 'The run has ended';
-    else if (held) text = unseen ? `Held; ${plural(unseen, 'new line')} below` : 'Held';
-    else text = 'Following the live tail';
-    logState.textContent = text;
-    logSec.classList.toggle('is-live', live());
+    const text = logStateText();
+    if (logState.textContent !== text) logState.textContent = text;
+    term.el.classList.toggle('is-live', live());
+  }
+
+  function openLog(): void {
+    if (!run) return;
+    term.el.dataset.reading = 'log';
+    const j = run.job;
+    term.open(`${shortName(run.repo)}${j?.issue != null ? ` #${j.issue}` : ''}, the log`, [logBar, view.pane, logNote]);
+    // The terminal's body is the log's frame; the pane scrolls itself, from its tail while it follows.
+    if (view.following) requestAnimationFrame(() => view.toEnd());
+    view.pane.focus({ preventScroll: true });
+  }
+
+  function openFile(f: DiffFile): void {
+    term.el.dataset.reading = 'diff';
+    term.open(`${f.path || f.from || 'a file'}, the change`, [diffFile(f, true, termBody)]);
   }
 
   /** Reads every log line after the ones already shown, a page at a time. */
   const readLog = coalesce(async () => {
     const want = id;
     if (!want) return;
-    for (let page = 0; page < MAX_PAGES; page++) {
+    for (let p = 0; p < MAX_PAGES; p++) {
       const lines = await api.runLog(want, transcript.lines);
       if (want !== id) return;
       if (!lines.length) break;
       // A log too big to page from its start answers with its newest lines whatever `since` says.
       const first = `${lines[0].at}|${lines[0].text}`;
-      if (page > 0 && first === lastPage) {
-        logNote.textContent = 'This log is too long to page from its start; it shows its newest lines.';
+      if (p > 0 && first === lastPage) {
+        logNote.textContent = RUN_WORDS.tooLong;
         logNote.hidden = false;
         break;
       }
@@ -402,6 +457,7 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
       if (lines.length < 2000) break;
     }
     renderLogState();
+    render();
   });
 
   const readRun = coalesce(async () => {
@@ -427,9 +483,9 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
 
   async function readDiff(): Promise<void> {
     if (!run) return;
-    const key = `${run.id}|${run.headSha ?? ''}|${run.stage}`;
-    if (key === diffFor) return;
-    diffFor = key;
+    const k = `${run.id}|${run.headSha ?? ''}|${run.stage}`;
+    if (k === diffFor) return;
+    diffFor = k;
     let text: string | null = null;
     try {
       // The diff is written when the work is committed (the head sha); before that there is nothing to ask for.
@@ -441,19 +497,9 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
       }
     }
     if (!run) return;
-    const files = text ? parseDiff(text) : [];
-    const added = files.reduce((n, f) => n + f.added, 0);
-    const removed = files.reduce((n, f) => n + f.removed, 0);
-    const total = files.reduce((n, f) => n + f.lines.length, 0);
-    diffSec.replaceChildren(secHead('The change', files.length ? `${plural(files.length, 'file')}, +${added} −${removed}` : ''));
-    if (!files.length) {
-      diffSec.append(el('p', 'detail-quiet', live() ? 'No diff yet. The change is committed and shown here when the agent finishes.' : 'This run left no change.'));
-      return;
-    }
-    diffSec.append(el('p', 'jobs-key', 'The change as a unified patch: removed lines marked −, added lines +, with the line numbers before and after. It is the repo’s own code, shown as text.'));
-    const wrap = el('div', 'diff');
-    for (const f of files) wrap.append(diffFile(f, total <= DIFF_OPEN_LINES || files.length === 1, body));
-    diffSec.append(wrap);
+    files = text ? parseDiff(text) : [];
+    diffRead = true;
+    render();
   }
 
   function onEvent(e: EngineEvent): void {
@@ -490,8 +536,6 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
     }
   }
 
-  // ---------------------------------------------------------------- sections
-
   function bidOf(): Bid | null {
     if (!run || !job) return null;
     const found = job.bids.find((b) => b.id === run!.bidId) ?? (job.award?.chosen?.id === run.bidId ? job.award.chosen : null);
@@ -501,41 +545,6 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
       if (b && b.id === run.bidId) return b;
     }
     return null;
-  }
-
-  function headActions(): HTMLElement | null {
-    if (!run) return null;
-    const out = el('div', 'detail-actions-wrap');
-    const row = el('div', 'detail-actions-row');
-    if (busy) row.setAttribute('aria-busy', 'true');
-    if (live()) {
-      if (asking) {
-        row.append(
-          el('span', 'detail-ask', 'Stop the run? What it made is thrown away, and the job goes back on the board without spending an attempt.'),
-          button('run-kill-yes', 'Stop the run', () => void kill()),
-          textButton('run-no', 'Let it work', () => {
-            asking = false;
-            render();
-          }),
-        );
-      } else {
-        row.append(
-          button('run-kill', 'Kill', () => {
-            asking = true;
-            render();
-            sheet.actions.querySelector<HTMLElement>('.run-no')?.focus({ preventScroll: true });
-          }),
-        );
-      }
-    }
-    row.append(pageLink('run-job-link', 'The job', 'job', run.jobId));
-    out.append(row);
-    if (error) {
-      const p = el('p', 'job-error', error);
-      p.setAttribute('role', 'alert');
-      out.append(p);
-    }
-    return out;
   }
 
   async function kill(): Promise<void> {
@@ -555,110 +564,261 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
     }
   }
 
-  function gauge(): HTMLElement {
-    const r = run!;
-    const sec = el('section', 'detail-sec run-gauge');
-    // The stages as a ruled line: where the run has been, where it is, what is left.
-    const stages = el('ol', 'run-stages');
-    const at = LIVE_STAGES.indexOf(stripStage(r.stage) as (typeof LIVE_STAGES)[number]);
-    const past = r.outcome !== null || r.stage === 'waiting' || r.stage === 'done';
-    const parked = r.outcome === null && r.stage === 'awaiting-reviewer';
-    LIVE_STAGES.forEach((s, i) => {
-      const li = el('li', `run-stage-step${past || i < at ? ' done' : i === at ? ' now' : ''}`);
-      li.append(el('i', 'run-stage-tick'), el('span', 'run-stage-name', STAGE_NAMES[s]));
-      if (i === at && live()) li.title = STAGE_HELP[s];
-      stages.append(li);
-    });
-    sec.append(stages);
-    if (live() && at >= 0) sec.append(el('p', 'run-stage-help', `${STAGE_NAMES[r.stage]}: ${STAGE_HELP[r.stage]}.`));
-    if (parked) sec.append(el('p', 'run-stage-help', `Inspection: ${PARKED_HELP}.`));
+  // ---------------------------------------------------------------- the head: its keys, lightest to heaviest
 
-    // The real counts, as figures over their words.
-    const p = r.progress;
-    const figs = el('dl', 'run-figures');
-    const fig = (n: string, label: string, cls = ''): void => {
-      const d = el('div', `run-fig ${cls}`.trim());
-      d.append(el('dt', 'run-fig-label', label), el('dd', 'run-fig-num', n));
-      figs.append(d);
-    };
-    fig(String(p.toolCalls), p.toolCalls === 1 ? 'tool call' : 'tool calls');
-    fig(String(p.filesChanged), p.filesChanged === 1 ? 'file changed' : 'files changed');
-    fig(String(p.testsRun), p.testsRun === 1 ? 'test run' : 'tests run');
-    fig(String(p.turns), p.turns === 1 ? 'turn' : 'turns');
-    fig(String(p.refusals), 'refused', p.refusals ? 'refused' : '');
+  function headKeys(): Node[] {
+    if (!run) return [];
+    if (asking && live()) {
+      return [
+        el('span', 'jp-ask', RUN_WORDS.stopAsk),
+        key(RUN_WORDS.letItWork, 'look', 'run-no', () => {
+          asking = false;
+          render();
+          keys.querySelector<HTMLElement>('.run-kill')?.focus({ preventScroll: true });
+        }),
+        key(RUN_WORDS.stop, 'decide', 'run-kill-yes', () => void kill(), { disabled: busy }),
+      ];
+    }
+    const out: Node[] = [key(RUN_WORDS.readLog, 'look', 'run-read-log', openLog), lookLink('run-job-link', RUN_WORDS.theJob, 'job', run.jobId)];
+    if (live()) {
+      out.push(
+        key(RUN_WORDS.stop, 'look', 'run-kill', () => {
+          asking = true;
+          render();
+          keys.querySelector<HTMLElement>('.run-no')?.focus({ preventScroll: true });
+        }),
+      );
+    }
+    return out;
+  }
 
-    // Credits so far against the bid, as the last figure with its meter.
-    const bid = bidOf();
-    const spent = Math.round(p.credits * 100) / 100;
-    const credits = el('div', 'run-fig run-fig-credits');
-    const num = el('dd', 'run-fig-num');
-    num.append(document.createTextNode(money(spent)));
-    if (bid) num.append(el('span', 'run-fig-of', ` / ${money(bid.price)}`));
-    credits.append(el('dt', 'run-fig-label', bid ? `credits of ${names.firm(r.firmId)}’s bid` : 'credits spent'), num);
+  /** The run's stage rail, the job page's life rail at the scale of one run. */
+  function railOf(r: RunRail): HTMLElement {
+    const box = el('div', 'jp-life rn-life');
+    if (r.tone) box.dataset.tone = r.tone;
+    const ol = el('ol', 'jp-life-rail');
+    ol.setAttribute('aria-label', r.aria);
+    for (const s of r.stages) {
+      const li = el('li', 'jp-life-seg');
+      li.dataset.stage = s.key;
+      li.dataset.state = s.state;
+      if (s.state === 'now' && r.moving) li.dataset.moving = 'true';
+      li.setAttribute('aria-hidden', 'true');
+      const bar = el('span', 'jp-life-bar');
+      bar.append(el('span', 'jp-life-sweep'));
+      const label = el('span', 'jp-life-label');
+      label.append(el('span', 'jp-life-word', s.word));
+      if (s.when) {
+        const t = el('time', 'jp-life-when os-figs', s.when);
+        if (s.at) t.dateTime = s.at;
+        label.append(t);
+      }
+      li.append(bar, label);
+      ol.append(li);
+    }
+    box.append(ol);
+    return box;
+  }
+
+  // ---------------------------------------------------------------- the sections
+
+  /** The log: how many lines, where it stands, and its newest lines; the whole of it reads in the terminal. */
+  function logSection(): HTMLElement {
+    const tail = el('ol', 'rn-tail');
+    for (const e of transcript.entries.slice(-TAIL)) {
+      const li = el('li', `rn-tail-line k-${e.kind}`);
+      li.append(el('span', 'rn-tail-at os-figs', hms(e.at)), el('span', 'rn-tail-text', e.kind === 'refused' ? `Refused ${e.what || e.text}` : e.kind === 'egress' ? `${e.allowed === false ? 'Network refused' : e.allowed === true ? 'Network allowed' : 'Network'} ${e.what || e.text}` : e.text));
+      tail.append(li);
+    }
+    const state = el('span', 'rn-log-state', logStateText());
+    return pageSection(
+      {
+        sec: 'log',
+        cls: 'rn-log',
+        name: RUN_WORDS.log,
+        count: plural(transcript.entries.length, 'line'),
+        key: [RUN_WORDS.logKey],
+        lead: [state, transcript.entries.length ? tail : empty(live() ? 'No lines yet.' : 'This run wrote no log.')],
+      },
+      open,
+    );
+  }
+
+  function workSection(r: RunDetail, bid: Bid | null): HTMLElement {
+    const spent = Math.round(r.progress.credits * 100) / 100;
+    const lead: Node[] = [];
+    const counts = readoutRow(runCounts(r.progress));
+    if (counts) lead.push(counts);
     if (bid && bid.price > 0) {
-      const bar = el('div', 'run-meter');
+      const bar = el('div', 'rn-meter');
       bar.setAttribute('role', 'meter');
       bar.setAttribute('aria-valuemin', '0');
       bar.setAttribute('aria-valuemax', String(bid.price));
       bar.setAttribute('aria-valuenow', String(spent));
       bar.setAttribute('aria-label', 'Credits spent against the bid');
-      const fill = el('i', `run-meter-fill${spent > bid.price ? ' over' : ''}`);
-      fill.style.width = `${Math.min(100, (spent / bid.price) * 100)}%`;
+      const fill = el('i', `rn-meter-fill${spent > bid.price ? ' over' : ''}`);
+      fill.style.transform = `scaleX(${Math.min(1, Math.max(0, spent / bid.price))})`;
       bar.append(fill);
-      credits.append(bar);
+      const ends = el('p', 'rn-meter-ends os-figs');
+      ends.append(el('span', '', `${money(spent)} cr`), el('span', '', `${names.firm(r.firmId)}'s bid, ${money(bid.price)} cr`));
+      lead.push(bar, ends);
     }
-    figs.append(credits);
-    sec.append(figs);
-    // What the credits mean, in the page under the figures rather than in a tooltip.
-    sec.append(el('p', 'run-credits-note', creditsNote(spent, bid ? bid.price : null)));
-    return sec;
+    // What the credits mean, in the page under the figures rather than in a tooltip (Phase 5 Task 17).
+    lead.push(para('run-credits-note', creditsNote(spent, bid ? bid.price : null)));
+    return pageSection({ sec: 'work', cls: 'rn-work', name: RUN_WORDS.work, count: `${cleanText(r.model, 60)}`, key: [RUN_WORDS.workKey], lead }, open);
   }
 
-  function verdictSection(): HTMLElement | null {
-    const r = run!;
-    const i = r.inspection;
-    const sec = el('section', 'detail-sec run-verdict');
-    sec.append(secHead('Inspection'));
-    if (!i) {
-      sec.append(el('p', 'detail-quiet', live() ? 'Not inspected yet. When the agent finishes, the guild runs the repo’s checks and another firm reviews the change.' : 'This run was not inspected.'));
-      return sec;
-    }
-    const v = verdict(i);
-    const p = el('p', `run-verdict-line ${v.state}`);
-    p.append(el('i', 'run-verdict-mark'), el('span', '', v.text));
-    sec.append(p, el('p', 'job-attempt-links'));
-    const links = sec.lastElementChild as HTMLElement;
-    links.append(pageLink('run-insp-link', 'Read the inspection report', 'inspection', i.id));
-    const pr = githubUrl(r.prUrl);
-    if (pr && r.prNumber) links.append(outLink('job-pr-link', `Pull request #${r.prNumber}`, pr));
-    return sec;
+  function changeSection(): HTMLElement {
+    const added = files.reduce((n, f) => n + f.added, 0);
+    const removed = files.reduce((n, f) => n + f.removed, 0);
+    const rows: PageRow[] = files.map((f, i) => {
+      const read = key(RUN_WORDS.readFile, 'look', 'rn-read-file', () => openFile(f));
+      read.dataset.focus = `read:${i}`;
+      read.setAttribute('aria-label', `Read ${f.path || f.from}`);
+      return {
+        cls: 'rn-file',
+        data: { path: f.path || f.from || '' },
+        meta: f.from ? [el('span', 'fp-meta-k', `moved from ${f.from}`)] : [],
+        title: f.path || f.from || '',
+        reads: f.binary ? [{ v: 'binary' }] : [{ v: `+${f.added}`, tone: 'ok' as const }, { v: `−${f.removed}`, tone: f.removed ? ('warn' as const) : undefined }, { v: String(f.lines.length), k: f.lines.length === 1 ? 'line' : 'lines' }],
+        inst: read,
+        why: [],
+      };
+    });
+    return pageSection(
+      {
+        sec: 'change',
+        cls: 'rn-change',
+        name: RUN_WORDS.change,
+        count: files.length ? `${plural(files.length, 'file')}, +${added} −${removed}` : '',
+        key: [RUN_WORDS.changeKey],
+        rows,
+        after: files.length ? [] : [empty(live() ? RUN_WORDS.noChangeLive : RUN_WORDS.noChange)],
+      },
+      open,
+    );
   }
+
+  function verdictSection(r: RunDetail): HTMLElement {
+    const i = r.inspection;
+    const lead: Node[] = [];
+    if (!i) lead.push(empty(live() ? RUN_WORDS.notInspectedLive : RUN_WORDS.notInspected));
+    else {
+      const v = verdict(i);
+      const p = el('p', `run-verdict-line ${v.state}`);
+      p.dataset.tone = v.state === 'pass' ? 'ok' : v.state === 'fail' ? 'fail' : 'warn';
+      p.append(el('i', 'run-verdict-mark'), el('span', '', v.text));
+      lead.push(p);
+      // A check that never answered, and flaky tests, in the engine's words.
+      for (const c of i.checks) for (const n of checkNotes(c)) {
+        const q = el('p', 'rn-check-note', n.text);
+        q.dataset.tone = n.tone;
+        lead.push(q);
+      }
+      const links = el('p', 'rn-links');
+      links.append(lookLink('run-insp-link', 'Read the inspection', 'inspection', i.id));
+      const pr = githubUrl(r.prUrl);
+      if (pr && r.prNumber) {
+        const a = outLink('job-pr-link', `Pull request #${r.prNumber}`, pr);
+        a.replaceChildren(el('span', 'os-key-label', `Pull request #${r.prNumber}`));
+        weighKey(a, 'look');
+        links.append(a);
+      }
+      lead.push(links);
+    }
+    return pageSection({ sec: 'verdict', cls: 'rn-verdict', name: RUN_WORDS.verdict, count: i ? `${i.checks.length} checks` : '', key: [RUN_WORDS.verdictKey], lead }, open);
+  }
+
+  function shipSection(r: RunDetail): HTMLElement | null {
+    const notes = job ? shipNotes(job.ledger, r.id) : [];
+    if (!notes.length) return null;
+    const lead = notes.map((n) => {
+      const p = el('p', 'rn-ship-note', n.text);
+      p.dataset.kind = n.kind;
+      p.dataset.tone = n.tone;
+      return p;
+    });
+    return pageSection({ sec: 'ship', cls: 'rn-ship', name: RUN_WORDS.shipping, count: plural(notes.length, 'note'), key: [RUN_WORDS.shippingKey], lead }, open);
+  }
+
+  // ---------------------------------------------------------------- render
 
   function render(): void {
-    if (!sheet.shown || !run) return;
+    if (!page.shown || !run) return;
     const r = run;
     const j = r.job;
-    setTrail(sheet.trail, [
+    const now = Date.now();
+    page.setTrail([
       ['Jobs', placeHref('jobs')],
       [`${shortName(r.repo)}${j?.issue != null ? ` #${j.issue}` : ''}`, placeHref('job', r.jobId)],
-      ['Run', null],
+      [RUN_WORDS.run, null],
     ]);
-    const title = cleanText(j?.title ?? '', 200) || 'A run';
-    if (sheet.title.textContent !== title) sheet.title.textContent = title;
+    const name = cleanText(j?.title ?? '', 200) || 'A run';
+    if (title.textContent !== name) title.textContent = name;
     const by = `${names.agent(r.agentId)} of ${names.firm(r.firmId)}, on ${cleanText(r.model, 60)}`;
     let when: string;
-    if (r.endedAt && r.outcome) {
-      const mins = Math.max(1, Math.round((Date.parse(r.endedAt) - Date.parse(r.startedAt)) / 60_000));
-      const span = mins < 90 ? plural(mins, 'minute') : `${Math.round(mins / 60)} hours`;
-      when = `It ran for ${span}, ${ago(Date.parse(r.startedAt))}, and ${ENDED[r.outcome] ?? `ended ${r.outcome}`}.`;
-    } else when = `It started ${ago(Date.parse(r.startedAt))}.`;
-    sheet.sub.title = `On the branch ${cleanText(r.branch, 120)}`;
-    sheet.sub.textContent = `${by}. ${when}`;
-    sheet.root.dataset.stage = r.stage;
-    slots.head(JSON.stringify([r.stage, r.outcome, asking, busy, error]), headActions);
-    slots.gauge(JSON.stringify([r.stage, r.outcome, r.progress, !!bidOf(), names.firm(r.firmId)]), gauge);
-    tail(JSON.stringify([r.inspection?.id ?? null, r.inspection?.passed, r.prUrl, r.stage, r.outcome]), () => verdictSection());
+    if (r.endedAt && r.outcome) when = `It started ${ago(Date.parse(r.startedAt))} and ${ENDED[r.outcome] ?? `ended ${cleanText(r.outcome, 40)}`}.`;
+    else when = `It started ${ago(Date.parse(r.startedAt))}.`;
+    title.title = `${by}. ${when} On the branch ${cleanText(r.branch, 120)}.`;
+    page.sheet.root.dataset.stage = r.stage;
+
+    const bid = bidOf();
+    const figs = runReadouts(r, bid ? bid.price : null, now);
+    drawIn(reads, JSON.stringify(figs), () => [readoutRow(figs)]);
+    drawIn(keys, JSON.stringify([r.stage, r.outcome, asking, busy, live()]), () => {
+      if (busy) keys.setAttribute('aria-busy', 'true');
+      else keys.removeAttribute('aria-busy');
+      return headKeys();
+    });
+    const rail = runRail(r, job?.ledger ?? []);
+    drawIn(life, JSON.stringify([rail, Math.floor(now / 60_000)]), () => [railOf(rail)]);
+    const parked = parkedNote(r, now);
+    const heldNote = runHeld(j);
+    drawIn(note, JSON.stringify([parked, heldNote, error]), () => {
+      const out: HTMLElement[] = [];
+      if (parked) out.push(el('p', 'rn-parked', parked));
+      if (heldNote) out.push(el('p', 'jp-held rn-held', heldNote));
+      if (error) {
+        const p = el('p', 'job-error', error);
+        p.setAttribute('role', 'alert');
+        out.push(p);
+      }
+      return out;
+    });
+    slim.title.textContent = name;
+    slim.figs.textContent = figs.map((f) => `${f.v}${f.k ? ` ${f.k}` : ''}`).join('   ');
+
+    const tailKey = transcript.entries.slice(-TAIL).map((e) => [e.index, e.kind, e.text, e.out.length]);
+    drawIn(parts.log, JSON.stringify([transcript.entries.length, tailKey, logStateText()]), () => [logSection()]);
+    drawIn(parts.work, JSON.stringify([r.progress, bid?.price ?? null, names.firm(r.firmId), r.model]), () => [workSection(r, bid)]);
+    drawIn(parts.change, JSON.stringify([diffFor, diffRead, files.length, live()]), () => [diffRead || files.length ? changeSection() : null]);
+    drawIn(parts.verdict, JSON.stringify([r.inspection?.id ?? null, r.inspection?.checks.map((c) => [c.status, c.inconclusive, c.flakyTests]), r.inspection?.inconclusive, r.prUrl, live()]), () => [verdictSection(r)]);
+    drawIn(parts.ship, JSON.stringify([job?.ledger.length ?? 0, r.id]), () => [shipSection(r)]);
     renderLogState();
+
+    // The subject: the job's floor while it stands, else its repo's district, named by the repo.
+    if (j) page.setSubject(pageSubject(j, (at) => !!opts.city?.frameOf(at)), { name: shortName(r.repo), figure: figs[0]?.v ?? '' });
+    page.setStream([shortName(r.repo), ...figs.map((f) => f.v)].map((w) => cleanText(w, 40)).filter(Boolean));
+  }
+
+  function clear(): void {
+    run = null;
+    job = null;
+    error = '';
+    asking = false;
+    diffFor = '';
+    files = [];
+    diffRead = false;
+    lastPage = null;
+    transcript = new Transcript();
+    view.reset(transcript);
+    logNote.hidden = true;
+    title.textContent = '';
+    title.title = '';
+    slim.title.textContent = '';
+    slim.figs.textContent = '';
+    for (const host of [reads, keys, life, note, ...Object.values(parts)]) forget(host);
+    page.setTargets([]);
   }
 
   return {
@@ -666,24 +826,14 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
       const changed = next !== id;
       id = next;
       if (changed) {
-        run = null;
-        job = null;
-        error = '';
-        asking = false;
-        diffFor = '';
-        lastPage = null;
-        transcript = new Transcript();
-        view.reset(transcript);
-        logNote.hidden = true;
-        diffSec.replaceChildren();
-        sheet.title.textContent = '';
-        sheet.sub.textContent = '';
-        for (const s of Object.values(slots)) s('', () => null);
-        tail('', () => null);
+        if (term.isOpen()) closeTerm();
+        open.clear();
+        clear();
+        page.setSubject(null);
         setHold(false);
       }
-      if (!sheet.shown) {
-        sheet.show();
+      if (!page.shown) {
+        page.show();
         unlisten = opts.listen(onEvent);
         // Events can be thinned under load: while the run is live, the page also reads on its own every few seconds.
         poll = setInterval(() => {
@@ -696,7 +846,8 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
       readLog();
     },
     hide() {
-      sheet.hide();
+      if (term.isOpen()) closeTerm();
+      page.hide();
       unlisten?.();
       unlisten = null;
       if (poll) clearInterval(poll);

@@ -165,6 +165,8 @@ export interface City {
   hold(on: boolean): void;
   /** Whether the city is held now (tests). */
   held(): boolean;
+  /** How many frames the city has drawn since it was made (tests: a held city's count stands still). */
+  framesDrawn(): number;
   /** Shows the open and bidding jobs on the exchange's tote board. */
   setBoard(jobs: ReadonlyArray<BoardJob>): void;
   /** The engine's kill switch: the exchange's fountain runs only while it is off. */
@@ -1970,6 +1972,8 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
   }
 
   const lastFrame = { calls: 0, triangles: 0 };
+  /** Frames drawn since the city was made (framesDrawn): a held city draws none. */
+  let drawnFrames = 0;
   /** Each frame's work while traced (debug): ms spent updating, ms submitting the passes, and whether the shadow map redrew. */
   let traced: Array<{ update: number; render: number; shadow: boolean; triangles: number }> | null = null;
   const breakdownWanted: Array<{ detail: boolean; resolve: (b: Breakdown) => void }> = [];
@@ -2325,6 +2329,7 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
       const b = frameBreakdown(renderer, scene, camera, breakdownRoots, () => post.render(), asks.some((a) => a.detail));
       for (const a of asks) a.resolve(b);
     } else if (warm === true) post.render(dt);
+    drawnFrames++;
     lastFrame.calls = renderer.info.render.calls;
     lastFrame.triangles = renderer.info.render.triangles;
     if (traced) traced.push({ update: t1 - t0, render: performance.now() - t1, shadow: shadowing, triangles: lastFrame.triangles });
@@ -2366,6 +2371,7 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
     districts: () => occNow.districts.map((d) => d.repo),
     hold: (on) => stillness.set(on),
     held: () => stillness.held(),
+    framesDrawn: () => drawnFrames,
     agentFrame,
     firmFrame,
     campusFrame,

@@ -302,6 +302,8 @@ interface DebugHandle {
   osGallery(kind: GalleryKind | null): void;
   /** Whether the city is held still now (terminal mode, Task 12). */
   cityHeld(): boolean;
+  /** How many frames the city has drawn: a held city's count stands still (Task 18's ui-test). */
+  framesDrawn(): number;
 }
 
 declare global {
@@ -546,6 +548,7 @@ async function main(): Promise<void> {
       });
     },
     cityHeld: () => city.held(),
+    framesDrawn: () => city.framesDrawn(),
     quarters: 0,
     opened: '',
     frameHooks: () => city.frameHooks(),
@@ -1591,8 +1594,9 @@ async function main(): Promise<void> {
       if (f) city.flyTo(f.center, Math.max(90, f.width * 4.4));
     },
   });
-  const runPage = createRunPage(document.body, { listen, onDismiss: toCity });
-  const inspectionPage = createInspectionPage(document.body, { listen, onDismiss: toCity });
+  // The run page and the inspection read in terminal mode: the city under their pins holds still behind it (Task 18).
+  const runPage = createRunPage(document.body, { listen, onDismiss: toCity, city: osCity });
+  const inspectionPage = createInspectionPage(document.body, { listen, onDismiss: toCity, city: osCity });
 
   // The firms, a firm's page and an agent's page (Task 38). A firm's quarter flies the city to it.
   /** Where a firm's quarter stands: round its standing towers, else its plot's centre. */

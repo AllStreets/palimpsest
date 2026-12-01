@@ -38,7 +38,9 @@ const FIRM_PAGE_CSS = join(UI, 'firm-page.css');
 const JOB_PAGE_CSS = join(UI, 'job-page.css');
 /** The district's page (stage 5 Task 17). */
 const REPO_PAGE_CSS = join(UI, 'repo-page.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS, PAGE_CSS, FIRM_PAGE_CSS, JOB_PAGE_CSS, REPO_PAGE_CSS];
+/** The run's page and the inspection, and what they read in the terminal (stage 5 Task 18). */
+const RUN_PAGE_CSS = join(UI, 'run-page.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS, PAGE_CSS, FIRM_PAGE_CSS, JOB_PAGE_CSS, REPO_PAGE_CSS, RUN_PAGE_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));
@@ -515,6 +517,26 @@ test("repo-page.css: every colour a token, no old face named, no red (Push mode'
   }
   // The old page's variables point at the shell's faces, so the audit and autonomy blocks cannot reach Plex or Newsreader here.
   assert.match(sheet, /\.sheet\.rp \{[^}]*--serif: var\(--os-display\);[^}]*--sans: var\(--os-mono\);[^}]*--mono: var\(--os-mono\);/);
+});
+
+// ---------------------------------------------------------------- the run's page and the inspection (stage 5 Task 18)
+
+test("run-page.css: every colour a token, no old face named, no red, no tracked capitals, no blur", () => {
+  assert.ok(css.includes(RUN_PAGE_CSS), 'run-page.css is in the motion and reduced-motion lints');
+  const sheet = uncomment(read(RUN_PAGE_CSS));
+  for (const [sel, body] of rules(sheet)) {
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(body), `run-page.css ${sel} sets a colour by hex`);
+    for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) {
+      assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `run-page.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
+    }
+    assert.ok(!/(?<![-\w])(white|black)(?![-\w])/.test(body), `run-page.css ${sel} names a colour by hand`);
+    for (const m of body.matchAll(/var\(--([\w-]+)/g)) assert.ok(m[1].startsWith('os-') || m[1].startsWith('life-') || m[1] === 'ink', `run-page.css ${sel} reads --${m[1]}, not a token`);
+    assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `run-page.css ${sel} names an old face`);
+    assert.ok(!RED.test(body), `run-page.css ${sel} is red: red is the lock's and the grant's`);
+    for (const m of body.matchAll(/letter-spacing:\s*([-\d.]+)em/g)) assert.ok(Number(m[1]) <= 0.04, `run-page.css ${sel} tracks its letters ${m[1]}em`);
+    assert.ok(!/text-transform:\s*uppercase/.test(body), `run-page.css ${sel} sets capitals`);
+    assert.ok(!/backdrop-filter|filter:\s*blur/.test(body), `run-page.css ${sel} blurs`);
+  }
 });
 
 // ---------------------------------------------------------------- the Cmd+K palette's own sheet (stage 4 Task 10)

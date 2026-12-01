@@ -300,3 +300,50 @@ Weaknesses left:
 2. The per-check cap is one figure for all six checks, not a minute count on each, since the engine keeps baseline durations off the API (ruling).
 3. The tower's ticks are not keys. A floor is reached by keyboard through the Floors earned rows, which carry the links and the pins.
 4. The page is long. The switches, the standing and the checks fill the first screen, and the audit, jobs, floors, autonomy, arenas and network follow below.
+
+## Task 18
+
+Stills: `stills/task-18/`, from `tools/redesign-screens.ts stills run` and `stills inspection` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are at the top of the folder; rounds 1 and 2 are kept in `round1/` and `round2/`. The extras: `run-terminal` (Read the log: the transcript in the terminal over the held city), `run-change` (the scarred job's failed run, its change a row a file), `run-file` (one file read in the terminal), `inspection-terminal` (the tests' log) and `inspection-shots` (a route's before and after). The detail ui-test's own shots (its temp home) were round 0, converted to WebP as `round1/uitest-*.webp`, and show this week's states planted there: `run-parked` (a change waiting for a reviewer), `run-states` (a held job's run: the engine's nested-sandbox note, a check out of its 23 minute cap, flaky tests named, main moved), `inspection-states` (the capped check, the flaky tests, a Claude review that may merge by itself). Before: `stills/before-b/run*.webp` and `inspection*.webp`. Beside: the job page (`task-16/`).
+
+Set beside the before stills, both pages leave the detail sheet whole. Before, the run page was Newsreader and IBM Plex: a serif title over a sentence ("Priya Rao of Quickset, on claude:haiku. It started 40 minutes ago."), a boxed Kill, a five-step underline for the stages, six big figures in ruled cells, and the transcript as a tall bordered pane in the page under an italic serif "Transcript". The inspection was a serif title with a hatched mark, a five-column ruled table of checks with Log folds opening logs inline, and the reviewer's concerns in a large serif list. Now each is the page shell, as the job page is: the trail, an `h1` in the display face, the readouts on one line with the keys at its right, and the sections (a name, a count, a rule, Why). What is theirs is how they read: the long reading opens in terminal mode, over the city, which holds still behind it.
+
+### Round 0 (the ui-test's own shots)
+
+- **The page showed through the terminal.** The terminal's ground is 0.94 opaque, and the run page's display title stood behind it as a ghost ("arrivals after" over the log's first lines). Fix: while the terminal is open, the page it was opened from falls back to 0.22 with the city (opacity, eased in, at once under reduced motion), and comes back at once on close.
+- **The rows were five lines tall.** A check, a file and a route each stacked the status, the headline, the figures, the first line and the key. Fix: a file and a route are one line (the headline, the figures, Read or See the shots at the right); a check is the name and its status word on the first line with its time and tests at the right, then what it found, its notes and Read the log.
+- **A file row repeated its folder** as a meta line over the path. Fix: the path is the headline; a meta line only for a moved file ("moved from ...").
+- Checked and kept: the hostile line (`<img onerror>`, a right-to-left mark, a home path, a token, ANSI) reaches the terminal as cleaned, redacted text; no image, no colour codes.
+
+### Round 1
+
+- **The reviewer's readout said "not on record reviewer".** Fix: its key is "its model" ("claude:sonnet its model", "not on record its model"), beside "may merge by itself" (ok) or "opens a PR" (warn), and the engine's sentence under them.
+- **The inspection's cost read "5.1 credits".** Fix: the credits are written as everywhere else ("5.10").
+- **A check's Read the log floated mid-row,** after its first line's 40ch. Fix: it stands at the row's right edge, under the time.
+- Checked and kept: the stage rail is the job page's life rail at the scale of one run (preparing to shipping), each stage with the time it was reached from the run's own `run.stage` rows, the stage it stands at lit and swept while work moves, a stop in its tone (failed at inspecting in the fail ink, a parked change in warn).
+- Checked and kept: the city holds still behind the terminal (the ui-test reads its frame count, 999 then 999), and the subject pin stands over it: RP harbor-ledger for the running job, JB harbor-ledger on the scarred job's floor.
+
+### Round 2
+
+- **The log's tail on the page dropped the word of a refusal**: "fonts.googleapis.com:443" with no "Network refused". Fix: the tail line says it as the terminal does ("Refused ...", "Network refused ..."), in warn.
+- Checked and kept: at 1280 by 800 the inspection's head and its first six checks stand on the first screen; the reviewer is one scroll down.
+- Checked and kept: reduced motion shows the page whole at once; the terminal's title is set whole, with no type-in.
+
+### Round 3 (final)
+
+What works:
+- **One shell, read in terminal mode.** Both pages are the job page's shell, value for value. Read the log, a file's Read, a check's Read the log and a route's See the shots each open the terminal: amber mono on the near-black ground, the city blurred, dimmed and held still behind it with the page fallen back, Escape or Close handing focus to the key that opened it.
+- **The log is live in the terminal.** New lines append in place while it is open, the pane follows the tail, Hold keeps it still and counts what waits below, a tool call folds with its result, and refusals and the network's decisions stand on ruled lines with why.
+- **The change splits by file.** A row a file with its lines added and removed, and Read opens that one file in the terminal; a 20,000 line file still draws in blocks there, and find in the page still reaches an emptied block.
+- **This week's engine states, in the engine's words:**
+  - a change waiting for a reviewer: "waiting for a reviewer" (warn) on the head and its pin, the rail at inspecting, and "Checks passed, waiting for a reviewer since 15:51: ..." with the day it waits at most (`run-parked`);
+  - a check out of its baseline-sized cap: "The build check ran out of its 23 minute limit", with "out of time" on its row (`inspection-states`);
+  - flaky tests: "flaky: passed on a second run: berth sorts by local day", from `check.flakyTests`;
+  - the nested sandbox: a held job's note, `NEEDS_UNSANDBOXED` word for word, on both pages, and the check's own "could not run tests that start their own sandbox-exec" line;
+  - the reviewer's model, and "a Claude review can merge a change by itself" or the engine's "only a Claude review can merge a change by itself, so this change goes up as a PR and waits for you";
+  - shipping: the run's `run.note` rows word for word (the PR merged by the city in ok, "main moved since the checks ran, so the change waits for you" in warn).
+- **The contract.** Stop the run is a look in the head that asks first, its yes decide, never inside the terminal; the run page's write deep-equals `run-act-calls.json` (1 against 1) and the inspection sends nothing.
+
+Weaknesses left:
+1. The parked, held and capped states are planted in the ui-test's own home, not in the redesign harness, so the stills of them are the ui-test's shots, not the 2x stills.
+2. The terminal is 880 px wide at most, so a route's two shots stand at about 500 px each; each is a link to the full image.
+3. The empty designator column (a dash on a row with no pin) is the shell's, as on the firm and job pages.

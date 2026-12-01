@@ -8,8 +8,13 @@
  * and who sat out; and a hostile log line reaches the page only as cleaned,
  * redacted text.
  *
- * Saves job.png, job-rounds.png, job-held.png, job-states.png, run-live.png, run-log.png, run-diff.png, inspection-report.png
- * and inspection-design.png at 1600 x 1000 for the quality rounds.
+ * Saves job.png, job-rounds.png, job-held.png, job-states.png, run-live.png, run-log.png, run-diff.png, run-diff-file.png,
+ * run-parked.png, run-states.png, inspection-report.png, inspection-design.png and inspection-states.png at 1600 x 1000
+ * for the quality rounds.
+ *
+ * The run page and the inspection read in terminal mode (screens redesign stage 5, Task 18): the log, a file of the
+ * change, a check's log and a route's shots each open in the terminal over the city, which holds still (its frame
+ * count stands) while it is open; Escape and Close hand focus back to the key that opened it.
  *
  * The writes the job page and the run page send are held to their contracts (screens redesign stage 5, Task 14):
  * tools/fixtures/job-page-act-calls.json and run-act-calls.json, key `detail`, recorded from main's pages. Stop the
@@ -169,42 +174,78 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
       check(sat.includes(`${agentName(satJob.agentId)} of `) && sat.includes(`sat out: ${satJob.reason}`), `and who sat out, with why (${sat})`);
     }
 
-    // ------------------------------------------------------------ the live run
+    // ------------------------------------------------------------ the live run, read in terminal mode (Task 18)
     recorder.at('run');
     await go(page, `#/runs/${running.runId}`);
-    const logRows = page.locator('.runpage .run-log .log-row');
-    check(await within(page, 6000, async () => (await logRows.count()) > 20), `the run page shows the transcript (${await logRows.count()} lines)`);
-    const pane = page.locator('.runpage .run-log');
-    const atEnd = () => pane.evaluate((p) => p.scrollTop + p.clientHeight >= p.scrollHeight - 30);
-    check(await within(page, 2000, atEnd), 'the transcript opens on its tail');
-    // The first view holds the stage, the figures and the top of the transcript together, below the head.
-    const firstView = (await page.evaluate(`(() => {
-      const top = (sel) => document.querySelector('.runpage ' + sel)?.getBoundingClientRect().top ?? -1;
-      const head = document.querySelector('.runpage .sheet-head').getBoundingClientRect().bottom;
-      return { head, stages: top('.run-stages'), figures: top('.run-figures'), log: top('.run-log'), h: innerHeight };
-    })()`)) as { head: number; stages: number; figures: number; log: number; h: number };
-    check(firstView.stages >= firstView.head && firstView.figures > firstView.stages && firstView.log > firstView.figures && firstView.log < firstView.h - 160, `a live run's first view shows its stage, figures and transcript together (${JSON.stringify(firstView)})`);
-    // What the credits mean stands in the page, under the figures, not only in a tooltip (Phase 5 Task 17).
-    const note = (await page.locator('.runpage .run-gauge .run-credits-note').textContent().catch(() => null)) ?? '';
-    check(/^What the work has cost so far\.|^Over its bid: /.test(note) && (await page.locator('.runpage .run-credits-note').isVisible()), `the credits explanation is in the page (${note})`);
-    check((await page.locator('.runpage .run-fig-credits[title]').count()) === 0, 'and not in a tooltip');
+    const rp = page.locator('.sheet.runpage');
+    check(await within(page, 6000, async () => ((await rp.locator('.sheet-title').textContent()) ?? '') === running.title), 'a run’s address opens its page, titled with its job');
+    // The page shell: the panel, the trail back through its job, the head's figures, the stage rail, no old face.
+    const runShell = await page.evaluate(() => {
+      const root = document.querySelector<HTMLElement>('.sheet.runpage')!;
+      const faces = [...root.querySelectorAll<HTMLElement>('.sheet-head *, .sheet-body *')].filter((e) => /Plex|Newsreader/.test(getComputedStyle(e).fontFamily)).map((e) => `${e.tagName.toLowerCase()}.${e.getAttribute('class') ?? ''}`);
+      return {
+        panel: root.classList.contains('os-panel') && root.classList.contains('os-page'),
+        trail: (root.querySelector('.os-trail')?.textContent ?? '').replace(/\s+/g, ''),
+        first: root.querySelector('.fp-head-reads .os-readout')?.textContent?.trim() ?? '',
+        reads: (root.querySelector('.fp-head-reads')?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+        now: root.querySelector<HTMLElement>('.rn-life .jp-life-seg[data-state="now"]')?.dataset.stage ?? null,
+        read: root.querySelector<HTMLElement>('.run-read-log')?.dataset.weight ?? null,
+        kill: root.querySelector<HTMLElement>('.run-kill')?.dataset.weight ?? null,
+        killInHead: !!root.querySelector('.sheet-head .run-kill'),
+        faces,
+      };
+    });
+    check(runShell.panel && /^Jobs\/harbor-ledger#\d+\/Run$/.test(runShell.trail) && runShell.faces.length === 0, `the run's page is on the page shell, its trail back through its job, no old face left (${JSON.stringify({ ...runShell, faces: runShell.faces.slice(0, 4) })})`);
+    check(runShell.first === 'working' && /\d+ ?min ?so far/.test(runShell.reads) && /cr of [\d.]+/.test(runShell.reads), `its head reads the stage, the time and the credits against the bid (${runShell.reads})`);
+    check(runShell.now === 'working', `its stage rail stands at working (${runShell.now})`);
+    check(runShell.read === 'look' && runShell.kill === 'look' && runShell.killInHead, `Read the log is a look, and Stop the run asks first from the head (${runShell.read}, ${runShell.kill})`);
+    // What the credits mean stands in the page, under the counts, not only in a tooltip (Phase 5 Task 17).
+    const note = (await rp.locator('.run-credits-note').textContent().catch(() => null)) ?? '';
+    check(/^What the work has cost so far\.|^Over its bid: /.test(note) && (await rp.locator('.run-credits-note').isVisible()), `the credits explanation is in the page (${note})`);
+    check((await rp.locator('.rn-work [title*="cost"]').count()) === 0, 'and not in a tooltip');
+    check(((await rp.locator('.rn-work .os-readouts').first().textContent()) ?? '').replace(/\s+/g, '').includes('2refused'), 'the counts say two refused');
+    // The subject: the job's floor while it stands, else its repo's district, pinned and locked while no row is aimed at.
+    await page.mouse.move(SIZE.width - 40, SIZE.height / 2);
+    await page.evaluate(() => (window as unknown as { __palimpsest: { home(): void } }).__palimpsest.home());
+    check(await within(page, 6000, async () => (await page.locator('.os-pins:not([hidden]) .os-pin[data-at="repo:tidewater/harbor-ledger"]').count()) === 1), 'the run pins its job’s repo as the page’s subject');
     await page.waitForTimeout(600);
     await page.screenshot({ path: join(shots, 'run-live.png') });
-    check((await page.locator('.runpage .log-hold').getAttribute('aria-pressed')) === 'false' && /Following/.test((await page.locator('.runpage .log-state').textContent()) ?? ''), 'it follows the live tail');
+
+    // Read the log: terminal mode over the city, the transcript live in it.
+    const term = page.locator('.os-terminal.rn-term');
+    const logRows = term.locator('.run-log .log-row');
+    const framesDrawn = (): Promise<number> => page.evaluate(() => (window as unknown as { __palimpsest: { framesDrawn(): number } }).__palimpsest.framesDrawn());
+    const framesBefore = await framesDrawn();
+    await page.waitForTimeout(300);
+    check((await framesDrawn()) > framesBefore, `the city draws while the page is open (${framesBefore} then ${await framesDrawn()})`);
+    await rp.locator('.run-read-log').focus();
+    await page.keyboard.press('Enter');
+    check(await within(page, 3000, async () => (await term.isVisible()) && (await page.evaluate(() => document.documentElement.getAttribute('data-os-mode'))) === 'terminal'), 'Read the log opens the terminal over the city');
+    check(await within(page, 6000, async () => (await logRows.count()) > 20), `the terminal shows the transcript (${await logRows.count()} lines)`);
+    const pane = term.locator('.run-log');
+    const atEnd = () => pane.evaluate((p) => p.scrollTop + p.clientHeight >= p.scrollHeight - 30);
+    check(await within(page, 2000, atEnd), 'the transcript opens on its tail');
+    check(/^harbor-ledger #\d+, the log$/.test(((await term.locator('.os-sr').textContent()) ?? '').trim()), `the terminal is titled by the run's job (${await term.locator('.os-sr').textContent()})`);
+    // The city holds still behind it: once the blur is in, it draws no frame while the terminal is open.
+    await page.waitForTimeout(700);
+    const held0 = await framesDrawn();
+    await page.waitForTimeout(600);
+    const held1 = await framesDrawn();
+    check(held1 === held0 && (await page.evaluate(() => (window as unknown as { __palimpsest: { cityHeld(): boolean } }).__palimpsest.cityHeld())), `the city's frame count stands still while the terminal is open (${held0} then ${held1})`);
+    check(/Following/.test((await term.locator('.log-state').textContent()) ?? '') && (await term.locator('.log-hold').getAttribute('aria-pressed')) === 'false', 'it follows the live tail');
 
     // Refusals and network decisions as their own ruled lines, with the reason.
-    const guard = page.locator('.runpage .log-row.k-refused', { hasText: 'run git push origin HEAD' }).first();
+    const guard = term.locator('.log-row.k-refused', { hasText: 'run git push origin HEAD' }).first();
     check((await guard.count()) === 1 && /refused by the guard\. A run never pushes/.test((await guard.locator('.log-rule-why').textContent()) ?? ''), 'a refusal shows what was refused and why');
-    const egress = page.locator('.runpage .log-row.k-egress.no').first();
+    const egress = term.locator('.log-row.k-egress.no').first();
     check((await egress.locator('.log-rule-what').textContent()) === 'fonts.googleapis.com:443' && (await egress.locator('.log-rule-why').textContent()) === "not on this run's list", 'a refused network request shows its host and why');
-    check((await page.locator('.runpage .run-fig.refused .run-fig-num').textContent()) === '2', 'the counts say two refused');
 
     // A tool call folds its result; a click opens it.
-    const call = page.locator('.runpage .log-row.k-call:has(.log-peek)').first();
+    const call = term.locator('.log-row.k-call:has(.log-peek)').first();
     await call.locator('.log-call').click();
-    check((await page.locator('.runpage .log-row.k-call .log-out').count()) >= 1, 'a tool call unfolds to its result');
+    check((await term.locator('.log-row.k-call .log-out').count()) >= 1, 'a tool call unfolds to its result');
 
-    // The log grows live, without a reload, and the pane follows it.
+    // The log grows live, without a reload, in the open terminal, and the pane follows it.
     const grows = async (): Promise<boolean> => {
       const was = await logRows.count();
       for (let i = 0; i < 12; i++) {
@@ -214,39 +255,46 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
       return false;
     };
     const n0 = await logRows.count();
-    check(await grows(), `the running job's log grows live (${n0} then ${await logRows.count()})`);
+    check(await grows(), `the running job's log grows live in the terminal (${n0} then ${await logRows.count()})`);
     check(await within(page, 1500, atEnd), 'and the pane follows the new lines');
 
     // Hold: the pane stays where he left it while lines arrive.
-    await page.locator('.runpage .log-hold').click();
-    check((await page.locator('.runpage .log-hold').getAttribute('aria-pressed')) === 'true', 'the hold toggle holds');
+    await term.locator('.log-hold').click();
+    check((await term.locator('.log-hold').getAttribute('aria-pressed')) === 'true', 'the hold toggle holds');
     await pane.evaluate((p) => {
       p.scrollTop = 0;
     });
     const n1 = await logRows.count();
     check(await grows(), `lines still arrive while held (${n1} then ${await logRows.count()})`);
     check((await pane.evaluate((p) => p.scrollTop)) === 0, 'and the held pane does not follow them');
-    check(/Held; \d+ new lines? below/.test((await page.locator('.runpage .log-state').textContent()) ?? ''), `the hold says how many lines wait below (${await page.locator('.runpage .log-state').textContent()})`);
-    await page.locator('.runpage .log-hold').click();
+    check(/Held; \d+ new lines? below/.test((await term.locator('.log-state').textContent()) ?? ''), `the hold says how many lines wait below (${await term.locator('.log-state').textContent()})`);
+    await term.locator('.log-hold').click();
     check(await within(page, 1500, atEnd), 'releasing the hold returns to the tail');
 
-    // A hostile line from the run reaches the page only as cleaned, redacted text.
+    // A hostile line from the run reaches the terminal only as cleaned, redacted text: no ANSI, no HTML.
     const hostile = 'done ‮gnp.exe <img src=x onerror="window.__pwned=1"> /Users/someone/.ssh/id_rsa ghp_abcdefghijklmnopqrstuvwxyz0123 \u001b[31mred\u001b[0m';
     appendFileSync(join(paths().runs, running.runId, 'log.jsonl'), `${JSON.stringify({ at: new Date().toISOString(), kind: 'assistant', text: hostile })}\n`);
     emit('run.log', { runId: running.runId, line: { at: new Date().toISOString(), kind: 'assistant', text: 'x' } });
-    const last = page.locator('.runpage .log-row.k-assistant', { hasText: 'gnp.exe' });
+    const last = term.locator('.log-row.k-assistant', { hasText: 'gnp.exe' });
     check(await within(page, 4000, async () => (await last.count()) === 1), 'a new log line arrives from the event stream');
     const said = (await last.textContent()) ?? '';
-    check(!said.includes('‮') && !said.includes('/Users/someone') && !said.includes('ghp_') && !said.includes('\u001b') && (await page.locator('.runpage .run-log img').count()) === 0 && (await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)) === undefined, `a log line shows only as cleaned, redacted text (${said.slice(0, 80)})`);
-    await page.locator('.runpage .run-transcript').scrollIntoViewIfNeeded();
+    check(!said.includes('‮') && !said.includes('/Users/someone') && !said.includes('ghp_') && !said.includes('\u001b') && (await term.locator('img').count()) === 0 && (await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)) === undefined, `a log line shows only as cleaned, redacted text (${said.slice(0, 80)})`);
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'run-log.png') });
-    // Stop the run from its own page: Kill, then its yes (Task 14's contract; answered in the engine's place).
-    await page.locator('.runpage .run-kill').click();
-    check(await within(page, 2000, async () => (await page.locator('.runpage .run-kill-yes').count()) === 1), 'Kill on the run page asks first');
+    // Escape closes it, hands focus back to Read the log, and the city draws again.
+    await page.keyboard.press('Escape');
+    check(await within(page, 2000, async () => (await term.isHidden()) && (await page.evaluate(() => document.documentElement.getAttribute('data-os-mode'))) === null), 'Escape closes the terminal');
+    check(await page.evaluate(() => document.activeElement?.classList.contains('run-read-log') ?? false), 'and hands focus back to Read the log');
+    check((await rp.isVisible()) && (await page.evaluate(() => location.hash)) === `#/runs/${running.runId}`, 'the run page stays open under it');
+    const after0 = await framesDrawn();
+    check(await within(page, 2000, async () => (await framesDrawn()) > after0), 'and the city draws again');
+    // Stop the run from its own page's head: the ask, then its yes (Task 14's contract; answered in the engine's place).
+    await rp.locator('.run-kill').click();
+    check(await within(page, 2000, async () => (await rp.locator('.run-kill-yes').count()) === 1), 'Stop the run on the run page asks first');
+    check((await rp.locator('.run-kill-yes').getAttribute('data-weight')) === 'decide' && (await rp.locator('.run-no').getAttribute('data-weight')) === 'look', 'its yes is decide, and Let it work is look');
     mean('run', 'POST', `/api/runs/${running.runId}/kill`);
-    check(await stubbedKill(() => page.locator('.runpage .run-kill-yes').click()), 'and its yes sends Stop the run');
-    check(await within(page, 3000, async () => (await page.locator('.runpage .run-kill').count()) === 1), 'the run goes on, so Kill stands again');
+    check(await stubbedKill(() => rp.locator('.run-kill-yes').click()), 'and its yes sends Stop the run');
+    check(await within(page, 3000, async () => (await rp.locator('.run-kill').count()) === 1), 'the run goes on, so Stop the run stands again');
 
     // ------------------------------------------------------------ the scarred job: its rounds, its run, its inspection
     const scarred = jobs.find((j) => j.title === 'Search index rebuild blocks the API for 40 seconds');
@@ -282,74 +330,65 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'job-rounds.png') });
 
-    // The failed run's diff, as a unified patch with file headers.
+    // The failed run's change, split by file: a row a file on the page, each read in the terminal.
     recorder.at('run');
     await go(page, `#/runs/${failed.id}`);
-    check(await within(page, 5000, async () => (await page.locator('.runpage .diff-file').count()) === 4), `the run shows its diff by file (${await page.locator('.runpage .diff-file').count()})`);
-    const heads = await page.locator('.runpage .diff-path').allTextContents();
-    check(heads.includes('.github/workflows/ci.yml') && heads.includes('src/search/index.ts'), `the file headers name the files (${heads.join(', ')})`);
-    // Long diffs draw in blocks: wait for enough of them, as for the file headers above.
-    const add = async (): Promise<number> => page.locator('.runpage .diff-line.add').count();
-    const del = async (): Promise<number> => page.locator('.runpage .diff-line.del').count();
-    check(await within(page, 5000, async () => (await add()) > 10 && (await del()) > 5), `added and removed lines are marked (${await add()} added, ${await del()} removed)`);
-    check(/Failed: scope, review/.test((await page.locator('.runpage .run-verdict-line').textContent()) ?? ''), 'the run says its verdict');
-    check((await page.locator('.runpage .log-hold').isHidden()) && /ended/.test((await page.locator('.runpage .log-state').textContent()) ?? ''), 'an ended run has no hold and says it ended');
-    await page.locator('.runpage .run-diff').scrollIntoViewIfNeeded();
+    const rp2 = page.locator('.sheet.runpage');
+    const term2 = page.locator('.os-terminal.rn-term');
+    check(await within(page, 5000, async () => (await rp2.locator('.rn-file').count()) === 4), `the run lists its change by file (${await rp2.locator('.rn-file').count()})`);
+    const heads = await rp2.locator('.rn-file .fp-name').allTextContents();
+    check(heads.includes('.github/workflows/ci.yml') && heads.includes('src/search/index.ts'), `each row names its file (${heads.join(', ')})`);
+    check(/^\+\d+ ?−\d+/.test(((await rp2.locator('.rn-file .os-readouts').first().textContent()) ?? '').replace(/\s+/g, ' ').trim()), 'with its lines added and removed');
+    check(/Failed: scope, review/.test((await rp2.locator('.run-verdict-line').textContent()) ?? ''), 'the run says its verdict');
+    check((await rp2.locator('.run-read-log').count()) === 1 && /ended/.test((await rp2.locator('.rn-log-state').textContent()) ?? ''), 'an ended run still reads its log, and says it ended');
+    await rp2.locator('.rn-change').scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'run-diff.png') });
+    await rp2.locator('.rn-file[data-path="src/search/index.ts"] .rn-read-file').click();
+    check(await within(page, 3000, async () => (await term2.isVisible()) && (await term2.locator('.diff-file').count()) === 1), 'Read opens the one file in the terminal');
+    const add = async (): Promise<number> => term2.locator('.diff-line.add').count();
+    const del = async (): Promise<number> => term2.locator('.diff-line.del').count();
+    check(await within(page, 5000, async () => (await add()) > 5 && (await del()) > 2), `added and removed lines are marked (${await add()} added, ${await del()} removed)`);
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(shots, 'run-diff-file.png') });
+    await term2.locator('.os-terminal-close').click();
+    check(await within(page, 2000, async () => (await term2.isHidden()) && (await page.evaluate(() => document.activeElement?.classList.contains('rn-read-file') ?? false))), 'Close returns focus to the file’s Read key');
 
     // The inspection report: eight checks, two failed, the reviewer, the scope and the design. It sends nothing (Task 14).
     recorder.at('inspection');
-    await page.locator('.runpage .run-insp-link').click();
-    check(await within(page, 5000, async () => (await page.evaluate(() => location.hash)) === `#/inspections/${insp.id}` && (await page.locator('.insppage .check-row').count()) === 8), `the inspection page shows eight checks (${await page.locator('.insppage .check-row').count()})`);
-    const fails = await page.locator('.insppage .check-row.s-fail').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.check));
+    await rp2.locator('.run-insp-link').click();
+    const ip = page.locator('.sheet.insppage');
+    const term3 = page.locator('.os-terminal.ip-term');
+    check(await within(page, 5000, async () => (await page.evaluate(() => location.hash)) === `#/inspections/${insp.id}` && (await ip.locator('.check-row').count()) === 8), `the inspection page shows eight checks (${await ip.locator('.check-row').count()})`);
+    const fails = await ip.locator('.check-row.s-fail').evaluateAll((els) => els.map((e) => (e as HTMLElement).dataset.check));
     check(JSON.stringify(fails) === JSON.stringify(['scope', 'review']), `fail on two: scope and review (${fails.join(', ')})`);
-    check((await page.locator('.insppage .check-row.s-fail .status-word').first().textContent()) === 'failed' && (await page.locator('.insppage .check-row.s-fail .status-shape').count()) === 2, 'each status is a word with a small shape');
-    check(((await page.locator('.insppage .sheet-title').textContent()) ?? '').trim() === 'Failed the scope and the review', 'the title reads Failed the scope and the review');
-    // The table keeps its cells on fixed column tracks: nothing is drawn over its neighbour, Took stands under Took, and the rows do not overlap.
-    // The sheet slides in over 0.34 s (translateX from -14 px): a rect read while it moves is off by up to that much, and the head and the
-    // rows used to be read in separate calls. Wait for the slide to end, then read the head and every row in the one call.
-    await page.waitForFunction(() => {
-      const sheet = document.querySelector('.sheet.open');
-      return !!sheet && getComputedStyle(sheet).transform === 'none' && getComputedStyle(sheet).opacity === '1' && sheet.getAnimations({ subtree: true }).every((a) => a.playState !== 'running');
+    check((await ip.locator('.check-row.s-fail .status-word').first().textContent()) === 'failed' && (await ip.locator('.check-row.s-fail .status-shape').count()) === 2, 'each status is a word with a small shape');
+    check(((await ip.locator('.sheet-title').textContent()) ?? '').trim() === 'Failed the scope and the review', 'the title reads Failed the scope and the review');
+    const inspShell = await page.evaluate(() => {
+      const root = document.querySelector<HTMLElement>('.sheet.insppage')!;
+      const faces = [...root.querySelectorAll<HTMLElement>('.sheet-head *, .sheet-body *')].filter((e) => /Plex|Newsreader/.test(getComputedStyle(e).fontFamily)).map((e) => `${e.tagName.toLowerCase()}.${e.getAttribute('class') ?? ''}`);
+      const ticks = root.querySelectorAll('.ip-ticks rect');
+      return {
+        panel: root.classList.contains('os-panel') && root.classList.contains('os-page'),
+        trail: (root.querySelector('.os-trail')?.textContent ?? '').replace(/\s+/g, ''),
+        reads: (root.querySelector('.fp-head-reads')?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+        ticks: ticks.length,
+        on: root.querySelectorAll('.ip-ticks rect.on').length,
+        faces,
+      };
     });
-    const tracks = await page.locator('.insppage .checks .check-row').evaluateAll((rows) => {
-      const head = rows[0].closest('table')!.querySelector('th.c-time')!.getBoundingClientRect().left;
-      return rows.map((tr) => {
-        // No function is defined in here: the bundler's name helper would not exist in the page.
-        const st = tr.querySelector('.c-status')!.getBoundingClientRect();
-        const nm = tr.querySelector('.c-name')!.getBoundingClientRect();
-        const dt = tr.querySelector('.c-detail')!.getBoundingClientRect();
-        const tm = tr.querySelector('.c-time')!.getBoundingClientRect();
-        const fd = tr.querySelector('.c-fold')!.getBoundingClientRect();
-        return { apart: nm.left >= st.right - 1 && dt.left >= nm.right - 1 && tm.left >= dt.right - 1 && tm.width > 30, level: Math.abs(fd.bottom - st.bottom) < 1, top: Math.min(st.top, nm.top, dt.top, tm.top), bottom: Math.max(st.bottom, nm.bottom, dt.bottom, tm.bottom), time: tm.left, head };
-      });
-    });
-    check(tracks.length === 8 && tracks.every((t) => t.apart), 'each check keeps its result, name, finding and time in their own column tracks');
-    check(tracks.every((t) => Math.abs(t.time - t.head) < 1), 'the Took column stands under its head');
-    // Five fresh opens, read the moment the rows exist and with no wait for the slide: head and rows in one call, so the column stays under its head.
-    let steady = 0;
-    for (let i = 0; i < 5; i++) {
-      await go(page, '#/');
-      await go(page, `#/inspections/${insp.id}`);
-      await page.locator('.insppage .checks .check-row').nth(7).waitFor();
-      const off = await page.locator('.insppage .checks .check-row').evaluateAll((rows) => {
-        const head = rows[0].closest('table')!.querySelector('th.c-time')!.getBoundingClientRect().left;
-        return Math.max(...rows.map((tr) => Math.abs(tr.querySelector('.c-time')!.getBoundingClientRect().left - head)));
-      });
-      if (off < 1) steady++;
-    }
-    check(steady === 5, `the Took column stood under its head on each of five fresh opens (${steady} of 5)`);
-    check(tracks.every((t, i) => i === 0 || t.top >= tracks[i - 1].bottom - 1), 'the rows stand one under the next, with no two drawn together');
-    check(tracks.every((t) => t.level), 'the hairline runs unbroken across the fold cell, empty or not');
-    await page.locator('.insppage .check-row[data-check="test"] .check-log-btn').click();
-    check(/ℹ pass 99/.test((await page.locator('.insppage .check-log').first().textContent()) ?? ''), 'a check folds open to its log');
-    const span = await page.locator('.insppage .checks .check-log-row td').evaluate((td) => {
-      const t = td.closest('table')!.getBoundingClientRect();
-      const b = td.getBoundingClientRect();
-      return { full: b.left <= t.left + 1 && b.right >= t.right - 1, below: b.top >= (td.closest('tbody')!.querySelector('.check-row[data-check="test"] .c-name') as HTMLElement).getBoundingClientRect().bottom - 1 };
-    });
-    check(span.full && span.below, 'the open Log row spans every track, under its check');
+    check(inspShell.panel && /^Jobs\/[\w-]+(#\d+)?\/Inspection$/.test(inspShell.trail) && inspShell.faces.length === 0, `the inspection is on the page shell, no old face left (${JSON.stringify({ ...inspShell, faces: inspShell.faces.slice(0, 4) })})`);
+    check(/^failed\s*6 of 8\s*checks passed/.test(inspShell.reads) && inspShell.ticks === 8 && inspShell.on === 6, `its head reads the verdict and its checks as a strip of ticks (${inspShell.reads}; ${inspShell.on} of ${inspShell.ticks})`);
+    // The rows stand one under the next, none drawn over another.
+    const rowsApart = await ip.locator('.check-row').evaluateAll((rows) => rows.map((r) => r.getBoundingClientRect()).every((b, i, all) => i === 0 || b.top >= all[i - 1].bottom - 1));
+    check(rowsApart, 'the checks stand one under the next');
+    // A check's log opens in the terminal, as text; Escape hands focus back to its key.
+    const logKey = ip.locator('.check-row[data-check="test"] .check-log-btn');
+    await logKey.click();
+    check(await within(page, 3000, async () => (await term3.isVisible()) && /ℹ pass 99/.test((await term3.locator('.check-log').first().textContent()) ?? '')), 'a check’s log reads in the terminal');
+    check(/^Tests, the log$/.test(((await term3.locator('.os-sr').textContent()) ?? '').trim()), `titled by its check (${await term3.locator('.os-sr').textContent()})`);
+    await page.keyboard.press('Escape');
+    check(await within(page, 2000, async () => (await term3.isHidden()) && (await page.evaluate(() => document.activeElement?.classList.contains('check-log-btn') ?? false))), 'Escape closes it and hands focus back to the check’s Log key');
 
     // A notice the city makes for itself stands at the lower left beside the sheet, over no part of it, and fades.
     await page.evaluate(() => (window as unknown as { __palimpsest: { say(t: string, k?: string): void } }).__palimpsest.say('The city stepped down to medium quality: 41 fps and 13.2M triangles from home.', 'quality'));
@@ -373,42 +412,59 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
     check(await within(page, 1500, async () => (await visibility()) === 'visible'), 'the mark shows the line again');
     await headNotice.locator('.city-notice-recall').click();
     await within(page, 1500, async () => (await visibility()) === 'hidden');
-    check((await page.locator('.insppage .insp-concerns li').count()) === 3, 'the reviewer’s concerns are listed');
-    check((await page.locator('.insppage .insp-out-path').allTextContents()).join('|') === '.github/workflows/ci.yml' && (await page.locator('.insppage .insp-out-why').textContent())?.trim() === 'is never in scope (.github/workflows/**)', 'the scope names the file outside it, from the check\u2019s own field');
-    check(/rebuild banner is legible/.test((await page.locator('.insppage .insp-design .insp-note').textContent()) ?? ''), 'the judge\u2019s notes show from the check\u2019s own field');
+    check((await ip.locator('.insp-concerns li').count()) === 3, 'the reviewer’s concerns are listed');
+    check(/^reviewed by /.test(((await ip.locator('.ip-reviewer-line').textContent()) ?? '').trim()), `the reviewer's model and what its review allows, in the engine's words (${await ip.locator('.ip-reviewer-line').textContent().catch(() => '')})`);
+    check((await ip.locator('.insp-out-path').allTextContents()).join('|') === '.github/workflows/ci.yml' && (await ip.locator('.insp-out-why').textContent())?.trim() === 'is never in scope (.github/workflows/**)', 'the scope names the file outside it, from the check’s own field');
+    check(/rebuild banner is legible/.test((await ip.locator('.insp-design .insp-note').textContent()) ?? ''), 'the judge’s notes show from the check’s own field');
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'inspection-report.png') });
-    await page.locator('.insppage .insp-design').scrollIntoViewIfNeeded();
-    const loaded = await within(page, 5000, async () => (await page.locator('.insppage .insp-img').evaluateAll((imgs) => imgs.filter((i) => (i as HTMLImageElement).naturalWidth > 0).length)) === 4);
-    check(loaded, 'the design shows before and after side by side for each route');
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: join(shots, 'inspection-design.png') });
+    // The design: a row a route, its before and after shots read side by side in the terminal.
+    const routes = ip.locator('.insp-route-row');
+    check((await routes.count()) === 2, `the design lists its routes (${await routes.count()})`);
+    let loaded = 0;
+    for (let i = 0; i < (await routes.count()); i++) {
+      await routes.nth(i).locator('.insp-shots-btn').click();
+      if (await within(page, 5000, async () => (await term3.locator('.insp-img').evaluateAll((imgs) => imgs.filter((x) => (x as HTMLImageElement).naturalWidth > 0).length)) === 2)) loaded += 2;
+      if (i === 0) {
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shots, 'inspection-design.png') });
+      }
+      await page.keyboard.press('Escape');
+      await within(page, 2000, async () => term3.isHidden());
+    }
+    check(loaded === 4, `the design shows before and after side by side for each route (${loaded} shots)`);
 
-    // A 20,000 line patch keeps only the rows near the view in the page.
+    // A 20,000 line patch keeps only the rows near the view in the terminal.
     const other = sd.runs.find((r) => r.outcome === 'merged');
     recorder.at('run');
     if (other) {
       const big = ['diff --git a/src/big.ts b/src/big.ts', '--- a/src/big.ts', '+++ b/src/big.ts', '@@ -0,0 +1,20000 @@', ...Array.from({ length: 20_000 }, (_, i) => `+export const line${i} = ${i};`)].join('\n');
       writeFileSync(join(paths().runs, other.id, 'diff.patch'), `${big}\n`);
       await go(page, `#/runs/${other.id}`);
-      check(await within(page, 6000, async () => (await page.locator('.runpage .diff-block').count()) === 101), `a 20,000 line diff stands as blocks (${await page.locator('.runpage .diff-block').count()})`);
-      const drawn = await page.locator('.runpage .diff-line').count();
+      check(await within(page, 6000, async () => (await rp2.locator('.rn-file').count()) === 1), 'a one-file change is one row');
+      await rp2.locator('.rn-read-file').click();
+      check(await within(page, 6000, async () => (await term2.locator('.diff-block').count()) === 101), `a 20,000 line diff stands as blocks (${await term2.locator('.diff-block').count()})`);
+      // The terminal's body is the blocks' scroll root: they draw a frame after it stands.
+      await within(page, 3000, async () => (await term2.locator('.diff-line').count()) > 0);
+      const drawn = await term2.locator('.diff-line').count();
       check(drawn > 0 && drawn <= 1200, `only the blocks near the view are drawn (${drawn} rows)`);
-      await page.locator('.runpage .sheet-body').evaluate((b) => {
+      await term2.locator('.os-terminal-body').evaluate((b) => {
         b.scrollTop = b.scrollHeight;
       });
-      check(await within(page, 4000, async () => (await page.locator('.runpage .diff-text', { hasText: 'line19999 ' }).count()) === 1), 'scrolling to its end draws the last line');
-      check((await page.locator('.runpage .diff-line').count()) <= 1200, `and the top blocks are emptied again (${await page.locator('.runpage .diff-line').count()} rows)`);
+      check(await within(page, 4000, async () => (await term2.locator('.diff-text', { hasText: 'line19999 ' }).count()) === 1), 'scrolling to its end draws the last line');
+      check((await term2.locator('.diff-line').count()) <= 1200, `and the top blocks are emptied again (${await term2.locator('.diff-line').count()} rows)`);
       // Find in the page reaches an emptied row: the block keeps its lines hidden until found, and a search that
       // lands there draws it (Phase 5 Task 17).
-      const top = page.locator('.runpage .diff-block').first();
+      const top = term2.locator('.diff-block').first();
       const kept = await top.evaluate((b) => {
         const t = b.querySelector('.diff-find');
         return { hidden: t?.getAttribute('hidden') ?? null, rows: b.querySelectorAll('.diff-line').length, text: t?.textContent ?? '' };
       });
       check(kept.rows === 0 && kept.hidden === 'until-found' && kept.text.includes('export const line5 = 5;'), `an emptied block keeps its lines for find in the page (${kept.rows} rows, hidden ${kept.hidden})`);
       await top.locator('.diff-find').evaluate((t) => t.dispatchEvent(new Event('beforematch')));
-      check(await within(page, 3000, async () => (await page.locator('.runpage .diff-text', { hasText: 'line5 = 5;' }).count()) === 1), 'a search that lands on it draws its rows');
+      check(await within(page, 3000, async () => (await term2.locator('.diff-text', { hasText: 'line5 = 5;' }).count()) === 1), 'a search that lands on it draws its rows');
+      await page.keyboard.press('Escape');
+      await within(page, 2000, async () => term2.isHidden());
     }
 
     // ------------------------------------------------------------ the job page's other writes, on jobs planted here
@@ -504,6 +560,67 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
       await jp.locator('.job-bidding').scrollIntoViewIfNeeded();
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(shots, 'job-states.png') });
+    }
+
+    // ------------------------------------------------------------ this week's engine states on the run and inspection pages (Task 18)
+    // Planted in the test's own home after the economy's clock is done: a change parked for a reviewer, and a held
+    // job's run whose inspection ran a check out of its baseline-sized cap, found flaky tests and a Claude review, and
+    // whose shipping notes say main moved. Taken out of the home after. These pages only read.
+    {
+      const { openDb } = await import('../engine/db.js');
+      const { record } = await import('../engine/ledger.js');
+      const { NEEDS_UNSANDBOXED } = await import('../engine/market/runs.js');
+      const db = openDb();
+      const at = new Date().toISOString();
+      const job = (id: string, status: Job['status'], patch: Partial<Job>): Job => {
+        const j: Job = { id, repo: 'lantern/assay-kit', source: 'manual', issue: null, url: null, title: id, body: '', scope: [], acceptance: [], tier: 'low', value: 20, status, attempts: 1, postedAt: at, bidsCloseAt: null, awardedBid: null, runId: null, floorId: null, closedAt: null, excludedFirms: [], haltedFrom: null, ...patch };
+        db.prepare('INSERT OR REPLACE INTO jobs (id, repo, status, json, key) VALUES (?, ?, ?, ?, NULL)').run(j.id, j.repo, j.status, JSON.stringify(j));
+        return j;
+      };
+      const runRow = (id: string, jobId: string, patch: Record<string, unknown>): void => {
+        const r = { id, jobId, bidId: `bid-${id}`, agentId: 'uitest-agent', firmId: 'uitest-firm', repo: 'lantern/assay-kit', model: 'claude:haiku', branch: `palimpsest/${jobId}`, dir: null, baseSha: null, headSha: null, stage: 'done', outcome: 'failed', endedReason: null, progress: { toolCalls: 12, filesChanged: 1, testsRun: 40, turns: 6, weightedTokens: 0, credits: 1.5, refusals: 0 }, startedAt: new Date(Date.now() - 50 * 60_000).toISOString(), endedAt: at, prNumber: null, prUrl: null, mergeSha: null, inspectionId: null, scar: false, unattended: false, ...patch };
+        db.prepare('INSERT OR REPLACE INTO runs (id, job_id, repo, stage, json) VALUES (?, ?, ?, ?, ?)').run(id, jobId, r.repo, String(r.stage), JSON.stringify(r));
+      };
+      const parkedJob = job('job-uitest-run-parked', 'inspecting', { title: 'Planted change waiting for a reviewer', runId: 'run-uitest-parked' });
+      runRow('run-uitest-parked', parkedJob.id, { stage: 'awaiting-reviewer', outcome: null, endedAt: null, reviewWait: { since: at, reason: 'every reviewer from another firm is busy or paused', checks: [], diff: { files: [], lines: 0, sha256: '', patchPath: '' }, reviewChars: 900 } });
+      const heldJob = job('job-uitest-run-held', 'halted', { title: 'Planted held job with a capped check', haltedFrom: 'inspecting', haltNote: NEEDS_UNSANDBOXED, runId: 'run-uitest-held' } as Partial<Job>);
+      runRow('run-uitest-held', heldJob.id, { inspectionId: 'insp-uitest-held' });
+      const checksOf = [
+        { name: 'install', status: 'pass', detail: 'npm ci', durationMs: 20_000, logPath: null, testsRun: null },
+        { name: 'test', status: 'pass', detail: 'npm test', durationMs: 70_000, logPath: null, testsRun: 40, flakyTests: ['berth sorts by local day'] },
+        { name: 'build', status: 'fail', detail: 'npm run build was stopped', durationMs: 23 * 60_000, logPath: null, testsRun: null, inconclusive: 'timed out', limitMs: 23 * 60_000 },
+        { name: 'review', status: 'pass', detail: 'Approved.', durationMs: 40_000, logPath: null, testsRun: null, notes: 'reads well' },
+      ];
+      db.prepare('INSERT OR REPLACE INTO inspections (id, run_id, json) VALUES (?, ?, ?)').run('insp-uitest-held', 'run-uitest-held', JSON.stringify({ id: 'insp-uitest-held', runId: 'run-uitest-held', jobId: heldJob.id, repo: 'lantern/assay-kit', reviewerAgentId: 'uitest-agent', reviewerFirmId: 'uitest-firm', reviewerModel: 'claude:sonnet', checks: checksOf, passed: false, pushable: false, design: null, cost: 0.3, at, inconclusive: 'The build check ran out of its 23 minute limit' }));
+      record('run.note', { runId: 'run-uitest-held', jobId: heldJob.id, repo: 'lantern/assay-kit', note: 'main moved since the checks ran, so the change waits for you', at });
+      try {
+        const rp3 = page.locator('.sheet.runpage');
+        await go(page, '#/runs/run-uitest-parked');
+        check(await within(page, 5000, async () => ((await rp3.locator('.fp-head-reads .os-readout').first().textContent()) ?? '').trim() === 'waiting for a reviewer'), `a parked change reads waiting for a reviewer (${await rp3.locator('.fp-head-reads .os-readout').first().textContent().catch(() => '')})`);
+        check(/^Checks passed, waiting for a reviewer since \d\d:\d\d: every reviewer from another firm is busy or paused\./.test((await rp3.locator('.rn-parked').textContent()) ?? ''), `with the engine's wait note (${await rp3.locator('.rn-parked').textContent().catch(() => '')})`);
+        check((await rp3.locator('.rn-life .jp-life-seg[data-state="now"]').getAttribute('data-stage')) === 'inspecting', 'its rail stands at inspecting');
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shots, 'run-parked.png') });
+        await go(page, '#/runs/run-uitest-held');
+        check(await within(page, 5000, async () => ((await rp3.locator('.rn-held').textContent()) ?? '') === NEEDS_UNSANDBOXED), 'a held job’s run shows the engine’s note word for word');
+        check(await within(page, 3000, async () => ((await rp3.locator('.rn-ship-note[data-kind="moved"]').textContent()) ?? '') === 'main moved since the checks ran, so the change waits for you'), 'and its shipping note, in the engine’s words');
+        check(/flaky: passed on a second run: berth sorts by local day/.test((await rp3.locator('.rn-verdict').textContent()) ?? ''), 'the flaky tests are named under its verdict');
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shots, 'run-states.png') });
+        await go(page, '#/inspections/insp-uitest-held');
+        const ip2 = page.locator('.sheet.insppage');
+        check(await within(page, 5000, async () => (await ip2.locator('.check-row').count()) === 4), 'the planted inspection opens');
+        check(((await ip2.locator('.check-row[data-check="build"] .ip-note').textContent()) ?? '') === 'The build check ran out of its 23 minute limit', `a check out of time says its baseline-sized cap (${await ip2.locator('.check-row[data-check="build"] .ip-note').textContent().catch(() => '')})`);
+        check(((await ip2.locator('.check-row[data-check="test"] .ip-note').textContent()) ?? '') === 'flaky: passed on a second run: berth sorts by local day', 'flaky tests are named on the test row');
+        check(((await ip2.locator('.ip-reviewer-line').textContent()) ?? '').trim() === 'reviewed by claude:sonnet, a Claude model; a Claude review can merge a change by itself', 'a Claude review says it may merge the change by itself');
+        check(((await ip2.locator('.rn-held').textContent()) ?? '') === NEEDS_UNSANDBOXED, 'and the held job’s note stands in its head');
+        await page.waitForTimeout(300);
+        await page.screenshot({ path: join(shots, 'inspection-states.png') });
+      } finally {
+        db.prepare("DELETE FROM inspections WHERE id = 'insp-uitest-held'").run();
+        db.prepare("DELETE FROM runs WHERE id IN ('run-uitest-parked', 'run-uitest-held')").run();
+        db.prepare("DELETE FROM jobs WHERE id IN ('job-uitest-run-parked', 'job-uitest-run-held')").run();
+      }
     }
 
     // Fly to the floor: the city comes back and goes to it.

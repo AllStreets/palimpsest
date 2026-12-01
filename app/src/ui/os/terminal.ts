@@ -90,9 +90,12 @@ export function createTerminal(parent: HTMLElement, onClose: () => void, city?: 
       onClose();
       return;
     }
-    // Focus stays in the dialog: Tab goes round its two stops, the log and Close.
+    // Focus stays in the dialog: Tab goes round its stops, the log, the keys the caller set in it (a run log's Hold,
+    // a tool call's fold, a file's fold) and Close.
     if (e.key === 'Tab') {
-      const stops: HTMLElement[] = [body, close];
+      const found = typeof body.querySelectorAll === 'function' ? [...body.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], [tabindex="0"]')] : [];
+      const inside = found.filter((n) => !n.closest('[hidden]') && n.getClientRects().length > 0);
+      const stops: HTMLElement[] = [body, ...inside, close];
       const at = stops.indexOf(document.activeElement as HTMLElement);
       e.preventDefault();
       const next = at < 0 ? 0 : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;

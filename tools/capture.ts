@@ -1990,7 +1990,10 @@ function shots(city: District[]): Record<string, (page: Page) => Promise<void>> 
     async 'run-log'(page) {
       // The live run's first view: its stage, its figures and the transcript's tail together.
       const running = await runningHarbor(page);
-      await openHash(page, `#/runs/${running.runId}`, '.runpage .run-log .log-row');
+      // Read in terminal mode since stage 5 Task 18: the page, then its log opened over the held city.
+      await openHash(page, `#/runs/${running.runId}`, '.runpage .run-read-log');
+      await page.locator('.runpage .run-read-log').click();
+      await page.waitForSelector('.os-terminal.rn-term .run-log .log-row', { timeout: 15_000 });
       await page.waitForTimeout(800);
       await shoot(page, 'run-log');
       await openHash(page, '#/', 'body[data-route="city"]');
