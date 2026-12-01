@@ -132,6 +132,9 @@ export const BID_SYNC_MS = 20_000;
 /** Inconclusive inspections a job may have in a row before it leaves the board (controller ruling, Task 15). */
 export const MAX_INCONCLUSIVE = 2;
 export const NEEDS_REVIEWER = 'needs a reviewer: too large or no reviewer available';
+/** The hold note for a job whose tests need a nested sandbox-exec, which the inspection's own sandbox refuses. */
+export const NEEDS_UNSANDBOXED =
+  "held: this job's tests start their own sandbox-exec, which the inspection's sandbox refuses, so the city cannot check the work. Run them by hand or change the job, then resume it.";
 /** Runs of one job in a row the engine itself may end before the job is held instead of reposted (each round costs bids). */
 export const MAX_ENGINE_FAILURES = 3;
 /** The hold note for a job the engine keeps failing on, for his brief and the job page. */
@@ -847,6 +850,24 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     st.toolStage = 'checks';
     st.egress.setStage('checks', hostsFor('checks', ecosystems, null));
     const inspection = await guarded(st, config.inspect(st.run, st.job, st.repo, diff, st.lease, { log, egress: st.egress }));
+    // The job's tests start their own sandbox-exec (or /bin/ps), which the inspection's sandbox refuses: the city
+    // cannot check this work, and no other firm's run would fare better. Not the firm's failure (no scar, no
+    // attempt, no exclusion, refunded as an engine fault), and the job is held for him at once, not reposted.
+    if (!inspection.passed && inspection.inconclusive && inspection.checks.some((c) => unanswered(c) && c.inconclusive === 'nested sandbox') && !st.lease.signal.aborted) {
+      st.run = { ...st.run, inspectionId: inspection.id };
+      saveRun(st.run);
+      const ended = end(st, 'crashed', `The inspection could not reach a verdict: ${inspection.inconclusive}`, { job: 'none' });
+      try {
+        const cur = storedJob(st.job.id);
+        if (cur && cur.runId === st.run.id && LIVE_JOB.includes(cur.status)) {
+          transition(cur, 'halted', { runId: null, awardedBid: null, bidsCloseAt: null, haltNote: NEEDS_UNSANDBOXED });
+          record('run.note', { runId: st.run.id, jobId: st.job.id, repo: st.run.repo, note: NEEDS_UNSANDBOXED, at: iso() });
+        }
+      } catch (err) {
+        engineLog(st, `[palimpsest] the job could not be held: ${errText(err)}`);
+      }
+      return ended;
+    }
     // A check that never answered (out of its time cap, or refused) is the engine's own failure, like a failed
     // install: no scar, no attempt, the firm not excluded, and the job held once the engine has failed it
     // MAX_ENGINE_FAILURES times in a row.

@@ -49,6 +49,7 @@ import {
   type SchedulerDeps,
 } from '../engine/market/runs.js';
 import { emptyChecks } from '../engine/guild/checks.js';
+import { engineFault } from '../engine/market/treasury.js';
 import { patchSettings } from '../engine/settings.js';
 import { CHECKS_UNKNOWN, getRepo, updateRepoMarket } from '../engine/repos.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
@@ -757,6 +758,50 @@ test("a test check that ran out of the inspection's time is the engine's failure
   assert.equal(ended.length, MAX_ENGINE_FAILURES);
   assert.ok(ended.every((e) => (e.data as { outcome: string }).outcome === 'crashed'));
   assert.ok(!entries().some((e) => e.kind === 'floor.scarred' && (e.data as { jobId?: string }).jobId === j.id));
+});
+
+/** run-158eaf96efe5: the job's own tests start sandbox-exec, which macOS refuses inside the inspection's sandbox. */
+function nestedSandboxInspection(r: Run): Inspection {
+  const test: CheckResult = {
+    name: 'test',
+    status: 'fail',
+    detail: '3 tests fail after the change that passed before: graded code cannot open a socket. npm test exited 1',
+    durationMs: 1_300,
+    logPath: null,
+    testsRun: 131,
+    failingTests: ['graded code cannot open a socket'],
+    sandboxRefused: ['graded code cannot open a socket'],
+    inconclusive: 'nested sandbox',
+  };
+  return { ...inspection(r, false), checks: [test], inconclusive: 'The test check could not run tests that start their own sandbox-exec' };
+}
+
+test('a test check the tool sandbox refused is not the firm\'s failure, and the job is held for him at once, not reposted', async () => {
+  useScript({});
+  makeRepo();
+  const a = addAgent('c1', 'alpha', 'claude:sonnet');
+  const { job: j } = awarded(FULL, a);
+  const s = createScheduler(deps({ inspect: async (r) => nestedSandboxInspection(r) }).deps);
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(j.id);
+  assert.equal(r.outcome, 'crashed', 'the firm did not fail: the city could not run its tests');
+  assert.equal(r.scar, false);
+  assert.ok(engineFault(r), 'an engine fault, so the treasury refunds the run');
+  const after = job(j.id) as Job;
+  assert.equal(after.attempts, 0, 'no attempt spent');
+  assert.deepEqual(after.excludedFirms, [], 'the firm is not excluded');
+  assert.equal(after.status, 'halted', 'held for him on the first such run, never back on the board');
+  assert.match(after.haltNote ?? '', /sandbox-exec/);
+  assert.doesNotMatch(after.haltNote ?? '', /—|--|\n/);
+  assert.equal(getRepo(FULL)!.strikes, 0, 'no strike against the repo');
+  assert.ok(!entries().some((e) => e.kind === 'floor.scarred' && (e.data as { jobId?: string }).jobId === j.id));
+  assert.ok(entries().some((e) => e.kind === 'run.note' && (e.data as { jobId?: string; note?: string }).jobId === j.id));
+  // Another tick bids nothing on it.
+  await s.tick();
+  await s.idle();
+  assert.equal(runsOf(j.id).length, 1);
+  assert.equal(job(j.id)?.status, 'halted');
 });
 
 test('a timed-out test check beside a real failure is still the firm\'s failure', async () => {
