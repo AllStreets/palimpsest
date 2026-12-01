@@ -4540,6 +4540,50 @@ async function qualityDropChecks(page: Page, errors: string[]): Promise<void> {
   check(fresh.length === 0, `stepping down to medium leaves no errors${fresh.length ? `: ${fresh.join(' | ')}` : ''}`);
 }
 
+/** The run's console errors and uncaught page errors; a clean run ends with none. */
+const consoleErrors: string[] = [];
+
+/** What excuseStatus listens on: a Playwright page, or a stand-in in a test. */
+interface Responses {
+  on(event: 'response', fn: (r: { status(): number }) => void): unknown;
+  off(event: 'response', fn: (r: { status(): number }) => void): unknown;
+}
+
+/**
+ * Runs `during` and then takes out of `errors` one "status of <status>" console
+ * line for each <status> response the page saw while it ran: a refusal a check
+ * provokes on purpose shows in the console as a failed load, and only those
+ * are excused, never one from before or after. Returns how many it excused.
+ */
+export async function excuseStatus(errors: string[], page: Responses, status: number, during: () => Promise<unknown>): Promise<number> {
+  let seen = 0;
+  const count = (r: { status(): number }): void => {
+    if (r.status() === status) seen++;
+  };
+  // Only lines logged from here on: one from before the call is never taken for its refusal.
+  const from = errors.length;
+  page.on('response', count);
+  try {
+    await during();
+  } finally {
+    page.off('response', count);
+  }
+  const line = new RegExp(`status of ${status}\\b`);
+  let excused = 0;
+  for (let i = 0; i < seen; i++) {
+    const k = errors.findIndex((t, j) => j >= from && line.test(t));
+    if (k < 0) break;
+    errors.splice(k, 1);
+    excused++;
+  }
+  return excused;
+}
+
+/** The run's own 409 excusal: the refusals `during` provokes on purpose leave the console check clean. */
+export async function excuse409(page: Page, during: () => Promise<unknown>): Promise<void> {
+  await excuseStatus(consoleErrors, page, 409, during);
+}
+
 async function main(): Promise<void> {
   if (!existsSync(join(DIST, 'index.html'))) {
     throw new Error('dist/index.html missing: run npm run build first');
@@ -4613,7 +4657,6 @@ async function main(): Promise<void> {
     await splashChecks(browser);
     await kitFailureChecks(browser);
     const page = await browser.newPage({ viewport: VIEWPORT, deviceScaleFactor: Number(process.env.UI_DPR ?? 1) });
-    const consoleErrors: string[] = [];
     page.on('console', (m) => {
       if (m.type() === 'error' && !(abortingRequests && /net::ERR_(FAILED|CONNECTION_REFUSED)/.test(m.text()))) consoleErrors.push(m.text());
     });
@@ -4655,6 +4698,8 @@ async function main(): Promise<void> {
     // UI_ONLY=repos: the Repos screen's checks, its contract and its market part (screens redesign stage 4 Task 8's rounds).
     // UI_ONLY=firms: the firms list, a firm's page and the agent page (screens redesign stage 4 Task 9's rounds).
     // UI_ONLY=jobs: the job board's checks and its act-call contract (screens redesign stage 4 Task 6's rounds).
+    // UI_ONLY=treasury: the treasury and the daily report on the sample economy (screens redesign stage 5's rounds).
+    // UI_ONLY=settings: the Settings screen's checks on the sample city, before the economy (screens redesign stage 5's rounds).
     // UI_ONLY=brief: the Brief's checks and its act-call contract, then autonomy in it (screens redesign Task 17).
     // UI_ONLY=autonomy: his autonomy in the brief, Settings, the district page and a job page (Task 31's rounds).
     // UI_ONLY=schoolsettings: the school's settings and its spend in the treasury (Task 32's rounds).
@@ -4675,7 +4720,7 @@ async function main(): Promise<void> {
     // UI_ONLY=perfpass: the home guard on both tiers and a step down to medium in the middle of a ride (Phase 5 Task 15).
     // UI_ONLY=textures: the first city frame within 4 s over five cold loads, and SSIM 0.98 against the original textures (UI_TEXTURE_BASE) at four views (Task 14).
     const brandOnly = process.env.UI_ONLY === 'brand';
-    const spireOnly = ['brief', 'jobs', 'firms', 'spire', 'revival', 'ribbon', 'tour', 'dossier', 'budget', 'campus', 'school', 'schoolscreen', 'autonomy', 'schoolsettings', 'lineage', 'street', 'people', 'traffic', 'close', 'haze', 'far', 'market', 'trees', 'lens', 'cull', 'hitches', 'textures', 'plates', 'perfpass'].includes(process.env.UI_ONLY ?? '');
+    const spireOnly = ['brief', 'jobs', 'firms', 'spire', 'revival', 'ribbon', 'tour', 'dossier', 'budget', 'campus', 'school', 'schoolscreen', 'autonomy', 'schoolsettings', 'lineage', 'street', 'people', 'traffic', 'close', 'haze', 'far', 'market', 'trees', 'lens', 'cull', 'hitches', 'textures', 'plates', 'perfpass', 'treasury', 'settings'].includes(process.env.UI_ONLY ?? '');
     if (brandOnly && ready) {
       await brandChecks(page);
       // The every-screen and palette checks expect firms and agents (the firms screen's rows, the palette's tally and firm), so the economy is laid over the city first, as the full run has it by then.
@@ -4693,31 +4738,26 @@ async function main(): Promise<void> {
       await siteChecks(page);
       await reposChecks(page);
       await earnedChecks(page);
-      const marketRefusals = await marketChecks(page, check, SHOTS);
-      for (let i = 0; i < marketRefusals; i++) {
-        const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
-        if (k >= 0) consoleErrors.splice(k, 1);
-      }
+      await excuse409(page, () => marketChecks(page, check, SHOTS));
+    } else if (process.env.UI_ONLY === 'settings' && ready) {
+      // The Settings screen alone (screens redesign stage 5's rounds), where the full run takes it: on the sample
+      // city, before the economy, against the temp claude settings file.
+      await settingsChecks(page, claudeSettingsPath);
     } else if (spireOnly && ready) {
       await measureFps(page);
       await earnedChecks(page);
       if (process.env.UI_ONLY === 'schoolscreen') {
         await schoolChecks(page, check, SHOTS);
+      } else if (process.env.UI_ONLY === 'treasury') {
+        // The treasury and the daily report alone (screens redesign stage 5's rounds), on the sample economy.
+        await treasuryChecks(page, check, SHOTS);
       } else if (process.env.UI_ONLY === 'lineage') {
         await lineageChecks(page, check, SHOTS);
       } else if (process.env.UI_ONLY === 'schoolsettings') {
-        const refused = await schoolSettingsChecks(page, check, SHOTS, DIST);
-        for (let i = 0; i < refused; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 400/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuseStatus(consoleErrors, page, 400, () => schoolSettingsChecks(page, check, SHOTS, DIST));
       } else if (process.env.UI_ONLY === 'jobs') {
         // The job board alone (screens redesign stage 4 Task 6's rounds): its checks and its act-call contract.
-        const jobRefusals = await jobBoardChecks(page, check, SHOTS);
-        for (let i = 0; i < jobRefusals; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuse409(page, () => jobBoardChecks(page, check, SHOTS));
       } else if (process.env.UI_ONLY === 'firms') {
         // The Firms list, a firm's page and the agent page alone (screens redesign stage 4 Task 9's rounds). Lodestar's
         // dark tower is sold first, as darkTowerChecks sells it in the full run, so the list meets it sold.
@@ -4727,17 +4767,9 @@ async function main(): Promise<void> {
       } else if (process.env.UI_ONLY === 'brief') {
         // The Brief alone (screens redesign Task 17's rounds): its checks and the act-call contract, then autonomy in it.
         await briefChecks(page, check, SHOTS);
-        const briefRefusals = await autonomyChecks(page, check, SHOTS);
-        for (let i = 0; i < briefRefusals; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuse409(page, () => autonomyChecks(page, check, SHOTS));
       } else if (process.env.UI_ONLY === 'autonomy') {
-        const grantRefusals = await autonomyChecks(page, check, SHOTS);
-        for (let i = 0; i < grantRefusals; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuse409(page, () => autonomyChecks(page, check, SHOTS));
       } else if (process.env.UI_ONLY === 'campus') {
         await campusChecks(page, 'high');
         await page.evaluate('window.__palimpsest.dropQuality()');
@@ -4913,11 +4945,7 @@ async function main(): Promise<void> {
         await darkTowerChecks(page);
         await exchangeChecks(page);
         // The job board (Task 36): a refusal it provokes on purpose shows in the console as a failed 409, excused here.
-        const refusals = await jobBoardChecks(page, check, SHOTS);
-        for (let i = 0; i < refusals; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuse409(page, () => jobBoardChecks(page, check, SHOTS));
         // The job, run and inspection pages (Task 37).
         await detailChecks(page, check, SHOTS);
         // The firms list, a firm's page and the agent page (Task 38).
@@ -4928,36 +4956,20 @@ async function main(): Promise<void> {
         // The school screen, full (Phase 4 Task 30); its empty variant runs on the empty home at the end.
         await schoolChecks(page, check, SHOTS);
         // The school's settings and its spend in the treasury (Phase 4 Task 32): the refusals it provokes are 400s, excused.
-        const schoolRefusals = await schoolSettingsChecks(page, check, SHOTS, DIST);
-        for (let i = 0; i < schoolRefusals; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 400/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuseStatus(consoleErrors, page, 400, () => schoolSettingsChecks(page, check, SHOTS, DIST));
         // Where a school agent came from, on its own page (Phase 4 Task 33).
         await lineageChecks(page, check, SHOTS);
         // The notice stack: one Dismiss each, keyed replacement, recall, the keyboard, and clear of an open sheet (Phase 3 Task 12).
         await noticeChecks(page, check, SHOTS);
         // The market switches on Repos, the district page and the provider settings (Task 40).
         // The Repos screen's stubbed push refusal (Task 8) is a 409 on purpose, excused here.
-        const marketRefusals = await marketChecks(page, check, SHOTS);
-        for (let i = 0; i < marketRefusals; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuse409(page, () => marketChecks(page, check, SHOTS));
         // The README audit on the district page, its own page, proposals with their claims and the scope editor (Phase 3 Task 10).
-        const scopeRefusals = await auditChecks(page, check, SHOTS);
-        for (let i = 0; i < scopeRefusals; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuse409(page, () => auditChecks(page, check, SHOTS));
         // The morning brief: the day's first open, every action in place, a second window (Phase 3 Task 11).
         await briefChecks(page, check, SHOTS);
         // His autonomy in the brief, Settings, the district page and a job page (Phase 4 Task 31).
-        const grantRefusals = await autonomyChecks(page, check, SHOTS);
-        for (let i = 0; i < grantRefusals; i++) {
-          const k = consoleErrors.findIndex((t) => /status of 409/.test(t));
-          if (k >= 0) consoleErrors.splice(k, 1);
-        }
+        await excuse409(page, () => autonomyChecks(page, check, SHOTS));
         await constructionChecks(page);
         await lifecycleChecks(page);
         await silhouetteChecks(page);

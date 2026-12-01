@@ -1,7 +1,8 @@
 /**
  * The screens redesign's harness for any screen (Stage 4): the stills every
  * screen is judged by, and its frame times against the city alone, for Jobs,
- * Repos, Firms and the Cmd+K palette.
+ * Repos, Firms and the Cmd+K palette, and (Stage 5) School, Treasury and
+ * Settings.
  *
  * Starts its own engine in-process on REDESIGN_PORT (4789 by default; 4770
  * and 4771 are refused) with a data home under REDESIGN_HOME (a scratch
@@ -9,20 +10,37 @@
  * economy, and opens the built UI in Chromium on the GPU.
  *
  *   npm run build
- *   REDESIGN_HOME=<scratch> node --no-warnings --import tsx tools/redesign-screens.ts stills <jobs|repos|firms|palette> <out dir>
- *   REDESIGN_HOME=<scratch> node --no-warnings --import tsx tools/redesign-screens.ts frames <jobs|repos|firms|palette> <out dir>
+ *   REDESIGN_HOME=<scratch> node --no-warnings --import tsx tools/redesign-screens.ts stills <screen> <out dir>
+ *   REDESIGN_HOME=<scratch> node --no-warnings --import tsx tools/redesign-screens.ts frames <screen> <out dir>
  *
- * stills, at capture's 1600 x 1000 window and 2x, for screen <s>: <s>.png
- * (over the screens framing), <s>-scrolled.png (its list scrolled to the
- * end), <s>-overview.png (over the overview), <s>-1280.png (a 1280 x 800
- * window), <s>-reduced-motion.png (prefers-reduced-motion emulated, shot
- * early), <s>-hover.png (the pointer on the third row, so its lock and
- * leader show), <s>-closed.png (the city over the first still's framing once
- * the screen has closed). And each screen's extras: jobs-bidding-live.png
- * (one second after a seeded bid lands), repos-search.png ("or" typed),
- * firms-benched.png (a firm planted at -155), palette-query.png ("quick"
- * typed), palette-lock.png ("harbor-ledger" typed: its lock and leader)
- * and palette-over-jobs.png.
+ * where <screen> is jobs, repos, firms, palette, school, treasury or settings.
+ *
+ * stills, at capture's 1600 x 1000 window and 2x, written as WebP (cwebp -q 82,
+ * the PNG removed), for screen <s>: <s>.webp
+ * (over the screens framing), <s>-scrolled (its list scrolled to the end),
+ * <s>-overview (over the overview), <s>-1280 (a 1280 x 800 window),
+ * <s>-reduced-motion (prefers-reduced-motion emulated, shot early),
+ * <s>-hover (the pointer on the third row, so its lock and leader show),
+ * <s>-closed (the city over the first still's framing once the screen has
+ * closed). Then, last, on a page of their own (what they plant would
+ * otherwise show in the stills above), each screen's extras:
+ * jobs-bidding-live (one second after a seeded bid lands), repos-search
+ * ("or" typed), firms-benched (a firm planted at -155), palette-query
+ * ("quick" typed), palette-lock ("harbor-ledger" typed: its lock and leader),
+ * palette-over-jobs; school-net (#/school/nets/master), school-voyage (the
+ * sailing voyage), school-hover-dome (the pointer on the master's row);
+ * treasury-stale (a stale reading planted, so the pause and Resume show),
+ * treasury-open (the first spend row opened to its entries),
+ * treasury-hover-firm (the pointer on a firm's row); settings-caps (scrolled
+ * to the governor), settings-grant-on (a pair granted: its red),
+ * settings-api-on (the API switch on, with a made-up key in the sample
+ * keychain), settings-stopped (the kill switch on). Everything planted goes
+ * through the scratch engine's API on REDESIGN_PORT or its scratch home's
+ * files (the stale reading), never the real home.
+ *
+ * The engine is named a keychain file in its scratch run folder and the
+ * sample keychain stands in front of its spawner (redesign-harness.ts), so
+ * Settings' key routes never reach his login keychain.
  *
  * frames, at perf's 1512 x 890 window and 2x, on high and on medium with the
  * governor held: the city alone from home, then the screen open over the
@@ -30,7 +48,8 @@
  * handle's frameLog. Writes frames-<s>.json, or frames-<s>-uncapped.json with
  * REDESIGN_UNCAPPED=1 (vsync and the frame-rate limit lifted).
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import type { Browser, Page } from 'playwright';
@@ -47,12 +66,18 @@ const HOME_ROOT = redesignHome();
  *   hash: the route it opens at (null: opened by `key` over the city).
  *   open: what shows once it is open.  row: one row of its list.
  *   scroll: the element its list scrolls in.  search: its find field, if any.
+ *   at: the parts its extras point at or open.
+ * School, Treasury and Settings point at their old screens' rows until each
+ * is rebuilt (Stage 5 Tasks 5, 7 and 11 change their own lines).
  */
 const SCREENS = {
   jobs: { hash: '#/jobs', key: null, open: '.sheet.jobs .job-row', row: '.sheet.jobs .job-row', scroll: '.sheet.jobs .sheet-body', search: null },
   repos: { hash: '#/repos', key: null, open: '.sheet.repos .repo-row', row: '.sheet.repos .repo-row', scroll: '.sheet.repos .sheet-body', search: '.sheet.repos .repos-search' },
   firms: { hash: '#/firms', key: null, open: '.sheet.firms .firm-row', row: '.sheet.firms .firm-row', scroll: '.sheet.firms .sheet-body', search: null },
   palette: { hash: null, key: 'Meta+K', open: '.palette:not([hidden])', row: '.palette .palette-row', scroll: '.palette .palette-list', search: '.palette .palette-input' },
+  school: { hash: '#/school', key: null, open: '.sheet.school .net-row', row: '.sheet.school .net-row', scroll: '.sheet.school .sheet-body', search: null, at: { master: '.sheet.school .master-card', net: '.sheet.school .net-page', voyage: '.sheet.school .voyage-page' } },
+  treasury: { hash: '#/treasury', key: null, open: '.sheet.treasury .spend-row', row: '.sheet.treasury .spend-row', scroll: '.sheet.treasury .sheet-body', search: null, at: { stale: '.sheet.treasury .treasury-pause[data-reason="stale"]', open: '.sheet.treasury .spend-row .spend-open:not([disabled])', entries: '.sheet.treasury .spend-entries-row', firm: '.sheet.treasury .spend-row[data-firm]' } },
+  settings: { hash: '#/settings', key: null, open: '.sheet.settings .set-row', row: '.sheet.settings .set-row', scroll: '.sheet.settings .sheet-body', search: null, at: { caps: '.sheet.settings .set-sec.caps', autonomy: '.sheet.settings .set-sec.autonomy', grant: '.sheet.settings .grant-entry', api: '.sheet.settings .prov:has(.apikey-row)', stop: '.sheet.settings .set-sec.stop' } },
 } as const;
 type ScreenName = keyof typeof SCREENS;
 type Screen = (typeof SCREENS)[ScreenName];
@@ -84,14 +109,43 @@ async function openScreen(page: Page, s: Screen, f: Frame, wait = 4500): Promise
   await settle(page);
 }
 
-/** Closes the screen: the palette by Escape, a routed screen back to the city. */
+/** Closes the screen: the palette by Escape, a routed screen back to the city. A screen that will not close throws its first failure. */
 async function closeScreen(page: Page, s: Screen): Promise<void> {
   if (s.hash) await toCity(page);
   else {
     await page.keyboard.press('Escape');
-    await page.waitForSelector(s.open, { state: 'detached', timeout: 10_000 }).catch(() => page.waitForSelector(s.open, { state: 'hidden', timeout: 10_000 }));
+    try {
+      await page.waitForSelector(s.open, { state: 'detached', timeout: 10_000 });
+    } catch (first) {
+      // Hidden, not removed, also counts as closed; if it is neither, the detach's own failure says why.
+      const hidden = await page.waitForSelector(s.open, { state: 'hidden', timeout: 10_000 }).then(() => true, () => false);
+      if (!hidden) throw first;
+    }
     await page.waitForTimeout(900);
   }
+}
+
+/** Scrolls the screen's list so `sel` stands 16 px under its top. */
+async function scrollToPart(page: Page, s: Screen, sel: string): Promise<boolean> {
+  const part = page.locator(sel).first();
+  if ((await part.count()) === 0) return false;
+  await part.evaluate((r, scroller) => {
+    const body = r.closest(scroller) as HTMLElement | null;
+    if (body) body.scrollTop += r.getBoundingClientRect().top - body.getBoundingClientRect().top - 16;
+  }, s.scroll);
+  await page.waitForTimeout(800);
+  return true;
+}
+
+/** A call on the scratch engine (REDESIGN_PORT only); throws on a refusal, so a still never shows what was not planted. */
+async function engine<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  const r = await fetch(`http://127.0.0.1:${PORT}${path}`, {
+    method,
+    headers: { 'x-palimpsest': '1', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`);
+  return (await r.json()) as T;
 }
 
 async function scrollTo(page: Page, s: Screen, where: 'end' | 'top'): Promise<void> {
@@ -153,8 +207,11 @@ async function stills(name: ScreenName, out: string, browser: Browser): Promise<
   const url = pageUrl(PORT);
   const shot = async (page: Page, file: string): Promise<void> => {
     await settle(page);
-    await page.screenshot({ path: join(out, `${file}.png`) });
-    console.log(`  ${file}.png`);
+    const png = join(out, `${file}.png`);
+    await page.screenshot({ path: png });
+    execFileSync('cwebp', ['-quiet', '-q', '82', png, '-o', join(out, `${file}.webp`)]);
+    rmSync(png);
+    console.log(`  ${file}.webp`);
   };
   {
     const page = await browser.newPage({ viewport: STILL_VIEW, deviceScaleFactor: 2 });
@@ -183,7 +240,6 @@ async function stills(name: ScreenName, out: string, browser: Browser): Promise<
     await view(page, f.screens);
     await page.waitForTimeout(1500);
     await shot(page, `${name}-closed`);
-    await extras(name, s, page, f, shot);
     await page.close();
   }
   {
@@ -203,9 +259,17 @@ async function stills(name: ScreenName, out: string, browser: Browser): Promise<
     await shot(page, `${name}-reduced-motion`);
     await page.close();
   }
+  {
+    // The extras last, on a page of their own: what they plant (a stale reading, a grant, the kill switch) stays planted.
+    const page = await browser.newPage({ viewport: STILL_VIEW, deviceScaleFactor: 2 });
+    await ready(page, url);
+    const f = await framings(page, STILL_VIEW.width, STILL_VIEW.height);
+    await extras(name, s, page, f, shot);
+    await page.close();
+  }
 }
 
-/** Each screen's own stills, taken on the first page once its seven are written. */
+/** Each screen's own stills, taken on a fresh page once its seven are written. */
 async function extras(name: ScreenName, s: Screen, page: Page, f: { screens: Frame; overview: Frame }, shot: (page: Page, file: string) => Promise<void>): Promise<void> {
   if (name === 'jobs') {
     await openScreen(page, s, f.screens);
@@ -245,6 +309,12 @@ async function extras(name: ScreenName, s: Screen, page: Page, f: { screens: Fra
       await page.waitForTimeout(800);
     }
     await shot(page, 'firms-benched');
+  } else if (name === 'school') {
+    await schoolExtras(page, f, shot);
+  } else if (name === 'treasury') {
+    await treasuryExtras(page, f, shot);
+  } else if (name === 'settings') {
+    await settingsExtras(page, f, shot);
   } else {
     await openScreen(page, s, f.screens);
     await page.locator(s.search!).fill('quick');
@@ -268,6 +338,113 @@ async function extras(name: ScreenName, s: Screen, page: Page, f: { screens: Fra
     await page.waitForTimeout(1500);
     await shot(page, 'palette-over-jobs');
   }
+}
+
+type Shot = (page: Page, file: string) => Promise<void>;
+type Framed = { screens: Frame; overview: Frame };
+
+/** Opens a screen at a hash of its own (a page under it) and waits for `sel`. */
+async function openAt(page: Page, f: Frame, hash: string, sel: string): Promise<void> {
+  await view(page, f);
+  await page.evaluate((h) => {
+    location.hash = h;
+  }, hash);
+  await page.waitForSelector(sel, { timeout: 15_000 });
+  await park(page);
+  await page.waitForTimeout(4500);
+  await view(page, f);
+  await settle(page);
+}
+
+async function schoolExtras(page: Page, f: Framed, shot: Shot): Promise<void> {
+  const s = SCREENS.school;
+  // The pointer on the master's row: the dome's lock and its leader. First, before a page under the school has set its trail.
+  await openScreen(page, s, f.screens);
+  if (await scrollToPart(page, s, s.at.master)) {
+    await page.locator(s.at.master).first().hover();
+    await page.waitForTimeout(1500);
+    await shot(page, 'school-hover-dome');
+  } else console.log("  school-hover-dome.webp skipped: no master's row");
+  await park(page);
+  // The master's own page.
+  await openAt(page, f.screens, '#/school/nets/master', s.at.net);
+  await shot(page, 'school-net');
+  // The voyage under sail.
+  const { voyages } = await engine<{ voyages: Array<{ id: string; status: string }> }>('/api/school');
+  const sailing = voyages.find((v) => v.status === 'sailing');
+  if (sailing) {
+    await openAt(page, f.screens, `#/school/voyages/${encodeURIComponent(sailing.id)}`, s.at.voyage);
+    await shot(page, 'school-voyage');
+  } else console.log(`  school-voyage.webp skipped: no voyage is sailing (${voyages.map((v) => v.status).join(', ') || 'none'})`);
+}
+
+async function treasuryExtras(page: Page, f: Framed, shot: Shot): Promise<void> {
+  const s = SCREENS.treasury;
+  // The first spend row opened to its entries.
+  await openScreen(page, s, f.screens);
+  const opener = page.locator(s.at.open).first();
+  if ((await opener.count()) === 1) {
+    await opener.click();
+    await page.waitForSelector(s.at.entries, { timeout: 10_000 });
+    await park(page);
+    await page.waitForTimeout(1500);
+    await scrollToPart(page, s, s.at.open);
+    await shot(page, 'treasury-open');
+    await opener.click();
+    await page.waitForTimeout(600);
+  } else console.log('  treasury-open.webp skipped: no spend row has entries');
+  // The pointer on a firm's row.
+  if (await scrollToPart(page, s, s.at.firm)) {
+    await page.locator(s.at.firm).first().hover();
+    await page.waitForTimeout(1500);
+    await shot(page, 'treasury-hover-firm');
+  } else console.log("  treasury-hover-firm.webp skipped: no firm's row");
+  await park(page);
+  // A stale reading, written to the scratch home's usage folder: the city pauses and offers Resume.
+  await closeScreen(page, s);
+  const { sampleReading } = await import('../engine/market/sample-economy.js');
+  sampleReading(Date.now(), { stale: true });
+  await openScreen(page, s, f.screens);
+  await page.waitForSelector(s.at.stale, { timeout: 10_000 });
+  await scrollTo(page, s, 'top');
+  await page.waitForTimeout(600);
+  await shot(page, 'treasury-stale');
+}
+
+async function settingsExtras(page: Page, f: Framed, shot: Shot): Promise<void> {
+  const s = SCREENS.settings;
+  const reopen = async (): Promise<void> => {
+    await closeScreen(page, s);
+    await openScreen(page, s, f.screens);
+  };
+  // Scrolled to the governor: the caps.
+  await openScreen(page, s, f.screens);
+  if (await scrollToPart(page, s, s.at.caps)) await shot(page, 'settings-caps');
+  else console.log('  settings-caps.webp skipped: no caps');
+  // A pair granted: an open ask granted, or one revoked or suspended granted again from Settings.
+  const { grants } = await engine<{ grants: Array<{ kind: string; repo: string; state: string }> }>('/api/school');
+  const pair = grants.find((g) => g.state === 'asked') ?? grants.find((g) => g.state === 'revoked' || g.state === 'suspended');
+  if (pair) {
+    const [owner, repo] = pair.repo.split('/');
+    await engine(`/api/autonomy/${encodeURIComponent(pair.kind)}/${encodeURIComponent(owner)}/${encodeURIComponent(repo ?? '')}/grant`, 'POST', pair.state === 'asked' ? undefined : { fromSettings: true });
+    await reopen();
+    const sel = `${s.at.grant}[data-kind="${pair.kind}"][data-repo="${pair.repo}"]`;
+    await page.waitForSelector(`${sel}[data-state="granted"]`, { timeout: 10_000 });
+    await scrollToPart(page, s, s.at.autonomy);
+    await shot(page, 'settings-grant-on');
+  } else console.log(`  settings-grant-on.webp skipped: no pair to grant (${grants.map((g) => g.state).join(', ') || 'none'})`);
+  // The API switch on, with a made-up key held only in the sample keychain's memory.
+  await engine('/api/providers/anthropic/key', 'POST', { key: 'sk-ant-api03-REDESIGNONLY-qz7Jm2Lw9Xc4Rv8Tn' });
+  await engine('/api/settings', 'PATCH', { anthropicApi: { enabled: true } });
+  await reopen();
+  await scrollToPart(page, s, s.at.api);
+  await shot(page, 'settings-api-on');
+  // The kill switch on.
+  await engine('/api/stop', 'POST', { on: true });
+  await reopen();
+  await scrollToPart(page, s, s.at.stop);
+  await shot(page, 'settings-stopped');
+  await engine('/api/stop', 'POST', { on: false });
 }
 
 const pct = (xs: number[], p: number): number => {

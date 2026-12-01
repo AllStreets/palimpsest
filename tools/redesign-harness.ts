@@ -9,7 +9,7 @@
  * functions, so a test can import the harness without a scratch home.
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { chromium } from 'playwright';
@@ -43,6 +43,19 @@ export function redesignHome(): string {
   const home = process.env.REDESIGN_HOME;
   if (!home) throw new Error('REDESIGN_HOME must name a scratch folder');
   return home;
+}
+
+/**
+ * The keychain file the harness's engine is named, which must stand inside
+ * its scratch run folder (not the folder itself, not beside it), so Settings'
+ * key routes never reach his login keychain.
+ */
+export function guardKeychain(keychain: string, tmp: string): string {
+  const inside = relative(resolve(tmp), resolve(keychain));
+  if (!isAbsolute(keychain) || inside === '' || inside.startsWith('..') || isAbsolute(inside)) {
+    throw new Error(`the keychain ${keychain} is not inside ${tmp}; refusing to run, so his login keychain is never read`);
+  }
+  return keychain;
 }
 
 /** The built UI's address on the harness's engine, with the debug handle and the quality held. */
@@ -110,8 +123,15 @@ export async function launch(opts: { uncapped?: boolean } = {}): Promise<Launche
   await seedEconomy(at, {});
   const { setRunner } = await import('../engine/exec.js');
   setRunner(sampleGh());
+  // Settings reads and writes the Anthropic key: the sample keychain stands in front of the spawner (so
+  // `security` never starts), and the engine is named a keychain file in this run's folder besides, as
+  // tools/ui-test.ts does, so his login keychain is never touched.
+  const { installKeychainStandIn } = await import('./ui-test-market.js');
+  await installKeychainStandIn();
+  const keychain = guardKeychain(join(tmp, 'redesign.keychain-db'), tmp);
+  writeFileSync(keychain, '');
   const { startServer } = await import('../engine/server.js');
-  const server = await startServer({ port, claudeSettingsPath });
+  const server = await startServer({ port, claudeSettingsPath, keychain });
   (await import('../engine/school/campus.js')).ensureCampus();
   const uncapped = opts.uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : [];
   const browser = await chromium.launch({ args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', ...uncapped] });
