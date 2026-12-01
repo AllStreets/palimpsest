@@ -17,8 +17,9 @@ import { join } from 'node:path';
 
 import type { Browser, Page } from 'playwright';
 
-import type { Graduate, Grant, NetCard, VoyageView } from '../shared/types.js';
+import type { Graduate, Grant, NetCard, VoyageView, WorkKind } from '../shared/types.js';
 import type { SchoolView } from '../app/src/api.js';
+import { answered, holdSettingsContract, type SettingsCall, settingsRecorder } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -545,6 +546,11 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
   const harbor = 'tidewater/harbor-ledger';
   const kind = 'propose:readme-gap';
   const pairSel = (root: string) => `${root} .grant-entry[data-kind="${kind}"][data-repo="${harbor}"]`;
+  /** Two pairs the economy never asked about, on a repo the district checks below do not list: one to grant, one to decline. */
+  const planted: Array<[WorkKind, string]> = [
+    ['merge:high', 'lantern/assay-kit'],
+    ['merge:ui', 'lantern/assay-kit'],
+  ];
   const second = await page.context().browser()!.newPage({ viewport: SIZE });
   const errors2: string[] = [];
   second.on('console', (m) => {
@@ -597,81 +603,126 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
     check(/^granted \d+ [A-Z][a-z]+, none since$/.test(((await second.locator(`${pairSel('.sheet.district')} .grant-entry-state`).textContent()) ?? '').trim()), `in a ledger's words (${((await second.locator(`${pairSel('.sheet.district')} .grant-entry-state`).textContent()) ?? '').trim()})`);
 
     // ------------------------------------------------------------ Settings: every pair, Take it back, grant it again
-    await go(page, '#/settings');
-    const settings = page.locator('.sheet.settings .set-sec.autonomy');
-    const now = await api<SchoolView>(page, '/api/school');
-    check(await within(page, 8000, async () => (await settings.locator('.grant-entry').count()) === now.grants.length), `Settings lists every pair (${await settings.locator('.grant-entry').count()} of ${now.grants.length})`);
-    const srow = page.locator(pairSel('.sheet.settings'));
-    check((await srow.getAttribute('data-state')) === 'granted', 'the harbor’s pair reads granted in Settings');
-    check((await srow.locator('.grant-entry-repo').getAttribute('href')) === '#/repos/tidewater/harbor-ledger', 'its repo links to the district page');
-    check(/^\d\.\d\d$/.test(((await srow.locator('.grant-entry-rate').textContent()) ?? '').trim()) && /^\d+ of \d+$/.test(((await srow.locator('.grant-entry-of').textContent()) ?? '').trim()), `with the master's agreement on the kind (${((await srow.locator('.grant-entry-fig').textContent()) ?? '').trim()})`);
-    check(((await srow.locator('.grant-entry-where').textContent()) ?? '').trim() === 'on all repos', 'Settings labels it the kind’s, on all repos');
-    {
-      const fig = second.locator(`${pairSel('.sheet.district')} .grant-entry-fig`);
-      const where = ((await fig.locator('.grant-entry-where').textContent().catch(() => '')) ?? '').trim();
-      const of = ((await fig.locator('.grant-entry-of').textContent().catch(() => '')) ?? '').trim();
-      const own = (await api<SchoolView>(page, '/api/school')).grantAgreements.find((a) => a.kind === kind && a.repo === harbor);
-      check(where === 'on this repo' && !!own && of === `${own.repoAgreed} of ${own.repoRows}`, `the district page shows the repo's own agreement, labelled (${of} ${where}; engine ${own?.repoAgreed} of ${own?.repoRows})`);
-    }
-    const kumo = now.grants.find((g) => g.state === 'suspended');
-    if (kumo) {
-      const k = page.locator(`.sheet.settings .grant-entry[data-kind="${kumo.kind}"][data-repo="${kumo.repo}"] .grant-entry-state`);
-      check(/^suspended: the master agreed with you on 44 of the last 50 low-tier merges; autonomy needs 50 at 95%$/.test(((await k.textContent()) ?? '').trim()), `the window's suspension keeps the engine's sentence, its kind in words (${((await k.textContent()) ?? '').trim()})`);
-    }
-    const reverted = now.grants.find((g) => g.state === 'revoked' && g.by === 'revert');
-    if (reverted) check(/^revoked by a revert on \d+ [A-Z][a-z]+$/.test(((await page.locator(`.sheet.settings .grant-entry[data-kind="${reverted.kind}"][data-repo="${reverted.repo}"] .grant-entry-state`).textContent()) ?? '').trim()), 'a revert’s revocation says so');
-    check((await page.locator('.sheet.settings .grant-entry[data-repo="AllStreets/beagle" i] [data-move="grant"], .sheet.settings .grant-entry[data-repo="AllStreets/beagle" i] [data-move="regrant"]').count()) === 0, 'Beagle is never offered a grant');
-    const tab = await tabbable(page, '.sheet.settings .set-sec.autonomy');
-    check(tab.all && tab.n > 0, `every move in Settings is in the tab order (${tab.n})`);
-    check(await keyFocus(page, `${pairSel('.sheet.settings')} [data-move="revoke"]`), 'Take it back takes the keyboard’s focus, visibly');
-    await page.keyboard.press('Enter');
-    const quiet = dayMonth(Date.now() + 30 * 86_400_000);
-    check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === `you took it back; quiet until ${quiet}`), `Take it back revokes it and shows the quiet date (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
-    check((await page.evaluate(() => document.activeElement?.closest('[data-pair]')?.getAttribute('data-pair') ?? '')) === `${kind} ${harbor}`, 'focus stays on the pair after the move');
-    check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'revoked'), 'the district page shows it taken back, live');
-    check((await second.locator(`${pairSel('.sheet.district')} [data-move]`).count()) === 0 && (await second.locator(`${pairSel('.sheet.district')} .grant-entry-to`).getAttribute('href')) === '#/settings', 'and there sends him to Settings to grant it again');
-    check(await keyFocus(page, `${pairSel('.sheet.settings')} [data-move="regrant"]`), 'Grant it again takes the keyboard’s focus, visibly');
-    await page.keyboard.press('Enter');
-    check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'granted'), 'Settings grants it again');
-    check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'granted'), 'and the district page follows, live');
-
-    // His undo of an accepted proposal suspends the pair (decisions.ts's hook, UNDO_REASON): the row names it.
-    suspend(kind, harbor, 'he undid it', Date.now());
-    check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === 'suspended: you undid an accepted proposal'), `the suspended row names his undo (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
-    check((await srow.locator('[data-move]').allTextContents()).join() === 'Take it back', 'and offers to take it back');
-    await page.locator('.sheet.settings .sheet-body').evaluate((b) => {
-      const sec = b.querySelector('.set-sec.autonomy') as HTMLElement;
-      b.scrollTop += sec.getBoundingClientRect().top - b.getBoundingClientRect().top - 24;
-    });
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: join(shots, 'autonomy-settings.png') });
-
-    // A move the engine refuses keeps its sentence under the row. He takes the suspended pair back; meanwhile it is
-    // granted again where this window cannot hear (the row and its ledger entry written, no event), so his Grant it
-    // again meets the engine's refusal.
-    // The revoke reads the school again twice over (the move's own changed() and its autonomy event): both land before
-    // the grant is written behind the page's back, or a late read shows it granted and takes the Grant it again move
-    // away before it is clicked (a full run on phase-5, 2026-11-17: the click waited 30 s on a detached button).
-    let lastSchoolRead = Date.now();
-    const onSchoolRead = (r: { url(): string }): void => {
-      if (new URL(r.url()).pathname === '/api/school') lastSchoolRead = Date.now();
+    // Every write Settings sends from here to the district part, in order (Task 9's contract, key `autonomy`).
+    const recorder = settingsRecorder(page);
+    const meant: SettingsCall[] = [];
+    const moveOn = (k: string, repo: string, m: 'grant' | 'decline' | 'revoke', body: Record<string, unknown> = {}): void => {
+      const [owner, name] = repo.split('/');
+      meant.push({ method: 'POST', path: `/api/autonomy/${encodeURIComponent(k)}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${m}`, body });
     };
-    page.on('response', onSchoolRead);
-    await srow.locator('[data-move="revoke"]').click();
-    check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'revoked'), 'Take it back on the suspended pair revokes it');
-    await within(page, 8000, async () => Date.now() - lastSchoolRead > 1000);
-    page.off('response', onSchoolRead);
-    {
-      const row = openDb().prepare('SELECT json FROM grants WHERE kind = ? AND repo = ?').get(kind, harbor) as { json: string };
-      const g = { ...(JSON.parse(row.json) as Grant), state: 'granted' as const, at: new Date().toISOString(), by: 'him' as const, reason: null, quietUntil: null };
-      openDb().prepare('UPDATE grants SET state = ?, at = ?, json = ? WHERE kind = ? AND repo = ?').run(g.state, g.at, JSON.stringify(g), kind, harbor);
-      record('autonomy.granted', { kind, repo: harbor, fromSettings: true, grant: g, at: g.at });
+    const movePath = /^\/api\/autonomy\//;
+    const now = await api<SchoolView>(page, '/api/school');
+    try {
+      await go(page, '#/settings');
+      const settings = page.locator('.sheet.settings .set-sec.autonomy');
+      check(await within(page, 8000, async () => (await settings.locator('.grant-entry').count()) === now.grants.length), `Settings lists every pair (${await settings.locator('.grant-entry').count()} of ${now.grants.length})`);
+      const srow = page.locator(pairSel('.sheet.settings'));
+      check((await srow.getAttribute('data-state')) === 'granted', 'the harbor’s pair reads granted in Settings');
+      check((await srow.locator('.grant-entry-repo').getAttribute('href')) === '#/repos/tidewater/harbor-ledger', 'its repo links to the district page');
+      check(/^\d\.\d\d$/.test(((await srow.locator('.grant-entry-rate').textContent()) ?? '').trim()) && /^\d+ of \d+$/.test(((await srow.locator('.grant-entry-of').textContent()) ?? '').trim()), `with the master's agreement on the kind (${((await srow.locator('.grant-entry-fig').textContent()) ?? '').trim()})`);
+      check(((await srow.locator('.grant-entry-where').textContent()) ?? '').trim() === 'on all repos', 'Settings labels it the kind’s, on all repos');
+      {
+        const fig = second.locator(`${pairSel('.sheet.district')} .grant-entry-fig`);
+        const where = ((await fig.locator('.grant-entry-where').textContent().catch(() => '')) ?? '').trim();
+        const of = ((await fig.locator('.grant-entry-of').textContent().catch(() => '')) ?? '').trim();
+        const own = (await api<SchoolView>(page, '/api/school')).grantAgreements.find((a) => a.kind === kind && a.repo === harbor);
+        check(where === 'on this repo' && !!own && of === `${own.repoAgreed} of ${own.repoRows}`, `the district page shows the repo's own agreement, labelled (${of} ${where}; engine ${own?.repoAgreed} of ${own?.repoRows})`);
+      }
+      const kumo = now.grants.find((g) => g.state === 'suspended');
+      if (kumo) {
+        const k = page.locator(`.sheet.settings .grant-entry[data-kind="${kumo.kind}"][data-repo="${kumo.repo}"] .grant-entry-state`);
+        check(/^suspended: the master agreed with you on 44 of the last 50 low-tier merges; autonomy needs 50 at 95%$/.test(((await k.textContent()) ?? '').trim()), `the window's suspension keeps the engine's sentence, its kind in words (${((await k.textContent()) ?? '').trim()})`);
+      }
+      const reverted = now.grants.find((g) => g.state === 'revoked' && g.by === 'revert');
+      if (reverted) check(/^revoked by a revert on \d+ [A-Z][a-z]+$/.test(((await page.locator(`.sheet.settings .grant-entry[data-kind="${reverted.kind}"][data-repo="${reverted.repo}"] .grant-entry-state`).textContent()) ?? '').trim()), 'a revert’s revocation says so');
+      check((await page.locator('.sheet.settings .grant-entry[data-repo="AllStreets/beagle" i] [data-move="grant"], .sheet.settings .grant-entry[data-repo="AllStreets/beagle" i] [data-move="regrant"]').count()) === 0, 'Beagle is never offered a grant');
+      const tab = await tabbable(page, '.sheet.settings .set-sec.autonomy');
+      check(tab.all && tab.n > 0, `every move in Settings is in the tab order (${tab.n})`);
+      check(await keyFocus(page, `${pairSel('.sheet.settings')} [data-move="revoke"]`), 'Take it back takes the keyboard’s focus, visibly');
+      await answered(page, 'POST', movePath, () => page.keyboard.press('Enter'));
+      moveOn(kind, harbor, 'revoke');
+      const quiet = dayMonth(Date.now() + 30 * 86_400_000);
+      check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === `you took it back; quiet until ${quiet}`), `Take it back revokes it and shows the quiet date (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
+      check((await page.evaluate(() => document.activeElement?.closest('[data-pair]')?.getAttribute('data-pair') ?? '')) === `${kind} ${harbor}`, 'focus stays on the pair after the move');
+      check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'revoked'), 'the district page shows it taken back, live');
+      check((await second.locator(`${pairSel('.sheet.district')} [data-move]`).count()) === 0 && (await second.locator(`${pairSel('.sheet.district')} .grant-entry-to`).getAttribute('href')) === '#/settings', 'and there sends him to Settings to grant it again');
+      check(await keyFocus(page, `${pairSel('.sheet.settings')} [data-move="regrant"]`), 'Grant it again takes the keyboard’s focus, visibly');
+      await answered(page, 'POST', movePath, () => page.keyboard.press('Enter'));
+      moveOn(kind, harbor, 'grant', { fromSettings: true });
+      check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'granted'), 'Settings grants it again');
+      check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'granted'), 'and the district page follows, live');
+
+      // His undo of an accepted proposal suspends the pair (decisions.ts's hook, UNDO_REASON): the row names it.
+      suspend(kind, harbor, 'he undid it', Date.now());
+      check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === 'suspended: you undid an accepted proposal'), `the suspended row names his undo (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
+      check((await srow.locator('[data-move]').allTextContents()).join() === 'Take it back', 'and offers to take it back');
+      await page.locator('.sheet.settings .sheet-body').evaluate((b) => {
+        const sec = b.querySelector('.set-sec.autonomy') as HTMLElement;
+        b.scrollTop += sec.getBoundingClientRect().top - b.getBoundingClientRect().top - 24;
+      });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, 'autonomy-settings.png') });
+
+      // A move the engine refuses keeps its sentence under the row. He takes the suspended pair back; meanwhile it is
+      // granted again where this window cannot hear (the row and its ledger entry written, no event), so his Grant it
+      // again meets the engine's refusal.
+      // The revoke reads the school again twice over (the move's own changed() and its autonomy event): both land before
+      // the grant is written behind the page's back, or a late read shows it granted and takes the Grant it again move
+      // away before it is clicked (a full run on phase-5, 2026-11-17: the click waited 30 s on a detached button).
+      let lastSchoolRead = Date.now();
+      const onSchoolRead = (r: { url(): string }): void => {
+        if (new URL(r.url()).pathname === '/api/school') lastSchoolRead = Date.now();
+      };
+      page.on('response', onSchoolRead);
+      await answered(page, 'POST', movePath, () => srow.locator('[data-move="revoke"]').click());
+      moveOn(kind, harbor, 'revoke');
+      check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'revoked'), 'Take it back on the suspended pair revokes it');
+      await within(page, 8000, async () => Date.now() - lastSchoolRead > 1000);
+      page.off('response', onSchoolRead);
+      {
+        const row = openDb().prepare('SELECT json FROM grants WHERE kind = ? AND repo = ?').get(kind, harbor) as { json: string };
+        const g = { ...(JSON.parse(row.json) as Grant), state: 'granted' as const, at: new Date().toISOString(), by: 'him' as const, reason: null, quietUntil: null };
+        openDb().prepare('UPDATE grants SET state = ?, at = ?, json = ? WHERE kind = ? AND repo = ?').run(g.state, g.at, JSON.stringify(g), kind, harbor);
+        record('autonomy.granted', { kind, repo: harbor, fromSettings: true, grant: g, at: g.at });
+      }
+      await answered(page, 'POST', movePath, () => srow.locator('[data-move="regrant"]').click());
+      moveOn(kind, harbor, 'grant', { fromSettings: true });
+      const refused = srow.locator('.grant-entry-error');
+      check(await within(page, 8000, async () => ((await refused.textContent().catch(() => '')) ?? '').trim() === `Grant it again refused: ${kind} on ${harbor} is already granted.`), `the engine's refusal stands under the row in its own words (${((await refused.textContent().catch(() => '')) ?? '').trim()})`);
+      check((await refused.getAttribute('role')) === 'alert', 'and is announced');
+      check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'granted'), 'and the row reads the pair as the engine has it');
+
+      // A fresh ask granted and taken back, and another declined, from Settings (planted for Task 9's contract: no
+      // step reached Grant or Decline there). Each ask is written as the tick writes one, on repos outside the
+      // district checks below, and taken out again after.
+      for (const [k, repo] of planted) {
+        const rate = (JSON.parse((openDb().prepare('SELECT json FROM grants WHERE kind = ? AND repo = ?').get(kind, harbor) as { json: string }).json) as Grant).rate;
+        const g: Grant = { kind: k, repo, state: 'asked', at: new Date().toISOString(), by: 'school', rate, reason: null, acted: 0, quietUntil: null };
+        openDb().prepare('INSERT INTO grants (kind, repo, state, at, json) VALUES (?, ?, ?, ?, ?) ON CONFLICT(kind, repo) DO UPDATE SET state = excluded.state, at = excluded.at, json = excluded.json').run(g.kind, g.repo, g.state, g.at, JSON.stringify(g));
+        record('autonomy.asked', { kind: k, repo, grant: g, at: g.at });
+        emit('autonomy.asked', { kind: k, repo, grant: g });
+      }
+      const [[grantKind, grantRepo], [declineKind, declineRepo]] = planted;
+      const pRow = (k: string, repo: string) => page.locator(`.sheet.settings .grant-entry[data-kind="${k}"][data-repo="${repo}"]`);
+      check(await within(page, 8000, async () => (await pRow(grantKind, grantRepo).getAttribute('data-state')) === 'asked' && (await pRow(declineKind, declineRepo).getAttribute('data-state')) === 'asked'), 'Settings lists the two fresh asks');
+      const askMoves = await pRow(grantKind, grantRepo).locator('[data-move]').evaluateAll((bs) => bs.map((b) => (b as HTMLElement).dataset.move));
+    check(askMoves.join() === 'grant,decline', `an ask offers its grant and its decline in Settings (${askMoves.join(', ')})`);
+      await answered(page, 'POST', movePath, () => pRow(grantKind, grantRepo).locator('[data-move="grant"]').click());
+      moveOn(grantKind, grantRepo, 'grant');
+      check(await within(page, 8000, async () => (await pRow(grantKind, grantRepo).getAttribute('data-state')) === 'granted'), 'Grant in Settings grants the ask');
+      await answered(page, 'POST', movePath, () => pRow(declineKind, declineRepo).locator('[data-move="decline"]').click());
+      moveOn(declineKind, declineRepo, 'decline');
+      check(await within(page, 8000, async () => (await pRow(declineKind, declineRepo).getAttribute('data-state')) === 'declined'), 'Decline in Settings declines the ask');
+      await answered(page, 'POST', movePath, () => pRow(grantKind, grantRepo).locator('[data-move="revoke"]').click());
+      moveOn(grantKind, grantRepo, 'revoke');
+      check(await within(page, 8000, async () => (await pRow(grantKind, grantRepo).getAttribute('data-state')) === 'revoked'), 'and Take it back leaves no authority standing');
+      await page.waitForTimeout(300);
+      recorder.stop();
+      holdSettingsContract('autonomy', recorder.calls, meant, check, shots);
+    } finally {
+      recorder.stop();
+      for (const [k, repo] of planted) openDb().prepare('DELETE FROM grants WHERE kind = ? AND repo = ?').run(k, repo);
     }
-    await srow.locator('[data-move="regrant"]').click();
-    const refused = srow.locator('.grant-entry-error');
-    check(await within(page, 8000, async () => ((await refused.textContent().catch(() => '')) ?? '').trim() === `Grant it again refused: ${kind} on ${harbor} is already granted.`), `the engine's refusal stands under the row in its own words (${((await refused.textContent().catch(() => '')) ?? '').trim()})`);
-    check((await refused.getAttribute('role')) === 'alert', 'and is announced');
-    check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'granted'), 'and the row reads the pair as the engine has it');
 
     // ------------------------------------------------------------ the district page: the arena held with its reason
     await second.close();
@@ -787,6 +838,13 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
   const runner = getRunner();
   let refusals = 0;
   const wasSchool = getSettings().school;
+  // Every write Settings' School section sends below, in order (Task 9's contract, key `school`).
+  const recorder = settingsRecorder(page);
+  const meant: SettingsCall[] = [];
+  const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path, body });
+  };
+  const settingsPath = /^\/api\/settings$/;
   try {
     // ------------------------------------------------------------ no placeholder in any bundle
     const assets = join(dist, 'assets');
@@ -817,38 +875,44 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     for (const [cls, key] of [['school-on', 'enabled'], ['school-lowpower', 'allowLowPower'], ['school-commits', 'commitsAsWork'], ['school-understudy', 'understudy']] as const) {
       const sw = sec.locator(`.slide.${cls}`);
       const was = getSettings().school[key];
-      await sw.click();
+      await answered(page, 'PATCH', settingsPath, () => sw.click());
+      mean('PATCH', '/api/settings', { school: { [key]: !was } });
       const flipped = await within(page, 6000, async () => getSettings().school[key] === !was && (await sw.getAttribute('aria-checked')) === String(!was));
-      await sw.click();
+      await answered(page, 'PATCH', settingsPath, () => sw.click());
+      mean('PATCH', '/api/settings', { school: { [key]: was } });
       const back = await within(page, 6000, async () => getSettings().school[key] === was && (await sw.getAttribute('aria-checked')) === String(was));
       check(flipped && back, `${key} patches its own field, and back (${was} to ${!was} to ${was})`);
     }
     // The fields: the window, the idle wait, the credits and the designer, each sent and read back.
-    const typeIn = async (sel: string, value: string) => {
+    // Each typed value waits for the engine's answer (or its refusal), and a beat for the field to settle, before the next.
+    const typeIn = async (sel: string, value: string, part: Record<string, unknown>) => {
       const f = sec.locator(sel);
       await f.fill(value);
-      await f.press('Enter');
+      await answered(page, 'PATCH', settingsPath, () => f.press('Enter'));
+      mean('PATCH', '/api/settings', { school: part });
+      await page.waitForTimeout(150);
     };
-    await typeIn('.school-from', '0:30');
+    const windowTo = getSettings().school.window.to;
+    await typeIn('.school-from', '0:30', { window: { from: '00:30', to: windowTo } });
     check(await within(page, 6000, async () => getSettings().school.window.from === '00:30'), `the window's start patches window.from (${getSettings().school.window.from})`);
-    await typeIn('.school-idle', '20');
+    await typeIn('.school-idle', '20', { idleMinutes: 20 });
     check(await within(page, 6000, async () => getSettings().school.idleMinutes === 20), 'the idle wait patches idleMinutes');
-    await typeIn('.school-credits', '25');
+    await typeIn('.school-credits', '25', { claudeCreditsPerDay: 25 });
     check(await within(page, 6000, async () => getSettings().school.claudeCreditsPerDay === 25 && ((await sec.locator('.school-credits-of').textContent()) ?? '').trim() === '25 credits, 2.5% of a window'), `the daily credits patch claudeCreditsPerDay (${await sec.locator('.school-credits-of').textContent()})`);
-    await typeIn('.school-designer', 'ollama:qwen2.5-coder:14b');
+    await typeIn('.school-designer', 'ollama:qwen2.5-coder:14b', { designer: 'ollama:qwen2.5-coder:14b' });
     check(await within(page, 6000, async () => getSettings().school.designer === 'ollama:qwen2.5-coder:14b'), 'the designer patches designer');
 
     // ------------------------------------------------------------ 25:00 refused in place, in the engine's words
-    await typeIn('.school-to', '25:00');
+    await typeIn('.school-to', '25:00', { window: { from: '00:30', to: '25:00' } });
     refusals++;
     const winWhy = sec.locator('#school-window-why');
     check(await within(page, 6000, async () => ((await winWhy.textContent()) ?? '').trim() === '25:00 is not a time of day: say it as hours and minutes, 00:00 to 23:59.' && (await winWhy.isVisible())), `25:00 is refused under the window in the engine's words (${((await winWhy.textContent()) ?? '').trim()})`);
     check((await sec.locator('.school-to').getAttribute('aria-invalid')) === 'true' && (await sec.locator('.school-to').getAttribute('aria-describedby')) === 'school-window-why', 'the field is marked and names the refusal');
     check(getSettings().school.window.to === wasSchool.window.to, `nothing refused is kept (${getSettings().school.window.to})`);
-    await typeIn('.school-idle', '2');
+    await typeIn('.school-idle', '2', { idleMinutes: 2 });
     refusals++;
     check(await within(page, 6000, async () => ((await sec.locator('#school-idle-why').textContent()) ?? '').trim() === 'The idle wait is a whole number of minutes, 5 to 120.'), `an idle wait of 2 is refused in place (${((await sec.locator('#school-idle-why').textContent()) ?? '').trim()})`);
-    await typeIn('.school-designer', 'gpt-4');
+    await typeIn('.school-designer', 'gpt-4', { designer: 'gpt-4' });
     refusals++;
     check(await within(page, 6000, async () => ((await sec.locator('#school-designer-why').textContent()) ?? '').trim() === 'Name a model as ollama:<name> or claude:<name>.'), 'a malformed designer is refused in place');
     await sec.locator('.school-to').scrollIntoViewIfNeeded();
@@ -884,7 +948,8 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     await page.waitForTimeout(300);
     await go(page, '#/settings');
     check(await within(page, 8000, async () => (await now.getAttribute('aria-disabled')) === null && (await now.isVisible())), 'on power Train now is offered');
-    await now.click();
+    await answered(page, 'POST', /^\/api\/school\/train-now$/, () => now.click());
+    mean('POST', '/api/school/train-now');
     const until = sec.locator('.school-until');
     check(await within(page, 8000, async () => /^until \d{1,2}:\d\d$/.test(((await until.textContent()) ?? '').trim()) && (await until.isVisible())), `Train now opens the window, until h:mm (${((await until.textContent()) ?? '').trim()})`);
     {
@@ -896,7 +961,8 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
       const g = (await api<SchoolView>(page, '/api/school')).gate.heavy;
       check(g.trainNowUntil === getSettings().school.trainNowUntil, `the gate reads Train now as live (${g.trainNowUntil}; the line: ${((await sec.locator('.school-gate').textContent()) ?? '').trim()})`);
     }
-    await sec.locator('.school-stop').click();
+    await answered(page, 'DELETE', /^\/api\/school\/train-now$/, () => sec.locator('.school-stop').click());
+    mean('DELETE', '/api/school/train-now');
     check(await within(page, 8000, async () => getSettings().school.trainNowUntil === null && (await now.isVisible()) && !(await until.isVisible())), 'Stop ends it, and Train now is offered again');
 
     // ------------------------------------------------------------ the base model: Download answers 202, then Ready
@@ -920,10 +986,14 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     const answer = page.waitForResponse((r) => r.url().endsWith('/api/school/download-base') && r.request().method() === 'POST', { timeout: 6000 });
     await dl.click();
     const r = await answer.catch(() => null);
+    mean('POST', '/api/school/download-base');
     check(r?.status() === 202, `Download answers 202 (${r?.status() ?? 'no answer'})`);
     check(await within(page, 4000, async () => ((await dl.textContent()) ?? '').trim() === 'Downloading' && (await dl.getAttribute('aria-disabled')) === 'true'), 'it reads Downloading while it comes down');
     check(await within(page, 10_000, async () => landed && (await sec.locator('.school-ready').isVisible()) && !(await dl.isVisible())), 'and then Ready, without a reload');
     check(((await sec.locator('.school-base-state').textContent()) ?? '').includes('is downloaded'), 'the line says it is downloaded');
+    await page.waitForTimeout(300);
+    recorder.stop();
+    holdSettingsContract('school', recorder.calls, meant, check, shots);
 
     // ------------------------------------------------------------ the treasury: the school's calls, its training, its week
     await go(page, '#/treasury');
@@ -956,6 +1026,7 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'treasury-school.png') });
   } finally {
+    recorder.stop();
     setRunner(runner);
     resetGateCache();
     setBaseDownloader(null);

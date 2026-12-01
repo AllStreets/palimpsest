@@ -3,7 +3,7 @@ import { pctFor } from '../../../shared/credits';
 import { api, type EngineEvent, type UsageState } from '../api';
 import { cleanText } from './board';
 import { AUDIT_CREDITS_RANGE, AUDIT_MODEL_SHAPE } from '../../../shared/market-rules';
-import { API_DAILY_NOTE, API_NEEDS_KEY, apiControlsOff, HOOK_NOTE, KEYCHAIN_NOTE, qualityNote, settingsWindow, windowSentence } from './settings-words';
+import { API_DAILY_NOTE, API_NEEDS_KEY, apiControlsOff, HOOK_NOTE, KEYCHAIN_NOTE, NUMBERS, type NumberKey, PRIVACY, PROVIDER_HOW, QUALITIES, qualityNote, SETTINGS_LINES, settingsWindow, windowSentence } from './settings-words';
 import { ago, button, checkRadio, createSheet, createSwitch, el, latestWins, markBusy, plural, rovingRadios, textButton } from './controls';
 import { grantsAside, grantsBlock } from './autonomy';
 import { schoolSettings } from './settings-school';
@@ -14,36 +14,6 @@ export interface SettingsScreen {
   show(): void;
   hide(): void;
 }
-
-/** What leaves this Mac, word for word. */
-export const LEAVES =
-  "gh calls, your own claude CLI's calls to Anthropic made on your login exactly as when you use it yourself, package downloads from the registries a job needs, and, only if you turn it on, Anthropic API calls on your key. Ollama stays on this Mac.";
-
-const PRIVACY: Array<[string, string]> = [
-  ['Leaves this Mac', LEAVES],
-  ['Stays here', 'Repo mirrors, the city, the ledger, every job and its work, and usage readings, all in ~/Library/Application Support/Palimpsest.'],
-  ['Never read', "Your Claude, Codex and Gemini logins. Claude usage comes from the statusline hook; Codex and Gemini usage from those CLIs' own logs, read only. Palimpsest keeps no GitHub token."],
-  ['Never shown', 'Your API key. It lives in your keychain, is read there only to make a call, and never comes back to this page.'],
-  [
-    'Audits',
-    "An audit reads a fresh clone of your repo on this Mac inside the same sandbox as a job, and only changes nothing; what leaves is the same as a job's: your own claude CLI's calls on your login, or nothing for a local model. A repo whose market is off is audited only when you ask.",
-  ],
-  [
-    'Training',
-    'Training happens on this Mac and nothing it learns leaves it. Arenas are built only from repos whose market you turned on, and only when you click. The one download is the base model, when you click Download.',
-  ],
-  ['Never sent', 'No analytics, no telemetry, no account.'],
-];
-
-/** Each provider's name, and how it reaches its models, beneath the name. */
-const PROVIDER_HOW: Record<ProviderUsage['provider'], [string, string]> = {
-  claude: ['Claude', 'through your Claude Code'],
-  'anthropic-api': ['Anthropic API', 'on a key of your own'],
-  ollama: ['Ollama', 'local models on this Mac'],
-  openai: ['OpenAI', "the Codex CLI's own logs, read only"],
-  gemini: ['Gemini', "the Gemini CLI's own logs, read only"],
-  mlx: ['MLX', 'on-device, Apple silicon'],
-};
 
 const ORDER: Array<ProviderUsage['provider']> = ['claude', 'anthropic-api', 'ollama', 'openai', 'gemini', 'mlx'];
 
@@ -66,18 +36,6 @@ function agentNames(agents: Agent[]): string {
 
 const numberFormat = new Intl.NumberFormat('en-US');
 
-type NumberKey = 'dayCapPct' | 'nightCapPct' | 'hardStopPct' | 'claudeConcurrency' | 'localConcurrency' | 'bidWindowSec';
-
-/** The numbers Caps sets: each field's range, its step for the arrow keys, its unit and what it measures. */
-const NUMBERS: Array<{ key: NumberKey; label: string; cls: string; lo: number; hi: number; step: number; unit: string; of: string; aria: string }> = [
-  { key: 'dayCapPct', label: 'By day', cls: 'cap-day', lo: 0, hi: 100, step: 5, unit: '%', of: 'of each window', aria: 'By day, percent of each usage window' },
-  { key: 'nightCapPct', label: 'By night', cls: 'cap-night', lo: 0, hi: 100, step: 5, unit: '%', of: 'of each window, for work nobody is watching', aria: 'By night, percent of each usage window' },
-  { key: 'hardStopPct', label: 'Hard stop', cls: 'cap-hardstop', lo: 50, hi: 95, step: 5, unit: '%', of: 'of either window, whoever spent it: no Claude work starts past it', aria: 'Hard stop, percent of either window' },
-  { key: 'claudeConcurrency', label: 'Claude at once', cls: 'cap-claude', lo: 1, hi: 4, step: 1, unit: '', of: 'runs on your plan at a time, 1 to 4', aria: 'Claude runs at once, 1 to 4' },
-  { key: 'localConcurrency', label: 'Local at once', cls: 'cap-local', lo: 1, hi: 4, step: 1, unit: '', of: 'Ollama runs at a time, 1 to 4', aria: 'Local runs at once, 1 to 4' },
-  { key: 'bidWindowSec', label: 'Bid window', cls: 'cap-bidwindow', lo: 30, hi: 600, step: 30, unit: 's', of: 'for the firms to bid on a new job, 30 to 600', aria: 'Bid window in seconds, 30 to 600' },
-];
-
 /**
  * Settings as a ledger: the providers the firms work on (each with what it
  * reads now and its own controls), the caps, quality, the kill switch and
@@ -94,7 +52,7 @@ export function createSettings(
   },
 ): SettingsScreen {
   const sheet = createSheet(parent, 'settings', 'Settings', opts.onDismiss);
-  const facts = el('p', 'sheet-facts', "Where the city's work runs, what it may spend, and what leaves this Mac.");
+  const facts = el('p', 'sheet-facts', SETTINGS_LINES.facts);
   sheet.root.querySelector('.sheet-head')?.append(facts);
   let unlisten: (() => void) | null = null;
   let gateTimer: ReturnType<typeof setInterval> | null = null;
@@ -512,13 +470,13 @@ export function createSettings(
     },
     (busy) => markBusy(awake.el, busy),
   );
-  const awakeText = el('p', 'set-text awake-text', 'Keeps the Mac awake while the city is working.');
+  const awakeText = el('p', 'set-text awake-text', SETTINGS_LINES.awake);
   awakeText.addEventListener('click', () => awake.el.click());
-  awakeRow.main.append(awakeText, el('p', 'set-note', 'Only while a run is under way. The display may still sleep, and closing the lid still sleeps the Mac.'));
+  awakeRow.main.append(awakeText, el('p', 'set-note', SETTINGS_LINES.awakeNote));
   awakeRow.side.append(awake.el);
   awake.el.hidden = true;
   const capsDown = el('p', 'set-foot');
-  caps.append(capsDown, el('p', 'set-foot', 'The most of each usage window the city may spend, and how much of it runs at once. The treasury shows them against your plan.'));
+  caps.append(capsDown, el('p', 'set-foot', SETTINGS_LINES.capsFoot));
 
   /** A number field: type a number and press Enter (or leave it), or step with the arrow keys; held to its range. */
   function numberRow(n: (typeof NUMBERS)[number]): { setSaved(v: number): void; hide(): void } {
@@ -532,7 +490,8 @@ export function createSettings(
     input.setAttribute('aria-label', n.aria);
     field.append(input);
     if (n.unit) field.append(el('span', 'cap-unit', n.unit));
-    r.main.append(field, el('span', 'cap-of', n.of));
+    // The full line, as the old screen has always shown it; Task 11 shows `n.of` and puts this behind Why.
+    r.main.append(field, el('span', 'cap-of', n.why));
     let saved = 0;
     // One PATCH at a time, the last value typed winning; a value already saved or already on its way is not sent again.
     const sync = latestWins<number>(
@@ -589,18 +548,18 @@ export function createSettings(
   const analysis = section('Analysis', 'analysis');
   const auditRow = row(analysis, 'Audit on connect');
   auditRow.row.classList.add('audit-on-row');
-  const auditOn = createSwitch('audit-on', "Audit a repo's README once, when you turn its market on", (on) => auditSync.set(on));
+  const auditOn = createSwitch('audit-on', SETTINGS_LINES.audit, (on) => auditSync.set(on));
   const auditSync = latestWins<boolean>(
     async (on) => {
       auditOn.set((await api.patchSettings({ auditOnConnect: on })).auditOnConnect);
     },
     (busy) => markBusy(auditOn.el, busy),
   );
-  const auditText = el('p', 'set-text audit-on-text', "Audit a repo's README once, when you turn its market on");
+  const auditText = el('p', 'set-text audit-on-text', SETTINGS_LINES.audit);
   auditText.addEventListener('click', () => auditOn.el.click());
   auditRow.main.append(
     auditText,
-    el('p', 'set-note', 'A repo is audited by itself only once, the first time its market opens; any repo can be audited from its district page at any time.'),
+    el('p', 'set-note', SETTINGS_LINES.auditNote),
   );
   auditRow.side.append(auditOn.el);
   auditOn.el.hidden = true;
@@ -621,7 +580,7 @@ export function createSettings(
   modelInput.setAttribute('aria-describedby', (modelWhy.id = 'audit-model-why'));
   modelRow.main.append(
     modelField,
-    el('p', 'set-note', 'auto is Claude Sonnet when your plan has room, else the largest local coder; or name a model as ollama:<name> or claude:<name>.'),
+    el('p', 'set-note', SETTINGS_LINES.auditModelNote),
     modelWhy,
   );
   let savedModel = 'auto';
@@ -732,7 +691,7 @@ export function createSettings(
   });
   creditsInput.addEventListener('blur', commitCredits);
   creditsField.hidden = true;
-  analysis.append(el('p', 'set-foot', 'What the README audit may use. Its spend counts in the caps above, and the treasury shows it.'));
+  analysis.append(el('p', 'set-foot', SETTINGS_LINES.analysisFoot));
 
   // ---------------------------------------------------------------- the school (Phase 4 Task 32)
 
@@ -749,7 +708,7 @@ export function createSettings(
   const grants = grantsBlock({ where: 'settings', changed: () => readSchool() });
   autonomy.append(
     grants.el,
-    el('p', 'set-foot', 'The school asks for one kind of work on one repo at a time, once the master has agreed with you on 50 of that kind at 95%, its last ten there too; beside each pair stands the agreement on that kind across all repos, with its count. A grant lets the city act only where the master is at least 90% sure; it is suspended when the agreement falls short and revoked by your revert. Taking one back keeps it quiet for 30 days; you can grant it again here.'),
+    el('p', 'set-foot', SETTINGS_LINES.autonomyFoot),
   );
   /** While the base model comes down, the school is read again every two seconds, so Ready shows when it lands. */
   let downloadPoll: ReturnType<typeof setTimeout> | null = null;
@@ -763,8 +722,8 @@ export function createSettings(
       grants.set(
         { grants: v.grants, agreements: v.agreements },
         v.settings.enabled
-          ? 'No autonomy has been asked for yet. The school asks only once the master is trusted and has agreed with you on 50 decisions of a kind at 95%.'
-          : 'No autonomy has been asked for. The school is off, so it asks for none.',
+          ? SETTINGS_LINES.autonomyNone
+          : SETTINGS_LINES.autonomyOff,
       );
     } catch {
       school.fill(null);
@@ -780,10 +739,6 @@ export function createSettings(
   const qGroup = el('div', 'quality-picker');
   qGroup.setAttribute('role', 'radiogroup');
   qGroup.setAttribute('aria-label', 'Rendering quality');
-  const QUALITIES: Array<[Settings['quality'], string, string]> = [
-    ['high', 'High', 'Full shadows and reflections'],
-    ['medium', 'Medium', 'Lighter shadows, for older Macs'],
-  ];
   for (const [value, name, what] of QUALITIES) {
     const b = el('button', 'quality-choice');
     b.type = 'button';
@@ -828,7 +783,7 @@ export function createSettings(
   stopState.setAttribute('aria-live', 'polite');
   stopRow.main.append(
     stopState,
-    el('p', 'set-note', 'Stops new runs at once, and running ones within five seconds; nothing starts again until you turn it off. It writes a stop file in the data folder, and off removes it.'),
+    el('p', 'set-note', SETTINGS_LINES.killNote),
   );
   const kill = createSwitch('kill', 'Stop everything', (on) => killSync.set(on));
   const killSync = latestWins<boolean>(setStopped, (busy) => markBusy(kill.el, busy));

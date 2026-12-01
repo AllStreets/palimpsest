@@ -18,7 +18,7 @@ import type { Page, Response } from 'playwright';
 import { SAMPLE_USED } from '../engine/sample.js';
 import { PUSH_MODE_NEEDS } from '../shared/market-rules.js';
 import type { Job, ProviderUsage, Repo } from '../shared/types.js';
-import { holdReposContract, pushRefusedByEngine, type ReposCall, reposRecorder } from './ui-test-screens.js';
+import { answered, holdReposContract, holdSettingsContract, KEY_SHAPE, pushRefusedByEngine, type ReposCall, reposRecorder, type SettingsCall, settingsRecorder } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -323,7 +323,35 @@ async function districtChecks(page: Page, check: Check, shots: string): Promise<
 
 // ---------------------------------------------------------------- Settings
 
+/**
+ * The market's part of Settings, with every write it sends held to Task 9's contract (key `market`): the key's
+ * store and removal against the stand-in keychain, the API switch and its daily limit while a key is stored, the
+ * concurrency, keep awake, and the audit's switch, model and credit cap.
+ */
 async function settingsChecks(page: Page, check: Check, shots: string, keySet: () => boolean): Promise<void> {
+  const recorder = settingsRecorder(page);
+  const meant: SettingsCall[] = [];
+  const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path, body });
+  };
+  try {
+    await settingsSteps(page, check, shots, keySet, recorder, mean);
+    await page.waitForTimeout(300);
+    recorder.stop();
+    holdSettingsContract('market', recorder.calls, meant, check, shots);
+  } finally {
+    recorder.stop();
+  }
+}
+
+async function settingsSteps(
+  page: Page,
+  check: Check,
+  shots: string,
+  keySet: () => boolean,
+  recorder: ReturnType<typeof settingsRecorder>,
+  mean: (method: string, path: string, body?: Record<string, unknown>) => void,
+): Promise<void> {
   await go(page, '#/settings');
   const sheet = page.locator('.sheet.settings');
   const shown = await within(page, 6000, async () => (await sheet.locator('.prov').count()) === 6);
@@ -415,7 +443,8 @@ async function settingsChecks(page: Page, check: Check, shots: string, keySet: (
   check((await keyInput.getAttribute('type')) === 'password' && (await keyInput.getAttribute('autocomplete')) === 'off', 'the key field is a password field that nothing fills');
   check(/No key/i.test((await apiProv.locator('.apikey-state').textContent()) ?? ''), `before, no key is stored (${await apiProv.locator('.apikey-state').textContent()})`);
   await keyInput.fill(FAKE_KEY);
-  await apiProv.locator('button.apikey-save').click();
+  await answered(page, 'POST', /^\/api\/providers\/anthropic\/key$/, () => apiProv.locator('button.apikey-save').click());
+  mean('POST', '/api/providers/anthropic/key', { key: KEY_SHAPE });
   check(await within(page, 5000, async () => /stored in your keychain/i.test((await apiProv.locator('.apikey-state').textContent()) ?? '')), `the page says a key is stored (${await apiProv.locator('.apikey-state').textContent()})`);
   check(keySet(), 'the stand-in keychain holds a key');
   check((await keyInput.inputValue()) === '', 'the field empties');
@@ -433,7 +462,42 @@ async function settingsChecks(page: Page, check: Check, shots: string, keySet: (
   const html = await page.content();
   const values = await page.evaluate(() => [...document.querySelectorAll('input')].map((i) => i.value).join('\n'));
   check(!html.includes(FAKE_KEY) && !values.includes(FAKE_KEY) && !html.includes('UITESTONLY'), 'the key appears nowhere in the page afterwards');
-  await apiProv.locator('button.apikey-clear').click();
+
+  // With a key stored, the API's switch and its daily limit: each sent once and stored (planted for Task 9's contract).
+  const apiNow = (): Promise<{ anthropicApi: { enabled: boolean; dailyUsd: number } }> => api(page, '/api/settings');
+  const enable = apiProv.locator('[role="switch"].apikey-enable');
+  const daily = apiProv.locator('input.apikey-daily');
+  check(await within(page, 4000, async () => (await enable.getAttribute('aria-disabled')) === null && !(await daily.isDisabled())), 'with a key stored the API switch and its limit are offered');
+  const wasDaily = (await apiNow()).anthropicApi.dailyUsd;
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => enable.click());
+  mean('PATCH', '/api/settings', { anthropicApi: { enabled: true } });
+  check((await apiNow()).anthropicApi.enabled && (await enable.getAttribute('aria-checked')) === 'true', 'the API switch stores on');
+  await daily.fill('7.5');
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => daily.press('Enter'));
+  mean('PATCH', '/api/settings', { anthropicApi: { dailyUsd: 7.5 } });
+  check((await apiNow()).anthropicApi.dailyUsd === 7.5, `the daily limit is stored by Enter (${(await apiNow()).anthropicApi.dailyUsd})`);
+  await daily.fill(String(wasDaily));
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => daily.press('Enter'));
+  mean('PATCH', '/api/settings', { anthropicApi: { dailyUsd: wasDaily } });
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => enable.click());
+  mean('PATCH', '/api/settings', { anthropicApi: { enabled: false } });
+  check(!(await apiNow()).anthropicApi.enabled && (await apiNow()).anthropicApi.dailyUsd === wasDaily, 'and back off, at its limit as it was');
+  // Outside the contract, since latestWins coalesces by timing: on, off, on at once ends on, with at most two requests.
+  const burst = await recorder.without(async () => {
+    await enable.evaluate((b) => {
+      for (let i = 0; i < 3; i++) (b as HTMLElement).click();
+    });
+    await within(page, 4000, async () => (await apiNow()).anthropicApi.enabled && (await enable.getAttribute('aria-busy')) === null);
+  });
+  check(burst.length >= 1 && burst.length <= 2 && JSON.stringify(burst.at(-1)?.body) === '{"anthropicApi":{"enabled":true}}', `a burst of on, off, on on the API switch sends at most two requests, the last on (${burst.map((c) => JSON.stringify(c.body)).join(', ')})`);
+  check((await apiNow()).anthropicApi.enabled && (await enable.getAttribute('aria-checked')) === 'true', 'and ends on, the switch reading on');
+  await recorder.without(async () => {
+    await answered(page, 'PATCH', /^\/api\/settings$/, () => enable.click());
+  });
+  check(!(await apiNow()).anthropicApi.enabled, 'one more flip turns it off');
+
+  await answered(page, 'DELETE', /^\/api\/providers\/anthropic\/key$/, () => apiProv.locator('button.apikey-clear').click());
+  mean('DELETE', '/api/providers/anthropic/key');
   check(await within(page, 5000, async () => /No key/i.test((await apiProv.locator('.apikey-state').textContent()) ?? '')), 'Clear removes it, and the page says no key is stored');
   check(!keySet() && (await api<{ set: boolean }>(page, '/api/providers/anthropic/key')).set === false, 'and the keychain holds none');
   await Promise.all(pending);
@@ -446,20 +510,24 @@ async function settingsChecks(page: Page, check: Check, shots: string, keySet: (
   for (const cls of ['cap-day', 'cap-night', 'cap-hardstop', 'cap-claude', 'cap-local', 'cap-bidwindow']) check((await caps.locator(`input.${cls}`).count()) === 1, `Caps carries ${cls}`);
   const conc = caps.locator('input.cap-claude');
   await conc.fill('3');
-  await conc.press('Enter');
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => conc.press('Enter'));
+  mean('PATCH', '/api/settings', { claudeConcurrency: 3 });
   check(await within(page, 3000, async () => (await api<{ claudeConcurrency: number }>(page, '/api/settings')).claudeConcurrency === 3), 'Claude concurrency is stored');
   await conc.fill('9');
-  await conc.press('Enter');
-  await page.waitForTimeout(300);
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => conc.press('Enter'));
+  mean('PATCH', '/api/settings', { claudeConcurrency: 4 });
   check((await api<{ claudeConcurrency: number }>(page, '/api/settings')).claudeConcurrency === 4 && (await conc.inputValue()) === '4', 'and held to its range (4 at most)');
   await conc.fill('2');
-  await conc.press('Enter');
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => conc.press('Enter'));
+  mean('PATCH', '/api/settings', { claudeConcurrency: 2 });
   await within(page, 3000, async () => (await api<{ claudeConcurrency: number }>(page, '/api/settings')).claudeConcurrency === 2);
   const awake = caps.locator('[role="switch"].awake');
   check(/keeps the Mac awake while the city is working/i.test((await caps.textContent()) ?? ''), 'keep awake says what it does');
-  await awake.click();
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => awake.click());
+  mean('PATCH', '/api/settings', { keepAwake: true });
   check(await within(page, 3000, async () => (await api<{ keepAwake: boolean }>(page, '/api/settings')).keepAwake === true), 'and the switch stores it');
-  await awake.click();
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => awake.click());
+  mean('PATCH', '/api/settings', { keepAwake: false });
   await within(page, 3000, async () => (await api<{ keepAwake: boolean }>(page, '/api/settings')).keepAwake === false);
   await caps.scrollIntoViewIfNeeded();
   await sheet.locator('.sheet-body').evaluate((b) => {
@@ -485,9 +553,11 @@ async function settingsChecks(page: Page, check: Check, shots: string, keySet: (
   );
   const wasOn = (await settingsNow()).auditOnConnect;
   check((await auditSw.getAttribute('aria-checked')) === String(wasOn), 'the audit switch shows what is stored');
-  await auditSw.click();
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => auditSw.click());
+  mean('PATCH', '/api/settings', { auditOnConnect: !wasOn });
   check(await within(page, 3000, async () => (await settingsNow()).auditOnConnect === !wasOn), 'the audit switch stores its flip');
-  await auditSw.click();
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => auditSw.click());
+  mean('PATCH', '/api/settings', { auditOnConnect: wasOn });
   check(await within(page, 3000, async () => (await settingsNow()).auditOnConnect === wasOn), 'and flips back');
   const settingsPatches: string[] = [];
   const onSettingsReq = (r: { method(): string; url(): string }): void => {
@@ -501,10 +571,12 @@ async function settingsChecks(page: Page, check: Check, shots: string, keySet: (
   const cBox = await analysis.locator('input.audit-credits').boundingBox();
   check(!!mBox && !!cBox && Math.abs(mBox.x - cBox.x) < 3, 'in line with the credits field');
   await model.fill('ollama:qwen2.5-coder:7b');
-  await model.press('Enter');
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => model.press('Enter'));
+  mean('PATCH', '/api/settings', { auditModel: 'ollama:qwen2.5-coder:7b' });
   check(await within(page, 3000, async () => (await settingsNow()).auditModel === 'ollama:qwen2.5-coder:7b'), 'a model typed as ollama:<name> is stored');
   await model.fill('claude:haiku');
-  await model.press('Enter');
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => model.press('Enter'));
+  mean('PATCH', '/api/settings', { auditModel: 'claude:haiku' });
   check(await within(page, 3000, async () => (await settingsNow()).auditModel === 'claude:haiku'), 'and claude:<name>');
   page.on('request', onSettingsReq);
   await model.fill('gpt-4');
@@ -521,11 +593,13 @@ async function settingsChecks(page: Page, check: Check, shots: string, keySet: (
   check((await settingsNow()).auditModel === 'claude:haiku' && (await model.inputValue()) === 'claude:haiku', 'a model of the wrong shape is refused and the field goes back');
   check(/ollama:<name> or claude:<name>/.test((await analysis.locator('.audit-model-why').textContent()) ?? ''), 'and says the shapes that are allowed');
   await model.fill('auto');
-  await model.press('Enter');
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => model.press('Enter'));
+  mean('PATCH', '/api/settings', { auditModel: 'auto' });
   check(await within(page, 3000, async () => (await settingsNow()).auditModel === 'auto'), 'auto is stored again');
   const credits = analysis.locator('input.audit-credits');
   await credits.fill('60');
-  await credits.press('Enter');
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => credits.press('Enter'));
+  mean('PATCH', '/api/settings', { auditMaxCredits: 60 });
   check(await within(page, 3000, async () => (await settingsNow()).auditMaxCredits === 60), 'the audit credit cap is stored');
   check(/60 credits, 6% of a window/.test((await analysis.locator('.audit-credits-of').textContent()) ?? ''), 'and read as a share of a five-hour window');
   page.on('request', onSettingsReq);
@@ -543,7 +617,8 @@ async function settingsChecks(page: Page, check: Check, shots: string, keySet: (
   check((await settingsNow()).auditMaxCredits === 60 && (await credits.inputValue()) === '60', 'five credits is refused and the field goes back');
   check(/10 to 200/.test((await analysis.locator('.audit-credits-why').textContent()) ?? ''), 'and says the range');
   await credits.fill('40');
-  await credits.press('Enter');
+  await answered(page, 'PATCH', /^\/api\/settings$/, () => credits.press('Enter'));
+  mean('PATCH', '/api/settings', { auditMaxCredits: 40 });
   check(await within(page, 3000, async () => (await settingsNow()).auditMaxCredits === 40), 'forty credits, the default, is stored again');
   check(/40 credits, 4% of a window/.test((await analysis.locator('.audit-credits-of').textContent()) ?? ''), 'and reads 4% of a window');
   const aMain = sheet.locator('.sheet-body');

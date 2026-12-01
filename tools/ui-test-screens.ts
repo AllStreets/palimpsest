@@ -129,6 +129,104 @@ export function holdReposContract(key: 'screens' | 'market', made: ReposCall[], 
   }
 }
 
+// ---------------------------------------------------------------- the Settings contract
+
+/** One write the Settings screen made: its method, its path and its JSON body ({} when it sent none). */
+export interface SettingsCall {
+  method: string;
+  path: string;
+  body: Record<string, unknown>;
+}
+
+/** The fixture's keys: one per script that writes from Settings (preflight F6 adds the market's). */
+export type SettingsContractKey = 'settings' | 'school' | 'autonomy' | 'market';
+
+/**
+ * Settings' action contract (screens redesign stage 5, Task 9): every write
+ * the Settings screen sends in its ui-test scripts, in order, recorded from
+ * the old screen before Task 11 rebuilds it. Four keys: `settings`
+ * (settingsChecks below), `school` (schoolSettingsChecks), `autonomy` (the
+ * Settings part of autonomyChecks) and `market` (the Settings part of
+ * tools/ui-test-market.ts). An API key in a body is kept as its shape only,
+ * never as the key. A key is written when it is missing, or with
+ * SETTINGS_ACT_CALLS=record; otherwise the run's calls must deep-equal it.
+ */
+export const SETTINGS_ACT_CALLS = join(ROOT, 'tools', 'fixtures', 'settings-act-calls.json');
+
+/** What a key stored from the page reads as in the contract. */
+export const KEY_SHAPE = '(the key as typed)';
+
+/**
+ * Collects every write (any method but GET, HEAD and OPTIONS) the page sends to the engine, by listening to its
+ * requests. `without` runs a step whose writes are not part of the contract (the rapid flips, which latestWins
+ * coalesces by timing), and keeps them apart for the step to count.
+ */
+export function settingsRecorder(page: Page): { calls: SettingsCall[]; stop: () => void; without: (step: () => Promise<void>) => Promise<SettingsCall[]> } {
+  const calls: SettingsCall[] = [];
+  let aside: SettingsCall[] | null = null;
+  const on = (r: Request): void => {
+    if (['GET', 'HEAD', 'OPTIONS'].includes(r.method())) return;
+    const path = new URL(r.url()).pathname;
+    if (!path.startsWith('/api/')) return;
+    let body: Record<string, unknown> = {};
+    try {
+      body = (r.postDataJSON() as Record<string, unknown> | null) ?? {};
+    } catch {
+      body = { unread: r.postData() };
+    }
+    if (typeof body.key === 'string') body = { ...body, key: KEY_SHAPE };
+    (aside ?? calls).push({ method: r.method(), path, body });
+  };
+  page.on('request', on);
+  return {
+    calls,
+    stop: () => page.off('request', on),
+    async without(step) {
+      const mine: SettingsCall[] = [];
+      aside = mine;
+      try {
+        await step();
+      } finally {
+        aside = null;
+      }
+      return mine;
+    },
+  };
+}
+
+/**
+ * Runs `act` and waits for the engine's answer to the write it sends (`method` on a path `path` matches), so each
+ * recorded step lands before the next and the order is fixed. True when the answer came.
+ */
+export async function answered(page: Page, method: string, path: RegExp, act: () => Promise<unknown>, timeout = 6000): Promise<boolean> {
+  const done = page.waitForResponse((r) => r.request().method() === method && path.test(new URL(r.url()).pathname), { timeout }).then(
+    () => true,
+    () => false,
+  );
+  await act();
+  return done;
+}
+
+/**
+ * Holds one key's calls to what the script meant to send, and to the contract: written when the key is missing or
+ * SETTINGS_ACT_CALLS=record, else deep-equalled. A copy goes to the shots folder each run.
+ */
+export function holdSettingsContract(key: SettingsContractKey, made: SettingsCall[], meant: SettingsCall[], hold: Check, shots: string): void {
+  const line = (cs: SettingsCall[]): string => cs.map((c) => `${c.method} ${c.path} ${JSON.stringify(c.body)}`).join(', ');
+  hold(JSON.stringify(made) === JSON.stringify(meant), `every Settings step made exactly its write, in order (${key}: ${line(made)}${JSON.stringify(made) === JSON.stringify(meant) ? '' : `; meant ${line(meant)}`})`);
+  writeFileSync(join(shots, `settings-act-calls-${key}.json`), `${JSON.stringify(made, null, 2)}\n`);
+  const all = (existsSync(SETTINGS_ACT_CALLS) ? JSON.parse(readFileSync(SETTINGS_ACT_CALLS, 'utf8')) : {}) as Partial<Record<SettingsContractKey, SettingsCall[]>>;
+  const held = all[key];
+  if (!held || process.env.SETTINGS_ACT_CALLS === 'record') {
+    all[key] = made;
+    mkdirSync(dirname(SETTINGS_ACT_CALLS), { recursive: true });
+    writeFileSync(SETTINGS_ACT_CALLS, `${JSON.stringify({ settings: all.settings, school: all.school, autonomy: all.autonomy, market: all.market }, null, 2)}\n`);
+    hold(made.length > 0, `the Settings screen's writes are recorded as the contract (${key}, ${made.length} calls)`);
+  } else {
+    hold(JSON.stringify(made) === JSON.stringify(held), `the Settings screen's writes are main's contract (${key}: ${made.length} against ${held.length})`);
+  }
+}
+
 // ---------------------------------------------------------------- repos
 
 const rowSel = (fullName: string): string => `.repo-row[data-repo="${fullName}"]`;
@@ -598,10 +696,15 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
   const readings = join(paths().usage, 'readings.jsonl');
   writeFileSync(readings, reading(Date.now() - 7 * 3600_000, 62, 18));
 
+  // Every write from here, in order (Task 9's contract, key `settings`): opening Settings sends none.
+  const recorder = settingsRecorder(page);
   await page.locator('.runhead a[data-route="settings"]').click();
   const shown = await page.waitForSelector('.sheet.settings .usage-five', { timeout: 5000 }).then(() => true).catch(() => false);
   check(shown, 'the Settings screen opens from the running head');
-  if (!shown) return;
+  if (!shown) {
+    recorder.stop();
+    return;
+  }
   await page.waitForTimeout(400);
   const five = (await page.locator('.usage-five .usage-pct').textContent())?.trim();
   const week = (await page.locator('.usage-week .usage-pct').textContent())?.trim();
@@ -616,64 +719,137 @@ export async function settingsChecks(page: Page, claudeSettingsPath: string): Pr
   await page.screenshot({ path: join(SHOTS, 'settings.png') });
   await page.screenshot({ path: join(SHOTS, 'settings-full.png'), fullPage: false });
 
-  // The usage hook, against the temp claude settings file only.
-  const original = readFileSync(claudeSettingsPath, 'utf8');
-  check(/not installed/i.test((await page.locator('.hook-state').textContent()) ?? ''), 'the hook reads as not installed');
-  await page.locator('.hook-install').click();
-  await page.waitForFunction(() => /installed/i.test(document.querySelector('.hook-state')?.textContent ?? '') && !/not/i.test(document.querySelector('.hook-state')?.textContent ?? ''), null, { timeout: 4000 }).catch(() => {});
-  const installed = readFileSync(claudeSettingsPath, 'utf8');
-  check(/statusLine/.test(installed), 'Install writes the hook into the (temp) claude settings');
-  check(!/not/i.test((await page.locator('.hook-state').textContent()) ?? ''), 'the hook then reads as installed');
-  await page.screenshot({ path: join(SHOTS, 'settings-hook.png') });
-  await page.locator('.hook-remove').click();
-  await page.waitForFunction(() => /not installed/i.test(document.querySelector('.hook-state')?.textContent ?? ''), null, { timeout: 4000 }).catch(() => {});
-  check(readFileSync(claudeSettingsPath, 'utf8') === original, 'Remove restores the claude settings byte for byte');
-
-  // Caps: typed, stored.
-  const day = page.locator('input.cap-day');
-  let capPatches = 0;
-  const countPatch = (r: { method(): string; url(): string }) => {
-    if (r.method() === 'PATCH' && r.url().endsWith('/api/settings')) capPatches++;
+  check(recorder.calls.length === 0, `opening Settings sends no write (${recorder.calls.map((c) => `${c.method} ${c.path}`).join(', ') || 'none'})`);
+  const meant: SettingsCall[] = [];
+  const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path, body });
   };
-  page.on('request', countPatch);
-  await day.fill('40');
-  await day.press('Enter');
-  await day.blur();
-  await page.waitForTimeout(400);
-  page.off('request', countPatch);
-  check(capPatches === 1, `Enter then leaving the field sends one PATCH (${capPatches})`);
-  let st = (await page.evaluate(() => fetch('/api/settings').then((r) => r.json()))) as { dayCapPct: number; quality: string };
-  check(st.dayCapPct === 40, `the day cap is stored (${st.dayCapPct})`);
-  await day.focus();
-  await page.keyboard.press('ArrowUp');
-  await page.waitForTimeout(400);
-  st = (await page.evaluate(() => fetch('/api/settings').then((r) => r.json()))) as { dayCapPct: number; quality: string };
-  check(st.dayCapPct === 45, `ArrowUp steps the cap by 5 (${st.dayCapPct})`);
-  await day.fill('50');
-  await day.press('Enter');
+  const { getSettings, patchSettings } = await import('../engine/settings.js');
+  const was = getSettings();
+  try {
+    // The usage hook, against the temp claude settings file only.
+    const original = readFileSync(claudeSettingsPath, 'utf8');
+    check(/not installed/i.test((await page.locator('.hook-state').textContent()) ?? ''), 'the hook reads as not installed');
+    await answered(page, 'POST', /^\/api\/usage\/hook\/install$/, () => page.locator('.hook-install').click());
+    mean('POST', '/api/usage/hook/install');
+    await page.waitForFunction(() => /installed/i.test(document.querySelector('.hook-state')?.textContent ?? '') && !/not/i.test(document.querySelector('.hook-state')?.textContent ?? ''), null, { timeout: 4000 }).catch(() => {});
+    const installed = readFileSync(claudeSettingsPath, 'utf8');
+    check(/statusLine/.test(installed), 'Install writes the hook into the (temp) claude settings');
+    check(!/not/i.test((await page.locator('.hook-state').textContent()) ?? ''), 'the hook then reads as installed');
+    await page.screenshot({ path: join(SHOTS, 'settings-hook.png') });
+    await answered(page, 'POST', /^\/api\/usage\/hook\/uninstall$/, () => page.locator('.hook-remove').click());
+    mean('POST', '/api/usage/hook/uninstall');
+    await page.waitForFunction(() => /not installed/i.test(document.querySelector('.hook-state')?.textContent ?? ''), null, { timeout: 4000 }).catch(() => {});
+    check(readFileSync(claudeSettingsPath, 'utf8') === original, 'Remove restores the claude settings byte for byte');
 
-  // Quality.
-  await page.locator('[role="radio"][data-quality="medium"]').click();
-  await page.waitForTimeout(400);
-  st = (await page.evaluate(() => fetch('/api/settings').then((r) => r.json()))) as { dayCapPct: number; quality: string };
-  check(st.quality === 'medium', 'quality is stored');
-  // The city draws at high (no drop): a stored Medium waits for a reopen, and High again has nothing to reopen.
-  const qNote = page.locator('.quality-note');
-  check(/Takes effect when the city reopens\./.test((await qNote.textContent()) ?? '') && (await qNote.locator('.quality-reload').textContent()) === 'Reopen now', 'a stored Medium, with the city at high, offers Reopen now');
-  await page.locator('[role="radio"][data-quality="high"]').click();
-  await page.waitForTimeout(400);
-  check((await qNote.textContent()) === 'Read when the city opens.' && (await qNote.locator('.quality-reload').count()) === 0, 'the stored High, with the city at high, has nothing to reopen');
+    // Caps: typed, stored.
+    const settingsPath = /^\/api\/settings$/;
+    const day = page.locator('input.cap-day');
+    let capPatches = 0;
+    const countPatch = (r: { method(): string; url(): string }) => {
+      if (r.method() === 'PATCH' && r.url().endsWith('/api/settings')) capPatches++;
+    };
+    page.on('request', countPatch);
+    await day.fill('40');
+    await answered(page, 'PATCH', settingsPath, () => day.press('Enter'));
+    mean('PATCH', '/api/settings', { dayCapPct: 40 });
+    await day.blur();
+    await page.waitForTimeout(400);
+    page.off('request', countPatch);
+    check(capPatches === 1, `Enter then leaving the field sends one PATCH (${capPatches})`);
+    let st = (await page.evaluate(() => fetch('/api/settings').then((r) => r.json()))) as { dayCapPct: number; quality: string };
+    check(st.dayCapPct === 40, `the day cap is stored (${st.dayCapPct})`);
+    await day.focus();
+    await answered(page, 'PATCH', settingsPath, () => page.keyboard.press('ArrowUp'));
+    mean('PATCH', '/api/settings', { dayCapPct: 45 });
+    await page.waitForTimeout(200);
+    st = (await page.evaluate(() => fetch('/api/settings').then((r) => r.json()))) as { dayCapPct: number; quality: string };
+    check(st.dayCapPct === 45, `ArrowUp steps the cap by 5 (${st.dayCapPct})`);
+    await day.fill('50');
+    await answered(page, 'PATCH', settingsPath, () => day.press('Enter'));
+    mean('PATCH', '/api/settings', { dayCapPct: 50 });
+    // Every other number Caps sets, each by Enter, each stored (planted for the contract: no step reached them).
+    for (const [cls, key, value] of [
+      ['cap-night', 'nightCapPct', 25],
+      ['cap-hardstop', 'hardStopPct', 85],
+      ['cap-claude', 'claudeConcurrency', 3],
+      ['cap-local', 'localConcurrency', 2],
+      ['cap-bidwindow', 'bidWindowSec', 150],
+    ] as const) {
+      const f = page.locator(`input.${cls}`);
+      await f.fill(String(value));
+      const ok = await answered(page, 'PATCH', settingsPath, () => f.press('Enter'));
+      mean('PATCH', '/api/settings', { [key]: value });
+      check(ok && getSettings()[key] === value, `${key} is stored by Enter (${getSettings()[key]})`);
+    }
 
-  // The kill switch.
-  await page.locator('[role="switch"].kill').click();
-  await page.waitForTimeout(500);
-  check(existsSync(paths().stop), 'the kill switch writes the stop file');
-  check(/stopped/i.test((await page.locator('.runhead').textContent()) ?? ''), 'the running head says the city is stopped');
-  await page.locator('[role="switch"].kill').scrollIntoViewIfNeeded();
-  await page.screenshot({ path: join(SHOTS, 'settings-stopped.png') });
-  await page.locator('[role="switch"].kill').click();
-  await page.waitForTimeout(500);
-  check(!existsSync(paths().stop), 'turning it off removes the stop file');
+    // Quality.
+    await answered(page, 'PATCH', settingsPath, () => page.locator('[role="radio"][data-quality="medium"]').click());
+    mean('PATCH', '/api/settings', { quality: 'medium' });
+    await page.waitForTimeout(200);
+    st = (await page.evaluate(() => fetch('/api/settings').then((r) => r.json()))) as { dayCapPct: number; quality: string };
+    check(st.quality === 'medium', 'quality is stored');
+    // The city draws at high (no drop): a stored Medium waits for a reopen, and High again has nothing to reopen.
+    const qNote = page.locator('.quality-note');
+    check(/Takes effect when the city reopens\./.test((await qNote.textContent()) ?? '') && (await qNote.locator('.quality-reload').textContent()) === 'Reopen now', 'a stored Medium, with the city at high, offers Reopen now');
+    await answered(page, 'PATCH', settingsPath, () => page.locator('[role="radio"][data-quality="high"]').click());
+    mean('PATCH', '/api/settings', { quality: 'high' });
+    await page.waitForTimeout(200);
+    check((await qNote.textContent()) === 'Read when the city opens.' && (await qNote.locator('.quality-reload').count()) === 0, 'the stored High, with the city at high, has nothing to reopen');
+
+    // The kill switch.
+    const kill = page.locator('[role="switch"].kill');
+    await answered(page, 'POST', /^\/api\/stop$/, () => kill.click());
+    mean('POST', '/api/stop', { on: true });
+    await page.waitForTimeout(300);
+    check(existsSync(paths().stop), 'the kill switch writes the stop file');
+    check(/stopped/i.test((await page.locator('.runhead').textContent()) ?? ''), 'the running head says the city is stopped');
+    await kill.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(SHOTS, 'settings-stopped.png') });
+    await answered(page, 'POST', /^\/api\/stop$/, () => kill.click());
+    mean('POST', '/api/stop', { on: false });
+    await page.waitForTimeout(300);
+    check(!existsSync(paths().stop), 'turning it off removes the stop file');
+
+    // Outside the contract, since latestWins coalesces by timing: a burst of on, off, on on the kill switch ends
+    // stopped with at most two requests, and a burst of three typed values on a cap ends on the last.
+    const burst = await recorder.without(async () => {
+      await kill.evaluate((b) => {
+        for (let i = 0; i < 3; i++) (b as HTMLElement).click();
+      });
+      await within(page, 4000, async () => existsSync(paths().stop) && (await kill.getAttribute('aria-busy')) === null);
+    });
+    check(burst.length >= 1 && burst.length <= 2 && burst.every((c) => c.path === '/api/stop') && JSON.stringify(burst.at(-1)?.body) === '{"on":true}', `a burst of on, off, on sends at most two requests, the last on (${burst.map((c) => JSON.stringify(c.body)).join(', ')})`);
+    check(existsSync(paths().stop) && (await kill.getAttribute('aria-checked')) === 'true', 'and ends stopped, the switch reading on');
+    const back = await recorder.without(async () => {
+      await answered(page, 'POST', /^\/api\/stop$/, () => kill.click());
+      await within(page, 4000, async () => !existsSync(paths().stop));
+    });
+    check(back.length === 1 && !existsSync(paths().stop), 'one more flip runs the city again');
+    const night = page.locator('input.cap-night');
+    const typed = await recorder.without(async () => {
+      await night.evaluate((input) => {
+        const i = input as HTMLInputElement;
+        for (const v of ['30', '35', '40']) {
+          i.value = v;
+          i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        }
+      });
+      await within(page, 4000, async () => getSettings().nightCapPct === 40 && (await night.inputValue()) === '40');
+    });
+    check(typed.length >= 1 && typed.length <= 2 && JSON.stringify(typed.at(-1)?.body) === '{"nightCapPct":40}', `three values typed at once send at most two requests, the last value (${typed.map((c) => JSON.stringify(c.body)).join(', ')})`);
+    check(getSettings().nightCapPct === 40 && (await night.inputValue()) === '40', `and the last value wins (${getSettings().nightCapPct})`);
+    await night.blur();
+    await page.waitForTimeout(200);
+
+    await page.waitForTimeout(300);
+    recorder.stop();
+    holdSettingsContract('settings', recorder.calls, meant, check, SHOTS);
+  } finally {
+    recorder.stop();
+    // The planted values go back to what the run had, so nothing after this reads another cap.
+    patchSettings({ dayCapPct: was.dayCapPct, nightCapPct: was.nightCapPct, hardStopPct: was.hardStopPct, claudeConcurrency: was.claudeConcurrency, localConcurrency: was.localConcurrency, bidWindowSec: was.bidWindowSec, quality: was.quality });
+  }
   await page.locator('.settings-privacy').scrollIntoViewIfNeeded();
   await page.waitForTimeout(200);
   await page.screenshot({ path: join(SHOTS, 'settings-privacy.png') });

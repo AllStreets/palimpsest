@@ -14,6 +14,7 @@ import { api, ApiError, type SchoolView } from '../api';
 import { cleanText } from './board';
 import { button, createSwitch, el, markBusy, textButton } from './controls';
 import { refusal } from './pages';
+import { SCHOOL_LINES } from './settings-words';
 import { baseButton, dailyCreditsText, downloadLine, gateLine, lowPowerNote, trainerLine, trainNowHeld, untilLine } from './school-words';
 
 type Row = { row: HTMLElement; main: HTMLElement; side: HTMLElement };
@@ -159,17 +160,17 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   // ---------------------------------------------------------------- the switch
 
-  const run = switchRow('enabled', 'Run the school', 'Off by default. While on, the city trains its nets at night, races agents on arenas you build, and trains coders on this Mac.', 'school-on');
+  const run = switchRow('enabled', SCHOOL_LINES.run, SCHOOL_LINES.runText, 'school-on');
 
   // ---------------------------------------------------------------- the window and the idle wait
 
-  const winRow = row('Train between');
+  const winRow = row(SCHOOL_LINES.window);
   winRow.row.classList.add('set-school', 'school-window-row');
   const from = field('school-from', 'Training window from, as HH:MM', { width: '4.4ch', maxLength: 5 });
   const to = field('school-to', 'Training window to, as HH:MM', { width: '4.4ch', maxLength: 5 });
   const winWhy = whyLine('school-window-why');
   const winLine = el('div', 'school-window');
-  winLine.append(from.wrap, el('span', 'school-to-word', 'to'), to.wrap, el('span', 'cap-of', 'local time, nightly; it may cross midnight'));
+  winLine.append(from.wrap, el('span', 'school-to-word', 'to'), to.wrap, el('span', 'cap-of', SCHOOL_LINES.windowOf));
   winRow.main.append(winLine, winWhy);
   wire([from.input, to.input], winWhy, {
     part: () => ({ window: { from: padTime(from.input.value), to: padTime(to.input.value) } }),
@@ -181,12 +182,12 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     },
   });
 
-  const idleRow = row('Only after the Mac has been idle for');
+  const idleRow = row(SCHOOL_LINES.idle);
   idleRow.row.classList.add('set-school', 'school-idle-row');
   const idle = field('school-idle', 'Idle minutes before heavy training, 5 to 120', { width: '3.6ch', maxLength: 3, numeric: true });
   const idleWhy = whyLine('school-idle-why');
   const idleLine = el('div', 'school-window');
-  idleLine.append(idle.wrap, el('span', 'cap-of', 'minutes, 5 to 120, before a LoRA, an arena or a voyage starts'));
+  idleLine.append(idle.wrap, el('span', 'cap-of', SCHOOL_LINES.idleOf));
   idleRow.main.append(idleLine, idleWhy);
   wire([idle.input], idleWhy, {
     part: () => {
@@ -202,20 +203,20 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   // ---------------------------------------------------------------- Low Power
 
-  const low = switchRow('allowLowPower', 'Train in Low Power mode on power', null, 'school-lowpower');
+  const low = switchRow('allowLowPower', SCHOOL_LINES.lowPower, null, 'school-lowpower');
 
   // ---------------------------------------------------------------- the gate and Train now
 
-  const nowRow = row('Train now');
+  const nowRow = row(SCHOOL_LINES.now);
   nowRow.row.classList.add('set-school', 'school-now-row');
   const gateP = el('p', 'set-text school-gate');
   gateP.setAttribute('aria-live', 'polite');
   const heldP = el('p', 'set-note school-held');
   heldP.id = 'school-held';
-  const nowNote = el('p', 'set-note', 'For three hours it trains outside the window and without the idle wait; never on battery, warm or short of disk.');
+  const nowNote = el('p', 'set-note', SCHOOL_LINES.nowNote);
   const nowWhy = whyLine('school-now-why');
   nowRow.main.append(gateP, heldP, nowNote, nowWhy);
-  const trainNow = button('school-train-now', 'Train now', () => void pressTrainNow());
+  const trainNow = button('school-train-now', SCHOOL_LINES.now, () => void pressTrainNow());
   const until = el('span', 'school-until');
   const stopNow = textButton('school-stop', 'Stop', () => void pressStop());
   const nowSide = el('div', 'school-now-side');
@@ -234,7 +235,7 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     try {
       await api.trainNow();
     } catch (err) {
-      nowWhy.textContent = refusal('Train now', err);
+      nowWhy.textContent = refusal(SCHOOL_LINES.now, err);
       nowWhy.hidden = false;
     } finally {
       pressing = false;
@@ -260,14 +261,14 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   // ---------------------------------------------------------------- Claude, the designer
 
-  const creditsRow = row('The school may spend on Claude each day');
+  const creditsRow = row(SCHOOL_LINES.credits);
   creditsRow.row.classList.add('set-school', 'school-credits-row');
   const credits = field('school-credits', 'Credits the school may spend on Claude each day, 0 to 100', { width: '3.6ch', maxLength: 3, numeric: true });
   const creditsOf = el('span', 'cap-of school-credits-of');
   const creditsWhy = whyLine('school-credits-why');
   const creditsLine = el('div', 'school-window');
   creditsLine.append(credits.wrap, creditsOf);
-  creditsRow.main.append(creditsLine, el('p', 'set-note', "It takes one of the city's Claude slots and waits while you are using Claude."), creditsWhy);
+  creditsRow.main.append(creditsLine, el('p', 'set-note', SCHOOL_LINES.creditsNote), creditsWhy);
   wire([credits.input], creditsWhy, {
     part: () => {
       const raw = credits.input.value.trim();
@@ -281,11 +282,11 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     },
   });
 
-  const designRow = row('Design agents with');
+  const designRow = row(SCHOOL_LINES.designer);
   designRow.row.classList.add('set-school', 'school-designer-row');
   const designer = field('school-designer', 'Model that designs agents: ollama:name or claude:name', { width: '30ch', maxLength: 130, left: true });
   const designWhy = whyLine('school-designer-why');
-  designRow.main.append(designer.wrap, el('p', 'set-note', "The model that writes a voyage's children from their parents; on Claude it spends the allowance above."), designWhy);
+  designRow.main.append(designer.wrap, el('p', 'set-note', SCHOOL_LINES.designerNote), designWhy);
   wire([designer.input], designWhy, {
     part: () => ({ designer: designer.input.value.trim() as SchoolSettings['designer'] }),
     same: () => !!saved && designer.input.value.trim() === saved.designer,
@@ -296,17 +297,17 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   // ---------------------------------------------------------------- his commits, his taste
 
-  const commits = switchRow('commitsAsWork', 'Count my own commits as verified work', 'Commits that touched source, lasted 30 days with no revert or fix, and pass their tests. This goes beyond changes the guild inspected.', 'school-commits');
-  const taste = switchRow('understudy', 'Read your taste from Understudy', 'Read only, on this Mac. Your taste statements are also added to the bar every UI change in the market is judged against.', 'school-understudy');
+  const commits = switchRow('commitsAsWork', SCHOOL_LINES.commits, SCHOOL_LINES.commitsText, 'school-commits');
+  const taste = switchRow('understudy', SCHOOL_LINES.taste, SCHOOL_LINES.tasteText, 'school-understudy');
 
   // ---------------------------------------------------------------- the base model and the trainer
 
-  const baseRow = row('Base model for coders');
+  const baseRow = row(SCHOOL_LINES.base);
   baseRow.row.classList.add('set-school', 'school-base-row');
   const baseState = el('p', 'set-text school-base-state');
   baseState.setAttribute('aria-live', 'polite');
   const baseWhy = whyLine('school-base-why');
-  baseRow.main.append(baseState, el('p', 'set-note', 'Your Hugging Face login is not sent.'), baseWhy);
+  baseRow.main.append(baseState, el('p', 'set-note', SCHOOL_LINES.baseNote), baseWhy);
   const download = button('school-download', 'Download, about 4.3 GB', () => void pressDownload());
   const ready = el('span', 'school-ready', 'Ready');
   baseRow.side.append(download, ready);
@@ -331,12 +332,12 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     }
   }
 
-  const trainerRow = row('Trainer');
+  const trainerRow = row(SCHOOL_LINES.trainer);
   trainerRow.row.classList.add('set-school', 'school-trainer-row');
   const trainerP = el('p', 'set-text school-trainer');
-  trainerRow.main.append(trainerP, el('p', 'set-note', 'MLX in its own environment, beside the app; it runs offline in a sandbox.'));
+  trainerRow.main.append(trainerP, el('p', 'set-note', SCHOOL_LINES.trainerNote));
 
-  sec.append(el('p', 'set-foot', "The school trains only when the gate holds: on power, idle, inside the window, cool, with disk, and no local job waiting. Its Claude spend counts in the caps above, and the treasury shows it with its training."));
+  sec.append(el('p', 'set-foot', SCHOOL_LINES.foot));
 
   // ---------------------------------------------------------------- fill
 
@@ -379,7 +380,7 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
     const g = v.gate.heavy;
     const lp = lowPowerNote(g);
-    low.note.textContent = lp ?? 'Off by default: training waits while the Mac is in Low Power mode.';
+    low.note.textContent = lp ?? SCHOOL_LINES.lowPowerOff;
     low.note.classList.toggle('school-lowpower-now', lp !== null);
 
     gateP.textContent = gateLine(g, s.window);

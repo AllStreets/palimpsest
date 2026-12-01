@@ -6,6 +6,9 @@ import * as voiceOf from '../app/src/ui/settings-words.js';
 import { assertVoice, exportedStrings } from './voice.js';
 
 import { API_DAILY_NOTE, API_NEEDS_KEY, apiControlsOff, HOOK_NOTE, KEYCHAIN_NOTE, qualityNote, settingsWindow, windowSentence } from '../app/src/ui/settings-words.js';
+import { governorModel, LEAVES, NUMBERS, PRIVACY, providerReadouts, settingsFigures } from '../app/src/ui/settings-words.js';
+import { localDay } from '../shared/day.js';
+import type { Grant, ProviderUsage, Settings } from '../shared/types.js';
 
 test('Settings shows a window as it stands now, the figure the brief shows, not the reading alone', () => {
   // The audit's moment: the reading said 44%, the city has spent since, the brief says 45%.
@@ -89,4 +92,163 @@ test('with no key stored the toggle and the dollar field look disabled, and the 
 test('every string settings-words exports keeps his voice: no em dash, no "--", no emoji', () => {
   const words = exportedStrings(voiceOf);
   assertVoice(words, 'settings-words');
+});
+
+// ---------------------------------------------------------------- screens redesign stage 5, Task 9
+
+
+const NOW = Date.parse('2026-12-01T14:00:00');
+const caps = (o: Partial<Settings> = {}): Settings =>
+  ({
+    quality: 'high',
+    dayCapPct: 60,
+    nightCapPct: 20,
+    hardStopPct: 85,
+    todayCapPct: null,
+    claudeConcurrency: 2,
+    localConcurrency: 1,
+    bidWindowSec: 120,
+    keepAwake: false,
+    anthropicApi: { enabled: false, dailyUsd: 5 },
+    ...o,
+  }) as Settings;
+
+test('the governor: day, night and the hard stop as marks, the reading as its run, over only at the hard stop', () => {
+  const g = governorModel(caps(), { fiveHour: 72, sevenDay: 30 }, NOW);
+  assert.deepEqual(
+    g.marks.map((m) => [m.key, m.at]),
+    [
+      ['dayCapPct', 60],
+      ['nightCapPct', 20],
+      ['hardStopPct', 85],
+    ],
+  );
+  assert.equal(g.now, 72);
+  assert.equal(g.over, false);
+  assert.deepEqual(
+    g.marks.map((m) => m.label),
+    ['By day', 'By night', 'Hard stop'],
+  );
+  const hot = governorModel(caps(), { fiveHour: 90, sevenDay: 30 }, NOW);
+  assert.equal(hot.now, 90);
+  assert.equal(hot.over, true);
+  // The hard stop holds on either window: a week past it is over too.
+  assert.equal(governorModel(caps(), { fiveHour: 10, sevenDay: 88 }, NOW).over, true);
+});
+
+test("today's limit is a mark only while its day is today", () => {
+  const today = governorModel(caps({ todayCapPct: { day: localDay(NOW), pct: 70 } }), { fiveHour: 40, sevenDay: 10 }, NOW);
+  assert.deepEqual(today.marks.at(-1), { key: 'todayCapPct', at: 70, label: "Today's limit" });
+  const yesterday = governorModel(caps({ todayCapPct: { day: localDay(NOW - 86_400_000), pct: 70 } }), { fiveHour: 40, sevenDay: 10 }, NOW);
+  assert.ok(!yesterday.marks.some((m) => m.key === 'todayCapPct'), 'yesterday’s limit is not a mark');
+  assert.equal(yesterday.marks.length, 3);
+});
+
+test('with no reading the governor has no run, and the marks still stand', () => {
+  for (const r of [null, { fiveHour: null, sevenDay: null }]) {
+    const g = governorModel(caps(), r, NOW);
+    assert.equal(g.now, null);
+    assert.equal(g.over, false);
+    assert.equal(g.marks.length, 3);
+  }
+  // A cap the engine never wrote is no mark, never NaN.
+  const odd = governorModel(caps({ nightCapPct: Number.NaN }), null, NOW);
+  assert.deepEqual(
+    odd.marks.map((m) => m.key),
+    ['dayCapPct', 'hardStopPct'],
+  );
+});
+
+const grant = (state: Grant['state']): Grant => ({ kind: 'merge:low', repo: 'hoshi/kumo', state, at: '2026-11-30T10:00:00Z', by: 'him', rate: null, reason: null, acted: 0, quietUntil: null }) as unknown as Grant;
+
+test('the head figures: running or stopped, by day, the hard stop, and the grants standing', () => {
+  const running = settingsFigures(caps(), false, [grant('granted'), grant('revoked'), grant('asked')]);
+  assert.deepEqual(running, [
+    { value: 'running', label: 'the city', tone: 'ok' },
+    { value: '60%', label: 'by day' },
+    { value: '85%', label: 'hard stop' },
+    { value: '1', label: 'grant standing' },
+  ]);
+  const stopped = settingsFigures(caps(), true, []);
+  // Stopped is a fail readout, as the kill switch's own row shows it (preflight F9: not hot).
+  assert.deepEqual(stopped[0], { value: 'stopped', label: 'the city', tone: 'fail' });
+  assert.deepEqual(stopped[3], { value: '0', label: 'grants standing' });
+  for (const f of [...running, ...stopped]) assert.ok(f.value !== '' && !/NaN|null|undefined/.test(f.value), f.value);
+  assert.equal(settingsFigures(caps({ dayCapPct: Number.NaN }), false, [])[1].value, 'unset');
+});
+
+const provider = (o: Partial<ProviderUsage>): ProviderUsage => ({ provider: 'claude', status: 'ready', windows: [], tokens: null, spendUsd: null, detail: '', ...o });
+
+test("each provider's readouts: its state, its windows, its tokens or dollars, its models", () => {
+  assert.deepEqual(
+    providerReadouts(
+      provider({
+        provider: 'openai',
+        windows: [
+          { label: '5 hours', usedPct: 41.6, resetsAt: null },
+          { label: 'week', usedPct: null, resetsAt: null },
+        ],
+        tokens: { today: 12345, week: 99000 },
+      }),
+    ),
+    [
+      { v: 'ready', tone: 'ok' },
+      { v: '42%', k: 'five hours' },
+      { v: 'unread', k: 'week', tone: 'quiet' },
+      { v: '12,345', k: 'tokens today' },
+      { v: '99,000', k: 'this week' },
+    ],
+  );
+  assert.deepEqual(providerReadouts(provider({ provider: 'anthropic-api', spendUsd: { today: 1.5, week: 4 } })), [
+    { v: 'ready', tone: 'ok' },
+    { v: '$1.50', k: 'today' },
+    { v: '$4.00', k: 'this week' },
+  ]);
+  assert.deepEqual(providerReadouts(provider({ provider: 'ollama', models: ['a', 'b'] })), [
+    { v: 'ready', tone: 'ok' },
+    { v: '2', k: 'models' },
+  ]);
+  assert.deepEqual(providerReadouts(provider({ status: 'off' })), [{ v: 'off', tone: 'quiet' }]);
+  assert.deepEqual(providerReadouts(provider({ status: 'not-found' })), [{ v: 'not found', tone: 'quiet' }]);
+  assert.deepEqual(providerReadouts(provider({ status: 'unknown' })), [{ v: 'not read', tone: 'warn' }]);
+  for (const r of providerReadouts(provider({ windows: [{ label: 'x', usedPct: Number.NaN, resetsAt: null }], spendUsd: { today: Number.NaN, week: 0 } }))) {
+    assert.ok(!/NaN|null|undefined/.test(r.v) && r.v !== '', r.v);
+  }
+});
+
+test('his privacy promises move here word for word', () => {
+  assert.equal(
+    LEAVES,
+    "gh calls, your own claude CLI's calls to Anthropic made on your login exactly as when you use it yourself, package downloads from the registries a job needs, and, only if you turn it on, Anthropic API calls on your key. Ollama stays on this Mac.",
+  );
+  assert.deepEqual(
+    PRIVACY.map(([label]) => label),
+    ['Leaves this Mac', 'Stays here', 'Never read', 'Never shown', 'Audits', 'Training', 'Never sent'],
+  );
+  assert.equal(PRIVACY[0][1], LEAVES);
+  assert.equal(PRIVACY[6][1], 'No analytics, no telemetry, no account.');
+});
+
+test("each number's label is short, and its full sentence waits behind Why", () => {
+  assert.deepEqual(
+    NUMBERS.map((n) => n.key),
+    ['dayCapPct', 'nightCapPct', 'hardStopPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec'],
+  );
+  for (const n of NUMBERS) {
+    assert.ok(n.of.length <= 16 && !/[:,]/.test(n.of), `a short label: "${n.of}"`);
+    // The full line is the one the old screen showed beside the field; By day's was already short.
+    assert.ok(n.why.length >= n.of.length && n.why.length > 0, `the full line: "${n.why}"`);
+  }
+  assert.equal(NUMBERS.find((n) => n.key === 'hardStopPct')?.why, 'of either window, whoever spent it: no Claude work starts past it');
+});
+
+test("the words its functions make keep his voice too", () => {
+  const made = [
+    ...governorModel(caps({ todayCapPct: { day: localDay(NOW), pct: 70 } }), { fiveHour: 50, sevenDay: 10 }, NOW).marks.map((m) => m.label),
+    ...settingsFigures(caps(), true, [grant('granted')]).flatMap((f) => [f.value, f.label]),
+    ...(['claude', 'anthropic-api', 'ollama', 'openai', 'gemini', 'mlx'] as const).flatMap((p) =>
+      providerReadouts(provider({ provider: p, windows: [{ label: '5 hours', usedPct: 3, resetsAt: null }], tokens: { today: 1, week: 2 }, spendUsd: { today: 1, week: 2 }, models: ['m'] })).flatMap((r) => [r.v, r.k ?? '']),
+    ),
+  ];
+  assertVoice(made, 'settings-words functions');
 });

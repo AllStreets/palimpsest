@@ -1,0 +1,431 @@
+{
+  "settings": [
+    {
+      "method": "POST",
+      "path": "/api/usage/hook/install",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/usage/hook/uninstall",
+      "body": {}
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "dayCapPct": 40
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "dayCapPct": 45
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "dayCapPct": 50
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "nightCapPct": 25
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "hardStopPct": 85
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "claudeConcurrency": 3
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "localConcurrency": 2
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "bidWindowSec": 150
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "quality": "medium"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "quality": "high"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/stop",
+      "body": {
+        "on": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/stop",
+      "body": {
+        "on": false
+      }
+    }
+  ],
+  "school": [
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "enabled": true
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "allowLowPower": true
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "allowLowPower": false
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "commitsAsWork": false
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "commitsAsWork": true
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "understudy": true
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "understudy": false
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "window": {
+            "from": "00:30",
+            "to": "06:00"
+          }
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "idleMinutes": 20
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "claudeCreditsPerDay": 25
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "designer": "ollama:qwen2.5-coder:14b"
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "window": {
+            "from": "00:30",
+            "to": "25:00"
+          }
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "idleMinutes": 2
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "school": {
+          "designer": "gpt-4"
+        }
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/school/train-now",
+      "body": {}
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/school/train-now",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/school/download-base",
+      "body": {}
+    }
+  ],
+  "autonomy": [
+    {
+      "method": "POST",
+      "path": "/api/autonomy/propose%3Areadme-gap/tidewater/harbor-ledger/revoke",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/autonomy/propose%3Areadme-gap/tidewater/harbor-ledger/grant",
+      "body": {
+        "fromSettings": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/autonomy/propose%3Areadme-gap/tidewater/harbor-ledger/revoke",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/autonomy/propose%3Areadme-gap/tidewater/harbor-ledger/grant",
+      "body": {
+        "fromSettings": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/autonomy/merge%3Ahigh/lantern/assay-kit/grant",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/autonomy/merge%3Aui/lantern/assay-kit/decline",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/autonomy/merge%3Ahigh/lantern/assay-kit/revoke",
+      "body": {}
+    }
+  ],
+  "market": [
+    {
+      "method": "POST",
+      "path": "/api/providers/anthropic/key",
+      "body": {
+        "key": "(the key as typed)"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "anthropicApi": {
+          "enabled": true
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "anthropicApi": {
+          "dailyUsd": 7.5
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "anthropicApi": {
+          "dailyUsd": 5
+        }
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "anthropicApi": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/api/providers/anthropic/key",
+      "body": {}
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "claudeConcurrency": 3
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "claudeConcurrency": 4
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "claudeConcurrency": 2
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "keepAwake": true
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "keepAwake": false
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "auditOnConnect": false
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "auditOnConnect": true
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "auditModel": "ollama:qwen2.5-coder:7b"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "auditModel": "claude:haiku"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "auditModel": "auto"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "auditMaxCredits": 60
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "auditMaxCredits": 40
+      }
+    }
+  ]
+}
