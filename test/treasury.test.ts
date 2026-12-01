@@ -8,7 +8,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { openDb } from '../engine/db.js';
 import { emit, subscribe, type Event } from '../engine/events.js';
-import { entries } from '../engine/ledger.js';
+import { entries, record } from '../engine/ledger.js';
 import { charge } from '../engine/market/budget.js';
 import { agentTowerId, firm, listAgents, quarters, seedFirms, BANKRUPT_REASON } from '../engine/market/firms.js';
 import { balances, bankruptcyTick, cityLedger, dailyTick, installTreasury, negativeSinceOf, replayBalances } from '../engine/market/treasury.js';
@@ -164,20 +164,21 @@ function floorsOn(towerId: string, count: number): void {
 
 // ---------------------------------------------------------------- tests
 
-test('a merge pays the price', () => {
+test('a merge pays the price: the advance not yet paid, then the rest', () => {
   const { job } = awardedJob('quickset', 'priya-rao', 42);
   merge(job);
   const pay = creditRows('pay');
   assert.equal(pay.length, 1);
   assert.equal(pay[0].firm_id, 'quickset');
-  assert.equal(pay[0].amount, 42);
+  assert.equal(pay[0].amount, 21);
+  assert.equal(creditRows('advance')[0].amount, 21);
   assert.equal(balances().quickset, START_BALANCE + 42);
   assert.equal(firm('quickset')?.balance, START_BALANCE + 42, 'the stored balance follows');
   const m = moved('pay');
   assert.equal(m.length, 1);
   assert.equal(m[0].to, 'quickset');
   assert.equal(m[0].from, 'city');
-  assert.equal(m[0].amount, 42);
+  assert.equal(m[0].amount, 21);
   assert.equal(m[0].jobId, job.id);
   assert.ok(events.some((e) => e.type === 'credits.moved'));
 
@@ -413,7 +414,8 @@ test('balances replay from credits rows', () => {
   assert.deepEqual(replayBalances(entries()), live);
 
   const day = cityLedger(new Date(T0 - 24 * HOUR).toISOString(), new Date(T0 + 24 * HOUR).toISOString());
-  assert.equal(day.paid.pay, 167.5);
+  assert.equal(day.paid.pay, 83.75);
+  assert.equal(day.paid.advance, 83.75);
   assert.equal(day.paid.reviewPay, 3);
   assert.equal(day.received.hire, HIRE_FEE);
   assert.equal(day.spent.bid, 3.333333);
@@ -755,4 +757,199 @@ test('a firm already deep below -150 before the bench existed is benched, not ba
   bankruptcyTick(T0 + HOUR);
   assert.equal(firm('quickset')?.status, 'active');
   assert.equal(firm('quickset')?.benchedSince, isoAt(T0 + HOUR));
+});
+
+// ---------------------------------------------------------------- the advance (Dec 1)
+
+/** A passed inspection of the job's run, on record as the inspection stage records it. */
+function passed(job: Job, runId: string): Inspection {
+  const insp = inspection(job, null, { id: `insp-${runId}`, runId });
+  record('inspection.done', { inspection: insp, summary: 'passed' });
+  return insp;
+}
+
+/** The job's PR opened: it moved from shipping to waiting. */
+function prOpened(job: Job): Job {
+  const waiting: Job = { ...job, status: 'waiting' };
+  saveJob(waiting);
+  emit('job.changed', { job: waiting, from: 'shipping' });
+  return waiting;
+}
+
+function settleAs(job: Job, to: 'closed' | 'withdrawn'): void {
+  const next: Job = { ...job, status: to };
+  saveJob(next);
+  emit('job.changed', { job: next, from: 'waiting' });
+}
+
+test('a passed inspection that opens a PR pays half the bid at once, named by its run, job and inspection', () => {
+  const { job } = awardedJob('meridian', 'dagny-hollis', 40, { status: 'shipping', runId: 'run-m1' });
+  const insp = passed(job, 'run-m1');
+  prOpened(job);
+  const adv = creditRows('advance');
+  assert.equal(adv.length, 1);
+  assert.equal(adv[0].firm_id, 'meridian');
+  assert.equal(adv[0].run_id, 'run-m1');
+  assert.equal(adv[0].amount, 20);
+  const json = JSON.parse(adv[0].json) as Record<string, unknown>;
+  assert.equal(json.jobId, job.id);
+  assert.equal(json.inspectionId, insp.id);
+  assert.equal(json.from, 'city');
+  assert.equal(json.to, 'meridian');
+  assert.equal(balances().meridian, START_BALANCE + 20);
+  assert.equal(firm('meridian')?.balance, START_BALANCE + 20);
+  const m = moved('advance');
+  assert.equal(m.length, 1);
+  assert.equal(m[0].delta, 20);
+  assert.equal(m[0].runId, 'run-m1');
+  assert.equal(m[0].jobId, job.id);
+  assert.equal(m[0].inspectionId, insp.id);
+  assert.equal(creditRows('pay').length, 0, 'nothing more until he merges');
+});
+
+test('the advance is paid once per run: the event again, or a halt and resume, pays nothing more', () => {
+  const { job } = awardedJob('meridian', 'dagny-hollis', 40, { status: 'shipping', runId: 'run-m2' });
+  passed(job, 'run-m2');
+  const w = prOpened(job);
+  emit('job.changed', { job: w, from: 'shipping' });
+  emit('job.changed', { job: w, from: 'halted' });
+  assert.equal(creditRows('advance').length, 1);
+  assert.equal(balances().meridian, START_BALANCE + 20);
+});
+
+test('the merge pays the rest: the advance and the pay add up to the bid exactly, and a second merge pays nothing', () => {
+  const { job } = awardedJob('meridian', 'dagny-hollis', 41.000001, { status: 'shipping', runId: 'run-m3' });
+  passed(job, 'run-m3');
+  const w = prOpened(job);
+  merge(w);
+  merge(w);
+  const adv = creditRows('advance');
+  const pay = creditRows('pay');
+  assert.equal(adv.length, 1);
+  assert.equal(pay.length, 1);
+  assert.equal(Math.round((adv[0].amount + pay[0].amount) * 1e6), 41_000_001, 'the total is the bid');
+  assert.equal(balances().meridian, START_BALANCE + 41.000001);
+  assert.equal(creditRows('clawback').length, 0);
+});
+
+test('a push-mode or school merge gets the advance and then the rest at once', () => {
+  // Shipping straight to merged: no waiting, no PR.
+  const { job } = awardedJob('meridian', 'dagny-hollis', 30, { status: 'shipping', runId: 'run-push' });
+  const insp = passed(job, 'run-push');
+  merge(job);
+  const adv = creditRows('advance');
+  assert.equal(adv.length, 1);
+  assert.equal(adv[0].amount, 15);
+  assert.equal(JSON.parse(adv[0].json).inspectionId, insp.id);
+  assert.equal(creditRows('pay')[0].amount, 15);
+  assert.ok(adv[0].id < creditRows('pay')[0].id, 'the advance first');
+  assert.equal(balances().meridian, START_BALANCE + 30);
+});
+
+test('a PR closed without a merge takes the advance back, once, even below zero', () => {
+  const { job } = awardedJob('meridian', 'dagny-hollis', 40, { status: 'shipping', runId: 'run-m4' });
+  passed(job, 'run-m4');
+  const w = prOpened(job);
+  // The firm spends its advance and more while the PR waits.
+  spend('meridian', 'run', START_BALANCE + 15, 'run-other');
+  emit('run.ended', { runId: 'run-other', outcome: 'failed', reason: null });
+  assert.equal(balances().meridian, 5);
+  clock = T0 + HOUR;
+  settleAs(w, 'closed');
+  settleAs(w, 'closed');
+  const back = creditRows('clawback');
+  assert.equal(back.length, 1);
+  assert.equal(back[0].amount, 20);
+  assert.equal(back[0].run_id, 'run-m4');
+  assert.equal(JSON.parse(back[0].json).from, 'meridian');
+  assert.equal(JSON.parse(back[0].json).to, 'city');
+  assert.equal(balances().meridian, -15);
+  assert.equal(firm('meridian')?.negativeSince, isoAt(T0 + HOUR), 'the usual clock starts');
+  const m = moved('clawback');
+  assert.equal(m.length, 1);
+  assert.equal(m[0].delta, -20);
+  assert.equal(m[0].reason, 'closed');
+  assert.equal(creditRows('pay').length, 0);
+});
+
+test('a waiting job withdrawn takes the advance back too; a job with no advance has nothing taken', () => {
+  const { job } = awardedJob('meridian', 'dagny-hollis', 40, { status: 'shipping', runId: 'run-m5' });
+  passed(job, 'run-m5');
+  settleAs(prOpened(job), 'withdrawn');
+  assert.equal(creditRows('clawback').length, 1);
+  assert.equal(balances().meridian, START_BALANCE);
+  const { job: bare } = awardedJob('kiln', 'oskar-kiln', 40);
+  settleAs(bare, 'closed');
+  assert.equal(creditRows('clawback').length, 1);
+  assert.equal(balances().kiln, START_BALANCE);
+});
+
+test('a merge reverted within the durability window takes the advance back; one reverted later keeps it', () => {
+  const { job } = awardedJob('meridian', 'dagny-hollis', 40, { status: 'shipping', runId: 'run-r1' });
+  passed(job, 'run-r1');
+  merge(prOpened(job));
+  clock = T0 + 29 * 24 * HOUR;
+  const data = { jobId: job.id, runId: 'run-r1', repo: job.repo, floorId: 'f', mergeSha: 'a'.repeat(40), revertSha: 'b'.repeat(40), at: isoAt(clock) };
+  emit('merge.reverted', data);
+  emit('merge.reverted', data);
+  const back = creditRows('clawback');
+  assert.equal(back.length, 1, 'once');
+  assert.equal(back[0].amount, 20);
+  assert.equal(moved('clawback')[0].reason, 'reverted');
+  assert.equal(balances().meridian, START_BALANCE + 20, 'the rest stays paid');
+
+  clock = T0;
+  const { job: old } = awardedJob('kiln', 'oskar-kiln', 40, { status: 'shipping', runId: 'run-r2' });
+  passed(old, 'run-r2');
+  merge(prOpened(old));
+  clock = T0 + 31 * 24 * HOUR;
+  emit('merge.reverted', { ...data, jobId: old.id, runId: 'run-r2', at: isoAt(clock) });
+  assert.equal(creditRows('clawback').length, 1, 'past the window: nothing taken');
+  assert.equal(balances().kiln, START_BALANCE + 40);
+});
+
+test('a bankrupt firm gets no advance, and its merge says the rest went unpaid', () => {
+  const { job } = awardedJob('sparrow', 'wren-sparrow', 40, { status: 'shipping', runId: 'run-b1' });
+  passed(job, 'run-b1');
+  const w = prOpened(job);
+  assert.equal(creditRows('advance').length, 1);
+  openDb().prepare('UPDATE firms SET json = ? WHERE id = ?').run(JSON.stringify({ ...firm('sparrow'), status: 'bankrupt' }), 'sparrow');
+  merge(w);
+  assert.equal(creditRows('pay').length, 0);
+  const note = entries().find((e) => e.kind === 'run.note' && (e.data as { unpaid?: number }).unpaid !== undefined);
+  assert.equal((note?.data as { unpaid: number }).unpaid, 20, 'only the rest went unpaid');
+  const { job: later } = awardedJob('sparrow', 'wren-sparrow', 40, { status: 'shipping', runId: 'run-b2' });
+  passed(later, 'run-b2');
+  prOpened(later);
+  assert.equal(creditRows('advance').length, 1, 'no advance to a dissolved firm');
+});
+
+test('the advance, the rest and the clawback replay from the ledger and count in the city day', () => {
+  const { job: a } = awardedJob('meridian', 'dagny-hollis', 40, { status: 'shipping', runId: 'run-c1' });
+  passed(a, 'run-c1');
+  merge(prOpened(a));
+  const { job: b } = awardedJob('meridian', 'dagny-hollis', 10, { status: 'shipping', runId: 'run-c2' });
+  passed(b, 'run-c2');
+  settleAs(prOpened(b), 'closed');
+  const { job: c } = awardedJob('kiln', 'oskar-kiln', 6, { status: 'shipping', runId: 'run-c3' });
+  passed(c, 'run-c3');
+  prOpened(c);
+
+  const live = balances();
+  assert.equal(live.meridian, START_BALANCE + 40);
+  assert.equal(live.kiln, START_BALANCE + 3);
+  assert.deepEqual(replayBalances(entries()), live);
+  const state = replay(entries());
+  assert.equal(state.balances.meridian, live.meridian);
+  assert.equal(state.balances.kiln, live.kiln);
+  assert.deepEqual(state.firms.meridian, firm('meridian'));
+
+  const day = cityLedger(new Date(T0 - HOUR).toISOString(), new Date(T0 + HOUR).toISOString());
+  assert.equal(day.paid.pay, 20);
+  assert.equal(day.paid.advance, 20 + 5 + 3);
+  assert.equal(day.paid.clawback, 5);
+  assert.equal(day.paid.total, 20 + 28 - 5);
+  assert.equal(day.net, -43);
+  assert.equal(day.firms.meridian, 40);
+  assert.equal(day.firms.kiln, 3);
 });

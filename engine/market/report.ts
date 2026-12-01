@@ -55,7 +55,8 @@ export interface ReportData {
     /** Every model call the city paid for, by model, in credits; Claude calls also as a share of a five-hour window. */
     models: Array<{ model: string; credits: number; windowPct: number | null; usd: number }>;
     total: { bid: number; run: number; review: number; judge: number; audit: number; school: number; train: number; all: number };
-    paid: { pay: number; reviewPay: number };
+    /** What the city paid firms: the rest at merge, the advances on passed work and what it took back of them (Dec 1; older reports have neither), and the reviewers' share. */
+    paid: { pay: number; advance?: number; clawback?: number; reviewPay: number };
     /** What firms paid the city: hiring fees, dark tower sales and the school's commissions (Phase 4 ruling 22), and their sum. Reports written before Task 23 have no commission or total. */
     received: { hire: number; sale: number; commission?: number; total?: number };
     /** `todayCapPct` is the limit he set from the brief for this day, when he did (ruling 10). */
@@ -206,7 +207,7 @@ export function reportData(day: string): ReportData {
   // Credits: every row of the day.
   const rows = openDb().prepare('SELECT firm_id, kind, amount, usd, json FROM credits WHERE at >= ? AND at < ?').all(from, to) as Array<{ firm_id: string | null; kind: string; amount: number; usd: number | null; json: string }>;
   const total = { bid: 0, run: 0, review: 0, judge: 0, audit: 0, school: 0, train: 0, all: 0 };
-  const paid = { pay: 0, reviewPay: 0 };
+  const paid = { pay: 0, advance: 0, clawback: 0, reviewPay: 0 };
   const received = { hire: 0, sale: 0, commission: 0 };
   const byFirm = new Map<string, { bids: number; runs: number; paid: number }>();
   const byModel = new Map<string, { credits: number; claude: boolean; usd: number }>();
@@ -234,10 +235,14 @@ export function reportData(day: string): ReportData {
         if (r.kind === 'bid') f.bids += r.amount;
         else f.runs += r.amount;
       }
-    } else if (r.kind === 'pay' || r.kind === 'review-pay') {
+    } else if (r.kind === 'pay' || r.kind === 'review-pay' || r.kind === 'advance') {
       if (r.kind === 'pay') paid.pay += r.amount;
+      else if (r.kind === 'advance') paid.advance += r.amount;
       else paid.reviewPay += r.amount;
       if (r.firm_id) firmRow(r.firm_id).paid += r.amount;
+    } else if (r.kind === 'clawback') {
+      paid.clawback += r.amount;
+      if (r.firm_id) firmRow(r.firm_id).paid -= r.amount;
     } else if (r.kind === 'hire') received.hire += r.amount;
     else if (r.kind === 'sale') received.sale += r.amount;
     else if (r.kind === 'commission') received.commission += r.amount;
@@ -318,7 +323,7 @@ export function reportData(day: string): ReportData {
         .map(([model, m]) => ({ model, credits: round2(m.credits), windowPct: m.claude ? round2(m.credits * CREDIT_PCT) : null, usd: round2(m.usd) }))
         .sort((a, b) => b.credits - a.credits || a.model.localeCompare(b.model)),
       total: { bid: round2(total.bid), run: round2(total.run), review: round2(total.review), judge: round2(total.judge), audit: round2(total.audit), school: round2(total.school), train: round2(total.train), all: round2(total.all) },
-      paid: { pay: round2(paid.pay), reviewPay: round2(paid.reviewPay) },
+      paid: { pay: round2(paid.pay), advance: round2(paid.advance), clawback: round2(paid.clawback), reviewPay: round2(paid.reviewPay) },
       received: {
         hire: round2(received.hire),
         sale: round2(received.sale),
@@ -402,7 +407,8 @@ export function renderReport(r: ReportData, names: { firm: (id: string) => strin
   const lead = jobs.posted.length + jobs.awarded.length + jobs.merged.length + jobs.failed.length === 0
     ? 'No jobs were posted, awarded, merged or failed today.'
     : `Today: ${listOf(counts)}.`;
-  const spent = spend.total.all > 0 ? ` The city spent ${creditsText(spend.total.all)} credits on model calls and paid firms ${creditsText(spend.paid.pay + spend.paid.reviewPay)}.` : ' The city made no model calls.';
+  const paidFirms = spend.paid.pay + (spend.paid.advance ?? 0) - (spend.paid.clawback ?? 0) + spend.paid.reviewPay;
+  const spent = spend.total.all > 0 ? ` The city spent ${creditsText(spend.total.all)} credits on model calls and paid firms ${creditsText(paidFirms)}.` : ' The city made no model calls.';
   out.push(lead + spent, '');
 
   // What waits on him first: it is the part he acts on.
@@ -443,8 +449,15 @@ export function renderReport(r: ReportData, names: { firm: (id: string) => strin
     // Reports written before the school existed have no school or training totals.
     if ((spend.total.school ?? 0) > 0) parts.push(`${creditsText(spend.total.school)} on the school's model calls`);
     if ((spend.total.train ?? 0) > 0) parts.push(`${creditsText(spend.total.train)} on training`);
-    const pay = [spend.paid.pay > 0 ? `${creditsText(spend.paid.pay)} for merges` : '', spend.paid.reviewPay > 0 ? `${creditsText(spend.paid.reviewPay)} for reviews` : ''].filter(Boolean);
-    out.push(`Model calls cost ${creditsText(spend.total.all)} credits: ${listOf(parts)}.${pay.length ? ` The city paid firms ${listOf(pay)}.` : ''}`, '');
+    const advance = spend.paid.advance ?? 0;
+    const clawback = spend.paid.clawback ?? 0;
+    const pay = [
+      spend.paid.pay > 0 ? `${creditsText(spend.paid.pay)} for merges` : '',
+      advance > 0 ? `${creditsText(advance)} in advances on passed work` : '',
+      spend.paid.reviewPay > 0 ? `${creditsText(spend.paid.reviewPay)} for reviews` : '',
+    ].filter(Boolean);
+    const back = clawback > 0 ? ` It took back ${creditsText(clawback)} in advances on PRs closed or reverted.` : '';
+    out.push(`Model calls cost ${creditsText(spend.total.all)} credits: ${listOf(parts)}.${pay.length ? ` The city paid firms ${listOf(pay)}.` : ''}${back}`, '');
   } else {
     out.push('No model calls were charged today.', '');
   }

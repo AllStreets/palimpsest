@@ -415,3 +415,21 @@ test("the daily report counts the school's commissions among what firms paid the
   assert.match(credits, /Firms paid the city 200 credits: 80 in hiring fees and 120 for commissioned voyages\./);
   assert.deepEqual(latestReport()!.data.spend.received, { hire: 80, sale: 0, commission: 120, total: 200 });
 });
+
+test('the daily report counts advances paid and taken back among what the city paid firms', () => {
+  seedFirms([]);
+  const now = new Date().toISOString();
+  const row = openDb().prepare('INSERT INTO credits (at, firm_id, run_id, kind, amount, usd, json) VALUES (?, ?, ?, ?, ?, NULL, ?)');
+  row.run(now, 'quickset', 'run-a', 'advance', 20, '{}');
+  row.run(now, 'quickset', 'run-a', 'pay', 20, '{}');
+  row.run(now, 'quickset', 'run-b', 'advance', 5, '{}');
+  row.run(now, 'quickset', 'run-b', 'clawback', 5, '{}');
+  charge({ runId: null, firmId: 'quickset', model: 'claude:sonnet', kind: 'bid', usage: { weightedTokens: 0, seconds: 0, usd: 0, credits: 0 }, unattended: false, minCredits: 3 });
+  const md = writeDailyReport(localDay());
+  const data = latestReport()!.data;
+  assert.deepEqual(data.spend.paid, { pay: 20, advance: 25, clawback: 5, reviewPay: 0 });
+  assert.equal(data.spend.firms.find((f) => f.firmId === 'quickset')?.paid, 40, 'paid nets the advance taken back');
+  assert.match(md, /paid firms 40\./);
+  const credits = md.slice(md.indexOf('## Credits'), md.indexOf('## Halts'));
+  assert.match(credits, /The city paid firms 20 for merges and 25 in advances on passed work\. It took back 5 in advances on PRs closed or reverted\./);
+});

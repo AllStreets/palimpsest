@@ -113,6 +113,18 @@ test('a refund for a run the city ended reads in plain words on the books', () =
   assert.deepEqual(lines.map((l) => l.text), ['Work on Fix the parser', 'Refund: the city ended the work on Fix the parser', 'Refund: the city ended the work']);
 });
 
+test('an advance and its clawback read in plain words on the books', () => {
+  const names = { agent: (id: string) => id, firm: (id: string) => id, job: (id: string) => ({ 'job-1': 'Fix the parser' })[id] ?? null };
+  const lines = bookLines([row('advance', 20, 320, { jobId: 'job-1' }), row('clawback', -20, 300, { jobId: 'job-1' }), row('advance', 5, 305), row('clawback', -5, 300)], names);
+  assert.deepEqual(lines.map((l) => l.text), [
+    'Advance on Fix the parser: half the price, paid when it passed inspection',
+    'Advance taken back on Fix the parser',
+    'Advance: half the price, paid when the work passed inspection',
+    'Advance taken back',
+  ]);
+  for (const l of lines) assert.doesNotMatch(l.text, /—|--|\p{Extended_Pictographic}/u);
+});
+
 test('a restatement of the books reads in plain words', () => {
   const names = { agent: (id: string) => id, firm: (id: string) => id, job: () => null };
   assert.deepEqual(bookLines([row('correction', 873.5, -111)], names).map((l) => l.text), ['Restated: last week’s bids and work charged again under the new rules']);

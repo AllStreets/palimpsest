@@ -656,6 +656,11 @@ function sentence(row: LedgerRow, names: Names): string {
     case 'credits.moved': {
       const amount = money(Math.round((Number(d.amount) || 0) * 100) / 100);
       if (d.kind === 'pay') return `${names.firm(String(d.to))} was paid ${amount} credits.`;
+      if (d.kind === 'advance') return `${names.firm(String(d.to))} was paid ${amount} credits in advance, half its price: the work passed inspection.`;
+      if (d.kind === 'clawback') {
+        const why = d.reason === 'reverted' ? 'the merge was reverted' : d.reason === 'withdrawn' ? 'the job was withdrawn' : 'the PR closed without a merge';
+        return `${names.firm(String(d.from))} gave back its ${amount} credit advance: ${why}.`;
+      }
       if (d.kind === 'review-pay') return `${names.firm(String(d.to))} was paid ${amount} credits for the review.`;
       if (d.kind === 'correction') return `${names.firm(String(d.to))} got back ${amount} credits when the city restated last week’s books under the new rules.`;
       if (d.kind === 'stipend') return `${names.firm(String(d.to))} was paid its ${amount} credit stipend: it is benched, so the city pays it once a day.`;

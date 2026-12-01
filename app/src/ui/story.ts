@@ -78,6 +78,10 @@ function bookText(r: BookRow, count: number, names: StoryNames): string {
       return title ? `Work on ${title}` : 'Work on a job';
     case 'pay':
       return title ? `Paid for ${title}` : 'Paid for a merged job';
+    case 'advance':
+      return title ? `Advance on ${title}: half the price, paid when it passed inspection` : 'Advance: half the price, paid when the work passed inspection';
+    case 'clawback':
+      return title ? `Advance taken back on ${title}` : 'Advance taken back';
     case 'review-pay':
       return title ? `Review of ${title}` : 'Review fee';
     case 'hire':

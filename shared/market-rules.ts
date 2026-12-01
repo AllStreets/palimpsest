@@ -74,6 +74,8 @@ export const OVERCLAIM_WINDOW = 20;
 export const START_BALANCE = 300;
 export const HIRE_FEE = 80;
 export const REVIEWER_SHARE = 0.05;
+/** The share of its bid a firm is paid when its work passes inspection and ships; the rest comes at merge (Dec 1). */
+export const ADVANCE_SHARE = 0.5;
 export const MAX_ATTEMPTS = 2;
 /** Dollars of Anthropic API spend to credits, for the firm's books (ruling 18). */
 export const CREDITS_PER_USD = 20;

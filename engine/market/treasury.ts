@@ -10,7 +10,18 @@
  *   Anthropic API backend itself), never here: the treasury only settles
  *   them into the ledger as `credits.moved` (one entry per firm, kind and
  *   run each time it settles), so nothing is ever charged twice.
- * - `pay`: the winning bid's price, from the city, when the job merges (credit).
+ * - `advance`: ADVANCE_SHARE of the winning bid's price, from the city, when
+ *   the work passed inspection and shipped (its PR opened, or it merged by
+ *   itself), once per run (credit, Dec 1). Its row names the run, the job
+ *   and the inspection.
+ * - `pay`: the rest of the winning bid's price (the price less any advance
+ *   still held), from the city, when the job merges (credit). The advance
+ *   and the pay add up to the price exactly; a merge with no advance on
+ *   record pays the advance first, then the rest.
+ * - `clawback`: the advance given back, from the firm to the city, when the
+ *   PR closes without a merge (or the waiting job is withdrawn), or when the
+ *   merge is reverted within SURVIVE_DAYS of it (debit). The firm may go
+ *   below zero by it; the bench and bankruptcy rules apply as usual.
  * - `review-pay`: REVIEWER_SHARE of the job's value, from the city, to the
  *   reviewer's firm, once per inspection (credit). The review and judge
  *   calls themselves are `review` and `judge` rows charged to the city;
@@ -44,20 +55,20 @@ import { bidById } from './bids.js';
 import { job as storedJob, listJobs, transition } from './jobs.js';
 import { kill, liveRunIds, run as storedRun } from './runs.js';
 import { endTripsOf } from './trips.js';
-import { benched, canHire, HIRE_FEE, isBankrupt, REVIEWER_SHARE, salePrice, START_BALANCE, STIPEND } from '../../shared/market-rules.js';
+import { ADVANCE_SHARE, benched, canHire, HIRE_FEE, isBankrupt, REVIEWER_SHARE, salePrice, START_BALANCE, STIPEND } from '../../shared/market-rules.js';
 import { localDay } from '../../shared/day.js';
 import type { Bid, Inspection, Job, Run } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { SPEND_KINDS } from './budget.js';
 import { emit, subscribe, type Event } from '../events.js';
-import { COMMISSION } from '../../shared/school-rules.js';
+import { COMMISSION, SURVIVE_DAYS } from '../../shared/school-rules.js';
 import { commissionDue, schoolHired } from '../school/hooks.js';
 import { query, record, type LedgerEntry } from '../ledger.js';
 
-export type MoneyKind = 'bid' | 'run' | 'pay' | 'review-pay' | 'hire' | 'sale' | 'commission' | 'refund' | 'correction' | 'stipend';
+export type MoneyKind = 'bid' | 'run' | 'advance' | 'pay' | 'clawback' | 'review-pay' | 'hire' | 'sale' | 'commission' | 'refund' | 'correction' | 'stipend';
 
 /** The direction of each kind for the firm named on the row. */
-export const FIRM_SIGN: Record<MoneyKind, 1 | -1> = { bid: -1, run: -1, pay: 1, 'review-pay': 1, hire: -1, sale: -1, commission: -1, refund: 1, correction: 1, stipend: 1 };
+export const FIRM_SIGN: Record<MoneyKind, 1 | -1> = { bid: -1, run: -1, advance: 1, pay: 1, clawback: -1, 'review-pay': 1, hire: -1, sale: -1, commission: -1, refund: 1, correction: 1, stipend: 1 };
 const MONEY_KINDS = Object.keys(FIRM_SIGN) as MoneyKind[];
 const COST_KINDS: MoneyKind[] = ['bid', 'run'];
 /** How often the engine runs dailyTick. */
@@ -85,14 +96,17 @@ export interface CreditsMoved {
   inspectionId: string | null;
   agentId: string | null;
   at: string;
-  /** A commission's fee (ruling 22): `reason: 'commission'` and the voyage it paid for. */
-  reason?: 'commission' | 'restatement';
+  /** A commission's fee (ruling 22): `reason: 'commission'` and the voyage it paid for. A clawback: why the advance came back. */
+  reason?: 'commission' | 'restatement' | ClawbackReason;
   voyageId?: string;
   /** A restatement's correction: the runs whose charges it gave back. */
   refundedRuns?: string[];
   /** A restatement's correction that started the firm's 72 hours below zero again from its own time. */
   restartClock?: boolean;
 }
+
+/** Why an advance was taken back: the PR closed unmerged, the waiting job was withdrawn, or the merge was reverted. */
+export type ClawbackReason = 'closed' | 'withdrawn' | 'reverted';
 
 /** What a restatement's correction carries on its row and its `credits.moved`. */
 export interface RestatementNote {
@@ -250,7 +264,7 @@ function updateBooks(now: number): void {
 
 /** Writes a money row the treasury itself moves (pay, review-pay, hire, sale) and its ledger entry. */
 function transfer(
-  o: { kind: Exclude<MoneyKind, 'bid' | 'run'>; firmId: string; micro: number; runId?: string | null; jobId?: string | null; inspectionId?: string | null; agentId?: string | null; extra?: object; note?: { reason: 'commission'; voyageId: string } | RestatementNote },
+  o: { kind: Exclude<MoneyKind, 'bid' | 'run'>; firmId: string; micro: number; runId?: string | null; jobId?: string | null; inspectionId?: string | null; agentId?: string | null; extra?: object; note?: { reason: 'commission'; voyageId: string } | RestatementNote | { reason: ClawbackReason } },
   now: number,
 ): CreditsMoved | null {
   if (!(o.micro > 0)) return null;
@@ -300,7 +314,7 @@ function hasRow(kind: MoneyKind, key: 'jobId' | 'inspectionId', value: string): 
 }
 
 /** The bid holding a job: its `awardedBid`, else the last award the ledger shows. */
-function winningBid(j: Job): Bid | null {
+export function winningBid(j: Job): Bid | null {
   if (j.awardedBid) {
     const b = bidById(j.awardedBid);
     if (b) return b;
@@ -313,7 +327,99 @@ function winningBid(j: Job): Bid | null {
   return chosen;
 }
 
-/** On merge the winning firm is paid its price by the city, once per job. A PR merged with someone else's changes never reaches `merged`. */
+/** The advance on a price, in micro-credits: ADVANCE_SHARE of it, rounded down, so the rest is never short. */
+export function advanceMicro(price: number): number {
+  return Math.floor(toMicro(price) * ADVANCE_SHARE);
+}
+
+/** What a job's advances still hold (paid less taken back), in micro-credits, and the firm, run, inspection and agent of its last advance. */
+function heldAdvance(jobId: string): { micro: number; firmId: string | null; runId: string | null; inspectionId: string | null; agentId: string | null } {
+  const rows = openDb()
+    .prepare("SELECT firm_id, run_id, kind, amount, json FROM credits WHERE kind IN ('advance', 'clawback') AND json_extract(json, '$.jobId') = ? ORDER BY id")
+    .all(jobId) as Array<{ firm_id: string | null; run_id: string | null; kind: string; amount: number; json: string }>;
+  const out = { micro: 0, firmId: null as string | null, runId: null as string | null, inspectionId: null as string | null, agentId: null as string | null };
+  for (const r of rows) {
+    out.micro += FIRM_SIGN[r.kind as MoneyKind] * toMicro(r.amount);
+    if (r.kind !== 'advance') continue;
+    const d = JSON.parse(r.json) as { inspectionId?: string | null; agentId?: string | null };
+    out.firmId = r.firm_id;
+    out.runId = r.run_id;
+    out.inspectionId = d.inspectionId ?? null;
+    out.agentId = d.agentId ?? null;
+  }
+  return out;
+}
+
+/** Whether a job's run has had its advance (per run; for a job with no run on record, per job). */
+export function advanced(j: Job): boolean {
+  return Boolean(
+    openDb()
+      .prepare("SELECT 1 FROM credits WHERE kind = 'advance' AND json_extract(json, '$.jobId') = ? AND COALESCE(run_id, '') = ? LIMIT 1")
+      .get(j.id, j.runId ?? ''),
+  );
+}
+
+/** The latest inspection of a run, from `inspection.done`, when it passed; null otherwise. */
+export function passedInspection(runId: string): Inspection | null {
+  const [e] = query({ kind: 'inspection.done', runId, last: true });
+  const i = (e?.data as { inspection?: Inspection } | undefined)?.inspection;
+  return i && i.runId === runId && i.passed && !i.inconclusive ? i : null;
+}
+
+/**
+ * The advance (Dec 1): when a job's work passed inspection and shipped (its
+ * PR opened, or it merged by itself), the winning firm is paid
+ * ADVANCE_SHARE of its price by the city at once, so it does not carry its
+ * run costs alone while the PR waits on him. Once per run; nothing to a
+ * bankrupt firm, nothing on a job already paid at merge, nothing for a PR
+ * merged with someone else's changes.
+ */
+export function payAdvance(j: Job, now: number = clock()): CreditsMoved | null {
+  if (advanced(j) || hasRow('pay', 'jobId', j.id)) return null;
+  if (j.runId && storedRun(j.runId)?.mergedWithChanges) return null;
+  const bid = winningBid(j);
+  if (!bid) return null;
+  if (firm(bid.firmId)?.status === 'bankrupt') return null;
+  const insp = j.runId ? passedInspection(j.runId) : null;
+  return transfer(
+    { kind: 'advance', firmId: bid.firmId, micro: advanceMicro(bid.price), jobId: j.id, runId: j.runId, inspectionId: insp?.id ?? null, agentId: bid.agentId, extra: { bidId: bid.id, price: bid.price } },
+    now,
+  );
+}
+
+/**
+ * Takes back what a job's advance still holds, from the firm to the city,
+ * as one `clawback` row and its `credits.moved` naming why. The firm may go
+ * below zero by it. Nothing when no advance is held (never paid, or already taken back).
+ */
+export function clawBack(jobId: string, reason: ClawbackReason, now: number = clock()): CreditsMoved | null {
+  const held = heldAdvance(jobId);
+  if (held.micro <= 0 || !held.firmId) return null;
+  return transfer({ kind: 'clawback', firmId: held.firmId, micro: held.micro, jobId, runId: held.runId, inspectionId: held.inspectionId, agentId: held.agentId, note: { reason } }, now);
+}
+
+/** When the city paid a job's merge: its `pay` row's time, or null. */
+function paidAt(jobId: string): number | null {
+  const row = openDb().prepare("SELECT at FROM credits WHERE kind = 'pay' AND json_extract(json, '$.jobId') = ? ORDER BY id LIMIT 1").get(jobId) as { at: string } | undefined;
+  return row ? Date.parse(row.at) : null;
+}
+
+/** A merge reverted within SURVIVE_DAYS of its payment (the window the durability net counts) gives its advance back. */
+function clawBackReverted(d: Record<string, unknown>, now: number): void {
+  const jobId = typeof d.jobId === 'string' ? d.jobId : null;
+  if (!jobId) return;
+  const at = typeof d.at === 'string' && Number.isFinite(Date.parse(d.at)) ? Date.parse(d.at) : now;
+  const merged = paidAt(jobId);
+  if (merged === null || at - merged > SURVIVE_DAYS * DAY_MS) return;
+  clawBack(jobId, 'reverted', now);
+}
+
+/**
+ * On merge the winning firm is paid the rest of its price by the city, once
+ * per job: the advance first when it was never paid (push mode, a school
+ * merge), then the price less the advance it holds, so the two add up to
+ * the price. A PR merged with someone else's changes never reaches `merged`.
+ */
 function payMerge(j: Job, now: number): void {
   if (hasRow('pay', 'jobId', j.id)) return;
   if (j.runId && storedRun(j.runId)?.mergedWithChanges) return;
@@ -324,15 +430,20 @@ function payMerge(j: Job, now: number): void {
   }
   const winner = firm(bid.firmId);
   if (winner?.status === 'bankrupt') {
-    // The work merged and its floors stand, but the firm is dissolved: nobody is paid.
+    // The work merged and its floors stand, but the firm is dissolved: nobody is paid the rest.
     if (alreadyNoted(j.id)) return;
-    const note = `merged after ${winner.name} went bankrupt: nobody was paid ${bid.price} credits (the firm is dissolved)`;
-    const data = { runId: j.runId, jobId: j.id, repo: j.repo, firmId: winner.id, note, unpaid: bid.price, at: iso(now) };
+    const unpaid = fromMicro(toMicro(bid.price) - Math.max(0, heldAdvance(j.id).micro));
+    const note = `merged after ${winner.name} went bankrupt: nobody was paid ${unpaid} credits (the firm is dissolved)`;
+    const data = { runId: j.runId, jobId: j.id, repo: j.repo, firmId: winner.id, note, unpaid, at: iso(now) };
     record('run.note', data);
     later('run.note', data);
     return;
   }
-  transfer({ kind: 'pay', firmId: bid.firmId, micro: toMicro(bid.price), jobId: j.id, runId: j.runId, agentId: bid.agentId, extra: { bidId: bid.id } }, now);
+  atomically(() => {
+    payAdvance(j, now);
+    const rest = toMicro(bid.price) - Math.max(0, heldAdvance(j.id).micro);
+    transfer({ kind: 'pay', firmId: bid.firmId, micro: rest, jobId: j.id, runId: j.runId, agentId: bid.agentId, extra: { bidId: bid.id, price: bid.price } }, now);
+  });
 }
 
 function alreadyNoted(jobId: string): boolean {
@@ -445,9 +556,14 @@ function onEvent(e: Event): void {
       return;
     case 'job.changed': {
       const j = d.job as Job | undefined;
-      if (j?.status === 'merged') payMerge(j, now);
+      if (j?.status === 'waiting') payAdvance(j, now);
+      else if (j?.status === 'merged') payMerge(j, now);
+      else if (j && (j.status === 'closed' || j.status === 'withdrawn')) clawBack(j.id, j.status, now);
       return;
     }
+    case 'merge.reverted':
+      clawBackReverted(d, now);
+      return;
     case 'inspection.done':
       payReviewer(d.inspection as Inspection, now);
       return;
@@ -686,8 +802,8 @@ export interface CityDay {
   to: string;
   /** What the city spent on model calls, by kind (bids and runs are charged to the firms; audits, the school and training are the city's own). */
   spent: { bid: number; run: number; review: number; judge: number; audit: number; school: number; train: number; total: number };
-  /** What the city paid out to firms. */
-  paid: { pay: number; reviewPay: number; total: number };
+  /** What the city paid out to firms: the rest at merge, the advances, less the advances taken back, and the reviewers' share. */
+  paid: { pay: number; advance: number; clawback: number; reviewPay: number; total: number };
   /** What firms paid the city. */
   received: { hire: number; sale: number; commission: number; total: number };
   /** received minus paid, in credits. */
@@ -709,7 +825,7 @@ export function cityLedger(dayStart: string | number | Date, dayEnd: string | nu
   }
   const s = (k: string) => sum[k] ?? 0;
   const spentTotal = SPEND_KINDS.reduce((t, k) => t + s(k), 0);
-  const paidTotal = s('pay') + s('review-pay');
+  const paidTotal = s('pay') + s('advance') - s('clawback') + s('review-pay');
   const receivedTotal = s('hire') + s('sale') + s('commission');
   return {
     from,
@@ -724,7 +840,7 @@ export function cityLedger(dayStart: string | number | Date, dayEnd: string | nu
       train: fromMicro(s('train')),
       total: fromMicro(spentTotal),
     },
-    paid: { pay: fromMicro(s('pay')), reviewPay: fromMicro(s('review-pay')), total: fromMicro(paidTotal) },
+    paid: { pay: fromMicro(s('pay')), advance: fromMicro(s('advance')), clawback: fromMicro(s('clawback')), reviewPay: fromMicro(s('review-pay')), total: fromMicro(paidTotal) },
     received: { hire: fromMicro(s('hire')), sale: fromMicro(s('sale')), commission: fromMicro(s('commission')), total: fromMicro(receivedTotal) },
     net: fromMicro(receivedTotal - paidTotal),
     firms: Object.fromEntries(Object.entries(firms).map(([k, v]) => [k, fromMicro(v)])),
