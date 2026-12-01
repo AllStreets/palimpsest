@@ -373,6 +373,13 @@ export function parsePassingTests(output: string): string[] {
 /** New failures the inspection runs the suite again for at most; more than this is not one flaky test, and the check fails as it was. */
 export const MAX_RERUN = 5;
 
+/** The `test` script of the package.json at the root of `dir`, or null. Never follows a link out of the dir. */
+export function testScriptIn(dir: string): string | null {
+  const pkg = parsePackage(readRootFile(dir, 'package.json'));
+  const t = pkg?.scripts?.test;
+  return typeof t === 'string' && t.trim() ? t : null;
+}
+
 /**
  * What a test prints when the tool sandbox refuses it what test/tool-sandbox.ts
  * NEEDS names: a nested sandbox-exec (`sandbox_apply: Operation not

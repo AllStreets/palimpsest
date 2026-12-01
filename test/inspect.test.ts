@@ -5,6 +5,7 @@
  * `node --test` suite (rule 5), every model the fake provider (rule 6).
  */
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -14,7 +15,7 @@ import { realSpawner, setSpawner } from '../engine/exec.js';
 import { entries } from '../engine/ledger.js';
 import { paths } from '../engine/home.js';
 import { baseline } from '../engine/guild/baseline.js';
-import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, touchedTestFiles } from '../engine/guild/inspect.js';
+import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, touchedTestFiles } from '../engine/guild/inspect.js';
 import { abortLease, claimLocalForSchool } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
@@ -878,10 +879,13 @@ function flakyRepo(mark: string) {
     'src/v.mjs': 'export const v = 1;\n',
     'test/a.test.mjs': [
       "import { test } from 'node:test';",
-      "import { existsSync, rmSync } from 'node:fs';",
+      "import { existsSync, rmSync, writeFileSync } from 'node:fs';",
       "import { v } from '../src/v.mjs';",
       "test('one', () => { globalThis.leak = v; });",
-      failOnce(mark, 'two').replace('if (existsSync(m))', "if (globalThis.leak === 2) throw new Error('leaked'); if (existsSync(m))"),
+      failOnce(mark, 'two').replace(
+        'if (existsSync(m))',
+        "if (globalThis.leak === 2) throw new Error('leaked'); if (v === 4 && !existsSync('left.txt')) { writeFileSync('left.txt', ''); throw new Error('no state yet'); } if (existsSync(m))",
+      ),
       ...SIX.map((n) => failOnce(mark, n)),
       '',
     ].join('\n'),
@@ -1027,6 +1031,84 @@ test('a change to tests, test helpers, test config or package.json is named as t
     'src/testing.ts',
   ]);
   assert.deepEqual(touched, ['test/helpers.ts', 'tests/conftest.py', 'src/__tests__/x.ts', 'src/a.test.ts', 'lib/b.spec.js', 'package.json', 'packages/x/package.json', 'vitest.config.ts', 'jest.config.js', 'pytest.ini', 'tsconfig.json']);
+});
+
+test('test helpers by other names, in any case, and the files the test script preloads count as touching the tests', () => {
+  const touched = touchedTestFiles([
+    'src/foo-test.js',
+    'pkg/foo_test.go',
+    'Src/Foo.Test.ts',
+    'Test/x.ts',
+    'test-utils.js',
+    'lib/test-helpers.ts',
+    'test.mjs',
+    'lib/test.cjs',
+    'e2e/login.ts',
+    'app/integration/db.ts',
+    'fixtures/data.json',
+    'src/__mocks__/fs.ts',
+    'src/testing/clock.ts',
+    'setup/register.mjs',
+    'hooks/r.cjs',
+    'lib/x.js',
+    'src/contest.ts',
+    'src/attest.ts',
+    'src/testing.ts',
+    'src/latest-news.ts',
+  ], "node --import ./setup/register.mjs --require=./hooks/r.cjs -r lib/x.js --import tsx --test 'test/**/*.test.ts'");
+  assert.deepEqual(touched, [
+    'src/foo-test.js',
+    'pkg/foo_test.go',
+    'Src/Foo.Test.ts',
+    'Test/x.ts',
+    'test-utils.js',
+    'lib/test-helpers.ts',
+    'test.mjs',
+    'lib/test.cjs',
+    'e2e/login.ts',
+    'app/integration/db.ts',
+    'fixtures/data.json',
+    'src/__mocks__/fs.ts',
+    'src/testing/clock.ts',
+    'setup/register.mjs',
+    'hooks/r.cjs',
+    'lib/x.js',
+  ]);
+  // Without the script, a preloaded file elsewhere is not known to be one.
+  assert.deepEqual(touchedTestFiles(['setup/register.mjs'], null), []);
+});
+
+test('before the re-run, files the first run left that git does not ignore are removed; ignored ones and installed dependencies stay', async () => {
+  const dir = join(paths().runs, `clean-${Math.random().toString(36).slice(2)}`);
+  mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q');
+  writeFileSync(join(dir, '.gitignore'), 'build/\n');
+  writeFileSync(join(dir, 'kept.txt'), 'tracked\n');
+  git(dir, 'add', '.');
+  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base');
+  for (const p of ['left.txt', 'state/one.json', 'build/out.js', 'node_modules/x/index.js', '.venv/bin/python', 'sub/node_modules/y/i.js']) {
+    mkdirSync(join(dir, p, '..'), { recursive: true });
+    writeFileSync(join(dir, p), 'x');
+  }
+  // The engine's own git checks a run clone's layout; this plain repo is cleaned with git as it is.
+  const plainGit = async (d: string, args: string[]) => {
+    const r = spawnSync('git', args, { cwd: d, encoding: 'utf8' });
+    return { code: r.status ?? 1, stderr: r.stderr };
+  };
+  assert.equal(await cleanForRerun(dir, plainGit), true);
+  assert.equal(existsSync(join(dir, 'left.txt')), false);
+  assert.equal(existsSync(join(dir, 'state')), false);
+  for (const p of ['kept.txt', 'build/out.js', 'node_modules/x/index.js', '.venv/bin/python', 'sub/node_modules/y/i.js']) assert.ok(existsSync(join(dir, p)), p);
+});
+
+test('state the first run leaves behind cannot make the re-run pass', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  // At v = 4, test two fails unless a file it wrote on an earlier run is there: it passes only on a dirty second run.
+  const { insp, t, run } = await inspectChange(mark, touchSrc(4), []);
+  assert.equal(t.status, 'fail', t.detail);
+  assert.equal(t.flakyTests, undefined);
+  assert.ok(existsSync(rerunLog(run.id)), 'it was run again, from a clean tree, and failed again');
+  assert.equal(insp.passed, false);
 });
 
 test('a whole-suite re-run clears new failures only when each is seen passing and nothing new fails', () => {

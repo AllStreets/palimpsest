@@ -56,7 +56,7 @@ import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
-import { CHECK_ORDER, checkCapMs, MAX_RERUN, runCheck, unanswered, unansweredWhy } from './checks.js';
+import { CHECK_ORDER, checkCapMs, MAX_RERUN, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -400,18 +400,59 @@ export function notClearable(fresh: string[], was: CheckResult): string | null {
   return null;
 }
 
-/** Changed files that are tests, test helpers or test config, or the package manifest that runs them. */
+/** Changed files that are tests, test helpers, mocks, fixtures or test config, or the package manifest that runs them. Any case. */
 const TEST_FILE = [
-  /(?:^|\/)(?:tests?|__tests__|spec|specs)\//,
-  /\.(?:test|spec)\.[^/]+$/,
-  /(?:^|\/)package\.json$/,
-  /(?:^|\/)(?:vitest|jest|vite|playwright|karma|ava)\.config\.[^/]+$/,
-  /(?:^|\/)(?:jest\.setup\.[^/]+|\.mocharc[^/]*|\.taprc|pytest\.ini|conftest\.py|tox\.ini|tsconfig[^/]*\.json)$/,
+  /(?:^|\/)(?:tests?|__tests__|__mocks__|spec|specs|e2e|integration|fixtures|testing)\//i,
+  /\.(?:test|spec)\.[^/]+$/i,
+  /[-_]test\.[^/]+$/i,
+  /(?:^|\/)test-[^/]*$/i,
+  /(?:^|\/)test\.[cm]?[jt]s$/i,
+  /(?:^|\/)package\.json$/i,
+  /(?:^|\/)(?:vitest|jest|vite|playwright|karma|ava)\.config\.[^/]+$/i,
+  /(?:^|\/)(?:jest\.setup\.[^/]+|\.mocharc[^/]*|\.taprc|pytest\.ini|conftest\.py|tox\.ini|tsconfig[^/]*\.json)$/i,
 ];
 
-/** The changed files (`paths`) that touch the tests or how they run; a failure then is never called flaky. */
-export function touchedTestFiles(paths: string[]): string[] {
-  return paths.filter((p) => TEST_FILE.some((re) => re.test(p)));
+/**
+ * The files a test script loads before the tests with `--import`, `--require`
+ * or `-r`, as repo paths. A bare package name (`tsx`) is not a file of the repo.
+ */
+function preloads(script: string | null): Set<string> {
+  const out = new Set<string>();
+  if (!script) return out;
+  for (const m of script.matchAll(/(?:^|\s)(?:--import|--require|-r)(?:=|\s+)(['"]?)([^\s'"]+)\1/g)) {
+    const p = m[2];
+    if (!/^\.{0,2}\//.test(p) && !p.includes('/') && !/\.[a-z]+$/i.test(p)) continue;
+    out.add(posix.normalize(p).replace(/^\.\//, ''));
+  }
+  return out;
+}
+
+/**
+ * The changed files (`paths`) that touch the tests or how they run, including
+ * any file the head's test script (`testScript`) preloads; a failure then is
+ * never called flaky.
+ */
+export function touchedTestFiles(paths: string[], testScript: string | null = null): string[] {
+  const pre = preloads(testScript);
+  return paths.filter((p) => pre.has(p) || TEST_FILE.some((re) => re.test(p)));
+}
+
+type GitRun = (dir: string, args: string[]) => Promise<{ code: number; stderr: string }>;
+
+/**
+ * Removes from `dir` the files and directories the first test run left that
+ * git neither tracks nor ignores, so nothing it wrote can make the re-run
+ * pass. Ignored files stay (never `-x`), and so do installed dependencies
+ * (node_modules, .venv, venv, target) even where no .gitignore names them.
+ * False when git could not clean, and then there is no re-run.
+ */
+export async function cleanForRerun(dir: string, run: GitRun = engineGit): Promise<boolean> {
+  const keep = ['node_modules', '.venv', 'venv', 'target'].flatMap((p) => ['-e', p]);
+  try {
+    return (await run(dir, ['clean', '-fdq', ...keep])).code === 0;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -473,11 +514,16 @@ async function testCheckWithRerun(ctx: RunContext, command: string, r: CheckResu
     note(`the new test failures are not run again: ${why}`);
     return c;
   }
-  const touched = touchedTestFiles(changed);
+  const touched = touchedTestFiles(changed, testScriptIn(ctx.dir));
   if (touched.length) {
     note(`the new test failures are not run again: the change touches ${named(touched)}`);
     return { ...c, detail: `Not run again to check for a flaky test: the change touches the tests or how they run (${named(touched)}). ${c.detail}`.slice(0, 4000) };
   }
+  if (!(await cleanForRerun(ctx.dir))) {
+    note('the new test failures are not run again: the files the first run left could not be cleared');
+    return c;
+  }
+  if (ctx.signal.aborted) return c;
   note(`${fresh.length === 1 ? '1 new test failure' : `${fresh.length} new test failures`}, the whole suite run once more: ${named(fresh)}`);
   const rerun = await runCheck(ctx, 'test', command, log, { capMs, logName: 'test-rerun', keepPassing: true });
   if (ctx.signal.aborted) return c;
