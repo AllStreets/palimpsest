@@ -76,3 +76,74 @@ test('every weighted control in SETTINGS_WEIGHT names a call the fixture holds, 
   assert.deepEqual([...rows].filter((r) => !weighted.includes(r)), [], 'a fixture call with no weight');
   for (const c of weighted) assert.ok(TABLE.filter(([name]) => name.split('.')[0] === c).every(([, has]) => has()), `${c}'s call is in the fixture`);
 });
+
+/**
+ * Each distinct write, by its shape: method and route (an autonomy pair's
+ * names taken out), and its body's keys (one level into `anthropicApi` and
+ * `school`). The values are left out, since a weight belongs to the control,
+ * not to what it was set to.
+ */
+function shapesOf(c: Call): string[] {
+  const route = c.path.replace(/^\/api\/autonomy\/[^/]+\/[^/]+\/[^/]+\//, '/api/autonomy/:pair/');
+  if (c.method === 'PATCH' && route === '/api/settings') {
+    return Object.entries(c.body).flatMap(([k, v]) =>
+      (k === 'anthropicApi' || k === 'school') && v && typeof v === 'object' ? Object.keys(v).map((sub) => `PATCH ${route} ${k}.${sub}`) : [`PATCH ${route} ${k}`],
+    );
+  }
+  return [`${c.method} ${route} {${Object.keys(c.body).sort().join(',')}}`];
+}
+
+/** Which control sends each shape of write. A write of a shape not here has no weight. */
+const CLAIMS: Record<string, keyof typeof SETTINGS_WEIGHT> = {
+  'PATCH /api/settings anthropicApi.enabled': 'apiEnabled',
+  'PATCH /api/settings anthropicApi.dailyUsd': 'apiDaily',
+  'POST /api/providers/anthropic/key {key}': 'keyStore',
+  'DELETE /api/providers/anthropic/key {}': 'keyRemove',
+  'POST /api/usage/hook/install {}': 'hook',
+  'POST /api/usage/hook/uninstall {}': 'hook',
+  'PATCH /api/settings keepAwake': 'keepAwake',
+  'PATCH /api/settings dayCapPct': 'dayCapPct',
+  'PATCH /api/settings nightCapPct': 'nightCapPct',
+  'PATCH /api/settings hardStopPct': 'hardStopPct',
+  'PATCH /api/settings claudeConcurrency': 'claudeConcurrency',
+  'PATCH /api/settings localConcurrency': 'localConcurrency',
+  'PATCH /api/settings bidWindowSec': 'bidWindowSec',
+  'PATCH /api/settings auditOnConnect': 'auditOnConnect',
+  'PATCH /api/settings auditModel': 'auditModel',
+  'PATCH /api/settings auditMaxCredits': 'auditMaxCredits',
+  'PATCH /api/settings school.enabled': 'schoolEnabled',
+  'PATCH /api/settings school.window': 'schoolOther',
+  'PATCH /api/settings school.idleMinutes': 'schoolOther',
+  'PATCH /api/settings school.allowLowPower': 'schoolOther',
+  'PATCH /api/settings school.designer': 'schoolOther',
+  'PATCH /api/settings school.understudy': 'schoolOther',
+  'PATCH /api/settings school.commitsAsWork': 'schoolOther',
+  'PATCH /api/settings school.claudeCreditsPerDay': 'schoolCredits',
+  'POST /api/school/train-now {}': 'trainNow',
+  'DELETE /api/school/train-now {}': 'stopTraining',
+  'POST /api/school/download-base {}': 'downloadBase',
+  'POST /api/autonomy/:pair/grant {}': 'grant',
+  'POST /api/autonomy/:pair/grant {fromSettings}': 'regrant',
+  'POST /api/autonomy/:pair/decline {}': 'decline',
+  'POST /api/autonomy/:pair/revoke {}': 'revoke',
+  'PATCH /api/settings quality': 'quality',
+  'POST /api/stop {on}': 'kill',
+};
+
+const unclaimed = (calls: Call[]) => [...new Set(calls.flatMap(shapesOf))].filter((s) => !(s in CLAIMS));
+
+test('every distinct write the fixture holds is claimed by a weighted control, and every control by a write', () => {
+  assert.deepEqual(unclaimed(all), [], 'a write with no weight');
+  const shapes = new Set(all.flatMap(shapesOf));
+  for (const [shape, control] of Object.entries(CLAIMS)) {
+    assert.ok(control in SETTINGS_WEIGHT, `${shape} claims ${control}, which has no weight`);
+    assert.ok(shapes.has(shape), `${shape} (${control}) is not in the fixture`);
+  }
+  assert.deepEqual(Object.keys(SETTINGS_WEIGHT).filter((c) => !Object.values(CLAIMS).includes(c as keyof typeof SETTINGS_WEIGHT)), [], 'a weight with no write');
+});
+
+test('an unknown new write fails the claim: a planted extra row is caught', () => {
+  assert.deepEqual(unclaimed([...all, { method: 'PATCH', path: '/api/settings', body: { newAutonomyFlag: true } }]), ['PATCH /api/settings newAutonomyFlag']);
+  assert.deepEqual(unclaimed([...all, { method: 'PATCH', path: '/api/settings', body: { school: { gate: 1 } } }]), ['PATCH /api/settings school.gate']);
+  assert.deepEqual(unclaimed([...all, { method: 'POST', path: '/api/stop', body: { on: true, all: true } }]), ['POST /api/stop {all,on}']);
+});
