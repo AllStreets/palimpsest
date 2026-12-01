@@ -1,16 +1,21 @@
-import { NEW_AGENT_OVERCLAIM, OVERCLAIM_WINDOW, OWN_RECORD_WEIGHT } from '../../../shared/market-rules';
 import type { Agent, AgentDetail, FirmView, Job, RunView } from '../../../shared/types';
 import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
-import { cleanText, money } from './board';
-import { button, el, plural } from './controls';
+import { cleanText } from './board';
+import { el, plural } from './controls';
 import { issueBlocks } from './detail';
-import { gauge, measures, silhouetteGlyph } from './firms';
+import { balanceHead, drawIn, empty, forget, pageSection, para, slimBar, type PageRow } from './firm';
+import { agentReadouts, calibrationLine, calibrationReadouts, runReadouts, runState } from './firms-words';
 import { ERA_NAMES, floorList, ROOT_NAMES, type MarketNames } from './inspector';
-import { blockNodes, coalesce, detailSheet, keyedSlot, pageLink, secHead, setTrail } from './pages';
+import { osKey } from './os/control';
+import { mountPage, type OsPage } from './os/page';
+import type { OsCity } from './os/pins';
+import { readoutRow, type Readout } from './os/readout';
+import { blockNodes, coalesce, pageLink } from './pages';
 import { lineageWords, longDate, shortDate, workflowWords } from './story';
 import { bredLine, diffText, fixed, graduatedLine, intervalText, signed } from './school-words';
-import './market.css';
+import './firms.css';
+import './firm-page.css';
 
 export interface AgentPage {
   show(id: string): void;
@@ -20,6 +25,8 @@ export interface AgentPage {
 export interface AgentPageOptions {
   listen(fn: (e: EngineEvent) => void): () => void;
   onDismiss(): void;
+  /** The city under the pins: the agent's tower. */
+  city?: OsCity;
   /** Follow the agent's figure through the city as it works (people.ts). */
   follow(agentId: string): void;
   /** Ride the lift up the agent's tower (Task 35). */
@@ -35,37 +42,42 @@ const TOOL_WORDS: Record<string, string> = {
   run: 'run commands in its sandbox',
 };
 
-const OUTCOME_WORDS: Record<string, string> = { merged: 'Merged', failed: 'Failed inspection', closed: 'Closed', killed: 'Stopped', capped: 'Stopped at its cap', crashed: 'Crashed' };
 const RUNS_SHOWN = 12;
 
 /**
- * An agent's own page (#/agents/:id): the persona in full, as its file has
- * it; its design as the genome fields read (model, tools, workflow shape,
- * memory); its lineage (where it came from, its parents and children as
- * links); its tower floor by floor, listed as the inspector lists a tower;
- * its runs; and its own calibration, which every bid it makes is trimmed
- * by, with its firm's books. Follow and Ride up open the city on it.
+ * An agent's own page (#/agents/:id) on the page shell (stage 5, Task 15): the trail through its firm, its name, its
+ * model, tiers and record as readouts, and its firm's balance instrument from Firms run the panel's width, so the
+ * page reads as the same firm. Then its runs as rows; its own calibration, which every bid it makes is trimmed by;
+ * its genome and lineage, the full reading behind Why; where the school made it, if it did; its tower floor by
+ * floor, as the inspector lists a tower; and its persona in full. Follow, Ride up and the persona's jump are looks.
+ * Its subject is its tower, pinned and locked while no row is aimed at. It only reads.
  */
 export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): AgentPage {
-  const sheet = detailSheet(parent, 'agentpage', opts.onDismiss);
-  const body = sheet.body;
-  const line = el('p', 'firm-motto-big agent-line');
-  sheet.title.after(line);
-  const trouble = el('p', 'detail-trouble');
+  const page: OsPage = mountPage(parent, 'agentpage', { title: '', onDismiss: opts.onDismiss, city: opts.city, quietPins: false });
+  page.sheet.root.classList.add('fp');
+  const { head, list: body } = page;
+  const title = head.querySelector<HTMLElement>('.sheet-title')!;
+  const reads = el('div', 'fp-head-reads');
+  const balance = el('div', 'fp-head-balance');
+  const keys = el('div', 'fp-keys');
+  const slim = slimBar();
+  // The readouts and the page's looks share one line, as a Firms row has its keys at its right.
+  const line = el('div', 'fp-head-line');
+  line.append(reads, keys);
+  head.append(line, balance, slim.root);
+
+  const trouble = el('p', 'fp-trouble');
   trouble.hidden = true;
-  body.append(trouble);
-  const slots = {
-    head: keyedSlot(sheet.actions),
-    // Its design and lineage read at a glance; the persona is the long read beneath them.
-    design: keyedSlot(body),
-    lineage: keyedSlot(body),
+  const parts = {
+    runs: el('div', 'fp-slot'),
+    calibration: el('div', 'fp-slot'),
+    genome: el('div', 'fp-slot'),
     // Where a school agent came from: the voyage that bred it, or the race it graduated by (Phase 4 Task 33).
-    school: keyedSlot(body),
-    persona: keyedSlot(body),
-    tower: keyedSlot(body),
-    runs: keyedSlot(body),
-    calibration: keyedSlot(body),
+    school: el('div', 'fp-slot'),
+    tower: el('div', 'fp-slot'),
+    persona: el('div', 'fp-slot'),
   };
+  body.append(trouble, ...Object.values(parts));
 
   let id: string | null = null;
   let detail: AgentDetail | null = null;
@@ -73,6 +85,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
   let jobs = new Map<string, Job>();
   let unlisten: (() => void) | null = null;
   let allRuns = false;
+  const open = new Set<string>();
 
   const firmName = (x: string): string => cleanText(firms.find((f) => f.id === x)?.name ?? x, 80);
 
@@ -102,30 +115,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     if (agentId === id || (detail && (d.firmId ?? d.run?.firmId) === detail.agent.firmId) || e.type === 'tower.sold' || e.type === 'merge.detected' || e.type === 'merge.reverted') read();
   }
 
-  // ---------------------------------------------------------------- the head
-
-  function headActions(a: Agent): HTMLElement {
-    const wrap = el('div', 'detail-actions-wrap');
-    const row = el('div', 'detail-actions-row');
-    const follow = button('agent-follow', 'Follow', () => opts.follow(a.id));
-    follow.dataset.follow = a.id;
-    follow.setAttribute('aria-label', `Follow ${cleanText(a.name, 80)} through the city`);
-    const ride = button('agent-ride', 'Ride up', () => opts.rideUp(a.id));
-    ride.dataset.ride = a.id;
-    ride.setAttribute('aria-label', `Ride up ${cleanText(a.name, 80)}’s tower`);
-    const jump = el('button', 'textbtn agent-jump', 'Read its persona');
-    jump.type = 'button';
-    jump.addEventListener('click', () => {
-      const p = body.querySelector<HTMLElement>('.persona');
-      const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-      p?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
-      p?.querySelector<HTMLElement>('.repos-sec')?.focus({ preventScroll: true });
-    });
-    row.append(follow, ride, jump);
-    wrap.append(row);
-    return wrap;
-  }
-
+  /** The agent in a sentence: its role at its firm, where its tower stands, and whether it retired. The title's hover. */
   function subLine(d: AgentDetail): string {
     const a = d.agent;
     const firm = d.firm ? cleanText(d.firm.name, 80) : a.firmId;
@@ -136,55 +126,115 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     return `${role}. ${where}${state}`;
   }
 
-  // ---------------------------------------------------------------- persona
+  // ---------------------------------------------------------------- the head
 
-  function personaSection(a: Agent): HTMLElement {
-    const sec = el('section', 'detail-sec persona');
-    const head = secHead('Persona');
-    head.tabIndex = -1;
-    sec.append(head);
-    const prose = el('div', 'md persona-md');
-    // The persona's own first heading is its name, already the page's title.
-    const blocks = issueBlocks(a.instructions).filter((b, i) => !(i === 0 && b.kind === 'heading'));
-    if (blocks.length) prose.append(...blockNodes(blocks));
-    else prose.append(el('p', 'md-p quiet', 'Its persona file is empty.'));
-    sec.append(prose);
-    return sec;
-  }
-
-  // ---------------------------------------------------------------- design
-
-  function designSection(d: AgentDetail): HTMLElement {
-    const g = d.genome;
+  function drawHead(d: AgentDetail, now: number): void {
     const a = d.agent;
-    const sec = el('section', 'detail-sec agent-design');
-    sec.append(secHead('Design', 'as its genome reads'));
-    const dl = el('dl', 'design');
-    const row = (field: string, value: string | HTMLElement, gloss: string): void => {
-      const r = el('div', 'design-row');
-      r.dataset.field = field;
-      const v = el('dd', 'design-val');
-      if (typeof value === 'string') v.textContent = value;
-      else v.append(value);
-      r.append(el('dt', 'design-key', field), v, el('dd', 'design-gloss', gloss));
-      dl.append(r);
-    };
-    row('model', cleanText(g.model, 80), g.note ? cleanText(g.note, 200) : a.model.startsWith('ollama:') ? 'A local model, run by Ollama on this Mac.' : 'A Claude model, run on your plan through Claude Code.');
-    const tools = el('span', 'design-tools');
-    for (const t of g.tools) tools.append(el('code', 'design-tool', cleanText(t, 40)));
-    row('tools', tools, g.tools.length ? `It may ${g.tools.map((t) => TOOL_WORDS[t] ?? t).join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : 'No tools: it answers from what it is shown.');
-    row('workflow.shape', g.workflow.shape, workflowWords(g.workflow.shape, g.workflow.n));
-    if (g.workflow.shape === 'vote') row('workflow.n', String(g.workflow.n ?? 3), 'Plans written per bid.');
-    row('memory.examples', String(g.memory.examples), g.memory.examples ? `Shown its firm’s ${plural(g.memory.examples, 'last merged job')} as worked examples when it bids.` : 'Shown no worked examples.');
-    row('instructions', `${a.instructions.length.toLocaleString('en-GB')} characters`, 'The persona below, given to it word for word.');
-    sec.append(dl);
-    const market = el('p', 'design-market');
-    market.textContent = `In the market it bids on ${a.bidsOn.join(', ')} tier jobs, takes at most ${a.maxTurns} turns on a job, and its model can build as high as the ${ERA_NAMES[a.capability]} era.`;
-    sec.append(market);
-    return sec;
+    const said = agentReadouts(a, d.runs);
+    drawIn(reads, JSON.stringify(said), () => [readoutRow(said)]);
+    const f = d.firm;
+    drawIn(balance, JSON.stringify(f ? [f.id, f.name, f.balance, f.status, f.negativeSince, f.benchedSince ?? null, f.bankruptAt, firms.map((x) => [x.status, x.balance]), Math.floor(now / 60_000)] : null), () => {
+      if (!f) return [];
+      const label = el('span', 'fp-balance-of');
+      label.append(pageLink('fp-balance-firm', cleanText(f.name, 80), 'firm', f.id), ' holds');
+      return [balanceHead(f, firms, now, label)];
+    });
+    drawIn(keys, a.id, () => {
+      const name = cleanText(a.name, 80);
+      const follow = osKey('Follow', 'look', () => opts.follow(a.id), { className: 'agent-follow' });
+      follow.dataset.follow = a.id;
+      follow.dataset.focus = 'follow';
+      follow.setAttribute('aria-label', `Follow ${name} through the city`);
+      const ride = osKey('Ride up', 'look', () => opts.rideUp(a.id), { className: 'agent-ride' });
+      ride.dataset.ride = a.id;
+      ride.dataset.focus = 'ride';
+      ride.setAttribute('aria-label', `Ride up ${name}’s tower`);
+      const jump = osKey('Read its persona', 'look', () => {
+        const p = body.querySelector<HTMLElement>('.persona');
+        const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+        p?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
+        p?.querySelector<HTMLElement>('.fp-sec-head')?.focus({ preventScroll: true });
+      }, { className: 'agent-jump' });
+      jump.dataset.focus = 'jump';
+      return [follow, ride, jump];
+    });
+    slim.title.textContent = cleanText(a.name, 80);
+    slim.figs.textContent = cleanText(a.model, 60);
   }
 
-  // ---------------------------------------------------------------- lineage
+  // ---------------------------------------------------------------- runs
+
+  function runsSection(d: AgentDetail): HTMLElement {
+    const merged = d.runs.filter((r) => r.outcome === 'merged').length;
+    const newest = [...d.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    const rows: PageRow[] = (allRuns ? newest : newest.slice(0, RUNS_SHOWN)).map((r: RunView) => {
+      const j = jobs.get(r.jobId);
+      const when = el('time', 'fp-meta-when', shortDate(r.startedAt));
+      when.dateTime = r.startedAt;
+      const state = runState(r.outcome);
+      return {
+        cls: `agent-run ${r.outcome ?? 'live'}`,
+        data: { run: r.id },
+        meta: [el('span', 'fp-meta-k', state), when, el('span', 'fp-meta-when', cleanText(r.repo.split('/')[1] ?? r.repo, 60))],
+        title: cleanText(j?.title ?? r.jobId, 140),
+        href: placeHref('run', r.id),
+        linkCls: 'round-title',
+        reads: runReadouts(r.progress),
+        why: [para('round-said', `${state.charAt(0).toUpperCase()}${state.slice(1)}, on ${cleanText(r.repo, 80)}. The credits are what the work cost its firm.`)],
+        tone: r.outcome && r.outcome !== 'merged' ? 'quiet' : undefined,
+      };
+    });
+    const more =
+      !allRuns && newest.length > RUNS_SHOWN
+        ? osKey(`Show all ${newest.length}`, 'look', () => {
+            allRuns = true;
+            render();
+          }, { className: 'fp-more rounds-more' })
+        : null;
+    if (more) more.dataset.focus = 'runs-more';
+    return pageSection(
+      {
+        sec: 'runs',
+        cls: 'agent-runs',
+        name: 'Runs',
+        count: d.runs.length ? `${merged} of ${d.runs.length} merged` : 'none yet',
+        key: [para('fp-key-line agent-sub', subLine(d)), 'Each run it worked, newest first: what became of it, its repo, and what the work cost its firm.'],
+        rows,
+        after: [rows.length ? null : empty('No runs yet. It works once a bid of its wins a job.'), more],
+      },
+      open,
+    );
+  }
+
+  // ---------------------------------------------------------------- calibration
+
+  function calibrationSection(d: AgentDetail): HTMLElement {
+    const c = d.calibration ?? null;
+    const firm = d.firm ? cleanText(d.firm.name, 80) : d.agent.firmId;
+    const first = cleanText(d.agent.name, 80).split(' ')[0];
+    const count = d.firm ? pageLink('cal-firm', firm, 'firm', d.firm.id) : firm;
+    const row: PageRow = {
+      cls: 'cal-row',
+      meta: [el('span', 'fp-meta-k', 'its own record'), el('span', 'fp-meta-when', `not ${firm}’s`)],
+      title: c && c.samples > 0 ? 'Reckoned by its own bids' : 'New to the market',
+      reads: calibrationReadouts(c),
+      why: [para('cal-said', calibrationLine(first, firm, c))],
+      tone: c && c.samples > 0 ? undefined : 'quiet',
+    };
+    return pageSection(
+      {
+        sec: 'calibration',
+        cls: 'agent-calibration',
+        name: 'Its calibration',
+        count,
+        key: [`Every bid it makes is trimmed by its own record, not its firm’s: what it claims against what came of its own resolved bids. ${firm}’s page reads the firm’s record.`],
+        rows: [row],
+      },
+      open,
+    );
+  }
+
+  // ---------------------------------------------------------------- genome and lineage
 
   function kin(list: Agent[], none: string): HTMLElement {
     const p = el('span', 'lineage-kin');
@@ -199,272 +249,186 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     return p;
   }
 
-  function lineageSection(d: AgentDetail): HTMLElement {
+  function genomeSection(d: AgentDetail): HTMLElement {
+    const g = d.genome;
     const a = d.agent;
-    const sec = el('section', 'detail-sec agent-lineage');
-    sec.append(secHead('Lineage', `generation ${a.lineage.generation}`));
-    sec.append(el('p', 'lineage-origin', lineageWords(a)));
-    const chain = el('div', 'lineage-chain');
-    const cell = (label: string, content: HTMLElement, self = false): HTMLElement => {
-      const c = el('div', `lineage-cell${self ? ' self' : ''}`);
-      c.append(el('span', 'lineage-label', label), content);
-      return c;
+    const dl = el('dl', 'design');
+    const field = (name: string, value: string | HTMLElement, gloss: string): void => {
+      const r = el('div', 'design-row');
+      r.dataset.field = name;
+      const v = el('dd', 'design-val');
+      if (typeof value === 'string') v.textContent = value;
+      else v.append(value);
+      r.append(el('dt', 'design-key', name), v, el('dd', 'design-gloss', gloss));
+      dl.append(r);
     };
+    field('model', cleanText(g.model, 80), g.note ? cleanText(g.note, 200) : a.model.startsWith('ollama:') ? 'A local model, run by Ollama on this Mac.' : 'A Claude model, run on your plan through Claude Code.');
+    const tools = el('span', 'design-tools');
+    for (const t of g.tools) tools.append(el('code', 'design-tool', cleanText(t, 40)));
+    field('tools', tools, g.tools.length ? `It may ${g.tools.map((t) => TOOL_WORDS[t] ?? t).join(', ').replace(/, ([^,]*)$/, ' and $1')}.` : 'No tools: it answers from what it is shown.');
+    field('workflow.shape', g.workflow.shape, workflowWords(g.workflow.shape, g.workflow.n));
+    if (g.workflow.shape === 'vote') field('workflow.n', String(g.workflow.n ?? 3), 'Plans written per bid.');
+    field('memory.examples', String(g.memory.examples), g.memory.examples ? `Shown its firm’s ${plural(g.memory.examples, 'last merged job')} as worked examples when it bids.` : 'Shown no worked examples.');
+    field('instructions', `${a.instructions.length.toLocaleString('en-GB')} characters`, 'The persona below, given to it word for word.');
+    const chain = el('p', 'lineage-chain');
     chain.append(
-      cell('Parents', kin(d.lineage.parents, a.lineage.origin === 'roster' ? 'none: written by hand for the roster' : d.school?.graduate ? 'none: taught, not bred' : 'none: the first of its line')),
-      cell('This agent', el('span', 'lineage-self', cleanText(a.name, 80)), true),
-      cell('Children', kin(d.lineage.children, 'none yet')),
+      'Parents: ',
+      kin(d.lineage.parents, a.lineage.origin === 'roster' ? 'none, written by hand for the roster' : d.school?.graduate ? 'none, taught and not bred' : 'none, the first of its line'),
+      '. Children: ',
+      kin(d.lineage.children, 'none yet'),
+      '.',
     );
-    sec.append(chain);
-    return sec;
+    const kinReads: Readout[] = [
+      { v: String(g.tools.length), k: g.tools.length === 1 ? 'tool' : 'tools' },
+      { v: String(g.memory.examples), k: g.memory.examples === 1 ? 'example' : 'examples' },
+      { v: String(d.lineage.parents.length), k: d.lineage.parents.length === 1 ? 'parent' : 'parents' },
+      { v: String(d.lineage.children.length), k: d.lineage.children.length === 1 ? 'child' : 'children' },
+    ];
+    const row: PageRow = {
+      cls: 'genome-row',
+      meta: [el('span', 'fp-meta-k', g.workflow.shape), el('span', 'fp-meta-when', `up to the ${ERA_NAMES[a.capability]} era`)],
+      title: cleanText(g.model, 80),
+      reads: kinReads,
+      why: [
+        para('lineage-origin', lineageWords(a)),
+        chain,
+        dl,
+        para('design-market', `In the market it bids on ${a.bidsOn.join(', ')} tier jobs, takes at most ${a.maxTurns} turns on a job, and its model can build as high as the ${ERA_NAMES[a.capability]} era.`),
+      ],
+    };
+    return pageSection(
+      {
+        sec: 'genome',
+        cls: 'agent-design agent-lineage',
+        name: 'Genome and lineage',
+        count: `generation ${a.lineage.generation}`,
+        key: ['Its design as its genome reads, field by field, and where it came from: its parents and its children, each a link to its page.'],
+        rows: [row],
+      },
+      open,
+    );
   }
 
   // ---------------------------------------------------------------- the school (Phase 4 Task 33)
 
-  /** An agent's name as a link to its page, when it is an agent of the city; else its name as the voyage wrote it. */
-  function agentOrName(agentId: string, fallback: string, cls: string): Node {
-    const known = firms.flatMap((f) => f.agents).find((x) => x.id === agentId);
-    return known ? pageLink(cls, cleanText(known.name, 80), 'agent', known.id) : document.createTextNode(cleanText(fallback, 80));
-  }
-
-  /** A school figure: its name, the number large, its interval and n beneath. */
-  function schoolFigure(name: string, value: number, note: string, base = false): HTMLElement {
-    const f = el('div', `graduate-score${base ? ' base' : ''}`);
-    f.append(el('span', 'master-name', name), el('span', 'master-num', fixed(value)), el('span', 'master-note', note));
-    return f;
-  }
-
   function schoolSection(d: AgentDetail): HTMLElement | null {
     const { voyage: v, graduate: g, arenas } = d.school ?? { voyage: null, graduate: null, arenas: [] };
     if (!v && !g) return null;
-    const sec = el('section', 'detail-sec agent-school');
     if (g) {
-      sec.dataset.school = 'graduate';
-      sec.append(secHead('Graduated from the school', shortDate(g.at)));
-      const figs = el('div', 'graduate-sealed');
-      figs.append(schoolFigure('On the sealed race', g.sealed.value, intervalText(g.sealed, 'sealed')), schoolFigure('Its base, on the same tasks', g.baseSealed.value, intervalText(g.baseSealed, 'sealed'), true));
-      sec.append(figs);
-      sec.append(el('p', 'master-line agent-school-diff', `Beat its base by ${diffText(g.vsBase)} on the sealed race, so it graduated.`));
-      const dl = el('dl', 'design agent-school-design');
-      const row = (field: string, value: string, gloss: string): void => {
-        const r = el('div', 'design-row');
-        r.dataset.field = field;
-        r.append(el('dt', 'design-key', field), el('dd', 'design-val', value), el('dd', 'design-gloss', gloss));
-        dl.append(r);
+      const row: PageRow = {
+        cls: 'school-grad',
+        data: { school: 'graduate' },
+        meta: [el('span', 'fp-meta-k', 'graduated'), el('span', 'fp-meta-when', shortDate(g.at)), el('span', 'fp-meta-when', `on ${cleanText(g.base, 80)}`)],
+        title: 'Its record in the school',
+        href: placeHref('graduate', g.id),
+        linkCls: 'agent-school-link',
+        reads: [
+          { v: fixed(g.sealed.value), k: 'sealed' },
+          { v: fixed(g.baseSealed.value), k: 'its base' },
+          { v: diffText(g.vsBase), k: 'against its base', tone: 'ok' },
+          { v: String(g.examples), k: g.examples === 1 ? 'example' : 'examples' },
+        ],
+        why: [
+          para('agent-school-diff', `Beat its base by ${diffText(g.vsBase)} on the sealed race, so it graduated. ${intervalText(g.sealed, 'sealed')}, against its base’s ${intervalText(g.baseSealed, 'sealed')}.`),
+          para('agent-school-adapter', `Its LoRA ${cleanText(g.loraId, 40)}, trained on ${cleanText(g.base, 80)} on this Mac. ${graduatedLine(g, arenas)} Served as ${cleanText(g.model, 60)}, graduated ${longDate(g.at)}.`),
+        ],
       };
-      row('base', cleanText(g.base, 80), 'The model it was taught on, on this Mac.');
-      row('adapter', cleanText(g.loraId, 40), 'Its LoRA: the weights the school trained on top of the base.');
-      row('examples', String(g.examples), graduatedLine(g, arenas));
-      row('served as', cleanText(g.model, 60), `Graduated ${longDate(g.at)}.`);
-      sec.append(dl);
-      const more = el('p', 'agent-school-more');
-      more.append(pageLink('agent-school-link', 'Its record in the school', 'graduate', g.id));
-      sec.append(more);
-      return sec;
+      return pageSection({ sec: 'school', cls: 'agent-school', name: 'Graduated from the school', count: shortDate(g.at), key: ['A graduate is a LoRA on a local base model, trained from changes that survived in your repos, that beat its base on a sealed race.'], rows: [row] }, open);
     }
     const voyage = v!;
-    sec.dataset.school = 'bred';
     const champ = voyage.champion;
-    sec.append(secHead('Bred by the school', `generation ${champ?.generation ?? voyage.generation}`));
     const arena = arenas.find((a) => a.id === voyage.arena) ?? null;
-    const origin = el('p', 'master-line agent-school-origin', bredLine({ generation: champ?.generation ?? voyage.generation, commissionedBy: voyage.commissionedBy }, arena, firmName));
-    sec.append(origin);
+    const why: HTMLElement[] = [para('agent-school-origin', bredLine({ generation: champ?.generation ?? voyage.generation, commissionedBy: voyage.commissionedBy }, arena, firmName))];
     const parents = champ?.parents ?? d.agent.lineage.parents;
     if (parents.length) {
-      const p = el('p', 'master-line agent-school-parents');
-      p.append(document.createTextNode('Bred from '));
-      parents.forEach((id, i) => {
-        if (i) p.append(document.createTextNode(i === parents.length - 1 ? ' and ' : ', '));
-        const genome = voyage.scores.find((x) => x.genome === id);
-        const known = firms.flatMap((f) => f.agents).some((x) => x.id === id);
-        p.append(known ? agentOrName(id, genome?.name ?? id, 'agent-school-parent') : pageLink('agent-school-parent', cleanText(genome?.name ?? id, 80), 'voyage', voyage.id));
+      const named = parents.map((pid) => {
+        const known = firms.flatMap((f) => f.agents).find((x) => x.id === pid);
+        return cleanText(known?.name ?? voyage.scores.find((x) => x.genome === pid)?.name ?? pid, 80);
       });
-      p.append(document.createTextNode('.'));
-      sec.append(p);
+      why.push(para('agent-school-parents', `Bred from ${named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0]}.`));
     }
-    if (voyage.sealed) {
-      const figs = el('div', 'graduate-sealed single');
-      figs.append(schoolFigure('On the sealed tasks', voyage.sealed.value, intervalText(voyage.sealed, 'sealed')));
-      sec.append(figs);
-    }
-    if (voyage.vsLocal?.length) {
-      const t = el('div', 'school-table vslocal-ledger');
-      t.setAttribute('role', 'table');
-      t.setAttribute('aria-label', 'Against each seeded local agent, on the sealed tasks');
-      const h = el('div', 'school-head');
-      h.setAttribute('role', 'row');
-      for (const [c, text] of [['c-name', 'Against each seeded local agent'], ['c-score', 'Difference, 95% interval']]) {
-        const th = el('span', `school-th ${c}`, text);
-        th.setAttribute('role', 'columnheader');
-        h.append(th);
-      }
-      t.append(h);
-      for (const x of voyage.vsLocal) {
-        const r = el('div', 'school-row vslocal-row');
-        r.setAttribute('role', 'row');
-        r.dataset.agent = x.agent;
-        const name = el('div', 'school-cell c-name');
-        name.setAttribute('role', 'cell');
-        name.append(agentOrName(x.agent, x.name, 'agent-school-vs'));
-        const sc = el('div', 'school-cell c-score');
-        sc.setAttribute('role', 'cell');
-        sc.append(el('span', `net-score ${x.lo > 0 ? 'better' : 'unclear'}`, signed(x.diff)), el('span', 'net-ci', `${signed(x.lo)} to ${signed(x.hi)}`));
-        r.append(name, sc);
-        t.append(r);
-      }
-      sec.append(t);
-    }
-    sec.append(el('p', 'jobs-key', voyage.claim ? 'It beat every seeded local agent on an unspent sealed split, which is why the school put it on the roster. Claude agents are never raced.' : 'It makes no claim over the seeded local agents.'));
-    const more = el('p', 'agent-school-more');
-    more.append(pageLink('agent-school-link', 'Its voyage in the school', 'voyage', voyage.id));
-    sec.append(more);
-    return sec;
-  }
-
-  // ---------------------------------------------------------------- calibration
-
-  function calibrationSection(d: AgentDetail): HTMLElement {
-    const sec = el('section', 'detail-sec agent-calibration');
-    const c = d.calibration ?? null;
-    const firm = d.firm ? cleanText(d.firm.name, 80) : d.agent.firmId;
-    const first = d.agent.name.split(' ')[0];
-    sec.append(secHead('Its calibration', d.firm ? pageLink('cal-firm', firm, 'firm', d.firm.id) : firm));
-    if (!c) {
-      sec.append(el('p', 'detail-quiet', `${first} has no record.`));
-      return sec;
-    }
-    const said = 0.8;
-    const trimmed = Math.round(said * (1 - c.overclaim) * 100);
-    sec.append(
-      el(
-        'p',
-        'cal-said',
-        c.samples === 0
-          ? `${first} has no bids resolved yet, so every claim is trimmed by ${Math.round(NEW_AGENT_OVERCLAIM * 100)}% until the record says otherwise. ${firm}’s record is not charged to ${first}.`
-          : `${first} has had ${plural(c.samples, 'bid')} resolved. When ${first} says 80% sure, the city reckons ${trimmed}%${c.overclaim > 0 ? `, a trim of ${Math.round(c.overclaim * 100)} points` : `, since ${first}’s record bears out what is claimed`}.${c.samples < OVERCLAIM_WINDOW ? ` Until there are ${OVERCLAIM_WINDOW}, the record is weighed with a new agent’s ${Math.round(NEW_AGENT_OVERCLAIM * 100)}% trim, counted as ${OWN_RECORD_WEIGHT} more bids.` : ''}`,
-      ),
-    );
-    if (d.firm) {
-      // The firm's books, read as the firms list and its page read them.
-      const bal = el('p', `agent-firm-bal${d.firm.balance < 0 ? ' neg' : ''}`);
-      bal.append(`${firm} holds `, el('span', 'agent-firm-bal-num', money(d.firm.balance)), ' credits.');
-      sec.append(bal);
-    }
-    const r = d.reputation;
-    if (!r) return sec;
-    // The firm's own record, as its page reads it.
-    const ms = el('dl', 'standing-measures cal-measures');
-    for (const m of measures(r)) {
-      const row = el('div', `measure m-${m.key}`);
-      const g = el('dd', 'measure-gauge');
-      g.append(gauge(m.value, m.label, { width: 112 }));
-      row.append(el('dt', 'measure-name', m.label), el('dd', 'measure-val', m.said), g);
-      ms.append(row);
-    }
-    sec.append(ms);
-    return sec;
+    for (const x of voyage.vsLocal ?? []) why.push(para('vslocal-row', `Against ${cleanText(x.name, 80)}: ${signed(x.diff)}, 95% interval ${signed(x.lo)} to ${signed(x.hi)}.`));
+    why.push(para('agent-school-claim', voyage.claim ? 'It beat every seeded local agent on an unspent sealed split, which is why the school put it on the roster. Claude agents are never raced.' : 'It makes no claim over the seeded local agents.'));
+    const reads: Readout[] = [{ v: String(champ?.generation ?? voyage.generation), k: 'generation' }];
+    if (voyage.sealed) reads.push({ v: fixed(voyage.sealed.value), k: 'sealed' });
+    if (voyage.vsLocal?.length) reads.push({ v: `${voyage.vsLocal.filter((x) => x.lo > 0).length}/${voyage.vsLocal.length}`, k: 'local agents beaten' });
+    const row: PageRow = {
+      cls: 'school-bred',
+      data: { school: 'bred' },
+      meta: [el('span', 'fp-meta-k', 'bred'), el('span', 'fp-meta-when', voyage.claim ? 'claims its place' : 'no claim')],
+      title: 'Its voyage in the school',
+      href: placeHref('voyage', voyage.id),
+      linkCls: 'agent-school-link',
+      reads,
+      why,
+    };
+    return pageSection({ sec: 'school', cls: 'agent-school', name: 'Bred by the school', count: `generation ${champ?.generation ?? voyage.generation}`, key: ['A voyage breeds agents on an arena: each generation raced on its tasks, its champion claiming only what it beat on the sealed tasks.'], rows: [row] }, open);
   }
 
   // ---------------------------------------------------------------- tower
 
   function towerSection(d: AgentDetail): HTMLElement {
-    const sec = el('section', 'detail-sec agent-tower');
     const t = d.tower;
-    sec.append(secHead('Its tower', t ? plural(t.floors.length, 'floor') : 'none'));
-    if (!t) {
-      sec.append(el('p', 'detail-quiet', 'No tower stands for it: it retired before it built one.'));
-      return sec;
-    }
-    const top = el('div', 'tower-top');
-    top.append(silhouetteGlyph(d.agent.silhouette, { dark: !!t.dark }));
+    if (!t) return pageSection({ sec: 'tower', cls: 'agent-tower', name: 'Its tower', count: 'none', key: [], after: [empty('No tower stands for it: it retired before it built one.')] }, open);
     const bought = d.towerFirmId && d.towerFirmId !== d.agent.firmId;
-    top.append(
-      el(
-        'p',
-        'tower-said',
-        `${ROOT_NAMES[t.root]} root, ${d.agent.silhouette === 'plain' ? 'rising plain' : `a ${d.agent.silhouette} silhouette`}. ${bought ? `Bought by ${firmName(d.towerFirmId!)} when ${d.firm ? cleanText(d.firm.name, 80) : 'its firm'} went bankrupt, and re-clad in its root.` : t.dark ? 'Dark: its firm went bankrupt, and it waits for a buyer.' : 'It rises a floor for every job it merges.'}`,
-      ),
-    );
-    sec.append(top);
+    const said = `${ROOT_NAMES[t.root]} root, ${d.agent.silhouette === 'plain' ? 'rising plain' : `a ${d.agent.silhouette} silhouette`}. ${bought ? `Bought by ${firmName(d.towerFirmId!)} when ${d.firm ? cleanText(d.firm.name, 80) : 'its firm'} went bankrupt, and re-clad in its root.` : t.dark ? 'Dark: its firm went bankrupt, and it waits for a buyer.' : 'It rises a floor for every job it merges.'}`;
     const names: MarketNames = {
       agents: new Map(firms.flatMap((f) => f.agents.map((a) => [a.id, a.name] as const))),
       firms: new Map(firms.map((f) => [f.id, f.name] as const)),
       inspections: new Map(d.runs.filter((r) => r.inspectionId).map((r) => [r.id, r.inspectionId!] as const)),
     };
     const { list } = floorList(t, { names, label: `Floors of ${cleanText(d.agent.name, 80)}’s tower, top to bottom`, linkAgents: false });
-    sec.append(list);
-    return sec;
+    return pageSection({ sec: 'tower', cls: 'agent-tower', name: 'Its tower', count: plural(t.floors.length, 'floor'), key: [para('tower-said', said)], after: [list] }, open);
   }
 
-  // ---------------------------------------------------------------- runs
+  // ---------------------------------------------------------------- persona
 
-  function runRow(r: RunView): HTMLElement {
-    const li = el('li', `agent-run ${r.outcome ?? 'live'}`);
-    li.dataset.run = r.id;
-    const j = jobs.get(r.jobId);
-    const when = el('time', 'round-when', shortDate(r.startedAt));
-    when.dateTime = r.startedAt;
-    const what = el('div', 'round-what');
-    what.append(pageLink('round-title', cleanText(j?.title ?? r.jobId, 140), 'run', r.id));
-    const said = r.outcome ? (OUTCOME_WORDS[r.outcome] ?? r.outcome) : 'At work now';
-    what.append(el('p', 'round-said', `${said}, on ${cleanText(r.repo.split('/')[1] ?? r.repo, 60)}. ${plural(r.progress.toolCalls, 'tool call')}, ${plural(r.progress.filesChanged, 'file')} changed.`));
-    const cost = el('div', 'round-ev');
-    cost.append(el('span', 'round-ev-ours', money(Math.round(r.progress.credits * 100) / 100)));
-    cost.title = 'Credits the work cost its firm';
-    const mark = el('i', 'round-mark');
-    mark.setAttribute('aria-hidden', 'true');
-    li.append(mark, when, what, cost);
-    return li;
-  }
-
-  function runsSection(d: AgentDetail): HTMLElement {
-    const sec = el('section', 'detail-sec agent-runs');
-    const merged = d.runs.filter((r) => r.outcome === 'merged').length;
-    sec.append(secHead('Runs', d.runs.length ? `${merged} of ${d.runs.length} merged` : ''));
-    if (!d.runs.length) {
-      sec.append(el('p', 'detail-quiet', 'No runs yet. It works once a bid of its wins a job.'));
-      return sec;
-    }
-    const ol = el('ol', 'rounds agent-runs-list');
-    const newest = [...d.runs].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-    for (const r of allRuns ? newest : newest.slice(0, RUNS_SHOWN)) ol.append(runRow(r));
-    sec.append(ol);
-    if (!allRuns && newest.length > RUNS_SHOWN) {
-      const more = el('button', 'textbtn rounds-more', `Show all ${newest.length}`);
-      more.type = 'button';
-      more.addEventListener('click', () => {
-        allRuns = true;
-        render();
-      });
-      sec.append(more);
-    }
-    return sec;
+  function personaSection(a: Agent): HTMLElement {
+    const prose = el('div', 'md persona-md');
+    // The persona's own first heading is its name, already the page's title.
+    const blocks = issueBlocks(a.instructions).filter((b, i) => !(i === 0 && b.kind === 'heading'));
+    if (blocks.length) prose.append(...blockNodes(blocks));
+    else prose.append(el('p', 'md-p quiet', 'Its persona file is empty.'));
+    return pageSection({ sec: 'persona', cls: 'persona', name: 'Persona', count: `${a.instructions.length.toLocaleString('en-GB')} characters`, key: ['Its persona file in full, given to it word for word with every job.'], after: [prose] }, open);
   }
 
   // ---------------------------------------------------------------- render
 
   function render(): void {
-    if (!sheet.shown || !detail) return;
+    if (!page.shown || !detail) return;
     const d = detail;
     const a = d.agent;
-    setTrail(sheet.trail, [
+    const now = Date.now();
+    page.setTrail([
       ['Firms', placeHref('firms')],
       [d.firm ? cleanText(d.firm.name, 80) : a.firmId, placeHref('firm', a.firmId)],
       [cleanText(a.name, 80), null],
     ]);
-    const title = cleanText(a.name, 80);
-    if (sheet.title.textContent !== title) sheet.title.textContent = title;
-    line.textContent = cleanText(a.persona, 240);
-    sheet.root.dataset.retired = String(a.retired);
-    sheet.sub.textContent = subLine(d);
-    slots.head(a.id, () => headActions(a));
-    slots.persona(JSON.stringify([a.id, a.instructions]), () => personaSection(a));
-    slots.design(JSON.stringify([d.genome, a.bidsOn, a.maxTurns, a.capability]), () => designSection(d));
-    slots.lineage(JSON.stringify([a.lineage, d.lineage.parents.map((x) => x.id), d.lineage.children.map((x) => x.id)]), () => lineageSection(d));
-    slots.school(JSON.stringify([d.school, firms.map((f) => [f.id, f.name, f.agents.map((x) => [x.id, x.name])])]), () => schoolSection(d));
-    slots.calibration(JSON.stringify([d.calibration, d.reputation, d.firm?.name, d.firm?.balance]), () => calibrationSection(d));
-    slots.tower(JSON.stringify([d.tower, d.towerFirmId, firms.length, d.runs.map((r) => r.inspectionId)]), () => towerSection(d));
-    slots.runs(JSON.stringify([d.runs.map((r) => [r.id, r.outcome, r.stage, r.progress.credits]), jobs.size, allRuns]), () => runsSection(d));
+    const name = cleanText(a.name, 80);
+    if (title.textContent !== name) title.textContent = name;
+    title.title = `${cleanText(a.persona, 240)} ${subLine(d)}`.trim();
+    page.sheet.root.dataset.retired = String(a.retired);
+    drawHead(d, now);
+    const fkey = firms.map((f) => [f.id, f.name, f.agents.map((x) => [x.id, x.name])]);
+    drawIn(parts.runs, JSON.stringify([d.runs.map((r) => [r.id, r.outcome, r.stage, r.progress]), [...jobs.keys()].length, allRuns, a.temperament, a.retired, d.tower?.floors.length, d.towerFirmId, d.firm?.name]), () => [runsSection(d)]);
+    drawIn(parts.calibration, JSON.stringify([d.calibration, d.firm?.name, d.firm?.id, a.name]), () => [calibrationSection(d)]);
+    drawIn(parts.genome, JSON.stringify([d.genome, a.lineage, a.bidsOn, a.maxTurns, a.capability, a.instructions.length, d.lineage.parents.map((x) => [x.id, x.name]), d.lineage.children.map((x) => [x.id, x.name]), !!d.school?.graduate]), () => [genomeSection(d)]);
+    drawIn(parts.school, JSON.stringify([d.school, fkey]), () => [schoolSection(d)]);
+    drawIn(parts.tower, JSON.stringify([d.tower, d.towerFirmId, fkey, d.runs.map((r) => r.inspectionId)]), () => [towerSection(d)]);
+    drawIn(parts.persona, JSON.stringify([a.id, a.instructions]), () => [personaSection(a)]);
+    // The subject is its tower: pinned and locked, since no row of the page stands on anything of its own.
+    page.setTargets([]);
+    page.setStream([name, cleanText(a.model, 40), ...(d.firm ? [cleanText(d.firm.name, 40)] : []), ...d.runs.slice(-6).map((r) => runState(r.outcome))]);
+  }
+
+  function clear(): void {
+    detail = null;
+    title.textContent = '';
+    title.title = '';
+    slim.title.textContent = '';
+    slim.figs.textContent = '';
+    for (const host of [reads, balance, keys, ...Object.values(parts)]) forget(host);
+    page.setTargets([]);
   }
 
   return {
@@ -472,32 +436,26 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
       const changed = next !== id;
       id = next;
       if (changed) {
-        detail = null;
         allRuns = false;
-        sheet.title.textContent = '';
-        sheet.sub.textContent = '';
-        line.textContent = '';
-        for (const s of Object.values(slots)) s('', () => null);
+        open.clear();
+        clear();
+        page.setSubject(`agent:${next}`);
       }
-      if (!sheet.shown) {
-        sheet.show();
+      if (!page.shown) {
+        page.show();
         unlisten = opts.listen(onEvent);
       }
-      if (changed) sheet.body.scrollTop = 0;
+      if (changed) body.scrollTop = 0;
       read();
     },
     hide() {
-      sheet.hide();
+      page.hide();
       unlisten?.();
       unlisten = null;
       // Emptied, so the next agent shown never flashes this one first.
       id = null;
-      detail = null;
-      sheet.title.textContent = '';
-      sheet.sub.textContent = '';
-      line.textContent = '';
-      for (const s of Object.values(slots)) s('', () => null);
+      clear();
+      page.setSubject(null);
     },
   };
 }
-

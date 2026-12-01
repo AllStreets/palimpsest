@@ -110,10 +110,10 @@ const PAGES = {
       return `#/inspections/${encodeURIComponent(insp.id)}`;
     },
   },
-  firm: { open: '.sheet.firmpage .books-row', row: '.sheet.firmpage .books-row', scroll: '.sheet.firmpage .sheet-body', route: async () => '#/firms/quickset' },
+  firm: { open: '.sheet.firmpage .books-row', row: '.sheet.firmpage .person[data-target]', scroll: '.sheet.firmpage .sheet-body', route: async () => '#/firms/quickset' },
   agent: {
-    open: '.sheet.agentpage .sheet-title',
-    row: '.sheet.agentpage li',
+    open: '.sheet.agentpage .fp-row',
+    row: '.sheet.agentpage .fp-row',
     scroll: '.sheet.agentpage .sheet-body',
     route: async () => {
       const firms = await engine<Array<{ id: string; agents: Array<{ id: string }> }>>('/api/firms');

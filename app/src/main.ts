@@ -1619,12 +1619,14 @@ async function main(): Promise<void> {
   const firmPage = createFirmPage(document.body, {
     listen,
     onDismiss: toCity,
+    city: osCity,
     quarterStands: (firmId) => servedQuarters.some((q) => q.firmId === firmId),
     flyToQuarter,
   });
   const agentPage = createAgentPage(document.body, {
     listen,
     onDismiss: toCity,
+    city: osCity,
     follow: (agentId) => followAgent(agentId),
     rideUp: (agentId) => rideUp(`agent:${agentId}`),
   });

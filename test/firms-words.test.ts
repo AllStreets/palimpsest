@@ -15,7 +15,7 @@ import { assertVoice, exportedStrings } from './voice.js';
 import { fileURLToPath } from 'node:url';
 
 import { BANKRUPT_HOURS, BENCH_AT, STIPEND } from '../shared/market-rules.js';
-import type { Agent, FirmView, Reputation } from '../shared/types.js';
+import type { Agent, FirmRound, FirmView, Reputation, ReputationPoint } from '../shared/types.js';
 import { contrast, hex, over } from '../app/src/ui/contrast.js';
 import { cssTokens, GROUND } from '../app/src/ui/os/tokens.js';
 
@@ -263,4 +263,115 @@ test("a bankrupt firm's rangefinder dims, but the names of its marks keep 4.5:1 
 test('every string firms-words exports keeps his voice: no em dash, no "--", no emoji', () => {
   const words = exportedStrings(voiceOf);
   assertVoice(words, 'firms-words');
+});
+
+// ---------------------------------------------------------------- the firm's and the agent's pages (stage 5, Task 15)
+
+const BAD = /NaN|null|undefined|Infinity/;
+const words = (rs: Array<{ v: string; k?: string }>): string[] => rs.flatMap((r) => [r.v, r.k ?? '']);
+const clean = (said: string[], where: string): void => {
+  for (const s of said) assert.ok(!BAD.test(s), `${where}: "${s}"`);
+  assertVoice(said, where);
+};
+
+const bid = (ev: number, firmId = 'quickset') => ({ ev, firmId }) as unknown as FirmRound['bid'];
+const round = (over: Partial<FirmRound> = {}): FirmRound => ({ jobId: 'j1', title: 'Fix it', repo: 'a/b', tier: 'normal', value: 40, at: '2026-11-20T10:00:00Z', won: false, bid: bid(4.2), winner: null, outcome: null, ...over }) as FirmRound;
+
+test('a round is won, lost to a bid, or unawarded, and its figures say which', async () => {
+  const w = await import('../app/src/ui/firms-words.js');
+  assert.equal(w.roundState(round({ won: true })), 'won');
+  assert.equal(w.roundState(round({ winner: bid(9, 'kiln') })), 'lost');
+  assert.equal(w.roundState(round()), 'unawarded');
+  const lost = w.roundReadouts(round({ winner: bid(9, 'kiln') }));
+  assert.deepEqual(lost.map((r) => r.v), ['4.20', '9', '40 cr']);
+  assert.equal(lost[1].tone, 'warn');
+  const won = w.roundReadouts(round({ won: true, outcome: 'merged' }));
+  assert.equal(won.at(-1)?.v, 'merged');
+  assert.equal(won.at(-1)?.tone, 'ok');
+  assert.equal(w.roundReadouts(round({ won: true })).at(-1)?.v, 'not started');
+  clean([...words(lost), ...words(won), ...words(w.roundReadouts(round({ bid: bid(NaN), value: NaN })))], 'roundReadouts');
+});
+
+test('a line of the ledger: signed in and out, the balance it left, warn below zero', async () => {
+  const w = await import('../app/src/ui/firms-words.js');
+  assert.deepEqual(w.ledgerCells(25, 529.88), { amt: '+25.00', bal: '529.88', out: false });
+  assert.deepEqual(w.ledgerCells(-0.42, -12.5), { amt: '−0.42', bal: '−12.50', out: true, tone: 'warn' });
+  assert.equal(w.ledgerCells(0.001, 0).amt, '0.00');
+  const nan = w.ledgerCells(NaN, NaN);
+  clean([nan.amt, nan.bal], 'ledgerCells');
+  assert.equal(w.sinceOpened(529.88, 300), '+229.88 since it opened with 300.00.');
+  assert.equal(w.sinceOpened(300, 300), 'Level since it opened with 300.00.');
+  assert.equal(w.sinceOpened(-40.21, 300), '−340.21 since it opened with 300.00.');
+  clean([w.sinceOpened(NaN, NaN)], 'sinceOpened');
+});
+
+test("a deal, a person and a run read as figures, with nothing empty or NaN on a fresh agent", async () => {
+  const w = await import('../app/src/ui/firms-words.js');
+  for (const kind of ['hired', 'bought', 'sold'] as const) clean(words(w.dealReadouts({ kind, price: 120 })), `dealReadouts ${kind}`);
+  clean(words(w.dealReadouts({ kind: 'hired', price: NaN })), 'dealReadouts NaN');
+  const seeded = { workflow: { shape: 'single' }, lineage: { origin: 'seeded', at: '2026-11-01T00:00:00Z' }, retired: false } as unknown as Agent;
+  const hired = { ...seeded, lineage: { origin: 'roster', at: '2026-11-23T00:00:00Z' } } as unknown as Agent;
+  assert.deepEqual(w.personReadouts(seeded, 12).map((r) => r.v), ['single pass', '12']);
+  assert.equal(w.personReadouts(hired, 0).at(-1)?.k, 'hired');
+  assert.equal(w.personReadouts({ ...seeded, retired: true }, NaN)[0].v, 'retired');
+  clean([...words(w.personReadouts(hired, NaN)), ...words(w.personReadouts(seeded, 1))], 'personReadouts');
+  const runs = w.runReadouts({ credits: 3.456, toolCalls: 12, filesChanged: 1 });
+  assert.deepEqual(runs.map((r) => `${r.v} ${r.k}`), ['3.46 cr', '12 tool calls', '1 file']);
+  clean([...words(runs), ...words(w.runReadouts({ credits: NaN, toolCalls: NaN, filesChanged: -1 })), w.runState(undefined), w.runState('merged'), w.runState('killed')], 'runReadouts');
+});
+
+test("the agent's head: its model, its tiers and its record, quiet with no runs", async () => {
+  const w = await import('../app/src/ui/firms-words.js');
+  const a = { model: 'claude:haiku', bidsOn: ['low', 'normal'], retired: false } as unknown as Agent;
+  const fresh = w.agentReadouts(a, []);
+  assert.deepEqual(fresh.map((r) => r.v), ['claude:haiku', 'low and normal', 'no runs']);
+  assert.equal(fresh[2].tone, 'quiet');
+  const busy = w.agentReadouts(a, [{ outcome: 'merged' }, { outcome: 'failed' }, { outcome: null }]);
+  assert.deepEqual(busy.map((r) => r.v), ['claude:haiku', 'low and normal', '1/2', '1']);
+  const bare = w.agentReadouts({ model: '', bidsOn: [], retired: true } as unknown as Agent, []);
+  clean([...words(fresh), ...words(busy), ...words(bare)], 'agentReadouts');
+});
+
+test("an agent's own calibration: its record, what its 80% reads as, the trim, and the sentence the agent page says", async () => {
+  const w = await import('../app/src/ui/firms-words.js');
+  const { NEW_AGENT_OVERCLAIM, OVERCLAIM_WINDOW, OWN_RECORD_WEIGHT } = await import('../shared/market-rules.js');
+  assert.deepEqual(w.calibrationReadouts(null).map((r) => r.v), ['no record']);
+  const none = w.calibrationReadouts({ overclaim: 0.4, samples: 0 });
+  assert.deepEqual(none.map((r) => r.v), ['0', `${Math.round(80 * (1 - NEW_AGENT_OVERCLAIM))}%`, `${Math.round(NEW_AGENT_OVERCLAIM * 100)} pts`]);
+  const good = w.calibrationReadouts({ overclaim: 0, samples: 24 });
+  assert.deepEqual(good.map((r) => r.v), ['24', '80%', 'none']);
+  assert.equal(good[2].tone, 'ok');
+  clean([...words(none), ...words(good), ...words(w.calibrationReadouts({ overclaim: NaN, samples: NaN }))], 'calibrationReadouts');
+  assert.equal(w.calibrationLine('Dagny', 'Quickset', null), 'Dagny has no record.');
+  assert.equal(w.calibrationLine('Dagny', 'Quickset', { overclaim: 0.15, samples: 0 }), `Dagny has no bids resolved yet, so every claim is trimmed by ${Math.round(NEW_AGENT_OVERCLAIM * 100)}% until the record says otherwise. Quickset’s record is not charged to Dagny.`);
+  assert.equal(w.calibrationLine('Dagny', 'Quickset', { overclaim: 0.1, samples: 4 }), `Dagny has had 4 bids resolved. When Dagny says 80% sure, the city reckons 72%, a trim of 10 points. Until there are ${OVERCLAIM_WINDOW}, the record is weighed with a new agent’s ${Math.round(NEW_AGENT_OVERCLAIM * 100)}% trim, counted as ${OWN_RECORD_WEIGHT} more bids.`);
+  assert.equal(w.calibrationLine('Dagny', 'Quickset', { overclaim: 0, samples: 20 }), 'Dagny has had 20 bids resolved. When Dagny says 80% sure, the city reckons 80%, since Dagny’s record bears out what is claimed.');
+  clean([w.calibrationLine('A', 'B', { overclaim: NaN, samples: 1 }), w.firmTrimLine(0), w.firmTrimLine(0.12), w.firmTrimLine(NaN)], 'calibrationLine');
+  assert.match(w.firmTrimLine(0.12), /own record, not the firm’s\.$/);
+});
+
+test('the reputation plate is drawn only from two resolved bids, with every coordinate finite', async () => {
+  const w = await import('../app/src/ui/firms-words.js');
+  const p = (at: string, score: number, event: 'pass' | 'fail' | 'revert' = 'pass'): ReputationPoint => ({ at, event, score, passRate: null, calibration: null, durability: null, samples: 1 });
+  const o = { created: '2026-11-20T00:00:00Z', endedAt: null, now: Date.parse('2026-11-25T00:00:00Z') };
+  assert.equal(w.repPlate([], o), null);
+  assert.equal(w.repPlate([p('2026-11-21T00:00:00Z', 0.9)], o), null);
+  const two = w.repPlate([p('2026-11-21T00:00:00Z', 0.9), p('2026-11-22T00:00:00Z', 0.2, 'fail')], o)!;
+  assert.ok(two);
+  assert.ok(!/NaN|Infinity/.test(JSON.stringify(two)), JSON.stringify(two));
+  assert.equal(two.ticks.length, 2);
+  assert.equal(two.now.era, 'Stone');
+  assert.equal(two.to, 'now');
+  // Two points at one instant, at the founding, and a founding date that does not parse: still finite.
+  const same = w.repPlate([p('2026-11-20T00:00:00Z', 0.96), p('2026-11-20T00:00:00Z', 0.97)], { ...o, created: 'not a date', now: Date.parse('2026-11-20T00:00:00Z') })!;
+  assert.ok(!/NaN|Infinity/.test(JSON.stringify(same)), JSON.stringify(same));
+  assert.equal(same.now.era, 'Sci-fi');
+  const ended = w.repPlate([p('2026-11-21T00:00:00Z', 0.5), p('2026-11-22T00:00:00Z', 0.6)], { ...o, endedAt: '2026-11-23T00:00:00Z' })!;
+  assert.match(ended.to, /^bankrupt /);
+  clean([two.from, two.to, ended.to, ...two.eras.map((e) => e.name), two.now.era], 'repPlate');
+});
+
+test('the pages’ words keep his voice', async () => {
+  const w = await import('../app/src/ui/firms-words.js');
+  assertVoice(exportedStrings(w as unknown as Record<string, unknown>), 'firms-words, the pages');
 });

@@ -14,7 +14,10 @@
  * Lodestar's sold one, Fly there as a look key, a benched firm's readouts,
  * and no request but a GET from the list. The firm's page and the agent page
  * only read too (screens redesign stage 5, Task 14): from the list's own
- * checks to the end, no request but a GET leaves either.
+ * checks to the end, no request but a GET leaves either. Both pages are on
+ * the page shell (Task 15): the list's balance instrument at the head, each
+ * a sheet of sections and rows in the screens' faces, the firm's quarter or
+ * the agent's tower pinned and locked as the page's subject.
  *
  * Saves firms.png, firms-negative.png, firm.png, firm-books.png,
  * firm-bankrupt.png, agent.png, agent-persona.png and agent-tower.png at 1600 x 1000 for the quality rounds.
@@ -156,19 +159,34 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
     });
     check(agrees, `the running balance ends at the firm's balance (${last} against ${detail.balance}; first drawn ${first})`);
     check((await page.locator('.firmpage .person').count()) === detail.agents.length, `its people are listed (${await page.locator('.firmpage .person').count()})`);
-    check((await page.locator('.firmpage .person svg.silhouette').count()) === detail.agents.length, 'each with its tower’s silhouette drawn');
-    check((await page.locator('.firmpage .round-row.lost .round-ev').count()) > 0, 'a lost round shows the expected value that lost it');
-    check((await page.locator('.firmpage svg.repline path.repline-line').count()) === 1, 'reputation over time is drawn as a line');
-    check(((await page.locator('.firmpage .repline-era-now').textContent()) ?? '') === 'Sci-fi', 'with the era its score builds in named beside it');
+    // The page shell (Task 15): the screens' panel, the list's balance instrument at the head, nothing on the old faces.
+    const shell = await page.evaluate(() => {
+      const root = document.querySelector<HTMLElement>('.sheet.firmpage')!;
+      const faces = [...root.querySelectorAll<HTMLElement>('.sheet-head *, .sheet-body *')].filter((e) => /Plex|Newsreader/.test(getComputedStyle(e).fontFamily)).map((e) => `${e.tagName.toLowerCase()}.${e.getAttribute('class') ?? ''}`);
+      return { panel: root.classList.contains('os-panel') && root.classList.contains('os-page'), range: root.querySelectorAll('.fp-balance .firm-range [data-mark]').length, trail: (root.querySelector('.os-trail')?.textContent ?? '').replace(/\s+/g, ' ').trim(), faces };
+    });
+    check(shell.panel && shell.range === 2 && shell.trail.replace(/\s+/g, '') === 'Firms/Quickset' && shell.faces.length === 0, `the firm's page is on the page shell, the list's balance instrument at its head, no old face left (${JSON.stringify(shell)})`);
+    const withTowers = (await api<Array<{ towers: Array<{ agentId?: string }> }>>(page, '/api/quarters')).flatMap((q) => q.towers.map((t) => t.agentId)).filter(Boolean);
+    const want = detail.agents.filter((a) => withTowers.includes(a.id)).length;
+    check(want > 0 && (await page.locator('.firmpage .person[data-target]').count()) === want, `each person whose tower stands is pinned on it (${await page.locator('.firmpage .person[data-target]').count()} of ${want})`);
+    // The pointer off the panel and nothing focused in the list: no row is aimed at.
+    await page.mouse.move(SIZE.width - 40, SIZE.height / 2);
+    await page.locator('.firmpage .sheet-title').focus();
+    await page.evaluate(() => (window as unknown as { __palimpsest: { home(): void } }).__palimpsest.home());
+    check(await within(page, 6000, async () => (await page.locator('.os-pins:not([hidden]) .os-pin[data-at="firm:quickset"]').count()) === 1), 'the firm’s quarter is pinned as the page’s subject');
+    check(await within(page, 6000, async () => (await page.locator('.os-pins:not([hidden]) .os-pin[data-at="firm:quickset"].locked').count()) === 1 || ((await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()) ?? '') === 'Quickset'), `and locked while no row is aimed at (${await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()}; ${await page.evaluate(() => JSON.stringify({ active: document.activeElement?.className, hover: document.querySelector<HTMLElement>('.firmpage .fp-row:hover')?.dataset.agent ?? null, lit: document.querySelector<HTMLElement>('.firmpage .fp-row.is-active')?.dataset.agent ?? null }))})`);
+    check(/the winner/.test((await page.locator('.firmpage .round-row.lost .fp-reads').first().textContent()) ?? ''), 'a lost round shows the expected value that beat it');
+    check((await page.locator('.firmpage svg.fp-plate path.fp-plate-line').count()) === 1, 'reputation over time is drawn as a hairline plate');
+    check(((await page.locator('.firmpage .fp-plate-era-now').textContent()) ?? '') === 'Sci-fi', 'with the era its score builds in named beside it');
     check(((await page.locator('.firmpage .standing-since').textContent()) ?? '').includes(`opened with ${detail.opening.toFixed(2)}`), `it says what it opened with, from its seeded balance (${await page.locator('.firmpage .standing-since').textContent()})`);
-    const tally = (await page.locator('.firmpage .firm-rounds .repos-sec-count').textContent()) ?? '';
+    const tally = (await page.locator('.firmpage .firm-rounds .fp-sec-count').textContent()) ?? '';
     const won = detail.rounds.filter((r) => r.won).length;
     const lost = detail.rounds.filter((r) => !r.won && r.winner).length;
     const none = detail.rounds.length - won - lost;
     check(tally === `${won} won, ${lost} lost, ${none} unawarded`, `rounds nobody won are not counted as lost (${tally})`);
-    check((await page.locator('.firmpage .rounds-filter [data-filter="none"]').count()) === 1, 'and have a filter of their own');
+    check((await page.locator('.firmpage .rounds-filter [data-value="unawarded"]').count()) === 1, 'and have a filter of their own');
     check(/Dagny Hollis/.test((await page.locator('.firmpage .deals').textContent()) ?? '') && /Corin Hale/.test((await page.locator('.firmpage .deals').textContent()) ?? ''), 'its hires and the tower it bought are listed');
-    check((await page.locator('.firmpage .firm-fly').count()) === 1, 'it offers to fly to its quarter');
+    check((await page.locator('.firmpage .firm-fly').count()) === 1 && (await page.locator('.firmpage .firm-fly').getAttribute('data-weight')) === 'look', 'it offers to fly to its quarter, a look');
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'firm.png') });
     await page.locator('.firmpage .firm-books').scrollIntoViewIfNeeded();
@@ -191,7 +209,15 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
     check((await follow.getAttribute('aria-disabled')) === null && (await follow.getAttribute('title')) === null, 'Follow is live (Task 34)');
     const ride = page.locator('.agentpage .agent-ride');
     check((await ride.getAttribute('aria-disabled')) === null && (await ride.getAttribute('title')) === null, 'Ride up is live (Task 35)');
-    check(!/\.md/.test((await page.locator('.agentpage .persona .repos-sec').textContent()) ?? ''), 'the persona heading names no file path');
+    check(!/\.md/.test((await page.locator('.agentpage .persona .fp-sec-name').textContent()) ?? ''), 'the persona heading names no file path');
+    const agentShell = await page.evaluate(() => {
+      const root = document.querySelector<HTMLElement>('.sheet.agentpage')!;
+      const faces = [...root.querySelectorAll<HTMLElement>('.sheet-head *, .sheet-body *')].filter((e) => /Plex|Newsreader/.test(getComputedStyle(e).fontFamily)).map((e) => `${e.tagName.toLowerCase()}.${e.getAttribute('class') ?? ''}`);
+      const keys = [...root.querySelectorAll<HTMLElement>('.fp-keys [data-weight]')].map((k) => k.dataset.weight);
+      return { panel: root.classList.contains('os-page'), range: root.querySelectorAll('.fp-balance .firm-range').length, keys, faces, reads: (root.querySelector('.fp-head-reads')?.textContent ?? '').replace(/\s+/g, ' ').trim() };
+    });
+    check(agentShell.panel && agentShell.range === 1 && agentShell.keys.length === 3 && agentShell.keys.every((w) => w === 'look') && agentShell.faces.length === 0 && agentShell.reads.includes(dagny.agent.model), `the agent page is on the page shell: its firm's balance instrument, its keys looks, its model in its readouts, no old face (${JSON.stringify(agentShell)})`);
+    check(await within(page, 6000, async () => (await page.locator('.os-pins:not([hidden]) .os-pin[data-at="agent:dagny-hollis"]').count()) === 1), 'its tower is pinned as the page’s subject');
     check(/persona below/.test((await page.locator('.agentpage .design-row[data-field="instructions"] .design-gloss').textContent()) ?? ''), 'the design points down to the persona');
     check(!/his plan/.test((await page.locator('.agentpage .agent-design').textContent()) ?? ''), 'and speaks to you, not about you');
     check((await page.locator('.agentpage .agent-tower .insp-floor').count()) === dagny.tower!.floors.length, 'its tower lists floor by floor, as the inspector does');
@@ -225,7 +251,7 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
     // Lodestar's page: bankrupt, its tower bought.
     await go(page, '#/firms/lodestar');
     check(await within(page, 5000, async () => (await page.locator('.firmpage .sheet-title').textContent()) === 'Lodestar' && (await page.locator('.firmpage .books-row').count()) > 0), 'a bankrupt firm keeps its page');
-    check(/Bankrupt/.test((await page.locator('.firmpage .detail-sub').textContent()) ?? ''), 'and says it is bankrupt');
+    check(/Bankrupt/.test((await page.locator('.firmpage .firm-sub').textContent()) ?? '') && /bankrupt/.test((await page.locator('.firmpage .fp-balance .firm-bal-note').textContent()) ?? '') && (await page.locator('.firmpage .fp-balance').getAttribute('data-tone')) === 'fail', 'and says it is bankrupt, its instrument in the fail tone');
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'firm-bankrupt.png') });
 
@@ -250,9 +276,9 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
         await go(page, '#/firms');
         const onList = await within(page, 5000, async () => num(await page.locator('.sheet.firms .firm-row[data-firm="quickset"] .firm-bal-num').textContent()) === want);
         await go(page, '#/firms/quickset');
-        const onPage = await within(page, 5000, async () => num(await page.locator('.firmpage .standing-bal .firm-bal-num').textContent()) === want);
+        const onPage = await within(page, 5000, async () => num(await page.locator('.firmpage .fp-balance .firm-bal-num').textContent()) === want);
         await go(page, '#/agents/mack-quickset');
-        const onAgent = await within(page, 5000, async () => num(await page.locator('.agentpage .agent-firm-bal-num').textContent()) === want);
+        const onAgent = await within(page, 5000, async () => num(await page.locator('.agentpage .fp-balance .firm-bal-num').textContent()) === want);
         check(onList && onPage && onAgent, `the list, the firm page and the agent page show one balance with charges unsettled (${want}: ${onList}, ${onPage}, ${onAgent})`);
       } finally {
         openDb().prepare('DELETE FROM credits WHERE id = ?').run(id);

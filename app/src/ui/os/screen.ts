@@ -191,6 +191,13 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
   }, { passive: true });
   list.addEventListener('pointerleave', () => {
     pointerIn = null;
+    // Out of the list, no row is under the pointer. A row redrawn under a still pointer (a page's sections redraw as
+    // its reads arrive) never had the pointer enter it, so it sends no out of its own when the pointer leaves
+    // (stage 5 Task 15): the list's leave lets go of the hover here.
+    if (hoverId !== null) {
+      hoverId = null;
+      aim();
+    }
   }, { passive: true });
   /** After a scroll: the row under the still pointer takes the hover, or none does when it stands between rows. */
   function hoverUnderPointer(): void {

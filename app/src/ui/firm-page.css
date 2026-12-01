@@ -1,0 +1,757 @@
+/*
+ * The firm's and the agent's pages on the page shell (screens redesign stage
+ * 5, Task 15). The panel, the trail, the keys, the readouts and the pins are
+ * the os layer's and page.css's. The head, its fold and a row's rhythm are
+ * Firms' and School's, value for value. What is the pages' own is their
+ * signature: Firms' balance instrument run the panel's width at the head, so
+ * the page reads as the same firm the list shows.
+ *
+ * Both pages carry the class .fp on their sheet. Every colour comes from the
+ * --os-* tokens and black for shadows. Only the two faces. No red: the pages
+ * only read, and red is the lock's and the grant's. Motion is transform and
+ * opacity only, and still under reduced motion.
+ */
+
+/* ---------------------------------------------------------------- the head: the near plate (Firms') */
+
+.sheet.fp .sheet-title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 22px rgba(var(--os-amber-rgb), 0.18);
+}
+.sheet.fp .fp-head-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  margin-top: 10px;
+}
+.sheet.fp .fp-head-reads:empty,
+.sheet.fp .fp-keys:empty,
+.sheet.fp .fp-head-balance:empty {
+  display: none;
+}
+.sheet.fp .fp-head-reads .os-readouts {
+  font-size: 14px;
+}
+.sheet.fp .fp-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+.sheet.fp .os-key[data-weight] {
+  font-size: 15px;
+}
+
+/* The fold, Firms': scrolled, the full head fades and lifts away and the slim bar fades in. */
+.sheet.fp.os-panel .sheet-head {
+  position: absolute;
+  top: 14px;
+  left: -14px;
+  right: 22px;
+  margin: 0;
+}
+.sheet.fp.os-panel .sheet-head::after {
+  transform-origin: top;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.fp .sheet-head > :is(.os-trail, .sheet-title, .fp-head-line, .fp-head-balance) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.fp .fp-slim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 0 26px 0 40px;
+  background:
+    linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
+    linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
+    rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.4),
+    0 14px 22px -12px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.fp .fp-slim-title {
+  flex: none;
+  font-family: var(--os-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.sheet.fp .fp-slim-figs {
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.sheet.fp[data-scrolled='true'] .sheet-head {
+  pointer-events: none;
+}
+.sheet.fp[data-scrolled='true'] .sheet-head::after {
+  opacity: 0;
+  transform: scaleY(0.6);
+}
+.sheet.fp[data-scrolled='true'] .sheet-head > :is(.os-trail, .sheet-title, .fp-head-line, .fp-head-balance) {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+.sheet.fp[data-scrolled='true'] .sheet-head > .fp-slim {
+  opacity: 1;
+  transform: none;
+}
+.sheet.fp.os-panel .sheet-body {
+  margin-top: 62px;
+  padding-top: calc(var(--os-head, 260px) - 62px + 10px);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
+}
+.sheet.fp .fp-trouble {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--os-warn);
+}
+
+/* ---------------------------------------------------------------- the signature: the balance instrument, the panel's width */
+
+.sheet.fp .fp-balance {
+  --run: rgba(var(--os-amber-rgb), 0.5);
+  --head: var(--os-amber-hi);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  grid-template-areas:
+    'name name'
+    'range bal';
+  column-gap: 18px;
+  align-items: end;
+  margin-top: 16px;
+}
+.sheet.fp .fp-balance[data-tone='warn'] {
+  --run: var(--os-warn);
+  --head: var(--os-warn);
+}
+.sheet.fp .fp-balance[data-tone='benched'] {
+  --run: var(--os-benched);
+  --head: var(--os-benched);
+}
+.sheet.fp .fp-balance[data-tone='fail'] {
+  --run: transparent;
+  --head: var(--os-fail);
+}
+.sheet.fp .fp-balance-name {
+  grid-area: name;
+  margin: 0 0 2px;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.sheet.fp .fp-balance-firm {
+  color: var(--os-ink);
+  text-decoration: none;
+}
+.sheet.fp .fp-balance-firm:hover {
+  color: var(--os-amber-hi);
+}
+.sheet.fp .fp-balance-firm:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.fp .fp-balance .firm-range {
+  grid-area: range;
+  height: 34px;
+  margin-top: 18px;
+}
+.sheet.fp .fp-balance .firm-range-scale {
+  height: 34px;
+}
+.sheet.fp .fp-balance .firm-range-head {
+  height: 24px;
+}
+.sheet.fp .fp-balance .firm-range-mark {
+  height: 34px;
+}
+/* On a page the marks are always named: there is one instrument, and nothing to aim at to name them. */
+.sheet.fp .fp-balance .firm-range-label {
+  top: -12px;
+  opacity: 1;
+}
+.sheet.fp .fp-balance[data-tone='fail'] .firm-range-scale {
+  background: repeating-linear-gradient(135deg, rgba(var(--os-amber-rgb), 0.1) 0 1px, transparent 1px 6px);
+}
+.sheet.fp .fp-balance .firm-bal {
+  grid-area: bal;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.sheet.fp .fp-balance .firm-bal-num {
+  font-family: var(--os-mono);
+  font-size: 26px;
+  font-weight: 500;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  color: var(--os-ink);
+  font-variant-numeric: tabular-nums;
+}
+.sheet.fp .fp-balance .firm-bal-note {
+  margin-top: 3px;
+  font-family: var(--os-display);
+  font-size: 13px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+}
+.sheet.fp .fp-balance[data-tone='warn'] :is(.firm-bal-num, .firm-bal-note) {
+  color: var(--os-warn);
+}
+.sheet.fp .fp-balance[data-tone='benched'] :is(.firm-bal-num, .firm-bal-note) {
+  color: var(--os-benched);
+}
+.sheet.fp .fp-balance[data-tone='fail'] :is(.firm-bal-num, .firm-bal-note) {
+  color: var(--os-fail);
+}
+
+/* ---------------------------------------------------------------- the sections: a name, its count, a rule, then Why (School's) */
+
+.sheet.fp .fp-part {
+  margin: 0;
+}
+.sheet.fp .fp-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 24px 0 6px;
+}
+.sheet.fp .fp-sec-head:focus {
+  outline: none;
+}
+.sheet.fp .fp-sec-name {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+  white-space: nowrap;
+}
+.sheet.fp .fp-sec-count {
+  font-size: 11px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+}
+.sheet.fp .fp-sec-count a {
+  color: var(--os-ink);
+  text-decoration: none;
+}
+.sheet.fp .fp-sec-count a:hover {
+  color: var(--os-amber-hi);
+}
+.sheet.fp .fp-sec-count a:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.fp .fp-sec-head::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.4), rgba(var(--os-amber-rgb), 0.06));
+}
+.sheet.fp .fp-sec-head > .fp-why-key {
+  order: 2;
+  font-size: 14px;
+}
+.sheet.fp .fp-key {
+  max-width: 76ch;
+  margin: 4px 0 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--os-ink2);
+}
+.sheet.fp .fp-key > p {
+  margin: 0 0 6px;
+}
+.sheet.fp .fp-part[data-open='false'] :is(.fp-key, .fp-why) {
+  display: none;
+}
+.sheet.fp .fp-lead {
+  margin: 8px 0 4px;
+}
+.sheet.fp .fp-empty {
+  max-width: 70ch;
+  margin: 10px 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+.sheet.fp .fp-more {
+  margin: 12px 0 0 56px;
+}
+
+/* ---------------------------------------------------------------- a row: the designator, its headline and figures, its sentences */
+
+.sheet.fp .fp-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sheet.fp .fp-row {
+  --ink: var(--os-amber);
+  position: relative;
+  display: grid;
+  align-items: start;
+  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-areas:
+    'des main'
+    '. reads'
+    '. inst'
+    '. why';
+  column-gap: 12px;
+  padding: 11px 6px 11px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.sheet.fp .fp-row[data-tone='quiet'] {
+  --ink: var(--os-dim);
+}
+.sheet.fp .fp-main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sheet.fp .fp-des {
+  grid-area: des;
+  align-self: start;
+  justify-self: start;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 1px 5px no-repeat;
+}
+.sheet.fp .fp-des:empty {
+  width: 12px;
+  height: 1px;
+  margin: 10px 0 0 8px;
+  background: var(--os-dim);
+  opacity: 0.55;
+}
+/* The row the lock is on: its designator lit, a warm wash, and a lit bar at the rail where the leader leaves. */
+.sheet.fp .fp-row.is-active {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.075), rgba(var(--os-amber-rgb), 0.02) 80%, rgba(var(--os-amber-rgb), 0.08));
+}
+.sheet.fp .fp-row.is-active > .fp-des:not(:empty) {
+  color: var(--os-ground);
+  background-color: var(--os-amber);
+  box-shadow: 0 0 14px rgba(var(--os-amber-rgb), 0.5);
+}
+.sheet.fp .fp-row.is-active::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -34px;
+  width: 24px;
+  background: linear-gradient(to right, transparent, rgba(var(--os-amber-rgb), 0.12));
+  border-right: 2px solid var(--os-amber);
+  pointer-events: none;
+}
+.sheet.fp .fp-meta {
+  display: flex;
+  gap: 14px;
+  margin: 0 0 3px;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--os-ink2);
+}
+.sheet.fp .fp-meta-k {
+  color: var(--os-amber);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet.fp .fp-row[data-tone='quiet'] .fp-meta-k {
+  color: var(--os-ink2);
+}
+.sheet.fp .fp-meta-when {
+  color: var(--os-ink2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet.fp .fp-meta-link {
+  color: var(--os-ice);
+  text-decoration: none;
+}
+.sheet.fp .fp-meta-link:hover {
+  color: var(--os-ink);
+}
+.sheet.fp .fp-meta-link:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.fp .fp-title {
+  margin: 0;
+  font-family: var(--os-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet.fp .fp-row[data-tone='quiet'] .fp-title {
+  color: var(--os-ink2);
+}
+.sheet.fp .fp-name {
+  font: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+.sheet.fp a.fp-name:hover {
+  color: var(--os-amber-hi);
+}
+.sheet.fp a.fp-name:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.fp .fp-reads {
+  grid-area: reads;
+  margin-top: 5px;
+}
+.sheet.fp .fp-inst {
+  grid-area: inst;
+  min-width: 0;
+  margin-top: 8px;
+}
+.sheet.fp .fp-why {
+  grid-area: why;
+  max-width: 74ch;
+  margin-top: 8px;
+  padding-left: 12px;
+  box-shadow: inset 1px 0 0 rgba(var(--os-amber-rgb), 0.35);
+}
+.sheet.fp .fp-why > p {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+.sheet.fp .fp-why a {
+  color: var(--os-ice);
+  text-decoration: none;
+}
+.sheet.fp .fp-why a:hover {
+  color: var(--os-ink);
+}
+.sheet.fp .fp-why a:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+
+/* ---------------------------------------------------------------- standing: the reputation's hairline plate */
+
+.sheet.fp .fp-plate {
+  display: block;
+  width: 100%;
+  max-width: 720px;
+  height: auto;
+  overflow: visible;
+}
+.sheet.fp .fp-plate-era {
+  stroke: rgba(var(--os-amber-rgb), 0.12);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
+.sheet.fp .fp-plate-base {
+  stroke: rgba(var(--os-amber-rgb), 0.35);
+  stroke-width: 1;
+}
+.sheet.fp .fp-plate-line {
+  fill: none;
+  stroke: var(--os-amber);
+  stroke-width: 1.25;
+  vector-effect: non-scaling-stroke;
+}
+.sheet.fp .fp-plate-dot {
+  fill: var(--os-amber-hi);
+}
+.sheet.fp .fp-plate-tick {
+  stroke: var(--os-ok);
+  stroke-width: 1;
+  fill: none;
+}
+.sheet.fp .fp-plate-tick.fail,
+.sheet.fp .fp-plate-tick.revert {
+  stroke: var(--os-warn);
+}
+.sheet.fp .fp-plate :is(.fp-plate-era-name, .fp-plate-axis) {
+  font-family: var(--os-mono);
+  font-size: 10px;
+  fill: var(--os-ink2);
+}
+.sheet.fp .fp-plate-now {
+  font-family: var(--os-mono);
+  font-size: 12px;
+  fill: var(--os-ink);
+}
+.sheet.fp .fp-plate-era-now {
+  font-family: var(--os-display);
+  font-size: 13px;
+  fill: var(--os-amber);
+}
+
+/* ---------------------------------------------------------------- the rounds' filter */
+
+.sheet.fp .rounds-filter {
+  margin: 4px 0 6px 56px;
+}
+
+/* ---------------------------------------------------------------- the books: a ledger of rows */
+
+.sheet.fp .books {
+  margin: 6px 0 0 56px;
+  font-size: 12px;
+}
+.sheet.fp :is(.books-head, .books-row) {
+  display: grid;
+  grid-template-columns: 54px minmax(0, 1fr) 96px 104px;
+  column-gap: 14px;
+  align-items: baseline;
+  padding: 6px 6px 6px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.07);
+}
+.sheet.fp .books-head {
+  padding-bottom: 4px;
+  border-bottom-color: rgba(var(--os-amber-rgb), 0.3);
+  font-family: var(--os-display);
+  font-size: 13px;
+  color: var(--os-ink2);
+}
+.sheet.fp .books-day {
+  padding: 14px 0 4px;
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.sheet.fp :is(.books-head, .books-row) > :is(.books-amt, .books-bal) {
+  text-align: right;
+}
+.sheet.fp .books-time {
+  color: var(--os-ink2);
+}
+.sheet.fp .books-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--os-ink);
+}
+.sheet.fp .books-job {
+  color: inherit;
+  text-decoration: none;
+}
+.sheet.fp .books-job:hover {
+  color: var(--os-amber-hi);
+}
+.sheet.fp .books-job:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 2px;
+}
+.sheet.fp .books-row .books-amt {
+  color: var(--os-ink2);
+}
+.sheet.fp .books-row.in .books-amt {
+  color: var(--os-ok);
+}
+.sheet.fp .books-row .books-bal {
+  color: var(--os-ink);
+}
+.sheet.fp .books-row .books-bal.neg {
+  color: var(--os-warn);
+}
+.sheet.fp .books-row.k-bid .books-text {
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- the agent: its genome and lineage, behind Why */
+
+.sheet.fp .design {
+  display: grid;
+  margin: 8px 0;
+}
+.sheet.fp .design-row {
+  display: grid;
+  grid-template-columns: 130px minmax(0, 220px) minmax(0, 1fr);
+  column-gap: 14px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.07);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.sheet.fp .design-key {
+  color: var(--os-amber);
+}
+.sheet.fp .design-val {
+  margin: 0;
+  color: var(--os-ink);
+  overflow-wrap: anywhere;
+}
+.sheet.fp .design-gloss {
+  margin: 0;
+  color: var(--os-ink2);
+}
+.sheet.fp .design-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.sheet.fp .design-tool {
+  font-family: var(--os-mono);
+  color: var(--os-ice);
+}
+.sheet.fp .lineage-chain {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- the agent's tower: the inspector's floor list, in the screens' faces */
+
+.sheet.fp .agent-tower .insp-floors {
+  margin: 6px 0 0 56px;
+  padding: 0;
+  overflow: visible;
+}
+.sheet.fp .agent-tower :is(.insp-floor, .insp-era, .insp-datum, .insp-empty, .insp-market-key) {
+  margin-left: 0;
+  margin-right: 0;
+}
+.sheet.fp .agent-tower .insp-floor {
+  border-bottom-color: rgba(var(--os-amber-rgb), 0.07);
+}
+.sheet.fp .agent-tower .insp-floor::after {
+  inset: 0 -6px;
+}
+.sheet.fp .agent-tower :is(.insp-era-name, .insp-datum-name) {
+  font-family: var(--os-display);
+  font-style: normal;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.sheet.fp .agent-tower .insp-era {
+  border-bottom-color: rgba(var(--os-amber-rgb), 0.3);
+}
+.sheet.fp .agent-tower .insp-datum {
+  border-bottom-color: rgba(var(--os-amber-rgb), 0.5);
+}
+.sheet.fp .agent-tower :is(.insp-title, .insp-n, .insp-state, .insp-mark, .insp-era-count, .insp-datum-note, .insp-market-key, .insp-empty, .insp-ref, .insp-more) {
+  font-family: var(--os-mono);
+  font-style: normal;
+}
+.sheet.fp .agent-tower .insp-title {
+  font-size: 12.5px;
+  color: var(--os-ink);
+}
+.sheet.fp .agent-tower :is(.insp-n, .insp-state, .insp-mark, .insp-era-count, .insp-datum-note) {
+  color: var(--os-ink2);
+}
+.sheet.fp .agent-tower :is(.insp-failed, .insp-earned.scar .insp-n) {
+  color: var(--os-warn);
+}
+.sheet.fp .agent-tower .insp-claude {
+  margin-left: 8px;
+  color: var(--os-ice);
+}
+.sheet.fp .agent-tower .insp-agent {
+  border-bottom-color: rgba(var(--os-amber-rgb), 0.3);
+}
+
+/* ---------------------------------------------------------------- the persona: the long read, in the screens' faces */
+
+.sheet.fp .persona-md {
+  max-width: 74ch;
+  margin: 6px 0 0 56px;
+  font-family: var(--os-mono);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--os-ink);
+}
+.sheet.fp .persona-md :is(p, li) {
+  color: var(--os-ink);
+}
+.sheet.fp .persona-md .md-h {
+  margin-top: 18px;
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.sheet.fp .persona-md :is(.md-code, .md-pre) {
+  font-family: var(--os-mono);
+  color: var(--os-ice);
+  background: rgba(0, 0, 0, 0.3);
+}
+.sheet.fp .persona-md .md-pre {
+  border-color: rgba(var(--os-amber-rgb), 0.15);
+}
+.sheet.fp .persona-md .md-quote {
+  font-family: var(--os-mono);
+  font-style: normal;
+  border-left-color: rgba(var(--os-amber-rgb), 0.35);
+  color: var(--os-ink2);
+}
+.sheet.fp .persona-md .md-link {
+  color: var(--os-ice);
+  text-decoration-color: rgba(var(--os-amber-rgb), 0.5);
+}
+.sheet.fp .persona-md :is(em, strong) {
+  font-family: inherit;
+  color: var(--os-ink);
+}
+.sheet.fp .persona-md .md-list li::marker {
+  color: var(--os-ink2);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.fp .fp-slim,
+  .sheet.fp.os-panel .sheet-head::after,
+  .sheet.fp .sheet-head > :is(.os-trail, .sheet-title, .fp-head-line, .fp-head-balance) {
+    transition: none;
+  }
+}

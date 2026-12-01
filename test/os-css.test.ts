@@ -32,7 +32,9 @@ const SCHOOL_CSS = join(UI, 'school.css');
 const SETTINGS_CSS = join(UI, 'settings.css');
 /** The page shell's sheet (stage 5 Task 14): the trail, the wider panel, the hidden rule. */
 const PAGE_CSS = join(UI, 'page.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS, PAGE_CSS];
+/** The firm's and the agent's pages (stage 5 Task 15). */
+const FIRM_PAGE_CSS = join(UI, 'firm-page.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS, PAGE_CSS, FIRM_PAGE_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));
@@ -446,6 +448,25 @@ test("the Firms screen's sheet takes every colour from the tokens, only the two 
     for (const m of body.matchAll(/var\(--([\w-]+)/g)) assert.ok(m[1].startsWith('os-') || ['ink', 'run', 'head', 'at', 'zero', 'from', 'span', 'tick', 'x'].includes(m[1]), `firms.css ${sel} reads --${m[1]}, not a token`);
     assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `firms.css ${sel} names an old face`);
     assert.ok(!RED.test(body), `firms.css ${sel} is red: a bankrupt firm is the fail tone, never red`);
+  }
+});
+
+// ---------------------------------------------------------------- the firm's and the agent's pages (stage 5 Task 15)
+
+test("firm-page.css: every colour a token, no old face, and no red: the pages only read", () => {
+  assert.ok(css.includes(FIRM_PAGE_CSS), 'firm-page.css is in the motion and reduced-motion lints');
+  const sheet = uncomment(read(FIRM_PAGE_CSS));
+  for (const [sel, body] of rules(sheet)) {
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(body), `firm-page.css ${sel} sets a colour by hex`);
+    for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) {
+      assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `firm-page.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
+    }
+    assert.ok(!/(?<![-\w])(white|black)(?![-\w])/.test(body.replace(/mask-image:[^;]*;/g, '')), `firm-page.css ${sel} names a colour by hand`);
+    for (const m of body.matchAll(/var\(--([\w-]+)/g)) assert.ok(m[1].startsWith('os-') || ['ink', 'run', 'head', 'sheet-w'].includes(m[1]), `firm-page.css ${sel} reads --${m[1]}, not a token`);
+    assert.ok(!/Plex|Newsreader|var\(--(sans|serif|mono)\)/.test(body), `firm-page.css ${sel} names an old face`);
+    assert.ok(!RED.test(body), `firm-page.css ${sel} is red: the firm's and the agent's pages only read`);
+    for (const m of body.matchAll(/letter-spacing:\s*([-\d.]+)em/g)) assert.ok(Number(m[1]) <= 0.04, `firm-page.css ${sel} tracks its letters ${m[1]}em`);
+    assert.ok(!/text-transform:\s*uppercase/.test(body), `firm-page.css ${sel} sets capitals`);
   }
 });
 

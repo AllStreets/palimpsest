@@ -264,10 +264,13 @@
   stroke-width: 1;
 }
 .sheet.firms .firm-dark .silhouette :is(.sil-floor, .sil-ring) {
+  fill: none;
   stroke: rgba(0, 0, 0, 0.6);
+  stroke-width: 1;
 }
 .sheet.firms .firm-dark .silhouette .sil-ground {
   stroke: var(--os-dim);
+  stroke-width: 1;
 }
 
 /* The row the lock is on: its designator lit, a warm wash, and a lit bar at the rail where the leader leaves. */

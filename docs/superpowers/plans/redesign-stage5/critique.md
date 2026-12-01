@@ -183,3 +183,36 @@ Load-independent checks:
 - **The tram LOD read fails on main too.** `UI_ONLY=close` on the origin/main worktree (9cbf354) gives "lod-400 frames differ by under 2% in mean luminance (2.65% …)". Stage 4 Task 1's 2.26% is not this branch's. It is a check that misses on main.
 
 Re-measure list for the first quiet window after merge (Spotlight idle, no agent runs): all six screens, two pairs each, under the strict gate.
+
+## Task 15
+
+Stills: `stills/task-15/`, from `tools/redesign-screens.ts stills firm` and `stills agent` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are at the top of the folder; rounds 1 and 2 are kept in `round1/` and `round2/`. Before: `stills/before-b/firm*.webp` and `agent*.webp`.
+
+Set beside the before stills, the two pages leave the detail sheet whole. Before, the firm page was Newsreader and IBM Plex: an italic serif motto, a serif balance of 529.88 standing alone, three engraved gauges, a serif-ruled reputation chart with a long caption, people as silhouette glyphs with a persona line each, and section heads in italic serif. Set beside Firms (`stage4/stills/task-9`) and School's pages (`task-8/school-graduate.webp`), they are now the same screen. The trail, an `h1`, the readouts on one line, the section heads (a name, a count, a rule, Why), the rows (a designator in corner ticks, a meta line, a display headline, mono readouts) and the lock all match. What is the pages' own is the signature: Firms' balance rangefinder run the panel's width at the head, the bench line and zero named, the balance at its right in the list's column of figures. The firm page reads as the row of the list it was opened from, made large. Its sentences (its founding, what it opened with, the per-agent trim, how the score is made) wait behind Standing's Why and stand on the title's hover. The agent page carries its firm's instrument under "Quickset holds", so an agent's page says at once which firm's money its bids spend.
+
+### Round 1
+
+- **The keys stood on a line of their own.** Fly there, and on the agent page Follow, Ride up and Read its persona, took a 50 px row under the instrument, so the head ran to a third of the window. Fix: the readouts and the keys share one line, the keys at its right, as a Firms row carries Fly there at its right.
+- **The instrument's mark names floated.** "bench" and "0" stood 20 px over the scale, closer to the agent page's "Quickset holds" line than to their own marks. Fix: the rangefinder sits 4 px higher under its names, and the names sit 2 px lower.
+- **The calibration row's headline said the name twice:** "Dagny reckoned by Dagny's own bids". Fix: "Reckoned by its own bids", or "New to the market" with no record. The full sentence, unchanged in its words since the per-agent calibration (fc6ab07, 0d0f8a1), stands behind Why.
+- **The tower's "with Claude" was the inspector's old amber,** set by hex from style.css. Fix: on the page it takes the ice ink, a look, as a model's name does elsewhere.
+- Checked and kept: the persona's long read is set in the os mono at 12.5 px over a 74ch measure. It is heavier than the old serif, but only two faces stand on the screens.
+
+### Round 2
+
+- **A deal said what it was twice:** "tower bought" in the meta line and again as a readout after its price. Fix: the price alone is the figure ("28 cr paid"; a sold tower's "its price"). The kind stays in the meta line.
+- Checked and kept: a failed run's row is quiet (its headline in the second ink, its designator dim), so the eye runs down the merged ones. The failure is still the meta line's first word.
+- Checked and kept: the books are the one place the page keeps a table. It is a ledger of rows (when, what, credits, balance), the day headed in amber, money in on the ok ink and out in the second ink, and a balance below zero in warn. It has no red.
+
+### Round 3 (final)
+
+What works:
+- **One firm, one instrument.** The list, the firm's page and the agent's page draw the same rangefinder on the same scale, the best balance of the firms trading. The ui-test holds the three balances equal with charges unsettled.
+- **The pins.** The firm page pins each person's tower in the list's order (01 to 04) and its quarter as the page's subject (FM), which is locked while no row is aimed at. Hovering Ola Bergstrom's row runs the leader to his tower. The agent page has one pin, its tower (AG), locked.
+- **The reputation plate** is a hairline step line over dotted era rules. Its score and era stand at its right, and each resolved bid is a tick on the base (ok merged, warn failed). It draws only from two resolved bids. Before that, one line says why.
+- **Every untrusted string** (a firm's name and motto, an agent's name, persona and model, a job's title) is set as text.
+
+Weaknesses left:
+1. The persona in mono is a long, dense read on a long agent file. A second face for prose is not allowed, so this stays.
+2. The firm page's head is taller than School's graduate page, because the instrument adds a band. The fold takes it away at the first scroll.
+3. A firm with many people standing pins them all over its one quarter, and their tags crowd round the FM pin. Quickset's four fit. If a firm grows past six, the page should pass the shell's `cap`.

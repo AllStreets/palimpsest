@@ -1,16 +1,40 @@
-import { benched, creditsFixed, HIRE_FEE } from '../../../shared/market-rules';
-import type { FirmDetail, FirmRound, FirmView, Quarter, ReputationPoint } from '../../../shared/types';
+import { benched, HIRE_FEE } from '../../../shared/market-rules';
+import type { Firm, FirmDetail, FirmRound, FirmView, Quarter } from '../../../shared/types';
 import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
-import { cleanText, money, pct } from './board';
-import { button, checkRadio, el, plural, rovingRadios, textButton } from './controls';
-import { clock, dayHeading } from './detail';
-import { balanceCell, gauge, grouped, measures, silhouetteGlyph, svgEl } from './firms';
-import { ERA_NAMES, ROOT_NAMES } from './inspector';
+import { cleanText, money } from './board';
+import { el, plural } from './controls';
+import { dayHeading } from './detail';
+import { balanceCell, balanceRange, grouped, svgEl } from './firms';
+import {
+  balanceNote,
+  benchReadouts,
+  dealReadouts,
+  DEAL_WORDS,
+  FLY_THERE,
+  firmPinFigure,
+  firmReadouts,
+  firmTrimLine,
+  ledgerCells,
+  personReadouts,
+  repPlate,
+  roundReadouts,
+  roundState,
+  sinceOpened,
+  type RoundState,
+} from './firms-words';
 import { handoffs } from './handoffs';
-import { coalesce, detailSheet, keyedSlot, pageLink, secHead, setTrail } from './pages';
-import { bankruptIn, benchWords, bookLines, figure, longDate, roundWords, shortDate, stepPath, type StoryNames } from './story';
-import './market.css';
+import { ERA_NAMES, ROOT_NAMES } from './inspector';
+import { osKey, osRadios } from './os/control';
+import { mountPage, type OsPage } from './os/page';
+import type { OsCity, PinTarget } from './os/pins';
+import { readoutRow, type Readout } from './os/readout';
+import type { Tone } from './os/tokens';
+import { coalesce, pageLink } from './pages';
+import { bankruptIn, benchWords, bookLines, floorsBuilt, longDate, roundWords, shortDate, type StoryNames } from './story';
+import { clock } from './time-words';
+import './firms.css';
+import './firm-page.css';
 
 export interface FirmPage {
   show(id: string): void;
@@ -20,60 +44,245 @@ export interface FirmPage {
 export interface FirmPageOptions {
   listen(fn: (e: EngineEvent) => void): () => void;
   onDismiss(): void;
+  /** The city under the pins: the firm's quarter, and its people's towers. */
+  city?: OsCity;
   /** Whether the firm's quarter stands in the city now. */
   quarterStands(firmId: string): boolean;
   /** Closes the page and flies the city to the firm's quarter. */
   flyToQuarter(firmId: string): void;
 }
 
-const SHAPE_WORDS: Record<string, string> = { single: 'single pass', 'plan-then-answer': 'plans, then answers', 'self-check': 'checks its own work', vote: 'votes on its plans' };
-/** The era bands the reputation line is ruled with: the score each era begins at. */
-const ERA_LINES: Array<[number, string]> = [
-  [0.8, 'Sci-fi'],
-  [0.65, 'Titanium'],
-  [0.5, 'Glass'],
-  [0.35, 'Brick'],
-];
 const ROUNDS_SHOWN = 14;
 const BOOK_DAYS_SHOWN = 3;
 
-type RoundFilter = 'all' | 'won' | 'lost' | 'none';
+type RoundFilter = 'all' | RoundState;
 
-/** A signed amount for the books: a true minus, and a plus on money coming in. */
-function signed(n: number): string {
-  return n < 0 && Math.round(n * 100) !== 0 ? creditsFixed(n) : `+${creditsFixed(Math.abs(n))}`;
+// ---------------------------------------------------------------- the pages' rows and sections (the agent page's too)
+
+/** What each drawn part last showed, so a part is drawn again only when what it says changes. */
+const drawn = new WeakMap<HTMLElement, string>();
+
+/** Sets `host`'s children from `build` when `key` changed; a key or link that held focus (data-focus) gets it back. */
+export function drawIn(host: HTMLElement, key: string, build: () => Array<Node | null>): void {
+  if (drawn.get(host) === key) return;
+  drawn.set(host, key);
+  const a = document.activeElement as HTMLElement | null;
+  const mark = a && host.contains(a) ? (a.closest<HTMLElement>('[data-focus]')?.dataset.focus ?? (a.dataset.value ? `value:${a.dataset.value}` : undefined)) : undefined;
+  host.replaceChildren(...build().filter((n): n is Node => n !== null));
+  if (!mark) return;
+  const back = mark.startsWith('value:') ? host.querySelector<HTMLElement>(`[data-value="${CSS.escape(mark.slice(6))}"]`) : host.querySelector<HTMLElement>(`[data-focus="${CSS.escape(mark)}"]`);
+  back?.focus({ preventScroll: true });
 }
 
+/** Forgets what a part showed, so the next draw draws it whatever its key. */
+export function forget(host: HTMLElement): void {
+  drawn.delete(host);
+  host.replaceChildren();
+}
+
+/** What a row of a page is made of: its designator's number when pinned, a meta line, its headline, its figures, an instrument, its sentences. */
+export interface PageRow {
+  /** Classes of its own besides fp-row ("person", "round-row lost"). */
+  cls: string;
+  data?: Record<string, string>;
+  pin?: { id: string; n: number } | null;
+  meta?: Array<Node | string>;
+  /** The headline: its words, and the page it opens (a look), if any. */
+  title: string;
+  href?: string;
+  /** The headline's link class, for the pages' own checks ("person-name"). */
+  linkCls?: string;
+  reads: Readout[];
+  inst?: Element | null;
+  /** The full sentences, behind the section's Why; the first also stands on the headline's hover. */
+  why: HTMLElement[];
+  tone?: Tone;
+}
+
+export const para = (cls: string, text: string): HTMLElement => el('p', cls, text);
+
+/** One row on the shell: the designator, the meta line and headline, the figures, the instrument, the sentences. */
+export function pageRow(s: PageRow): HTMLElement {
+  const li = el('li', `fp-row ${s.cls}`.trim());
+  if (s.data) Object.assign(li.dataset, s.data);
+  if (s.tone) li.dataset.tone = s.tone;
+  if (s.pin) li.dataset.target = s.pin.id;
+  const des = el('span', 'fp-des os-figs', s.pin ? String(s.pin.n).padStart(2, '0') : '');
+  des.setAttribute('aria-hidden', 'true');
+  const main = el('div', 'fp-main');
+  if (s.meta?.length) {
+    const meta = el('p', 'fp-meta os-figs');
+    meta.append(...s.meta);
+    main.append(meta);
+  }
+  const h = el('h3', 'fp-title');
+  if (s.href) {
+    const a = el('a', `fp-name${s.linkCls ? ` ${s.linkCls}` : ''}`, s.title);
+    a.href = s.href;
+    a.dataset.focus = `name:${s.data ? Object.values(s.data).join(':') : s.title}`;
+    h.append(a);
+  } else h.append(el('span', 'fp-name', s.title));
+  const said = s.why.map((w) => w.textContent ?? '').filter(Boolean);
+  if (said.length) h.title = said[0];
+  main.append(h);
+  li.append(des, main);
+  const reads = readoutRow(s.reads);
+  if (reads) {
+    reads.classList.add('fp-reads');
+    li.append(reads);
+  }
+  if (s.inst) {
+    const inst = el('div', 'fp-inst');
+    inst.append(s.inst);
+    li.append(inst);
+  }
+  if (s.why.length) {
+    const why = el('div', 'fp-why');
+    why.append(...s.why);
+    li.append(why);
+  }
+  return li;
+}
+
+export interface PageSectionSpec {
+  /** Its name in the page's open set, and its class ("firm-rounds"). */
+  sec: string;
+  cls: string;
+  name: string;
+  count: string | Node;
+  /** What the section is read by: behind Why, with each row's sentences. */
+  key: Array<Node | string>;
+  /** Above the rows, always shown: a filter, the reputation's plate, the persona. */
+  lead?: Array<Node | null>;
+  rows?: PageRow[];
+  /** Below the rows: the ledger, "Show all", the empty line. */
+  after?: Array<Node | null>;
+}
+
+/** A page's section: its name, its count, a rule, Why; then its sentence (behind Why), its lead, its rows, what follows. */
+export function pageSection(s: PageSectionSpec, open: Set<string>): HTMLElement {
+  const part = el('section', `fp-part ${s.cls}`);
+  part.dataset.sec = s.sec;
+  part.id = `fp-${s.sec}`;
+  const h = el('h2', 'fp-sec-head');
+  h.id = `fp-sec-${s.sec}`;
+  h.tabIndex = -1;
+  part.setAttribute('aria-labelledby', h.id);
+  const count = el('span', 'fp-sec-count os-figs');
+  count.append(s.count);
+  const why = osKey('Why', 'look', () => {
+    if (open.has(s.sec)) open.delete(s.sec);
+    else open.add(s.sec);
+    set(open.has(s.sec));
+  }, { className: 'fp-why-key' });
+  why.dataset.focus = `why:${s.sec}`;
+  why.setAttribute('aria-controls', part.id);
+  why.setAttribute('aria-label', `Why: ${s.name}`);
+  const set = (on: boolean): void => {
+    part.dataset.open = String(on);
+    why.setAttribute('aria-expanded', String(on));
+  };
+  h.append(el('span', 'fp-sec-name', s.name), count, why);
+  part.append(h);
+  if (s.key.length) {
+    const key = el('div', 'fp-key');
+    for (const k of s.key) key.append(typeof k === 'string' ? para('fp-key-line', k) : k);
+    part.append(key);
+  }
+  const lead = (s.lead ?? []).filter((n): n is Node => n !== null);
+  if (lead.length) {
+    const box = el('div', 'fp-lead');
+    box.append(...lead);
+    part.append(box);
+  }
+  if (s.rows?.length) {
+    const rows = el('ol', 'fp-rows');
+    rows.setAttribute('aria-labelledby', h.id);
+    rows.append(...s.rows.map(pageRow));
+    part.append(rows);
+  }
+  const after = (s.after ?? []).filter((n): n is Node => n !== null);
+  if (after.length) part.append(...after);
+  set(open.has(s.sec));
+  return part;
+}
+
+/** A quiet line where a section has nothing: one sentence, never a blank. */
+export const empty = (text: string): HTMLElement => el('p', 'fp-empty', text);
+
 /**
- * A firm's own page (#/firms/:id), told as its story: where its quarter
- * stands (fly to it), its standing (balance and reputation, with the
- * reputation drawn over time), its people with their models, temperaments
- * and the silhouettes of their towers, every round it bid in (won, or lost
- * with the expected value that lost it), its books as a running balance,
- * and its hires and the towers it bought or lost. Updates from the event stream.
+ * The signature, Firms' balance instrument run the panel's width at the head: the rangefinder on the list's own scale
+ * (the best balance among the firms trading), its balance at the right with its clock, so the page reads as the same
+ * firm the list shows. `label` names it on the agent page, where it is the agent's firm's.
+ */
+export function balanceHead(f: Firm, firms: FirmView[], now: number, label?: Node): HTMLElement {
+  const best = Math.max(0, ...firms.filter((x) => x.status !== 'bankrupt').map((x) => x.balance).filter(Number.isFinite));
+  const box = el('div', 'fp-balance');
+  const range = balanceRange(f as FirmView, best);
+  box.dataset.tone = range.dataset.tone ?? 'ok';
+  if (label) {
+    const name = el('p', 'fp-balance-name');
+    name.append(label);
+    box.append(name);
+  }
+  const bal = balanceCell(f, now);
+  bal.querySelector('.firm-bal-note')?.remove();
+  const note = balanceNote(f, now);
+  bal.append(el('span', 'firm-bal-note', note || 'credits'));
+  box.append(range, bal);
+  return box;
+}
+
+/** The slim bar a page's head folds to once its list scrolls: the title and its balance, small, for the eye. */
+export function slimBar(): { root: HTMLElement; title: HTMLElement; figs: HTMLElement } {
+  const root = el('div', 'fp-slim');
+  root.setAttribute('aria-hidden', 'true');
+  const title = el('span', 'fp-slim-title');
+  const figs = el('span', 'fp-slim-figs os-figs');
+  root.append(title, figs);
+  return { root, title, figs };
+}
+
+// ---------------------------------------------------------------- the firm's page
+
+/**
+ * A firm's own page (#/firms/:id) on the page shell (stage 5, Task 15): the trail back to Firms, its name, its
+ * readouts as the list reads them, and the list's balance instrument run the panel's width, so the page reads as
+ * the same firm. Then its standing (the reputation's hairline plate, drawn only from two resolved bids), its people
+ * (each pinned on its tower when it stands), every round it bid in, its books as a ledger (date, what, credits, the
+ * balance each left) and its hires and towers. Each sentence waits behind its section's Why. Its subject is the
+ * firm's quarter, pinned and locked while no row is aimed at. It only reads. Updates from the event stream.
  */
 export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): FirmPage {
-  // The palette (Phase 5) flies to a firm's quarter the way this page's own link does.
+  // The palette (Phase 5) flies to a firm's quarter the way this page's own key does.
   handoffs.flyToQuarter = (firmId) => {
     if (!opts.quarterStands(firmId)) return false;
     opts.flyToQuarter(firmId);
     return true;
   };
-  const sheet = detailSheet(parent, 'firmpage', opts.onDismiss);
-  const body = sheet.body;
-  const motto = el('p', 'firm-motto-big');
-  sheet.title.after(motto);
-  const trouble = el('p', 'detail-trouble');
+  const page: OsPage = mountPage(parent, 'firmpage', { title: '', onDismiss: opts.onDismiss, city: opts.city, quietPins: false });
+  page.sheet.root.classList.add('fp');
+  const { head, list: body } = page;
+  const title = head.querySelector<HTMLElement>('.sheet-title')!;
+  const reads = el('div', 'fp-head-reads');
+  const balance = el('div', 'fp-head-balance');
+  const keys = el('div', 'fp-keys');
+  const slim = slimBar();
+  // The readouts and the page's looks share one line, as a Firms row has its keys at its right.
+  const line = el('div', 'fp-head-line');
+  line.append(reads, keys);
+  head.append(line, balance, slim.root);
+
+  const trouble = el('p', 'fp-trouble');
   trouble.hidden = true;
-  body.append(trouble);
-  const slots = {
-    head: keyedSlot(sheet.actions),
-    standing: keyedSlot(body),
-    people: keyedSlot(body),
-    rounds: keyedSlot(body),
-    books: keyedSlot(body),
-    deals: keyedSlot(body),
+  const parts = {
+    standing: el('div', 'fp-slot'),
+    people: el('div', 'fp-slot'),
+    rounds: el('div', 'fp-slot'),
+    books: el('div', 'fp-slot'),
+    deals: el('div', 'fp-slot'),
   };
+  body.append(trouble, ...Object.values(parts));
 
   let id: string | null = null;
   let detail: FirmDetail | null = null;
@@ -84,6 +293,7 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
   let filter: RoundFilter = 'all';
   let allRounds = false;
   let allBooks = false;
+  const open = new Set<string>();
 
   const names = (): StoryNames => {
     const agents = new Map(firms.flatMap((f) => f.agents.map((a) => [a.id, cleanText(a.name, 80)] as const)));
@@ -120,17 +330,7 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
     if (firmId === id || e.type === 'tower.sold' || e.type === 'job.awarded' || e.type === 'firm.bankrupt' || e.type === 'merge.detected' || e.type === 'merge.reverted') read();
   }
 
-  // ---------------------------------------------------------------- the head
-
-  function headActions(d: FirmDetail): HTMLElement | null {
-    if (!opts.quarterStands(d.id)) return null;
-    const wrap = el('div', 'detail-actions-wrap');
-    const row = el('div', 'detail-actions-row');
-    row.append(button('firm-fly', 'Fly to its quarter', () => opts.flyToQuarter(d.id)));
-    wrap.append(row);
-    return wrap;
-  }
-
+  /** The firm in a sentence: its root and temper, its founding, and where it stands. The title's hover, and Standing's Why. */
   function subLine(d: FirmDetail): string {
     const temperament = d.agents.find((a) => a.lineage.origin === 'seeded')?.temperament ?? d.agents[0]?.temperament ?? '';
     const parts = [`${ROOT_NAMES[d.root]} root${temperament ? `, ${cleanText(temperament, 60)}` : ''}.`, `Founded ${longDate(d.createdAt)}.`];
@@ -145,345 +345,352 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
 
   // ---------------------------------------------------------------- standing
 
-  function repLine(points: ReputationPoint[], created: string, endedAt: string | null): SVGSVGElement | HTMLElement {
-    if (!points.length) return el('p', 'detail-quiet', 'No resolved bids yet, so no line: every measure counts at its middle value until the first job it wins is merged or fails.');
-    const W = 520;
-    const H = 116;
-    const t0 = Date.parse(created) || Date.parse(points[0].at);
-    // A dissolved firm's line stops where it went bankrupt.
-    const end = endedAt ? Date.parse(endedAt) : Date.now();
-    const t1 = Math.max(end, Date.parse(points.at(-1)!.at), t0 + 1);
-    const v0 = 0.3;
-    const box = { w: W, h: H, t0, t1, v0, v1: 1 };
-    const r1 = (x: number): number => Math.round(x * 10) / 10;
-    const x = (t: number): number => r1(((t - t0) / (t1 - t0)) * W);
-    const y = (v: number): number => r1(H - ((Math.max(v0, v) - v0) / (1 - v0)) * H);
-    const svg = svgEl('svg', { viewBox: `-30 -10 ${W + 96} ${H + 36}`, role: 'img', 'aria-label': `Reputation score over time, from ${points[0].score.toFixed(2)} to ${points.at(-1)!.score.toFixed(2)}` }, 'repline');
-    const now = points.at(-1)!.score;
-    // The era each score earns, ruled across the field and named at the right (unless the line's own figure stands there).
-    for (const [v, era] of ERA_LINES) {
-      svg.append(svgEl('line', { x1: 0, y1: y(v), x2: W, y2: y(v) }, 'repline-era'));
-      if (Math.abs(y(v) - y(now)) < 15) continue;
-      const t = svgEl('text', { x: W + 8, y: y(v) + 3.5 }, 'repline-era-name');
-      t.textContent = era;
+  /** The reputation's hairline plate: the score as a step line over the era rules, each resolved bid a tick on the base. */
+  function plate(d: FirmDetail): Element | null {
+    const m = repPlate(d.reputationLine, { created: d.createdAt, endedAt: d.status === 'bankrupt' ? d.bankruptAt : null, now: Date.now() });
+    if (!m) return null;
+    const svg = svgEl('svg', { viewBox: `-30 -8 ${m.w + 104} ${m.h + 30}`, role: 'img', 'aria-label': `Reputation score over time, now ${m.now.score.toFixed(2)}, the ${m.now.era} era` }, 'fp-plate');
+    for (const e of m.eras) {
+      svg.append(svgEl('line', { x1: 0, y1: e.y, x2: m.w, y2: e.y }, 'fp-plate-era'));
+      if (Math.abs(e.y - m.now.y) < 12) continue;
+      const t = svgEl('text', { x: m.w + 8, y: e.y + 3.5 }, 'fp-plate-era-name');
+      t.textContent = e.name;
       svg.append(t);
     }
-    for (const v of [0.5, 1]) {
-      const t = svgEl('text', { x: -8, y: y(v) + 3.5, 'text-anchor': 'end' }, 'repline-axis');
-      t.textContent = v.toFixed(1);
-      svg.append(t);
+    svg.append(svgEl('line', { x1: 0, y1: m.h + 0.5, x2: m.w, y2: m.h + 0.5 }, 'fp-plate-base'));
+    for (const t of m.ticks) {
+      if (t.event === 'revert') svg.append(svgEl('path', { d: `M${t.x - 2.5} ${m.h + 3}l5 5m0 -5l-5 5` }, 'fp-plate-tick revert'));
+      else svg.append(svgEl('line', { x1: t.x, y1: m.h + 2, x2: t.x, y2: m.h + 7 }, `fp-plate-tick ${t.event}`));
     }
-    svg.append(svgEl('line', { x1: 0, y1: H + 0.5, x2: W, y2: H + 0.5 }, 'repline-base'));
-    // Each resolved bid as a tick on the base: bronze for work that merged, rust for work that failed, a cross for a revert.
-    for (const p of points) {
-      const px = x(Date.parse(p.at));
-      if (p.event === 'revert') svg.append(svgEl('path', { d: `M${px - 2.5} ${H + 3}l5 5m0 -5l-5 5` }, 'repline-tick revert'));
-      else svg.append(svgEl('line', { x1: px, y1: H + 2, x2: px, y2: H + 7 }, `repline-tick ${p.event}`));
-    }
-    for (const [t, anchor, text] of [
-      [t0, 'start', shortDate(new Date(t0).toISOString())],
-      [t1, 'end', endedAt ? `bankrupt ${shortDate(endedAt)}` : 'now'],
+    for (const [x, anchor, text] of [
+      [0, 'start', m.from],
+      [m.w, 'end', m.to],
     ] as Array<[number, string, string]>) {
-      const tx = svgEl('text', { x: x(t), y: H + 22, 'text-anchor': anchor }, `repline-axis${endedAt && t === t1 ? ' ended' : ''}`);
+      const tx = svgEl('text', { x, y: m.h + 20, 'text-anchor': anchor }, 'fp-plate-axis');
       tx.textContent = text;
       svg.append(tx);
     }
-    // Before its first resolved bid every term counts at its middle: a score of 0.5.
-    const pts = [{ t: t0, v: 0.5 }, ...points.map((p) => ({ t: Date.parse(p.at), v: Math.max(v0, p.score) }))];
-    svg.append(svgEl('path', { d: stepPath(pts, box) }, 'repline-line'));
-    if (endedAt) svg.append(svgEl('line', { x1: W - 0.5, y1: y(now) - 6, x2: W - 0.5, y2: H }, 'repline-end'));
-    else svg.append(svgEl('circle', { cx: W, cy: y(now), r: 2.6 }, 'repline-dot'));
-    // The score now, and beside it the era it builds in, so no era rule can crowd it out.
-    const lbl = svgEl('text', { x: W + 8, y: y(now) + 4 }, 'repline-now');
-    lbl.textContent = now.toFixed(2);
-    const era = svgEl('tspan', { dx: 5 }, 'repline-era-now');
-    era.textContent = ERA_LINES.find(([v]) => now >= v)?.[1] ?? 'Stone';
+    svg.append(svgEl('path', { d: m.d }, 'fp-plate-line'));
+    if (!m.ended) svg.append(svgEl('circle', { cx: m.w, cy: m.now.y, r: 2.4 }, 'fp-plate-dot'));
+    const lbl = svgEl('text', { x: m.w + 8, y: m.now.y + 4 }, 'fp-plate-now');
+    lbl.textContent = m.now.score.toFixed(2);
+    const era = svgEl('tspan', { dx: 5 }, 'fp-plate-era-now');
+    era.textContent = m.now.era;
     lbl.append(era);
     svg.append(lbl);
     return svg;
   }
 
   function standingSection(d: FirmDetail): HTMLElement {
-    const sec = el('section', 'detail-sec firm-standing');
-    sec.append(secHead('Standing', `${plural(d.reputation.samples, 'resolved bid')}`));
-    const grid = el('div', 'standing-grid');
-    const left = el('div', 'standing-books');
-    const bal = balanceCell(d, Date.now(), { always: true });
-    bal.classList.add('standing-bal');
-    left.append(bal);
-    const change = Math.round((d.balance - d.opening) * 100) / 100;
-    left.append(el('p', 'standing-since', `${change === 0 ? 'Level' : signed(change)} since it opened with ${figure(d.opening)}.`));
-    const ms = el('dl', 'standing-measures');
-    for (const m of measures(d.reputation)) {
-      const row = el('div', `measure m-${m.key}`);
-      row.append(el('dt', 'measure-name', m.label), el('dd', 'measure-val', m.said));
-      const g = el('dd', 'measure-gauge');
-      g.append(gauge(m.value, m.label, { width: 112 }));
-      row.append(g);
-      ms.append(row);
-    }
-    left.append(ms);
-    left.append(el('p', 'standing-trim', `${d.reputation.overclaim > 0 ? `Its agents have claimed ${pct(d.reputation.overclaim)} more than their record shows.` : 'Its agents’ claims are borne out by its record.'} Each agent’s bids are trimmed by that agent’s own record, not the firm’s.`));
-    const right = el('figure', 'standing-line');
-    right.append(repLine(d.reputationLine, d.createdAt, d.status === 'bankrupt' ? d.bankruptAt : null));
-    const cap = el('figcaption', 'standing-cap', 'Its reputation score after each resolved bid (marked on the base: bronze merged, rust failed), ruled with the era each score builds in. The score is half pass rate, three tenths calibration and a fifth durability.');
-    right.append(cap);
-    grid.append(left, right);
-    sec.append(grid);
-    return sec;
+    const drawnPlate = plate(d);
+    return pageSection(
+      {
+        sec: 'standing',
+        cls: 'firm-standing',
+        name: 'Standing',
+        count: plural(d.reputation.samples, 'resolved bid'),
+        key: [
+          para('fp-key-line firm-sub', subLine(d)),
+          para('fp-key-line standing-since', sinceOpened(d.balance, d.opening)),
+          para('fp-key-line standing-trim', firmTrimLine(d.reputation.overclaim)),
+          'The plate is its reputation score after each resolved bid, ticked on the base as each merged or failed, ruled with the era each score builds in. The score is half pass rate, three tenths calibration and a fifth durability.',
+        ],
+        lead: [drawnPlate ?? empty(d.reputationLine.length ? 'One resolved bid so far: the plate draws from the second.' : 'No resolved bids yet, so no plate: every measure counts at its middle value until a job it wins is merged or fails.')],
+      },
+      open,
+    );
   }
 
   // ---------------------------------------------------------------- people
 
-  function peopleSection(d: FirmDetail): HTMLElement {
-    const sec = el('section', 'detail-sec firm-people');
+  /** The people's pins: each agent whose tower stands, on its tower, numbered in the list's order. */
+  function peoplePins(d: FirmDetail): Map<string, { id: string; n: number }> {
+    const towers = new Set(quarters.flatMap((q) => q.towers).map((t) => t.agentId).filter((x): x is string => !!x));
+    const out = new Map<string, { id: string; n: number }>();
+    for (const a of d.agents) if (towers.has(a.id)) out.set(a.id, { id: `agent:${a.id}`, n: out.size + 1 });
+    return out;
+  }
+
+  function peopleSection(d: FirmDetail, pins: Map<string, { id: string; n: number }>): HTMLElement {
     const working = d.agents.filter((a) => !a.retired).length;
-    sec.append(secHead('People', d.status === 'bankrupt' ? 'all retired' : plural(working, 'agent')));
     const towers = new Map(quarters.flatMap((q) => q.towers).filter((t) => t.agentId).map((t) => [t.agentId!, t] as const));
     const n = names();
-    const ul = el('ul', 'people');
-    for (const a of d.agents) {
-      const li = el('li', `person${a.retired ? ' retired' : ''}`);
-      li.dataset.agent = a.id;
+    const rows: PageRow[] = d.agents.map((a) => {
       const t = towers.get(a.id);
-      const glyph = el('div', 'person-glyph');
-      glyph.append(silhouetteGlyph(a.silhouette, { dark: a.retired && !(t && t.firmId !== d.id) }));
-      glyph.append(el('span', 'person-sil', a.silhouette));
-      const main = el('div', 'person-main');
-      const top = el('div', 'person-top');
-      const name = el('a', 'person-name', cleanText(a.name, 80));
-      name.href = placeHref('agent', a.id);
-      top.append(name);
-      if (a.lineage.origin === 'roster') top.append(el('span', 'person-tag', `hired ${shortDate(a.lineage.at)}`));
-      main.append(top, el('p', 'person-line', cleanText(a.persona, 220)));
-      const meta = el('p', 'person-meta');
-      meta.append(el('span', 'person-model', cleanText(a.model, 60)), el('span', 'person-temper', cleanText(a.temperament, 60)), el('span', 'person-shape', SHAPE_WORDS[a.workflow.shape] ?? a.workflow.shape));
       const floors = t ? t.floors.filter((f) => f.earned?.state !== 'scar').length : 0;
-      meta.append(el('span', 'person-floors', plural(floors, 'floor')));
-      main.append(meta);
+      const why = [para('person-line', cleanText(a.persona, 220))];
       if (a.retired) {
         const sold = t && t.firmId && t.firmId !== d.id ? `; its tower now stands for ${n.firm(t.firmId)}` : '';
-        main.append(el('p', 'person-retired', `Retired: ${cleanText(a.retiredReason ?? 'no reason given', 80)}${sold}.`));
+        why.push(para('person-retired', `Retired: ${cleanText(a.retiredReason ?? 'no reason given', 80)}${sold}.`));
       }
-      li.append(glyph, main);
-      ul.append(li);
-    }
-    sec.append(ul);
-    return sec;
+      return {
+        cls: `person${a.retired ? ' retired' : ''}`,
+        data: { agent: a.id },
+        pin: pins.get(a.id) ?? null,
+        meta: [el('span', 'fp-meta-k', cleanText(a.model, 60)), el('span', 'fp-meta-when', cleanText(a.temperament, 60))],
+        title: cleanText(a.name, 80),
+        href: placeHref('agent', a.id),
+        linkCls: 'person-name',
+        reads: personReadouts(a, floors),
+        why,
+        tone: a.retired ? 'quiet' : undefined,
+      };
+    });
+    return pageSection(
+      {
+        sec: 'people',
+        cls: 'firm-people',
+        name: 'People',
+        count: d.status === 'bankrupt' ? 'all retired' : plural(working, 'agent'),
+        key: ['Each agent the firm has had, its model and temper above its name, pinned on its tower where it stands. Its persona, in a line, is the name’s hover.'],
+        rows,
+        after: rows.length ? [] : [empty('No people.')],
+      },
+      open,
+    );
   }
 
   // ---------------------------------------------------------------- rounds
 
-  function roundRow(r: FirmRound, n: StoryNames): HTMLElement {
-    const cls = r.won ? 'won' : r.winner ? 'lost' : 'none';
-    const li = el('li', `round-row ${cls}`);
-    li.dataset.job = r.jobId;
-    const mark = el('i', 'round-mark');
-    mark.setAttribute('aria-hidden', 'true');
-    const when = el('time', 'round-when', shortDate(r.at));
+  function roundRow(r: FirmRound, n: StoryNames): PageRow {
+    const state = roundState(r);
+    const when = el('time', 'fp-meta-when', shortDate(r.at));
     when.dateTime = r.at;
-    const what = el('div', 'round-what');
-    const title = pageLink('round-title', cleanText(r.title, 140), 'job', r.jobId);
-    what.append(title, el('p', 'round-said', roundWords(r, n)));
-    const ev = el('div', 'round-ev');
-    ev.append(el('span', 'round-ev-ours', money(r.bid.ev)));
-    if (!r.won && r.winner) ev.append(el('span', 'round-ev-vs', money(r.winner.ev)));
-    ev.title = r.won ? `Its expected value: ${money(r.bid.ev)} on a ${r.value} credit job` : r.winner ? `Its expected value ${money(r.bid.ev)} against the winner’s ${money(r.winner.ev)}` : `Its expected value ${money(r.bid.ev)}: below zero, so not worth taking`;
-    li.append(mark, when, what, ev);
-    return li;
+    return {
+      cls: `round-row ${state === 'unawarded' ? 'none' : state}`,
+      data: { job: r.jobId },
+      meta: [el('span', 'fp-meta-k', state), when, el('span', 'fp-meta-when', `${r.tier} tier`)],
+      title: cleanText(r.title, 140),
+      href: placeHref('job', r.jobId),
+      linkCls: 'round-title',
+      reads: roundReadouts(r),
+      why: [para('round-said', roundWords(r, n))],
+      tone: state === 'unawarded' ? 'quiet' : undefined,
+    };
   }
 
   function roundsSection(d: FirmDetail): HTMLElement {
-    const sec = el('section', 'detail-sec firm-rounds');
     const won = d.rounds.filter((r) => r.won).length;
-    // A round nobody won is no loss: no bid in it was worth its price.
-    const lost = d.rounds.filter((r) => !r.won && r.winner).length;
+    const lost = d.rounds.filter((r) => roundState(r) === 'lost').length;
     const none = d.rounds.length - won - lost;
-    sec.append(secHead('Jobs won and lost', `${won} won, ${lost} lost, ${none} unawarded`));
-    sec.append(el('p', 'jobs-key', 'Each round the firm bid in, newest first. The figure on the right is its expected value: the job’s worth times its calibrated chance, less its price. A lost round sets it against the bid that won.'));
-    const group = el('div', 'jobs-filter rounds-filter');
-    group.setAttribute('role', 'radiogroup');
-    group.setAttribute('aria-label', 'Show rounds');
-    for (const [k, text] of [
-      ['all', `All ${d.rounds.length}`],
-      ['won', `Won ${won}`],
-      ['lost', `Lost ${lost}`],
-      ['none', `Unawarded ${none}`],
-    ] as Array<[RoundFilter, string]>) {
-      const b = el('button', 'jobs-pick', text);
-      b.type = 'button';
-      b.setAttribute('role', 'radio');
-      b.dataset.filter = k;
-      b.addEventListener('click', () => pick(b));
-      group.append(b);
-    }
-    const pick = (b: HTMLElement): void => {
-      filter = b.dataset.filter as RoundFilter;
-      allRounds = false;
-      render();
-      body.querySelector<HTMLElement>(`.rounds-filter [data-filter="${filter}"]`)?.focus({ preventScroll: true });
-    };
-    rovingRadios(group, pick);
-    checkRadio(group, group.querySelector(`[data-filter="${filter}"]`));
-    sec.append(group);
-    const shown = [...d.rounds].reverse().filter((r) => (filter === 'all' ? true : filter === 'won' ? r.won : filter === 'lost' ? !r.won && !!r.winner : !r.winner));
-    if (!shown.length) {
-      sec.append(el('p', 'detail-quiet', d.rounds.length ? 'None of these.' : 'It has not bid on a job yet.'));
-      return sec;
-    }
+    const radios = osRadios<RoundFilter>(
+      'Show',
+      [
+        { value: 'all', text: `All ${d.rounds.length}` },
+        { value: 'won', text: `Won ${won}` },
+        { value: 'lost', text: `Lost ${lost}` },
+        { value: 'unawarded', text: `Unawarded ${none}` },
+      ],
+      filter,
+      (v) => {
+        filter = v;
+        allRounds = false;
+        render();
+      },
+      'rounds-filter',
+    );
+    const shown = [...d.rounds].reverse().filter((r) => filter === 'all' || roundState(r) === filter);
     const n = names();
-    const ol = el('ol', 'rounds');
-    for (const r of allRounds ? shown : shown.slice(0, ROUNDS_SHOWN)) ol.append(roundRow(r, n));
-    sec.append(ol);
-    if (!allRounds && shown.length > ROUNDS_SHOWN) {
-      sec.append(
-        textButton('rounds-more', `Show all ${shown.length}`, () => {
-          allRounds = true;
-          render();
-        }),
-      );
-    }
-    return sec;
+    const more =
+      !allRounds && shown.length > ROUNDS_SHOWN
+        ? osKey(`Show all ${shown.length}`, 'look', () => {
+            allRounds = true;
+            render();
+          }, { className: 'fp-more rounds-more' })
+        : null;
+    if (more) more.dataset.focus = 'rounds-more';
+    return pageSection(
+      {
+        sec: 'rounds',
+        cls: 'firm-rounds',
+        name: 'Jobs won and lost',
+        count: `${won} won, ${lost} lost, ${none} unawarded`,
+        key: ['Each round the firm bid in, newest first. Its value is its expected value: the job’s worth times its calibrated chance, less its price. A lost round sets it against the bid that won; a round nobody won had no bid worth its price, and is no loss.'],
+        lead: d.rounds.length ? [radios.root] : [],
+        rows: (allRounds ? shown : shown.slice(0, ROUNDS_SHOWN)).map((r) => roundRow(r, n)),
+        after: [shown.length ? null : empty(d.rounds.length ? 'None of these.' : 'It has not bid on a job yet.'), more],
+      },
+      open,
+    );
   }
 
   // ---------------------------------------------------------------- books
 
-  function balanceTrace(d: FirmDetail): SVGSVGElement | null {
-    if (d.books.length < 2) return null;
-    const W = 640;
-    const H = 46;
-    // The left edge: what it opened with, or, when older movements were left out, where they left it.
-    const first = d.books[0];
-    const start = d.truncated ? { t: Date.parse(first.at), v: first.balance - first.delta } : { t: Math.min(Date.parse(d.createdAt) || Date.parse(first.at), Date.parse(first.at)), v: d.opening };
-    const pts = [start, ...d.books.map((b) => ({ t: Date.parse(b.at), v: b.balance }))];
-    const lo = Math.min(0, ...pts.map((p) => p.v));
-    const hi = Math.max(...pts.map((p) => p.v), 1);
-    const box = { w: W, h: H, t0: pts[0].t, t1: Math.max(pts.at(-1)!.t, pts[0].t + 1), v0: lo, v1: hi };
-    const svg = svgEl('svg', { viewBox: `0 -4 ${W} ${H + 8}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': `Balance from ${money(pts[0].v)} to ${money(pts.at(-1)!.v)} credits` }, 'balance-trace');
-    if (lo < 0) {
-      const zy = Math.round((H - ((0 - lo) / (hi - lo)) * H) * 10) / 10;
-      svg.append(svgEl('line', { x1: 0, y1: zy, x2: W, y2: zy }, 'trace-zero'));
-    }
-    svg.append(svgEl('path', { d: stepPath(pts, box) }, 'trace-line'));
-    return svg;
-  }
-
   function booksSection(d: FirmDetail): HTMLElement {
-    const sec = el('section', 'detail-sec firm-books');
-    sec.append(secHead('Books', `${grouped(d.balance)} credits`));
-    const trace = balanceTrace(d);
-    if (trace) sec.append(trace);
-    if (d.truncated) sec.append(el('p', 'jobs-key books-truncated', `The newest ${plural(d.books.length, 'movement')} of a longer book; the balances still count every one before them.`));
-    sec.append(el('p', 'jobs-key', 'Every credit in and out, newest first, with the balance it left. Bids and work are paid for as the models are called; a merged job pays the winning price; reviewing another firm’s work pays a twentieth of the job.'));
     const lines = bookLines(d.books, names(), { newestFirst: true });
-    if (!lines.length) {
-      sec.append(el('p', 'detail-quiet', 'Nothing on the books yet beyond what it opened with.'));
-      return sec;
-    }
     const days: Array<{ heading: string; lines: typeof lines }> = [];
     for (const l of lines) {
       const h = dayHeading(l.at);
       if (days.at(-1)?.heading !== h) days.push({ heading: h, lines: [] });
       days.at(-1)!.lines.push(l);
     }
-    const table = el('div', 'books');
-    table.setAttribute('role', 'table');
-    table.setAttribute('aria-label', `The books of ${cleanText(d.name, 80)}`);
-    const hr = el('div', 'books-head');
-    hr.setAttribute('role', 'row');
-    for (const [cls, text] of [
-      ['books-time', ''],
-      ['books-text', 'Entry'],
-      ['books-amt', 'In and out'],
-      ['books-bal', 'Balance'],
-    ]) {
-      const c = el('span', cls, text);
-      c.setAttribute('role', 'columnheader');
-      hr.append(c);
-    }
-    table.append(hr);
-    for (const day of allBooks ? days : days.slice(0, BOOK_DAYS_SHOWN)) {
-      const dh = el('div', 'books-day');
-      dh.setAttribute('role', 'row');
-      const c = el('span', '', day.heading);
-      c.setAttribute('role', 'rowheader');
-      dh.append(c);
-      table.append(dh);
-      for (const l of day.lines) {
-        const r = el('div', `books-row k-${l.kind}${l.delta < 0 ? ' out' : ' in'}`);
-        r.setAttribute('role', 'row');
-        const t = el('time', 'books-time', clock(l.at));
-        t.dateTime = l.at;
-        const text = el('span', 'books-text');
-        if (l.jobId && (l.kind === 'pay' || l.kind === 'advance' || l.kind === 'clawback' || l.kind === 'run' || l.kind === 'review-pay' || l.kind === 'refund')) text.append(pageLink('books-job', l.text, 'job', l.jobId));
-        else if (l.agentId && (l.kind === 'hire' || l.kind === 'sale')) text.append(pageLink('books-job', l.text, 'agent', l.agentId));
-        else text.textContent = l.text;
-        r.append(t, text, el('span', 'books-amt', signed(l.delta)), el('span', `books-bal${l.balance < 0 ? ' neg' : ''}`, figure(l.balance)));
-        for (const c of r.children) c.setAttribute('role', 'cell');
-        table.append(r);
+    let table: HTMLElement | null = null;
+    if (lines.length) {
+      table = el('div', 'books');
+      table.setAttribute('role', 'table');
+      table.setAttribute('aria-label', `The books of ${cleanText(d.name, 80)}`);
+      const hr = el('div', 'books-head');
+      hr.setAttribute('role', 'row');
+      for (const [cls, text] of [
+        ['books-time', 'When'],
+        ['books-text', 'What'],
+        ['books-amt', 'Credits'],
+        ['books-bal', 'Balance'],
+      ]) {
+        const c = el('span', cls, text);
+        c.setAttribute('role', 'columnheader');
+        hr.append(c);
+      }
+      table.append(hr);
+      for (const day of allBooks ? days : days.slice(0, BOOK_DAYS_SHOWN)) {
+        const dh = el('div', 'books-day');
+        dh.setAttribute('role', 'row');
+        const c = el('span', 'books-day-name', day.heading);
+        c.setAttribute('role', 'rowheader');
+        dh.append(c);
+        table.append(dh);
+        for (const l of day.lines) {
+          const cells = ledgerCells(l.delta, l.balance);
+          const r = el('div', `books-row k-${l.kind}${cells.out ? ' out' : ' in'}`);
+          r.setAttribute('role', 'row');
+          if (cells.tone) r.dataset.tone = cells.tone;
+          const t = el('time', 'books-time os-figs', clock(l.at));
+          t.dateTime = l.at;
+          const text = el('span', 'books-text');
+          if (l.jobId && ['pay', 'advance', 'clawback', 'run', 'review-pay', 'refund'].includes(l.kind)) text.append(pageLink('books-job', l.text, 'job', l.jobId));
+          else if (l.agentId && (l.kind === 'hire' || l.kind === 'sale')) text.append(pageLink('books-job', l.text, 'agent', l.agentId));
+          else text.textContent = l.text;
+          text.title = l.text;
+          r.append(t, text, el('span', 'books-amt os-figs', cells.amt), el('span', `books-bal os-figs${l.balance < 0 ? ' neg' : ''}`, cells.bal));
+          for (const cell of r.children) cell.setAttribute('role', 'cell');
+          table.append(r);
+        }
       }
     }
-    sec.append(table);
-    if (!allBooks && days.length > BOOK_DAYS_SHOWN) {
-      sec.append(
-        textButton('books-more', `Show the whole book, ${plural(days.length, 'day')}`, () => {
-          allBooks = true;
-          render();
-        }),
-      );
-    }
-    return sec;
+    const more =
+      !allBooks && days.length > BOOK_DAYS_SHOWN
+        ? osKey(`Show the whole book, ${plural(days.length, 'day')}`, 'look', () => {
+            allBooks = true;
+            render();
+          }, { className: 'fp-more books-more' })
+        : null;
+    if (more) more.dataset.focus = 'books-more';
+    const key = ['Every credit in and out, newest first, with the balance it left. Bids and work are paid for as the models are called; a merged job pays the winning price; reviewing another firm’s work pays a twentieth of the job.'];
+    if (d.truncated) key.unshift(`The newest ${plural(d.books.length, 'movement')} of a longer book; the balances still count every one before them.`);
+    return pageSection(
+      {
+        sec: 'books',
+        cls: 'firm-books',
+        name: 'Books',
+        count: `${grouped(d.balance)} credits`,
+        key,
+        after: [table ?? empty('Nothing on the books yet beyond what it opened with.'), more],
+      },
+      open,
+    );
   }
 
   // ---------------------------------------------------------------- deals
 
   function dealsSection(d: FirmDetail): HTMLElement {
-    const sec = el('section', 'detail-sec firm-deals');
-    sec.append(secHead('Hires and towers'));
     const n = names();
-    if (!d.deals.length) {
-      sec.append(el('p', 'detail-quiet', d.status === 'bankrupt' ? 'It hired nobody before it failed.' : `No hires yet. A firm hires a specialist for ${HIRE_FEE} credits once it holds more than 400 and has more open jobs than idle agents.`));
-      return sec;
-    }
-    const ul = el('ul', 'deals');
-    for (const x of d.deals) {
-      const li = el('li', `deal k-${x.kind}`);
-      const t = el('time', 'deal-when', shortDate(x.at));
-      t.dateTime = x.at;
+    const rows: PageRow[] = d.deals.map((x) => {
+      const when = el('time', 'fp-meta-when', shortDate(x.at));
+      when.dateTime = x.at;
       const said = el('p', 'deal-said');
-      const who = pageLink('deal-agent', n.agent(x.agentId), 'agent', x.agentId);
-      const other = x.other ? pageLink('deal-firm', n.firm(x.other), 'firm', x.other) : null;
-      if (x.kind === 'hired') said.append('Hired ', who, ` from the roster for ${money(x.price)} credits.`);
-      else if (x.kind === 'bought') said.append('Bought ', who, '’s dark tower from ', other ?? 'a bankrupt firm', `, for ${money(x.price)} credits, and re-clad it in its own root.`);
-      else said.append('Its tower for ', who, ' was sold to ', other ?? 'another firm', ` for ${money(x.price)} credits; as a dissolved firm it was paid nothing.`);
-      li.append(t, said);
-      ul.append(li);
-    }
-    sec.append(ul);
-    return sec;
+      const who = n.agent(x.agentId);
+      const other = x.other ? n.firm(x.other) : null;
+      if (x.kind === 'hired') said.textContent = `Hired ${who} from the roster for ${money(x.price)} credits.`;
+      else if (x.kind === 'bought') said.textContent = `Bought ${who}’s dark tower from ${other ?? 'a bankrupt firm'}, for ${money(x.price)} credits, and re-clad it in its own root.`;
+      else said.textContent = `Its tower for ${who} was sold to ${other ?? 'another firm'} for ${money(x.price)} credits; as a dissolved firm it was paid nothing.`;
+      const meta: Array<Node | string> = [el('span', 'fp-meta-k', DEAL_WORDS[x.kind]), when];
+      if (x.other) meta.push(pageLink('fp-meta-link deal-firm', n.firm(x.other), 'firm', x.other));
+      return { cls: `deal k-${x.kind}`, meta, title: who, href: placeHref('agent', x.agentId), linkCls: 'deal-agent', reads: dealReadouts(x), why: [said] };
+    });
+    const section = pageSection(
+      {
+        sec: 'deals',
+        cls: 'firm-deals',
+        name: 'Hires and towers',
+        count: plural(d.deals.length, 'deal'),
+        key: [`A firm hires a specialist for ${HIRE_FEE} credits once it holds more than 400 and has more open jobs than idle agents. A bankrupt firm’s dark towers are sold to the firms still trading.`],
+        rows,
+        after: [rows.length ? null : empty(d.status === 'bankrupt' ? 'It hired nobody before it failed.' : 'No hires yet.')],
+      },
+      open,
+    );
+    // The section's rows read as one list of deals.
+    section.querySelector('.fp-rows')?.classList.add('deals');
+    return section;
+  }
+
+  // ---------------------------------------------------------------- the head
+
+  function drawHead(d: FirmDetail, floors: number, now: number): void {
+    const said = [...benchReadouts(d), ...firmReadouts(d, floors)];
+    drawIn(reads, JSON.stringify(said), () => [readoutRow(said)]);
+    const hour = Math.floor(now / 60_000);
+    drawIn(balance, JSON.stringify([d.balance, d.status, d.negativeSince, d.benchedSince ?? null, d.bankruptAt, firms.map((f) => [f.status, f.balance]), hour]), () => [balanceHead(d, firms, now)]);
+    const stands = opts.quarterStands(d.id);
+    drawIn(keys, JSON.stringify([d.id, stands]), () => {
+      if (!stands) return [];
+      const fly = osKey(FLY_THERE, 'look', () => opts.flyToQuarter(d.id), { className: 'firm-fly' });
+      fly.dataset.focus = 'fly';
+      fly.setAttribute('aria-label', `${FLY_THERE}: ${cleanText(d.name, 80)}’s quarter`);
+      return [fly];
+    });
+    slim.title.textContent = cleanText(d.name, 80);
+    slim.figs.textContent = `${grouped(d.balance)} credits`;
   }
 
   // ---------------------------------------------------------------- render
 
   function render(): void {
-    if (!sheet.shown || !detail) return;
+    if (!page.shown || !detail) return;
     const d = detail;
-    setTrail(sheet.trail, [
+    const now = Date.now();
+    page.setTrail([
       ['Firms', placeHref('firms')],
       [cleanText(d.name, 80), null],
     ]);
-    const title = cleanText(d.name, 80);
-    if (sheet.title.textContent !== title) sheet.title.textContent = title;
-    motto.textContent = cleanText(d.motto, 160);
-    sheet.root.dataset.status = d.status;
-    sheet.sub.textContent = subLine(d);
+    const name = cleanText(d.name, 80);
+    if (title.textContent !== name) title.textContent = name;
+    const motto = cleanText(d.motto, 160);
+    title.title = motto ? `${motto} ${subLine(d)}` : subLine(d);
+    page.sheet.root.dataset.status = d.status;
+    const floors = floorsBuilt(quarters, d.id);
+    drawHead(d, floors, now);
+    const pins = peoplePins(d);
     const qkey = JSON.stringify(quarters.map((q) => q.towers.map((t) => [t.agentId, t.firmId, t.floors.length])));
-    slots.head(JSON.stringify([d.id, opts.quarterStands(d.id)]), () => headActions(d));
-    slots.standing(JSON.stringify([d.balance, d.reputation, d.reputationLine.length, d.books.length, Math.floor(Date.now() / 3_600_000)]), () => standingSection(d));
-    slots.people(JSON.stringify([d.agents, qkey, firms.length]), () => peopleSection(d));
-    slots.rounds(JSON.stringify([d.rounds.length, d.rounds.at(-1), filter, allRounds, firms.length]), () => roundsSection(d));
-    slots.books(JSON.stringify([d.books.length, d.books.at(-1), allBooks, new Date().getDate()]), () => booksSection(d));
-    slots.deals(JSON.stringify([d.deals, firms.length]), () => dealsSection(d));
+    drawIn(parts.standing, JSON.stringify([d.id, d.balance, d.opening, d.reputation, d.reputationLine, d.status, d.bankruptAt, d.agents.map((a) => a.temperament), Math.floor(now / 3_600_000)]), () => [standingSection(d)]);
+    drawIn(parts.people, JSON.stringify([d.agents, qkey, firms.map((f) => [f.id, f.name]), [...pins]]), () => [peopleSection(d, pins)]);
+    drawIn(parts.rounds, JSON.stringify([d.rounds.length, d.rounds.at(-1), filter, allRounds, firms.map((f) => [f.id, f.name])]), () => [roundsSection(d)]);
+    drawIn(parts.books, JSON.stringify([d.books.length, d.books.at(-1), d.balance, allBooks, new Date().getDate()]), () => [booksSection(d)]);
+    drawIn(parts.deals, JSON.stringify([d.deals, firms.map((f) => [f.id, f.name, f.agents.map((a) => [a.id, a.name])])]), () => [dealsSection(d)]);
+
+    // The pins: each person's tower that stands, then the firm's quarter, the page's subject, locked while no row is.
+    const targets: PinTarget[] = d.agents
+      .filter((a) => pins.has(a.id))
+      .map((a) => ({
+        id: pins.get(a.id)!.id,
+        n: pins.get(a.id)!.n,
+        at: `agent:${a.id}`,
+        name: cleanText(a.name, 40),
+        figure: cleanText(a.model, 30),
+        tone: a.retired ? ('quiet' as const) : ('ok' as const),
+      }));
+    page.setTargets(targets);
+    page.setStream([name, firmPinFigure(d), ...d.agents.filter((a) => !a.retired).map((a) => cleanText(a.name, 40))]);
+  }
+
+  function clear(): void {
+    detail = null;
+    title.textContent = '';
+    title.title = '';
+    slim.title.textContent = '';
+    slim.figs.textContent = '';
+    for (const host of [reads, balance, keys, ...Object.values(parts)]) forget(host);
+    page.setTargets([]);
   }
 
   return {
@@ -491,38 +698,32 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
       const changed = next !== id;
       id = next;
       if (changed) {
-        detail = null;
         filter = 'all';
         allRounds = false;
         allBooks = false;
-        sheet.title.textContent = '';
-        sheet.sub.textContent = '';
-        motto.textContent = '';
-        for (const s of Object.values(slots)) s('', () => null);
+        open.clear();
+        clear();
+        page.setSubject(`firm:${next}`);
       }
-      if (!sheet.shown) {
-        sheet.show();
+      if (!page.shown) {
+        page.show();
         unlisten = opts.listen(onEvent);
         // "bankrupt in N h" counts down by itself, as on the firms list.
         timer = setInterval(render, 60_000);
       }
-      if (changed) sheet.body.scrollTop = 0;
+      if (changed) body.scrollTop = 0;
       read();
     },
     hide() {
-      sheet.hide();
+      page.hide();
       unlisten?.();
       unlisten = null;
       if (timer) clearInterval(timer);
       timer = null;
       // Emptied, so reopening never shows the last firm's books before its own arrive.
       id = null;
-      detail = null;
-      sheet.title.textContent = '';
-      sheet.sub.textContent = '';
-      motto.textContent = '';
-      for (const s of Object.values(slots)) s('', () => null);
+      clear();
+      page.setSubject(null);
     },
   };
 }
-
