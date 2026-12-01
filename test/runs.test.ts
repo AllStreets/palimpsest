@@ -1936,9 +1936,9 @@ test("the restart script's live count leaves out a change waiting for a reviewer
   const { r, letGo } = await parkedRun(seen);
   try {
     const script = readFileSync(join(import.meta.dirname, '..', 'tools', 'restart-engine.sh'), 'utf8');
-    const sql = /"(SELECT COUNT\(\*\) FROM runs WHERE [^"]+)"/.exec(script)?.[1];
-    assert.ok(sql, 'the script counts live runs with one query');
-    const count = (q: string) => (openDb().prepare(q.replace(/'\$\./g, "'$.")).get() as Record<string, number>)['COUNT(*)'];
+    const sql = /"(SELECT [^"]*FROM runs WHERE [^"]+)"/.exec(script)?.[1];
+    assert.ok(sql, 'the script counts live runs (and audits) with one query');
+    const count = (q: string) => Object.values(openDb().prepare(q.replace(/'\$\./g, "'$.")).get() as Record<string, number>)[0];
     assert.equal(storedRun(r.id)?.stage, AWAITING_REVIEWER);
     assert.equal(count(sql!), 0, 'a parked review never blocks a restart');
     // A run under way still counts.
