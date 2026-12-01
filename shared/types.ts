@@ -770,6 +770,8 @@ export interface BookRow {
   agentId: string | null;
   /** The job's title, when the movement was for a job. */
   title: string | null;
+  /** Why a correction was booked: `restatement` or `toolless-review`. */
+  reason?: string;
 }
 
 /** A round a firm bid in: its best bid of the round, and the bid that won it (null when nobody did). */
