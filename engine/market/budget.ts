@@ -5,7 +5,8 @@
  * Windows: his last reading plus what the city has spent since, with a
  * margin that grows by a tenth per hour the reading is stale. Pauses in
  * priority order: stopped (the stop file), hard (either window at the hard
- * stop), stale (no reading for five hours), cap (the city's share of the
+ * stop), stale (no reading for five hours, past which one probe at a time
+ * may still go out to take a fresh reading: probeOpen), cap (the city's share of the
  * five-hour window), night (the weekly night cap while unattended).
  *
  * Pools: `claude` and `local` work slots, an unlimited `api` pool bounded
@@ -36,6 +37,7 @@ import {
   interactiveActive,
   isStale,
   latestReading,
+  sessionReadingAt,
   storedCalibration,
   transcriptTokens,
   weekPerWindowPct,
@@ -67,6 +69,15 @@ const UNATTENDED_MS = 30 * MIN_MS;
 export const MAX_RESUME_MS = 5 * HOUR_MS;
 /** How much the city's unmeasured spend is inflated per hour the reading is stale. */
 const STALE_MARGIN_PER_HOUR = 0.1;
+/**
+ * Past a stale reading one Claude call at a time may go out to take a fresh
+ * one (a probe): each claude session reports his plan's windows as it starts
+ * (claude.ts readingFromRateLimit). A probe that brought none back is not
+ * followed by another for this long.
+ */
+export const PROBE_RETRY_MS = HOUR_MS;
+/** A probe goes only while both windows are estimated this many points or more under the hard stop. */
+export const PROBE_HEADROOM_PCT = 10;
 /**
  * The credits row kinds that are model spend: the market's calls, the city's
  * own audits (Phase 3), and the school's model calls and MLX passes (Phase 4
@@ -343,6 +354,38 @@ function core(now: number): Core {
   };
 }
 
+/** When the last probe past a stale reading was granted (the clock its lease was granted on), or null. */
+let lastProbeAt: number | null = null;
+
+/**
+ * Whether a Claude call may go out past a stale reading to take a fresh one
+ * (the stale pause otherwise holds every Claude call until he next opens
+ * Claude Code, which is exactly while he is away). All of these must hold:
+ * - one of the city's own sessions has given a reading before, so the CLI
+ *   is known to report his plan (claude.ts readingFromRateLimit);
+ * - no other Claude call is out, so at most one call runs without a reading;
+ * - no probe went out in the last PROBE_RETRY_MS (one that brought a reading
+ *   back has already ended the pause);
+ * - both windows, as estimated from the last reading plus the city's spend
+ *   and his own transcripts since, inflated per hour of staleness, stay
+ *   PROBE_HEADROOM_PCT under the hard stop with this call added.
+ * The city cap, the night cap and the hard stop still apply after this.
+ */
+function probeOpen(pool: Pool, estimate: number, c: Core): boolean {
+  if (pool !== 'claude' || c.reading === null || sessionReadingAt() === null) return false;
+  for (const r of live) if (r.pool === 'claude') return false;
+  if (lastProbeAt !== null && c.now - lastProbeAt < PROBE_RETRY_MS) return false;
+  const limit = c.settings.hardStopPct - PROBE_HEADROOM_PCT;
+  const five = c.fiveHour.estimatedPct + CREDIT_PCT * estimate;
+  const week = c.sevenDay.estimatedPct + CREDIT_PCT * estimate * c.weekRatio;
+  return five < limit && week < limit;
+}
+
+/** Notes a Claude lease granted past a stale reading: it is the probe. */
+function noteProbe(pool: Pool, c: Core, now: number): void {
+  if (c.stale && pool === 'claude') lastProbeAt = now;
+}
+
 /** Why a call on `pool` costing `estimate` credits may not start now, or null. */
 function gate(pool: Pool, estimate: number, c: Core): Paused | null {
   if (c.stopped) return { reason: 'stopped', detail: 'The stop switch is on.' };
@@ -362,7 +405,7 @@ function gate(pool: Pool, estimate: number, c: Core): Paused | null {
     };
   }
   if (pool === 'local') return null;
-  if (c.stale) {
+  if (c.stale && !probeOpen(pool, estimate, c)) {
     return {
       reason: 'stale',
       detail: c.reading ? 'The last usage reading is more than five hours old.' : 'No usage reading yet.',
@@ -511,7 +554,9 @@ function release(rec: LeaseRec): void {
   if (rec.holdsWork) drainSchool(rec.pool);
 }
 
-function grant(rec: LeaseRec): Lease {
+/** Grants `rec` under the state `c` its gate was checked against (a Claude lease granted past a stale reading is the probe). */
+function grant(rec: LeaseRec, c: Core): Lease {
+  noteProbe(rec.pool, c, rec.now0);
   live.add(rec);
   const lease: Lease = {
     signal: rec.controller.signal,
@@ -569,7 +614,7 @@ function sub(parent: LeaseRec, kind: 'review' | 'judge', model: ModelRef, estima
   // A sub-lease ends with its run.
   if (parent.controller.signal.aborted) rec.controller.abort(parent.controller.signal.reason);
   else parent.controller.signal.addEventListener('abort', () => rec.controller.abort(parent.controller.signal.reason), { once: true });
-  return grant(rec);
+  return grant(rec, c);
 }
 
 /** Grants queued plan calls in FIFO order while their pool has a free plan slot. */
@@ -586,7 +631,7 @@ function drain(pool: Pool): void {
       w.resolve({ ok: false, reason: paused });
       continue;
     }
-    w.resolve({ ok: true, lease: grant(newRec(pool, 'plan', false, now, null, w.estimate)) });
+    w.resolve({ ok: true, lease: grant(newRec(pool, 'plan', false, now, null, w.estimate), c) });
   }
 }
 
@@ -647,11 +692,11 @@ export function acquire(
     if (workCount(pool) >= workMax(pool, c, now)) {
       return Promise.resolve({ ok: false, reason: { reason: 'busy', detail: `Every ${pool} run slot is taken.` } });
     }
-    return Promise.resolve({ ok: true, lease: grant(newRec(pool, 'work', true, now, null, estimate)) });
+    return Promise.resolve({ ok: true, lease: grant(newRec(pool, 'work', true, now, null, estimate), c) });
   }
 
   if (queues[pool].length === 0 && planCount(pool) < planMax(pool)) {
-    return Promise.resolve({ ok: true, lease: grant(newRec(pool, 'plan', false, now, null, estimate)) });
+    return Promise.resolve({ ok: true, lease: grant(newRec(pool, 'plan', false, now, null, estimate), c) });
   }
   const waitUntil = opts.waitUntil;
   if (waitUntil === undefined || waitUntil <= now) {
@@ -711,7 +756,7 @@ function acquireSchool(pool: Pool, estimate: number, now: number, c: Core, waitU
   const refused = schoolRefused(pool, estimate, c, now);
   if (refused) return Promise.resolve(refused);
   if (schoolQueues[pool].length === 0 && schoolSlotFree(pool, c, now)) {
-    return Promise.resolve({ ok: true, lease: grant(newRec(pool, 'school', true, now, null, estimate)) });
+    return Promise.resolve({ ok: true, lease: grant(newRec(pool, 'school', true, now, null, estimate), c) });
   }
   const busy: Refusal = {
     ok: false,
@@ -756,7 +801,7 @@ function drainSchool(pool: Pool): void {
     if (!schoolSlotFree(pool, c, now)) return;
     q.shift();
     clearTimeout(w.timer);
-    w.resolve({ ok: true, lease: grant(newRec(pool, 'school', true, now, null, w.estimate)) });
+    w.resolve({ ok: true, lease: grant(newRec(pool, 'school', true, now, null, w.estimate), c) });
   }
 }
 
@@ -891,6 +936,7 @@ export function resetBudget(): void {
   schoolClaims.clear();
   hardStopListeners.length = 0;
   lastHard = null;
+  lastProbeAt = null;
   keepAwakeFn = null;
   sseCount = 0;
   sseLast = null;

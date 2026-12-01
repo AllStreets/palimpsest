@@ -27,6 +27,7 @@ import {
 import type { Lease } from '../engine/market/budget.js';
 import { localDay } from '../engine/market/report.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
+import { recordSessionReading } from '../engine/usage.js';
 import { openDb } from '../engine/db.js';
 import type { ModelRef } from '../shared/types.js';
 
@@ -139,6 +140,68 @@ test('paused stale after five hours and resumes with resumeStaleUntil', async ()
   assert.equal(treasury(later).paused, null);
   const ok = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: later });
   assert.equal(ok.ok, true);
+});
+
+/** A reading one of the city's own Claude sessions took, as claude.ts records it. */
+function sessionReading(at: number, o: { five?: number; seven?: number; fiveResets?: number } = {}): void {
+  recordSessionReading({
+    at,
+    fiveHour: { usedPercentage: o.five ?? 10, resetsAt: o.fiveResets ?? Math.floor((at + HOUR) / 1000) },
+    sevenDay: { usedPercentage: o.seven ?? 10, resetsAt: Math.floor((NOW + 3 * 24 * HOUR) / 1000) },
+  });
+}
+
+test("a stale reading lets one Claude call through to take a fresh reading, once the city's own sessions have given one", async () => {
+  // His hook last read the plan seven hours ago, a city session six hours ago; that five-hour window has reset since.
+  reading({ at: NOW - 7 * HOUR, five: 30, fiveResets: Math.floor((NOW - 3 * HOUR) / 1000) });
+  sessionReading(NOW - 6 * HOUR, { fiveResets: Math.floor((NOW - 2 * HOUR) / 1000) });
+  assert.equal(treasury(NOW).paused, null, 'a probe may go');
+
+  const probe = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(probe.ok, true);
+  // While it is out, every other Claude call waits on the reading it brings back; local models carry on.
+  assert.equal(treasury(NOW).paused?.reason, 'stale');
+  const second = await acquire('claude:haiku', 'work', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(second.ok, false);
+  if (!second.ok) assert.equal(second.reason.reason, 'stale');
+  assert.equal((await acquire('ollama:qwen3:30b', 'work', 10, { now: NOW })).ok, true);
+  if (probe.ok) probe.lease.release();
+
+  // A probe that brought no reading back is not followed by another until an hour has passed.
+  const soon = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW + 30 * MIN });
+  assert.equal(soon.ok, false);
+  const hourOn = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW + HOUR + MIN });
+  assert.equal(hourOn.ok, true);
+
+  // The reading its session brings back ends the pause: every slot is open again.
+  sessionReading(NOW + HOUR + 2 * MIN);
+  assert.equal(treasury(NOW + HOUR + 3 * MIN).paused, null);
+  assert.equal((await acquire('claude:haiku', 'work', PLAN_ESTIMATE, { now: NOW + HOUR + 3 * MIN })).ok, true);
+});
+
+test('no probe past a stale reading before any city session has given a reading, or near the hard stop', async () => {
+  reading({ at: NOW - 6 * HOUR, five: 10, fiveResets: Math.floor((NOW - HOUR) / 1000) });
+  const none = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(none.ok, false, 'no session of the city has ever shown it can read the plan');
+  if (!none.ok) assert.equal(none.reason.reason, 'stale');
+
+  // The week stood at 85% when last read: within ten points of the 90% hard stop, so nothing goes blind.
+  sessionReading(NOW - 6 * HOUR + MIN, { seven: 85, fiveResets: Math.floor((NOW - HOUR) / 1000) });
+  assert.equal(treasury(NOW).paused?.reason, 'stale');
+  const near = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(near.ok, false);
+  if (!near.ok) assert.equal(near.reason.reason, 'stale');
+});
+
+test('a probe past a stale reading still keeps to the city cap', async () => {
+  reading({ at: NOW - 6 * HOUR, five: 10, fiveResets: Math.floor((NOW - HOUR) / 1000) });
+  sessionReading(NOW - 6 * HOUR + MIN, { fiveResets: Math.floor((NOW - HOUR) / 1000) });
+  // The city's cap is 5% of the window and it has spent 5% already.
+  patchSettings({ dayCapPct: 5 });
+  spend({ weighted: 60_000 * 5, at: NOW - 30 * MIN });
+  const r = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(r.ok, false);
+  if (!r.ok) assert.equal(r.reason.reason, 'cap');
 });
 
 test('no reading at all counts as stale', () => {
