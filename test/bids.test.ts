@@ -170,11 +170,11 @@ function deferred<T = void>() {
   return { promise, resolve };
 }
 
-/** A resolved bid from the ledger: firm `firmId` said `confidence` and passed or failed. */
-function history(firmId: string, confidence: number, passed: boolean, n = 4): void {
+/** Resolved bids from the ledger: agent `agentId` of firm `firmId` said `confidence` and passed or failed, `n` times. */
+function history(firmId: string, agentId: string, confidence: number, passed: boolean, n = 4): void {
   for (let k = 0; k < n; k++) {
-    const jobId = `old-${firmId}-${k}`;
-    record('job.awarded', { jobId, tier: 'normal', chosen: { firmId, confidence } });
+    const jobId = `old-${agentId}-${k}`;
+    record('job.awarded', { jobId, tier: 'normal', chosen: { firmId, agentId, confidence } });
     record('run.ended', { run: { jobId, outcome: passed ? 'merged' : 'failed' } });
   }
 }
@@ -197,8 +197,8 @@ test('openBidding opens a window of bidWindowSec and eligibleAgents filters by f
 });
 
 test('a boastful firm loses to a calibrated one at the same price', async () => {
-  history('boast', 0.9, false);
-  history('calm', 0.6, true);
+  history('boast', 'boaster', 0.9, false);
+  history('calm', 'steady', 0.6, true);
   addAgent('boaster', 'boast', 'ollama:qwen');
   addAgent('steady', 'calm', 'ollama:qwen');
   script({ boaster: { price: 30, confidence: 0.95 }, steady: { price: 30, confidence: 0.7 } });
@@ -212,6 +212,51 @@ test('a boastful firm loses to a calibrated one at the same price', async () => 
   assert.ok(boast && boast.calibrated < 0.2 && boast.ev < 0);
   assert.equal(job(j.id)?.status, 'awarded');
   assert.equal(job(j.id)?.awardedBid, chosen?.id);
+});
+
+test('a bid is calibrated by its agent’s own record, not its firm’s: the Sparrow round of Dec 1', async () => {
+  // Sparrow's small local models boasted and failed; Anselm, hired today on Sonnet, has no record of his own.
+  history('sparrow', 'wren', 0.9, false, 10);
+  history('sparrow', 'juno', 0.7, false, 10);
+  addAgent('wren', 'sparrow', 'ollama:qwen');
+  addAgent('anselm', 'sparrow', 'ollama:qwen');
+  addAgent('oskar', 'kiln', 'ollama:qwen');
+  history('kiln', 'oskar', 0.9, false, 1);
+  history('kiln', 'oskar', 0.9, true, 2);
+  script({ wren: { price: 20, confidence: 0.9 }, anselm: { price: 25, confidence: 0.8 }, oskar: { price: 45, confidence: 0.9 } });
+  const j = bidding('normal');
+  await collectBids(j, NOW);
+  const bids = bidList(j.id).bids;
+  const of = (id: string) => bids.find((b) => b.agentId === id)!;
+  // Anselm is charged the new agent overclaim of 0.15: 0.8 * 0.85 = 0.68, and 0.68 * 60 - 25 = 15.8.
+  assert.equal(of('anselm').calibrated, 0.68);
+  assert.equal(of('anselm').ev, 15.8);
+  // Wren is charged his own record, 0.9.
+  assert.equal(of('wren').calibrated, 0.09);
+  // Oskar's own three: (0.9 - 0) + 2 * (0.9 - 1), over 3, is 0.233...; 0.9 * 0.7667 * 60 - 45 is negative.
+  assert.ok(of('oskar').ev < 0);
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.equal(chosen?.agentId, 'anselm');
+  assert.equal(job(j.id)?.status, 'awarded');
+});
+
+test('an agent whose last job waits on his merge still bids: its work is done', async () => {
+  addAgent('sabine', 'meridian', 'ollama:qwen');
+  const done = postManualJob({ repo: FULL, title: 'An earlier job', body: 'Done.', tier: 'normal' });
+  openDb().prepare('UPDATE jobs SET json = ? WHERE id = ?').run(JSON.stringify({ ...done, status: 'waiting', runId: 'run-earlier' }), done.id);
+  script({ sabine: { price: 20, confidence: 0.8 } });
+  const j = bidding('normal');
+  assert.deepEqual(eligibleAgents(j).map((a) => a.id), ['sabine']);
+  await collectBids(j, NOW);
+  assert.equal(bidList(j.id).bids[0]?.agentId, 'sabine');
+});
+
+test('a firm that failed a job is kept out of its later rounds, and only that job', () => {
+  addAgent('sabine', 'meridian', 'ollama:qwen');
+  addAgent('wren', 'sparrow', 'ollama:qwen');
+  const j = bidding('normal', { excludedFirms: ['meridian'] });
+  assert.deepEqual(eligibleAgents(j).map((a) => a.id), ['wren']);
+  assert.deepEqual(eligibleAgents(bidding('normal')).map((a) => a.id).sort(), ['sabine', 'wren']);
 });
 
 test('price above value is clamped to value', async () => {

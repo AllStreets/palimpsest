@@ -8,7 +8,8 @@
  * The answer is untrusted model output: a plan that is not text, or a price
  * or confidence that is not a finite number, makes the agent sit out; the
  * price is clamped to [1, value] and the confidence to [0.05, 0.99]. The
- * city discounts the confidence by the firm's overclaim and awards the
+ * city discounts the confidence by the agent's own overclaim (its firm's
+ * record is not charged to a new hire) and awards the
  * highest expected value above zero, ties to the lower price, then the
  * higher calibrated pass probability.
  *
@@ -44,7 +45,7 @@ import { job as storedJob, transition } from './jobs.js';
 import { EXCHANGE, siteOf, startTrip, whereIs } from './trips.js';
 import type { Usage } from './provider.js';
 import { providerFor } from './providers.js';
-import { reputation } from './reputation.js';
+import { agentCalibration, reputation, reputationLog } from './reputation.js';
 
 export const MIN_PRICE = 1;
 export const MIN_CONFIDENCE = 0.05;
@@ -453,8 +454,10 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
   const confidence = tidy(clamp(median(answers.map((x) => x.confidence)), MIN_CONFIDENCE, MAX_CONFIDENCE));
   // The plan of the answer whose price sits nearest the median.
   const plan = [...answers].sort((x, y) => Math.abs(x.price - price) - Math.abs(y.price - price))[0].plan;
-  const rep = reputation(a.firmId);
-  const cal = calibrate(confidence, rep.overclaim);
+  const log = reputationLog();
+  const rep = reputation(a.firmId, log);
+  // The agent's own record calibrates its bid; the firm's pass rate is still the fallback estimate.
+  const cal = calibrate(confidence, agentCalibration(a.id, log).overclaim);
   const bid: Bid = {
     id: `bid-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
     jobId: cur.id,

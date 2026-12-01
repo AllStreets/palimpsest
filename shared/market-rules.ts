@@ -66,10 +66,12 @@ export function tierFromLabels(labels: string[], base = 'palimpsest'): Tier | nu
   return best < 0 ? null : TIER_ORDER[best];
 }
 
-/** The overclaim a firm with no resolved bids is charged (ruling 4). */
-export const NEW_FIRM_OVERCLAIM = 0.15;
-/** How many of a firm's most recent resolved bids its overclaim is measured over. */
+/** The overclaim an agent without a record of its own is charged (ruling 4); a firm with no resolved bids shows it too. */
+export const NEW_AGENT_OVERCLAIM = 0.15;
+/** How many of an agent's (or a firm's) most recent resolved bids its overclaim is measured over. */
 export const OVERCLAIM_WINDOW = 20;
+/** The fewest resolved bids of its own an agent needs before the award trims its confidence by its own record (Dec 1). */
+export const OWN_RECORD_MIN = 3;
 
 export const START_BALANCE = 300;
 export const HIRE_FEE = 80;
@@ -117,7 +119,7 @@ function clamp01(x: number): number {
   return Math.min(1, Math.max(0, x));
 }
 
-/** The calibrated pass probability: stated confidence discounted by the firm's overclaim. */
+/** The calibrated pass probability: stated confidence discounted by the bidding agent's overclaim. */
 export function calibrated(confidence: number, overclaim: number): number {
   return tidy(clamp01(confidence) * (1 - clamp01(overclaim)));
 }
@@ -129,11 +131,13 @@ export function expectedValue(calibratedP: number, value: number, price: number)
 
 /**
  * Mean of (confidence - outcome) over the last OVERCLAIM_WINDOW resolved bids
- * (oldest first, most recent last), clamped to [0, 1]. NEW_FIRM_OVERCLAIM when there are none.
+ * (oldest first, most recent last), clamped to [0, 1]. NEW_AGENT_OVERCLAIM
+ * when there are fewer than `min` (an agent's own bids are read with
+ * OWN_RECORD_MIN; a firm's, for its page, with 1).
  */
-export function overclaimOf(resolved: Array<{ confidence: number; passed: boolean }>): number {
+export function overclaimOf(resolved: Array<{ confidence: number; passed: boolean }>, min = 1): number {
+  if (resolved.length === 0 || resolved.length < min) return NEW_AGENT_OVERCLAIM;
   const recent = resolved.slice(-OVERCLAIM_WINDOW);
-  if (recent.length === 0) return NEW_FIRM_OVERCLAIM;
   const sum = recent.reduce((s, r) => s + (r.confidence - (r.passed ? 1 : 0)), 0);
   return tidy(clamp01(sum / recent.length));
 }

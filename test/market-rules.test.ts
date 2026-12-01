@@ -27,7 +27,8 @@ import {
   claudeReviewed,
   legalMove,
   MAX_ATTEMPTS,
-  NEW_FIRM_OVERCLAIM,
+  NEW_AGENT_OVERCLAIM,
+  OWN_RECORD_MIN,
   overclaimOf,
   proposalKey,
   QUIET_DAYS,
@@ -48,7 +49,8 @@ test('constants', () => {
   assert.deepEqual(TIER_VALUE, { low: 20, normal: 60, high: 150 });
   assert.deepEqual(TIER_LABELS(), ['palimpsest', 'palimpsest:low', 'palimpsest:high']);
   assert.deepEqual(TIER_LABELS('city'), ['city', 'city:low', 'city:high']);
-  assert.equal(NEW_FIRM_OVERCLAIM, 0.15);
+  assert.equal(NEW_AGENT_OVERCLAIM, 0.15);
+  assert.equal(OWN_RECORD_MIN, 3);
   assert.equal(START_BALANCE, 300);
   assert.equal(HIRE_FEE, 80);
   assert.equal(REVIEWER_SHARE, 0.05);
@@ -78,7 +80,7 @@ test('expected value', () => {
 });
 
 test('overclaim of a perfect firm is 0 and of a boaster is positive', () => {
-  assert.equal(overclaimOf([]), NEW_FIRM_OVERCLAIM);
+  assert.equal(overclaimOf([]), NEW_AGENT_OVERCLAIM);
   assert.equal(
     overclaimOf([
       { confidence: 1, passed: true },
@@ -100,6 +102,25 @@ test('overclaim counts only the last 20 resolved bids', () => {
   const old = Array.from({ length: 30 }, () => ({ confidence: 1, passed: false }));
   const recent = Array.from({ length: 20 }, () => ({ confidence: 1, passed: true }));
   assert.equal(overclaimOf([...old, ...recent]), 0);
+});
+
+test('an agent with fewer than OWN_RECORD_MIN resolved bids of its own is charged the new agent overclaim', () => {
+  const two = [
+    { confidence: 0.9, passed: false },
+    { confidence: 0.9, passed: false },
+  ];
+  assert.equal(overclaimOf(two, OWN_RECORD_MIN), NEW_AGENT_OVERCLAIM);
+  assert.equal(overclaimOf([...two, { confidence: 0.9, passed: false }], OWN_RECORD_MIN), 0.9);
+  // Without a minimum, one resolved bid is a record.
+  assert.equal(overclaimOf(two), 0.9);
+});
+
+test('the Sparrow round of Dec 1: a new agent at 0.15 bids 25 on a 60 credit job at 0.8 and is worth 15.8', () => {
+  const cal = calibrated(0.8, overclaimOf([], OWN_RECORD_MIN));
+  assert.equal(cal, 0.68);
+  assert.equal(expectedValue(cal, TIER_VALUE.normal, 25), 15.8);
+  // Charged its firm's overclaim of 0.9 instead, as before, it was worth -20.2.
+  assert.equal(expectedValue(calibrated(0.8, 0.9), TIER_VALUE.normal, 25), -20.2);
 });
 
 test('reputation score weighs pass rate, calibration and durability, unknowns at half', () => {

@@ -223,7 +223,7 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
       ms.append(row);
     }
     left.append(ms);
-    left.append(el('p', 'standing-trim', d.reputation.overclaim > 0 ? `Its stated confidence is trimmed by ${pct(d.reputation.overclaim)} before each award: it has claimed more than its record shows.` : 'Its stated confidence is taken as said: its record bears it out.'));
+    left.append(el('p', 'standing-trim', d.reputation.overclaim > 0 ? `Its agents have claimed ${pct(d.reputation.overclaim)} more than their record shows. Each agent’s bids are trimmed by that agent’s own record, not the firm’s.` : 'Its agents’ claims are borne out by its record. Each agent’s bids are trimmed by that agent’s own record, not the firm’s.'));
     const right = el('figure', 'standing-line');
     right.append(repLine(d.reputationLine, d.createdAt, d.status === 'bankrupt' ? d.bankruptAt : null));
     const cap = el('figcaption', 'standing-cap', 'Its reputation score after each resolved bid (marked on the base: bronze merged, rust failed), ruled with the era each score builds in. The score is half pass rate, three tenths calibration and a fifth durability.');

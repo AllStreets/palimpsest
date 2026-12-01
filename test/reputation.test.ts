@@ -6,7 +6,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { record } from '../engine/ledger.js';
 import { agent, seedFirms } from '../engine/market/firms.js';
-import { eraFor, reputation } from '../engine/market/reputation.js';
+import { agentCalibration, eraFor, reputation } from '../engine/market/reputation.js';
 import type { Bid } from '../shared/types.js';
 
 let tempDir: string;
@@ -102,4 +102,27 @@ test('a job resolves once: a merge after a failed attempt counts for the firm th
   assert.equal(reputation('kiln').passRateAll, 0);
   assert.equal(reputation('meridian').samples, 1);
   assert.equal(reputation('meridian').passRate.large, 1);
+});
+
+test('calibration is each agent’s own: a new agent is not charged its firm’s record', () => {
+  // Wren and Juno boast and fail, eight times between them.
+  for (let i = 0; i < 8; i++) {
+    const jobId = `job-s${i}`;
+    record('job.awarded', { jobId, chosen: bid(jobId, 'sparrow', i % 2 ? 'juno-pike' : 'wren-sparrow', 0.9), considered: [], satOut: [], why: '' });
+    record('run.ended', { run: { jobId, outcome: 'failed' } });
+  }
+  assert.equal(reputation('sparrow').overclaim, 0.9, 'the firm’s record stands, for its page');
+  assert.deepEqual(agentCalibration('wren-sparrow'), { agentId: 'wren-sparrow', overclaim: 0.9, samples: 4 });
+  // Anselm, hired today, has no record of his own: he is charged the new agent overclaim, not his firm's.
+  assert.deepEqual(agentCalibration('anselm-rook'), { agentId: 'anselm-rook', overclaim: 0.15, samples: 0 });
+
+  // Two resolved bids are not yet a record; the third is.
+  for (let i = 0; i < 3; i++) {
+    const jobId = `job-a${i}`;
+    record('job.awarded', { jobId, chosen: bid(jobId, 'sparrow', 'anselm-rook', 0.8), considered: [], satOut: [], why: '' });
+    record('merge.detected', { jobId, runId: `run-a${i}`, size: 'medium' });
+    const c = agentCalibration('anselm-rook');
+    assert.equal(c.samples, i + 1);
+    assert.equal(c.overclaim, i < 2 ? 0.15 : 0);
+  }
 });

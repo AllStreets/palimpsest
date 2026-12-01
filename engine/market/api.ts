@@ -63,7 +63,7 @@ import { job, listJobs, postManualJob, redact, repost, setScope, setTier, transi
 import { listMilestones, weekTour } from './milestones.js';
 import { latestReport } from './report.js';
 import { firmBooks, firmDeals, firmRounds } from './firm-story.js';
-import { reputation, reputationLine, reputationLog } from './reputation.js';
+import { agentCalibration, reputation, reputationLine, reputationLog } from './reputation.js';
 import { kill, killJob, listRuns, resumeJob, run, sites } from './runs.js';
 import { balances, negativeSinceOf } from './treasury.js';
 import { activeTrips } from './trips.js';
@@ -429,6 +429,7 @@ function agentDetail(a: Agent): AgentDetail {
     genome: toGenome(a),
     lineage: { agent: a.lineage, parents, children },
     reputation: firm(a.firmId) ? reputation(a.firmId) : null,
+    calibration: ((c) => ({ overclaim: c.overclaim, samples: c.samples }))(agentCalibration(a.id)),
     towerFirmId: tower?.firmId ?? null,
     school: schoolOf(a),
   };

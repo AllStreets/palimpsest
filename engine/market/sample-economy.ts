@@ -119,7 +119,7 @@ import { schoolRoster } from '../school/roster.js';
 import { PINS, type TrainerStatus } from '../school/trainer-env.js';
 import { voyages as storedVoyages } from '../school/voyage-table.js';
 import { AGREE, ARENA, COMMISSION, itemKey, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
-import { reputation } from './reputation.js';
+import { agentCalibration, reputation } from './reputation.js';
 import { localDay, writeDailyReport } from './report.js';
 import { haltRepo, listRuns, run as storedRun } from './runs.js';
 import { agentFloorId, layJobFloors, layScar, pollPRs, repoFloorId, repoTowerId, resetShipping } from './ship.js';
@@ -581,7 +581,7 @@ class Pipeline {
     const cost = modelCost(a.model).bid * (a.workflow.shape === 'vote' ? a.workflow.n ?? 3 : 1);
     const charged = charge({ runId: null, firmId: a.firmId, model: a.model, kind: 'bid', usage: usageOf(a.model, cost), unattended: false, at: Date.now(), minCredits: cost });
     const rep = reputation(a.firmId);
-    const cal = calibrate(confidence, rep.overclaim);
+    const cal = calibrate(confidence, agentCalibration(a.id).overclaim);
     const bid: Bid = {
       id: `bid-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
       jobId: j.id,
@@ -623,12 +623,12 @@ class Pipeline {
    */
   round(j: Job, winner: Agent, rivals: Agent[], sitOut: Agent | null = null, plans: Record<string, string> = {}): Bid {
     const w = this.quote(winner, j);
-    const wCal = calibrate(w.confidence, reputation(winner.firmId).overclaim);
+    const wCal = calibrate(w.confidence, agentCalibration(winner.id).overclaim);
     if (wCal * j.value - w.price < 0.12 * j.value) w.price = round2(Math.max(1, wCal * j.value - 0.12 * j.value));
     const wEv = expectedValue(wCal, j.value, w.price);
     const quotes = rivals.map((a) => {
       const q = this.quote(a, j);
-      const cal = calibrate(q.confidence, reputation(a.firmId).overclaim);
+      const cal = calibrate(q.confidence, agentCalibration(a.id).overclaim);
       if (expectedValue(cal, j.value, q.price) >= wEv - 0.5) q.price = round2(Math.min(j.value, cal * j.value - wEv + 1 + this.r() * 3));
       if (expectedValue(cal, j.value, q.price) >= wEv - 0.5) q.confidence = round2(Math.max(0.3, q.confidence - 0.2));
       return { a, q };

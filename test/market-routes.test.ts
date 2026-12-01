@@ -380,7 +380,8 @@ test('agent detail carries genome and lineage', async () => {
   assert.equal(d.json.runs.length, 1);
   assert.ok(!('dir' in d.json.runs[0]), 'a run dir is never sent');
   assert.equal(d.json.tower?.agentId, 'c1');
-  assert.equal(d.json.reputation?.firmId, 'alpha', 'an agent carries its firm’s reputation, for the calibration');
+  assert.equal(d.json.reputation?.firmId, 'alpha', 'an agent carries its firm’s reputation');
+  assert.deepEqual(d.json.calibration, { overclaim: 0.15, samples: 0 }, 'and its own calibration, which its bids are trimmed by');
   assert.equal(d.json.towerFirmId, 'alpha', 'its tower stands in its own firm’s root');
 
   const p = await call('GET', `/api/agents/${parent.id}`);

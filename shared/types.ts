@@ -838,8 +838,14 @@ export interface AgentDetail {
   runs: RunView[];
   genome: Genome;
   lineage: { agent: Agent['lineage']; parents: Agent[]; children: Agent[] };
-  /** Its firm's reputation, the calibration its bids are trimmed by. */
+  /** Its firm's reputation, for the firm's record and books. */
   reputation: Reputation | null;
+  /**
+   * Its own calibration, which its bids are trimmed by (Dec 1): its
+   * overclaim over its own last resolved bids, and how many it has had. The
+   * new agent overclaim until it has three of its own.
+   */
+  calibration?: { overclaim: number; samples: number };
   /** The firm whose root its tower stands in now: its own, or the buyer of its dark tower. */
   towerFirmId: string | null;
   /**
