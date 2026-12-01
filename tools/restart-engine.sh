@@ -16,7 +16,8 @@ if [[ "${1:-}" != "--now" ]]; then
   waited=0
   while true; do
     n=$(live)
-    [[ "$n" == "0" ]] && break
+    # Two quiet readings 15 s apart, so a job awarded between the check and the restart is not cut off.
+    if [[ "$n" == "0" ]]; then sleep 15; n=$(live); [[ "$n" == "0" ]] && break; fi
     if (( waited >= MAX_WAIT )); then echo "still $n live job(s) after ${MAX_WAIT}s; not restarting"; exit 1; fi
     echo "$n live job(s); waiting"
     sleep 30; waited=$((waited + 30))
