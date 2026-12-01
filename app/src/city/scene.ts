@@ -14,6 +14,8 @@ import { campusLife, EMPTY_LIFE, type CampusLife, type CampusLifeView, type Life
 import type { ObservatoryState, ObservatoryView } from './campus/observatory.js';
 import { masonryMaterial } from './campus/masonry.js';
 import { CAMPUS_HALF, campusPlaza, TERRACE } from './campus/site.js';
+import { TOWER as CLOCK_TOWER } from './campus/clock.js';
+import type { CampusPart } from '../ui/os/subject.js';
 import type { CollarPlaza } from './collar.js';
 import { HALL } from './campus/halls.js';
 import type { RideFloor } from './ride.js';
@@ -187,6 +189,11 @@ export interface City {
   agentFrame(agentId: string): Frame | null;
   /** Where a firm's tallest standing agent tower stands in its quarter, root to roof; null when none stands. */
   firmFrame(firmId: string): Frame | null;
+  /**
+   * Where one of the campus's buildings stands, terrace to top (stage 5 Task 1): the library, the observatory under
+   * its dome, or the clock tower; null before the campus stands.
+   */
+  campusFrame(part: CampusPart): Frame | null;
   /** Keeps the view centred in the part of the window not covered by a panel this wide on the right. */
   setInset(px: number): void;
   /** Compiles every material for the current scene so later frames never stall on a shader compile. */
@@ -1602,6 +1609,30 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
     return { center: best.getCenter(new THREE.Vector3()), width: Math.max(size.x, size.z), height: size.y };
   }
 
+  /**
+   * A campus building's frame, from the campus's own objects: the library's pick proxy over its reading room, the
+   * observatory's over its dome (taken down to the terrace, so the frame is the building under it), and the clock
+   * tower on its anchor at its own height and breadth (its masonry is merged into the site's one draw).
+   */
+  function campusFrame(part: CampusPart): Frame | null {
+    if (!campus || !campusOrigin) return null;
+    campus.group.updateWorldMatrix(true, true);
+    const box = new THREE.Box3();
+    if (part === 'clock') {
+      const foot = campus.anchors().clock;
+      const half = CLOCK_TOWER.half;
+      box.set(new THREE.Vector3(foot.x - half, foot.y, foot.z - half), new THREE.Vector3(foot.x + half, foot.y + CLOCK_TOWER.height, foot.z + half));
+    } else {
+      const proxy = campus.group.getObjectByName(part === 'library' ? 'campus:library-pick' : 'campus:observatory-pick');
+      if (!proxy) return null;
+      box.setFromObject(proxy);
+      if (part === 'dome') box.min.y = new THREE.Vector3(0, TERRACE, 0).applyMatrix4(campus.group.matrixWorld).y;
+    }
+    if (box.isEmpty()) return null;
+    const size = box.getSize(new THREE.Vector3());
+    return { center: box.getCenter(new THREE.Vector3()), width: Math.max(size.x, size.z), height: size.y };
+  }
+
   let highlighted: { repo: string; floorId: string } | null = null;
   let mark: THREE.Group | null = null;
   const markMaterials = {
@@ -2337,6 +2368,7 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
     held: () => stillness.held(),
     agentFrame,
     firmFrame,
+    campusFrame,
     setInset(px) {
       insetTarget = Math.max(0, Math.min(px, width() * 0.6));
     },

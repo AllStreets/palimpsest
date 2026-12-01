@@ -20,7 +20,7 @@ import { scanOnce, typeIn } from './motion.js';
 import { dressPanel } from './panel.js';
 import { createPins, type OsCity, type PinTarget } from './pins.js';
 import { agreementScales, figure, rangefinder, readoutRow, segmentBar } from './readout.js';
-import { parseSubject, subjectKey } from './subject.js';
+import { parseSubject, subjectKey, type CampusPart } from './subject.js';
 import { createTerminal } from './terminal.js';
 import { COLOUR, GROUND, type ColourToken } from './tokens.js';
 
@@ -432,7 +432,10 @@ function pinsSpecimen(host: HTMLElement, city?: OsCity): () => void {
   const repoB = b ?? 'kumo/cache';
   const repoC = c ?? 'quarry/deploy';
   const short = shortName;
-  const rows: Array<{ repo: string; line: string; figs: string[]; target?: Omit<PinTarget, 'n' | 'at' | 'name'> }> = [
+  // The campus's dome leads (stage 5 Task 1): the first target takes the lock, so the still shows a campus subject
+  // locked; with no campus plot it has no frame, and so no pin, lock or leader.
+  const rows: Array<{ repo: string; line: string; figs: string[]; target?: Omit<PinTarget, 'n' | 'at' | 'name'>; campus?: { part: CampusPart; name: string } }> = [
+    { repo: '', line: 'the nets train under the dome', figs: ['3 of 7', 'training'], target: { id: 'r0', figure: '3 of 7', tone: 'warn' }, campus: { part: 'dome', name: 'the dome' } },
     { repo: repoA, line: `${short(repoA)}: a dependency bump waits on review`, figs: ['#41', '0.66', 'waiting'], target: { id: 'r1', figure: '0.66 cr', tone: 'warn' } },
     { repo: repoB, line: `${short(repoB)}: asks to act here on its own`, figs: ['48 of 50', 'agreed'], target: { id: 'r2', figure: '48 of 50', tone: 'grant' } },
     { repo: repoC, line: `${short(repoC)}: the flaky clock test is fixed`, figs: ['#207', '2.38', 'merged'] },
@@ -447,10 +450,13 @@ function pinsSpecimen(host: HTMLElement, city?: OsCity): () => void {
   let first: { id: string; row: HTMLElement } | null = null;
   for (const [i, r] of rows.entries()) {
     const row = el('li', 'os-sample-row');
-    row.dataset.repo = r.repo;
+    if (r.campus) row.dataset.campus = r.campus.part;
+    else row.dataset.repo = r.repo;
     row.append(el('span', 'os-sample-line', r.line), el('span', 'os-sample-row-figs os-figs', r.figs.join('  ')));
     if (r.target) {
-      const t: PinTarget = { ...r.target, n: i + 1, at: subjectKey({ kind: 'repo', repo: r.repo }), name: short(r.repo) };
+      const t: PinTarget = r.campus
+        ? { ...r.target, n: i + 1, at: subjectKey({ kind: 'campus', part: r.campus.part }), name: r.campus.name }
+        : { ...r.target, n: i + 1, at: subjectKey({ kind: 'repo', repo: r.repo }), name: short(r.repo) };
       targets.push(t);
       row.dataset.target = t.id;
       if (r.repo === UNBUILT) row.dataset.unbuilt = '';
@@ -467,7 +473,7 @@ function pinsSpecimen(host: HTMLElement, city?: OsCity): () => void {
     list.append(row);
   }
   panel.list.append(list);
-  panel.setStream(rows.flatMap((r) => [short(r.repo), ...r.figs]));
+  panel.setStream(rows.flatMap((r) => [r.campus ? r.campus.name : short(r.repo), ...r.figs]));
 
   pins.setTargets(targets);
   pins.show();

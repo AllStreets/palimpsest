@@ -467,8 +467,8 @@ async function main(): Promise<void> {
    */
   const osCity: OsCity = {
     camera: city.camera,
-    // A pin's subject (subject.ts): a district, one of its floors, a firm's tallest tower or an agent's. A key that
-    // names nothing has no frame, so it gets no pin.
+    // A pin's subject (subject.ts): a district, one of its floors, a firm's tallest tower or an agent's, or a campus
+    // building. A key that names nothing has no frame, so it gets no pin. The campus never gets a quiet pin.
     frameOf: (at) => {
       const s = parseSubject(at);
       if (!s) return null;
@@ -481,6 +481,8 @@ async function main(): Promise<void> {
           return city.firmFrame(s.firmId);
         case 'agent':
           return city.agentFrame(s.agentId);
+        case 'campus':
+          return city.campusFrame(s.part);
       }
     },
     onFrame: (fn) => city.onFrame(fn),

@@ -1,14 +1,22 @@
 /**
- * What a pin stands on (stage 4 Task 1): a repo's district, one floor of it, a firm's tower or an agent's, named by a
- * key the pins carry and the city frames. A key that does not parse names nothing, so it gets no pin.
+ * What a pin stands on (stage 4 Task 1): a repo's district, one floor of it, a firm's tower or an agent's, or one
+ * of the campus's three buildings (stage 5 Task 1), named by a key the pins carry and the city frames. A key that
+ * does not parse names nothing, so it gets no pin.
  */
+
+/** The campus's buildings a pin can stand on: the library, the observatory under its dome, the clock tower. */
+export type CampusPart = 'library' | 'dome' | 'clock';
+const CAMPUS_PARTS: readonly CampusPart[] = ['library', 'dome', 'clock'];
+const isCampusPart = (s: string): s is CampusPart => (CAMPUS_PARTS as readonly string[]).includes(s);
+
 export type Subject =
   | { kind: 'repo'; repo: string }
   | { kind: 'floor'; repo: string; floorId: string }
   | { kind: 'firm'; firmId: string }
-  | { kind: 'agent'; agentId: string };
+  | { kind: 'agent'; agentId: string }
+  | { kind: 'campus'; part: CampusPart };
 
-/** The subject's key: 'repo:a/b', 'floor:a/b#f-12', 'firm:quickset' or 'agent:ola-bergstrom'. */
+/** The subject's key: 'repo:a/b', 'floor:a/b#f-12', 'firm:quickset', 'agent:ola-bergstrom' or 'campus:dome'. */
 export function subjectKey(s: Subject): string {
   switch (s.kind) {
     case 'repo':
@@ -19,12 +27,14 @@ export function subjectKey(s: Subject): string {
       return `firm:${s.firmId}`;
     case 'agent':
       return `agent:${s.agentId}`;
+    case 'campus':
+      return `campus:${s.part}`;
   }
 }
 
 /**
- * The subject a key names, or null for anything malformed: an unknown kind, an empty name, or a floor key with no
- * repo or no floor around its first '#'. The floor's id is everything after that '#', so the city's own ids, which
+ * The subject a key names, or null for anything malformed: an unknown kind, an empty name, a floor key with no
+ * repo or no floor around its first '#', or a campus key that names none of its three buildings. The floor's id is everything after that '#', so the city's own ids, which
  * carry their repo and a '#' of their own, round-trip (stage 4 Task 6 found every real floor key refused before).
  */
 export function parseSubject(key: string): Subject | null {
@@ -47,6 +57,8 @@ export function parseSubject(key: string): Subject | null {
       return { kind, firmId: rest };
     case 'agent':
       return { kind, agentId: rest };
+    case 'campus':
+      return isCampusPart(rest) ? { kind, part: rest } : null;
     default:
       return null;
   }
