@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -7,6 +7,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { paths } from '../engine/home.js';
 import {
   acquire,
+  callPaused,
   charge,
   claimLocalForSchool,
   creditEntries,
@@ -177,6 +178,34 @@ test("a stale reading lets one Claude call through to take a fresh reading, once
   sessionReading(NOW + HOUR + 2 * MIN);
   assert.equal(treasury(NOW + HOUR + 3 * MIN).paused, null);
   assert.equal((await acquire('claude:haiku', 'work', PLAN_ESTIMATE, { now: NOW + HOUR + 3 * MIN })).ok, true);
+});
+
+test('only a plan call may be the probe past a stale reading: a run, a school lease or a review never goes out blind', async () => {
+  reading({ at: NOW - 7 * HOUR, five: 30, fiveResets: Math.floor((NOW - 3 * HOUR) / 1000) });
+  sessionReading(NOW - 6 * HOUR, { fiveResets: Math.floor((NOW - 2 * HOUR) / 1000) });
+  const work = await acquire('claude:sonnet', 'work', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(work.ok, false);
+  if (!work.ok) assert.equal(work.reason.reason, 'stale');
+  const school = await acquire('claude:sonnet', 'school', 1, { now: NOW });
+  assert.equal(school.ok, false);
+  if (!school.ok) assert.equal(school.reason.reason, 'stale');
+  assert.equal(callPaused('claude:sonnet', REVIEW_ESTIMATE, NOW)?.reason, 'stale');
+  assert.equal(callPaused('claude:sonnet', PLAN_ESTIMATE, NOW, 'plan'), null);
+  const plan = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(plan.ok, true);
+});
+
+test('a probe is remembered across a restart, so a crash-looping engine does not send one each time', async () => {
+  reading({ at: NOW - 7 * HOUR, five: 30, fiveResets: Math.floor((NOW - 3 * HOUR) / 1000) });
+  sessionReading(NOW - 6 * HOUR, { fiveResets: Math.floor((NOW - 2 * HOUR) / 1000) });
+  const first = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(first.ok, true);
+  // A restart forgets every lease and every counter held in memory; the probe's time is on disk.
+  assert.ok(existsSync(join(paths().usage, 'probe.json')));
+  resetBudget();
+  const again = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW + 5 * MIN });
+  assert.equal(again.ok, false);
+  if (!again.ok) assert.equal(again.reason.reason, 'stale');
 });
 
 test('no probe past a stale reading before any city session has given a reading, or near the hard stop', async () => {

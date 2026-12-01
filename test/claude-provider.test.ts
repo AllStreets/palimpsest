@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import { realSpawner, setSpawner, type SpawnLine, type SpawnOpts, type Spawned } from '../engine/exec.js';
 import { CLI_DISALLOWED_TOOLS, CLI_PERMISSIONS_DENY } from '../engine/market/guard.js';
-import { BUILTIN_PLUGINS, CALL_DENY, CLAUDE_SANDBOX, HOOK_MATCHER, KILL_AFTER_MS, claudeProvider, type ClaudeOptions } from '../engine/market/claude.js';
+import { BUILTIN_PLUGINS, CALL_DENY, CLAUDE_SANDBOX, HOOK_MATCHER, KILL_AFTER_MS, claudeProvider, readingFromRateLimit, type ClaudeOptions } from '../engine/market/claude.js';
 import { spentOn, type AuditInput, type CompleteInput, type RunLogLine, type WorkInput } from '../engine/market/provider.js';
 import { providerFor } from '../engine/market/providers.js';
 import { startEgress } from '../engine/market/egress.js';
@@ -754,9 +754,26 @@ describe('work', () => {
     assert.equal(readings.length, 1);
     const r = readings[0];
     assert.ok(r.at >= before && r.at <= Date.now());
-    assert.deepEqual(r.fiveHour, { usedPercentage: 3, resetsAt: 1796115000 });
-    assert.deepEqual(r.sevenDay, { usedPercentage: 12, resetsAt: 1796490000 });
+    assert.deepEqual(r.fiveHour, { usedPercentage: 3, resetsAt: FIVE_RESETS });
+    assert.deepEqual(r.sevenDay, { usedPercentage: 12, resetsAt: WEEK_RESETS });
     assert.ok(logs.some((l) => /usage reading: 3% of the five-hour window, 12% of the week/.test(l.text)));
+  });
+
+  test('a rate_limit_event out of range gives no reading', () => {
+    const at = 1796100000 * 1000;
+    const ev = (five: number, fiveResets: number, weekResets = 1796490000) => {
+      const e = rateLimitEvent(five, 0.1) as { rate_limit_info: { unifiedWindows: { five_hour: { resetsAt: number }; seven_day: { resetsAt: number } } } };
+      e.rate_limit_info.unifiedWindows.five_hour.resetsAt = fiveResets;
+      e.rate_limit_info.unifiedWindows.seven_day.resetsAt = weekResets;
+      return e as unknown as Record<string, unknown>;
+    };
+    assert.deepEqual(readingFromRateLimit(ev(0.03, 1796115000), at)?.fiveHour, { usedPercentage: 3, resetsAt: 1796115000 });
+    assert.equal(readingFromRateLimit(ev(1.4, 1796115000), at)?.fiveHour?.usedPercentage, 140, 'past a window cap is real');
+    assert.equal(readingFromRateLimit(ev(1.6, 1796115000), at), null, 'utilization over 1.5');
+    assert.equal(readingFromRateLimit(ev(-0.1, 1796115000), at), null, 'negative utilization');
+    assert.equal(readingFromRateLimit(ev(0.03, 1796099000), at), null, 'a reset in the past');
+    assert.equal(readingFromRateLimit(ev(0.03, 1796115000 * 1000), at), null, 'milliseconds, not seconds');
+    assert.equal(readingFromRateLimit(ev(0.03, 1796115000, 1796100000 + 9 * 86400), at), null, 'a reset more than 8 days out');
   });
 
   test('a rate_limit_event without both windows gives no reading', async () => {
@@ -771,17 +788,22 @@ describe('work', () => {
   });
 });
 
+/** The resets a live stream would carry: the five-hour window four hours on, the week three days on (epoch seconds). */
+const FIVE_RESETS = Math.floor(Date.now() / 1000) + 4 * 3600;
+const WEEK_RESETS = Math.floor(Date.now() / 1000) + 3 * 86400;
+
+/** The shape claude 2.1.319 sends (captured from a real call), with the resets above. */
 function rateLimitEvent(five: number, week: number) {
   return {
     type: 'rate_limit_event',
     rate_limit_info: {
       status: 'allowed',
-      resetsAt: 1796115000,
+      resetsAt: FIVE_RESETS,
       rateLimitType: 'five_hour',
       isUsingOverage: false,
       unifiedWindows: {
-        five_hour: { utilization: five, resetsAt: 1796115000, status: 'allowed' },
-        seven_day: { utilization: week, resetsAt: 1796490000, status: 'allowed' },
+        five_hour: { utilization: five, resetsAt: FIVE_RESETS, status: 'allowed' },
+        seven_day: { utilization: week, resetsAt: WEEK_RESETS, status: 'allowed' },
       },
     },
     uuid: 'u-1',

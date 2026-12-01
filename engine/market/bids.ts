@@ -222,7 +222,7 @@ export function openBidding(j: Job, now: number = Date.now()): Job {
 /** Whether any agent the budget held out of the last round could now start a plan call: a window reset, a cap raised or a blocked kind of firm able again. */
 function budgetOpenedFor(agentIds: readonly string[], now: number): boolean {
   const models = new Set(listAgents().filter((a) => agentIds.includes(a.id)).map((a) => a.model));
-  for (const m of models) if (callPaused(m, PLAN_ESTIMATE, now) === null) return true;
+  for (const m of models) if (callPaused(m, PLAN_ESTIMATE, now, 'plan') === null) return true;
   return false;
 }
 

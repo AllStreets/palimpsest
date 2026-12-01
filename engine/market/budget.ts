@@ -37,6 +37,8 @@ import {
   interactiveActive,
   isStale,
   latestReading,
+  lastProbeAt,
+  noteProbeAt,
   sessionReadingAt,
   storedCalibration,
   transcriptTokens,
@@ -354,27 +356,28 @@ function core(now: number): Core {
   };
 }
 
-/** When the last probe past a stale reading was granted (the clock its lease was granted on), or null. */
-let lastProbeAt: number | null = null;
-
 /**
  * Whether a Claude call may go out past a stale reading to take a fresh one
  * (the stale pause otherwise holds every Claude call until he next opens
  * Claude Code, which is exactly while he is away). All of these must hold:
  * - one of the city's own sessions has given a reading before, so the CLI
  *   is known to report his plan (claude.ts readingFromRateLimit);
+ * - it is a plan call (`probe`): a bid's short, tool-less call, never a run,
+ *   a school lease, a review or a judge, so nothing long goes out blind;
  * - no other Claude call is out, so at most one call runs without a reading;
  * - no probe went out in the last PROBE_RETRY_MS (one that brought a reading
- *   back has already ended the pause);
+ *   back has already ended the pause); the time is kept on disk
+ *   (usage.ts lastProbeAt), so a restart does not send another;
  * - both windows, as estimated from the last reading plus the city's spend
  *   and his own transcripts since, inflated per hour of staleness, stay
  *   PROBE_HEADROOM_PCT under the hard stop with this call added.
  * The city cap, the night cap and the hard stop still apply after this.
  */
-function probeOpen(pool: Pool, estimate: number, c: Core): boolean {
-  if (pool !== 'claude' || c.reading === null || sessionReadingAt() === null) return false;
+function probeOpen(pool: Pool, estimate: number, c: Core, probe: boolean): boolean {
+  if (!probe || pool !== 'claude' || c.reading === null || sessionReadingAt() === null) return false;
   for (const r of live) if (r.pool === 'claude') return false;
-  if (lastProbeAt !== null && c.now - lastProbeAt < PROBE_RETRY_MS) return false;
+  const last = lastProbeAt();
+  if (last !== null && c.now - last < PROBE_RETRY_MS) return false;
   const limit = c.settings.hardStopPct - PROBE_HEADROOM_PCT;
   const five = c.fiveHour.estimatedPct + CREDIT_PCT * estimate;
   const week = c.sevenDay.estimatedPct + CREDIT_PCT * estimate * c.weekRatio;
@@ -383,11 +386,15 @@ function probeOpen(pool: Pool, estimate: number, c: Core): boolean {
 
 /** Notes a Claude lease granted past a stale reading: it is the probe. */
 function noteProbe(pool: Pool, c: Core, now: number): void {
-  if (c.stale && pool === 'claude') lastProbeAt = now;
+  if (c.stale && pool === 'claude') noteProbeAt(now);
 }
 
-/** Why a call on `pool` costing `estimate` credits may not start now, or null. */
-function gate(pool: Pool, estimate: number, c: Core): Paused | null {
+/**
+ * Why a call on `pool` costing `estimate` credits may not start now, or
+ * null. `probe`: the call is a plan call, which alone may go out past a
+ * stale reading (probeOpen).
+ */
+function gate(pool: Pool, estimate: number, c: Core, probe = false): Paused | null {
   if (c.stopped) return { reason: 'stopped', detail: 'The stop switch is on.' };
   if (pool === 'api') {
     const api = c.settings.anthropicApi;
@@ -405,7 +412,7 @@ function gate(pool: Pool, estimate: number, c: Core): Paused | null {
     };
   }
   if (pool === 'local') return null;
-  if (c.stale && !probeOpen(pool, estimate, c)) {
+  if (c.stale && !probeOpen(pool, estimate, c, probe)) {
     return {
       reason: 'stale',
       detail: c.reading ? 'The last usage reading is more than five hours old.' : 'No usage reading yet.',
@@ -626,7 +633,7 @@ function drain(pool: Pool): void {
     const now = clockOf(w);
     const c = core(now);
     noteHard(c);
-    const paused = gate(pool, w.estimate, c);
+    const paused = gate(pool, w.estimate, c, true);
     if (paused) {
       w.resolve({ ok: false, reason: paused });
       continue;
@@ -682,7 +689,7 @@ export function acquire(
   const c = core(now);
   noteHard(c);
   const pool = poolOf(model);
-  const paused = gate(pool, estimate, c);
+  const paused = gate(pool, estimate, c, kind === 'plan');
   if (paused) return Promise.resolve({ ok: false, reason: paused });
 
   if (kind === 'school') return acquireSchool(pool, estimate, now, c, opts.waitUntil);
@@ -847,11 +854,13 @@ export function creditEntries(runId: string): RunCredit[] {
  * Why a call on `model` costing `estimate` credits may not start now, or
  * null: the same gate acquire() and Lease.sub() apply, without taking a
  * lease (the reviewer pick reads it before the review takes its sub-lease).
+ * `kind` 'plan' asks for a bid's plan call, which alone may go out past a
+ * stale reading.
  */
-export function callPaused(model: ModelRef, estimate: number, now: number = Date.now()): Paused | null {
+export function callPaused(model: ModelRef, estimate: number, now: number = Date.now(), kind?: 'plan'): Paused | null {
   const c = core(now);
   noteHard(c);
-  return gate(poolOf(model), estimate, c);
+  return gate(poolOf(model), estimate, c, kind === 'plan');
 }
 
 /**
@@ -898,7 +907,8 @@ export function treasury(now: number = Date.now()): TreasuryState {
   const c = core(now);
   noteHard(c);
   const active = interactiveActive(now);
-  const paused = gate('claude', PLAN_ESTIMATE, c);
+  // A bid's plan call: the one call that may still go out past a stale reading, so a probe that may go shows no pause.
+  const paused = gate('claude', PLAN_ESTIMATE, c, true);
   const api = c.settings.anthropicApi;
   const keepAwake = keepAwakeFn ? keepAwakeFn() : { on: c.settings.keepAwake, held: false };
   return {
@@ -936,7 +946,6 @@ export function resetBudget(): void {
   schoolClaims.clear();
   hardStopListeners.length = 0;
   lastHard = null;
-  lastProbeAt = null;
   keepAwakeFn = null;
   sseCount = 0;
   sseLast = null;

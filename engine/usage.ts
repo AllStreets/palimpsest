@@ -329,6 +329,48 @@ function sessionReading(): UsageReading | null {
   }
 }
 
+/** Where the time of the last probe past a stale reading is kept (budget.ts probeOpen). */
+function probePath(): string {
+  return join(paths().usage, 'probe.json');
+}
+
+/**
+ * When the treasury last let a probe out past a stale reading (ms), or null.
+ * Kept on disk so a restart, or an engine that crash-loops, does not send a
+ * probe each time it starts. An unreadable file counts as a probe just now:
+ * the treasury then waits PROBE_RETRY_MS rather than guess.
+ */
+export function lastProbeAt(): number | null {
+  const path = probePath();
+  const held = probeHeld.get(path) ?? null;
+  if (!existsSync(path)) return held;
+  let onDisk: number;
+  try {
+    const v = (JSON.parse(readFileSync(path, 'utf8')) as { at?: unknown }).at;
+    onDisk = typeof v === 'number' && Number.isFinite(v) ? v : Date.now();
+  } catch {
+    onDisk = Date.now();
+  }
+  return held === null ? onDisk : Math.max(held, onDisk);
+}
+
+/** The last probe noted by this process, by file: a write that failed still holds the probe back for as long as the engine lives. */
+const probeHeld = new Map<string, number>();
+
+/** Records that a probe went out at `at` (ms). */
+export function noteProbeAt(at: number): void {
+  const path = probePath();
+  probeHeld.set(path, at);
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    mkdirSync(paths().usage, { recursive: true });
+    writeFileSync(tmp, `${JSON.stringify({ at })}\n`);
+    renameSync(tmp, path);
+  } catch {
+    rmSync(tmp, { force: true });
+  }
+}
+
 /** When the last reading from one of the city's own Claude sessions was taken (ms), or null when none ever was. */
 export function sessionReadingAt(): number | null {
   return sessionReading()?.at ?? null;
@@ -336,7 +378,13 @@ export function sessionReadingAt(): number | null {
 
 /** The newest usage reading: his hook's (`hookReading`) or the city's own sessions', whichever was taken later. */
 export function latestReading(): UsageReading | null {
-  const hook = withResetWindows(hookReading());
+  let hook: UsageReading | null;
+  try {
+    hook = withResetWindows(hookReading());
+  } catch {
+    // A usage folder that cannot be read is no reading (so stale), never a throw out of the treasury's gate.
+    hook = null;
+  }
   const session = sessionReading();
   if (!session) return hook;
   if (!hook) return session;
@@ -344,7 +392,7 @@ export function latestReading(): UsageReading | null {
 }
 
 /** How soon after a window's reset his statusline may leave that window out of a reading. */
-const RESET_GAP_MS = 10 * 60 * 1000;
+const RESET_GAP_MS = 2 * 60 * 1000;
 
 /**
  * Fills a window his statusline left out because it had only just reset.
@@ -452,12 +500,18 @@ export function projectsDir(): string {
   return checkedProjectsDir(process.env.PALIMPSEST_CLAUDE_PROJECTS ?? realProjectsRoot());
 }
 
-/** Every reading in readings.jsonl taken at or after `sinceMs`, oldest first. Unparseable lines are skipped. */
+/** Every reading in readings.jsonl taken at or after `sinceMs`, oldest first. Unparseable lines are skipped; a file that cannot be read gives none. */
 export function readings(sinceMs: number): UsageReading[] {
   const path = join(paths().usage, 'readings.jsonl');
   if (!existsSync(path)) return [];
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return [];
+  }
   const out: UsageReading[] = [];
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
+  for (const line of text.split('\n')) {
     if (line.trim() === '') continue;
     try {
       const r = mapRecord(JSON.parse(line) as RawRecord);

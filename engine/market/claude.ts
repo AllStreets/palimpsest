@@ -177,7 +177,9 @@ const now = () => new Date().toISOString();
  * emits one when a session starts and whenever the limits change): each
  * window of `rate_limit_info.unifiedWindows` has `utilization` (a fraction,
  * read from the anthropic-ratelimit-unified headers his statusline also
- * reads) and `resetsAt` (epoch seconds). Null unless both windows are whole.
+ * reads) and `resetsAt` (epoch seconds). Null unless both windows are whole
+ * and in range: utilization from 0 to 1.5 (past 1 when use runs past a cap),
+ * resetsAt in the future and within 8 days of `at` (ms).
  */
 export function readingFromRateLimit(e: Record<string, unknown>, at: number): UsageReading | null {
   const info = e.rate_limit_info;
@@ -187,8 +189,10 @@ export function readingFromRateLimit(e: Record<string, unknown>, at: number): Us
   const one = (w: unknown) => {
     if (!w || typeof w !== 'object') return null;
     const { utilization, resetsAt } = w as { utilization?: unknown; resetsAt?: unknown };
-    if (typeof utilization !== 'number' || !Number.isFinite(utilization) || utilization < 0) return null;
-    if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt) || resetsAt <= 0) return null;
+    if (typeof utilization !== 'number' || !Number.isFinite(utilization) || utilization < 0 || utilization > 1.5) return null;
+    if (typeof resetsAt !== 'number' || !Number.isFinite(resetsAt)) return null;
+    const resetMs = resetsAt * 1000;
+    if (resetMs <= at || resetMs > at + 8 * 24 * 3600_000) return null;
     return { usedPercentage: Math.round(utilization * 100 * 1e6) / 1e6, resetsAt };
   };
   const fiveHour = one((windows as Record<string, unknown>).five_hour);

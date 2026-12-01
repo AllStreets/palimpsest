@@ -630,3 +630,21 @@ test('a window left out long after its last reset, or one that never reset, stay
   writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify(early)}\n`);
   assert.equal(latestReading()?.fiveHour, null);
 });
+
+test('three minutes past the reset is already too late to assume the left-out window reset', () => {
+  const reset = Math.floor(Date.UTC(2026, 10, 20, 1, 50, 0) / 1000);
+  const week = { used_percentage: 70, resets_at: 1795280400 };
+  mkdirSync(join(tempDir, 'usage'), { recursive: true });
+  const full = { at: reset - 12 * 60, rate_limits: { five_hour: { used_percentage: 12, resets_at: reset }, seven_day: week } };
+  const late = { at: reset + 3 * 60, rate_limits: { seven_day: week } };
+  writeFileSync(join(tempDir, 'usage', 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(late)}\n`);
+  writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify(late)}\n`);
+  assert.equal(latestReading()?.fiveHour, null);
+});
+
+test('readings.jsonl that cannot be read is no readings, never a throw', () => {
+  mkdirSync(join(tempDir, 'usage', 'readings.jsonl'), { recursive: true });
+  assert.deepEqual(readings(0), []);
+  writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify({ at: 1795000000, rate_limits: { seven_day: { used_percentage: 3, resets_at: 1795280400 } } })}\n`);
+  assert.equal(latestReading()?.fiveHour, null);
+});
