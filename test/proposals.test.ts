@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 
-import { installProposals, proposeAgain, proposeFromAudit } from '../engine/audit/proposals.js';
+import { NESTED_SANDBOX, installProposals, proposeAgain, proposeFromAudit } from '../engine/audit/proposals.js';
 import { audit as storedAudit, saveAudit } from '../engine/audit/store.js';
 import { openDb } from '../engine/db.js';
 import { emit, subscribe } from '../engine/events.js';
@@ -133,6 +133,18 @@ function moveTo(j: Job, to: JobStatus): Job {
 }
 
 // ---------------------------------------------------------------- posting
+
+test('a finding that names sandbox-exec gets the nested-sandbox line, and one that does not gets none', () => {
+  const a = auditOf([
+    gap('Runs jobs under sandbox-exec', 'MISSING'),
+    gap('Profiles are checked', 'MISSING', { proposal: proposalOf('Profiles are checked', { acceptance: ['A test loads the Seatbelt profile.'] }) }),
+    gap('Exports CSV', 'MISSING'),
+  ]);
+  const [flagged, byAcceptance, plainJob] = proposeFromAudit(a);
+  assert.ok(flagged.body.includes(NESTED_SANDBOX));
+  assert.ok(byAcceptance.body.includes(NESTED_SANDBOX));
+  assert.ok(!plainJob.body.includes(NESTED_SANDBOX));
+});
 
 test('an audit with three gaps posts three proposed jobs with the marker, the tier\'s value and the finding\'s evidence in the body', () => {
   const events: string[] = [];

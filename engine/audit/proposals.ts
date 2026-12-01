@@ -17,6 +17,17 @@ import { audit as storedAudit, saveAudit } from './store.js';
 /** The line a body carries when a merged job's claim is still missing or broken. */
 export const PROPOSED_AGAIN = 'proposed again: the merge did not close it';
 
+/** The line a body carries when the job's tests would start their own sandbox. */
+export const NESTED_SANDBOX = 'The city cannot test this: its tests need a nested sandbox.';
+
+const SANDBOX_WORDS = /sandbox-exec|seatbelt|sandbox[ -]profile/i;
+
+/** True when the claim, the evidence or the acceptance names sandbox-exec, seatbelt or a sandbox profile. */
+function needsNestedSandbox(f: Finding): boolean {
+  const texts = [f.claim, ...f.evidence.map((e) => e.note ?? ''), ...(f.proposal?.acceptance ?? [])];
+  return texts.some((t) => SANDBOX_WORDS.test(t));
+}
+
 /** The verdicts under which a merged key is proposed once more. */
 const STILL_OPEN = new Set(['MISSING', 'BROKEN']);
 
@@ -90,6 +101,7 @@ function bodyOf(f: Finding, again: boolean): string {
   const lines: string[] = [];
   if (again) lines.push(PROPOSED_AGAIN, '');
   lines.push(`Claim: "${plain(f.claim, 400)}" (${redact(where)})`, `Verdict: ${f.verdict}${f.tested ? ', tested' : ', untested'}`, '');
+  if (needsNestedSandbox(f)) lines.push(NESTED_SANDBOX, '');
   lines.push('Evidence:');
   for (const e of f.evidence) {
     const at = e.line === null ? e.file : `${e.file}:${e.line}`;
