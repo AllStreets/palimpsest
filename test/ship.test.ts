@@ -719,6 +719,80 @@ test('a direct push that goes through again forgets the protected main', async (
   assert.equal(getRepo(FULL)?.protectedBranch ?? null, null);
 });
 
+/** The run's PR waited for him because main moved since its checks ran: no merge, a plain note. */
+function assertWaitsForMovedMain(ready: { run: Run; job: Job }, out: Run): void {
+  assert.equal(ghCalls.filter((a) => a[1] === 'merge').length, 0, 'nobody checked the change on top of the new main, so the city does not merge it');
+  assert.equal(out.outcome, null);
+  assert.equal(out.stage, 'waiting');
+  assert.equal(out.prNumber, 12);
+  assert.equal(storedJob(ready.job.id)?.status, 'waiting');
+  assert.equal(earnedFloors(TOWER)[0]?.earned?.state, 'waiting');
+  const notes = kinds('run.note').filter((e) => e.data.runId === ready.run.id && !e.data.internal);
+  assert.ok(notes.some((n) => /main moved since the checks ran, so the change waits for you/.test(String(n.data.note))));
+  for (const n of notes) assert.doesNotMatch(String(n.data.note), /—|--/);
+}
+
+test('a repo known to protect main does not merge the PR when main moved past the inspected base', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at: new Date().toISOString(), detail: 'GH006' } });
+  pushElsewhere(ready.remote, 'later');
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assertWaitsForMovedMain(ready, out);
+});
+
+test('a first refusal by a protected main does not merge the PR when main moved after the recheck', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  let moved = false;
+  gitAnswer = (args) => {
+    const a = GH006(args);
+    if (a && !moved) {
+      moved = true;
+      pushElsewhere(ready.remote, 'after-recheck');
+    }
+    return a;
+  };
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.ok(moved);
+  assert.equal(getRepo(FULL)?.protectedBranch?.branch, 'main');
+  assertWaitsForMovedMain(ready, out);
+});
+
+test('a repository rule that is not branch protection is named and not remembered as protection', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  let mainPushes = 0;
+  gitAnswer = (args) =>
+    args.includes('push') && args.some((a) => a.endsWith(':refs/heads/main'))
+      ? (mainPushes++,
+        {
+          stdout: `!\t${args.at(-1)}\t[remote rejected] (push declined due to repository rule violations)\n`,
+          stderr: 'remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - Commits must have verified signatures.\nerror: failed to push some refs\n',
+          code: 1,
+        })
+      : null;
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.equal(mainPushes, 1, 'a rule refusal is not tried again');
+  assert.equal(getRepo(FULL)?.protectedBranch ?? null, null);
+  assert.equal(ghCalls.filter((a) => a[1] === 'merge').length, 0);
+  assert.equal(out.stage, 'waiting');
+  const notes = kinds('run.note').filter((e) => e.data.runId === ready.run.id && !e.data.internal);
+  assert.ok(notes.some((n) => /Commits must have verified signatures/.test(String(n.data.note))), 'the note names the rule');
+  for (const n of notes) assert.doesNotMatch(String(n.data.note), /—|--/);
+});
+
+test('a GH013 ruleset that requires a pull request counts as protection', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  gitAnswer = (args) =>
+    args.includes('push') && args.some((a) => a.endsWith(':refs/heads/main'))
+      ? {
+          stdout: `!\t${args.at(-1)}\t[remote rejected] (push declined due to repository rule violations)\n`,
+          stderr: 'remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - Changes must be made through a pull request.\nerror: failed to push some refs\n',
+          code: 1,
+        }
+      : null;
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.equal(out.outcome, 'merged');
+  assert.equal(getRepo(FULL)?.protectedBranch?.branch, 'main');
+});
+
 test('a revert halts the repo and marks the floor', async () => {
   const { remote, job, run: r } = await shipPr();
   // He merges the PR on GitHub (a merge commit), then reverts it.

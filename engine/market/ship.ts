@@ -28,8 +28,11 @@
  * or check) is not tried again: the repo is remembered as protected (for
  * PROTECTED_RECHECK_MS, or until a direct push goes through), the PR is
  * opened and the city merges it itself (`gh pr merge --squash`, or a merge
- * commit where squashes are not allowed). When GitHub refuses that merge
- * too, the PR waits for him with a plain note saying why. Any other
+ * commit where squashes are not allowed), only while the default branch is
+ * still the tip the change was checked on (else it waits for him). When
+ * GitHub refuses that merge too, the PR waits for him with a plain note
+ * saying why. A GH013 rule that asks for no pull request is named in a note
+ * and not remembered as protection. Any other
  * rejection (the branch moved) fetches and tries once more, then goes up as
  * a PR that waits for him; so does a push that failed outright. A merge
  * that conflicts or a recheck that fails falls back to a PR. Nothing is ever
@@ -245,19 +248,26 @@ function pushEnv(): Record<string, string> {
   };
 }
 
-type PushResult = { ok: true } | { ok: false; rejected: boolean; protected: boolean; rule: string | null; detail: string };
+type PushResult = { ok: true } | { ok: false; rejected: boolean; protected: boolean; ruled: boolean; rule: string | null; detail: string };
 
 /**
- * GitHub refusing a push because the branch is protected: GH006 (branch
- * protection), GH013 (a ruleset), or the rule it names (changes only through
- * a pull request, a required review, a required status check).
+ * GitHub refusing a push because the branch takes changes only through a
+ * pull request: GH006 (branch protection), a protected branch named as such,
+ * or a rule (of a protection or a GH013 ruleset) that asks for a pull
+ * request, a review or a status check. A GH013 refusal for anything else (a
+ * signature rule, a secret) is not protection.
  */
-const PROTECTED = /\bGH006\b|\bGH013\b|protected branch|Changes must be made through a pull request|required status checks?\b|status checks? (?:is|are) (?:expected|required)|approving reviews? (?:is|are) required|Repository rule violations/i;
+const PROTECTED = /\bGH006\b|protected branch|Changes must be made through a pull request|required status checks?\b|status checks? (?:is|are) (?:expected|required)|approving reviews? (?:is|are) required/i;
+/** GitHub refusing a push under a repository rule (GH013, a ruleset). */
+const RULED = /\bGH013\b|Repository rule violations/i;
 
-/** The rule GitHub named for refusing a push to a protected branch, in its own words. */
-function protectionRule(detail: string): string {
-  const rule = /Changes must be made through a pull request|At least \d+ approving reviews? (?:is|are) required[^.]*|\d+ of \d+ required status checks?[^.]*|Required status checks?[^.]*/i.exec(detail);
-  return rule ? rule[0].trim() : 'the branch is protected';
+/** The rule GitHub named for refusing a push, in its own words. */
+function refusalRule(text: string, fallback: string): string {
+  const known = /Changes must be made through a pull request|At least \d+ approving reviews? (?:is|are) required[^.]*|\d+ of \d+ required status checks?[^.]*|Required status checks?[^.]*/i.exec(text);
+  if (known) return known[0].trim();
+  // GitHub lists each broken rule on its own line: `remote: - <rule>`.
+  const listed = /^remote:\s*-\s+(.+?)\.?\s*$/m.exec(text);
+  return listed ? listed[1].trim().slice(0, 160) : fallback;
 }
 
 /** Words for his screen and the ledger: no em or en dashes and no double hyphens. */
@@ -308,7 +318,9 @@ async function push(ship: string, runRoot: string, url: string, refspecs: string
   const text = `${r.stdout}\n${r.stderr}`;
   const rejected = /\[rejected\]|non-fast-forward|fetch first|\[remote rejected\]/.test(text);
   const prot = rejected && PROTECTED.test(text);
-  return { ok: false, rejected, protected: prot, rule: prot ? protectionRule(text) : null, detail: text.trim().split('\n').slice(-4).join(' ').slice(0, 500) };
+  const ruled = rejected && !prot && RULED.test(text);
+  const rule = prot ? refusalRule(text, 'the branch is protected') : ruled ? refusalRule(text, 'a repository rule') : null;
+  return { ok: false, rejected, protected: prot, ruled, rule, detail: text.trim().split('\n').slice(-4).join(' ').slice(0, 500) };
 }
 
 /** Deletes the city's own branch on the remote, best effort. */
@@ -498,7 +510,22 @@ class Fallback {
     readonly why: string,
     readonly protectedMain = false,
     readonly noteIt = false,
+    /** The default branch's tip the merge was rechecked on, when there was one. */
+    readonly tip: string | null = null,
   ) {}
+}
+
+/** The default branch's tip on GitHub now (the mirror synced first), or null when it cannot be read. */
+async function defaultTip(repo: Repo, log: (t: string) => void): Promise<string | null> {
+  try {
+    await syncMirror(repo.fullName);
+    const r = await getRunner()('git', [...ENGINE_GIT_FLAGS, '-C', mirrorDir(repo.fullName), 'rev-parse', '--verify', '--end-of-options', `refs/heads/${repo.defaultBranch}^{commit}`], { timeoutMs: 60_000, env: mirrorReadEnv() });
+    const sha = r.stdout.trim();
+    return r.code === 0 && SHA.test(sha) ? sha : null;
+  } catch (err) {
+    log(`could not read ${repo.defaultBranch} on ${repo.fullName}: ${errText(err)}`);
+    return null;
+  }
 }
 
 /**
@@ -533,11 +560,18 @@ async function mergeOwnPR(r: Run, job: Job, repo: Repo, pr: { number: number; ur
     log(`could not read the merge of #${pr.number}: ${errText(err)}`);
   }
   const at = iso();
-  const floor = layJobFloors(r, job, { kind: 'pr', refs: [`#${pr.number}`], url: pr.url, lines, state: 'lit', at });
-  record('merge.detected', { jobId: job.id, runId: r.id, repo: repo.fullName, pr: pr.number, prUrl: pr.url, mergeSha, mergedAt: at, size: floor.size, byCity: true, style: res.style, at });
   const note = `merged PR #${pr.number} by itself with a ${res.style === 'squash' ? 'squash' : 'merge commit'}: ${repo.defaultBranch} is protected and takes changes only through a pull request`;
-  record('run.note', { runId: r.id, jobId: job.id, repo: repo.fullName, note, pr: pr.number, prUrl: pr.url, mergeSha, at });
-  transition(storedJob(job.id) ?? job, 'merged', { floorId: floor.id }, { prUrl: pr.url, summary: r.summary ?? undefined });
+  // The change has landed on GitHub: whatever of the bookkeeping fails, the job still moves to merged.
+  let floorId: string | null = null;
+  try {
+    const floor = layJobFloors(r, job, { kind: 'pr', refs: [`#${pr.number}`], url: pr.url, lines, state: 'lit', at });
+    floorId = floor.id;
+    record('merge.detected', { jobId: job.id, runId: r.id, repo: repo.fullName, pr: pr.number, prUrl: pr.url, mergeSha, mergedAt: at, size: floor.size, byCity: true, style: res.style, at });
+    record('run.note', { runId: r.id, jobId: job.id, repo: repo.fullName, note, pr: pr.number, prUrl: pr.url, mergeSha, at });
+  } catch (err) {
+    log(`the merge of #${pr.number} landed, but its floors or ledger rows could not be written: ${errText(err)}`);
+  }
+  transition(storedJob(job.id) ?? job, 'merged', floorId ? { floorId } : {}, { prUrl: pr.url, summary: r.summary ?? undefined });
   log(note);
   return { ...r, prNumber: pr.number, prUrl: pr.url, mergeSha, stage: 'done', outcome: 'merged', endedReason: null };
 }
@@ -600,8 +634,11 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   // A default branch that takes changes only through a pull request: past the same gates, the city
   // opens the PR and merges it itself, as push mode would have merged it.
   let mergeIt = false;
+  // The default branch's tip the change was checked on: the inspection's base, or the tip push mode rechecked.
+  let checkedTip: string | null = null;
   if (pushGate && knownProtected(repo)) {
     mergeIt = true;
+    checkedTip = base;
     note = `${repo.defaultBranch} is protected, so push mode opens a PR and merges it`;
     log(`${note} (found ${repo.protectedBranch?.at ?? 'earlier'})`);
   } else if (pushGate) {
@@ -609,6 +646,7 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
     if (!(out instanceof Fallback)) return out;
     note = out.why;
     mergeIt = out.protectedMain;
+    checkedTip = out.tip;
     log(`${out.why}; this change goes up as a PR`);
     if (out.noteIt) record('run.note', { runId: r.id, jobId: job.id, repo: repo.fullName, note: plain(`${out.why}; this change goes up as a PR`), at: iso() });
   }
@@ -627,8 +665,17 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
 
   if (mergeIt) {
     stop();
-    const merged = await mergeOwnPR(r, job, repo, pr, lines, log);
-    if (merged) return merged;
+    // The city merges only what was checked: the change on the tip the checks ran on. A main that moved
+    // since makes a combination nobody tested, so that PR waits for him.
+    const now = await defaultTip(repo, log);
+    if (checkedTip && now === checkedTip) {
+      const merged = await mergeOwnPR(r, job, repo, pr, lines, log);
+      if (merged) return merged;
+    } else {
+      const why = `${repo.defaultBranch} moved since the checks ran, so the change waits for you`;
+      log(`${why} (checked on ${checkedTip?.slice(0, 7) ?? 'an unknown tip'}, now ${now?.slice(0, 7) ?? 'unreadable'})`);
+      record('run.note', { runId: r.id, jobId: job.id, repo: repo.fullName, note: why, pr: pr.number, prUrl: pr.url, checkedTip, tip: now, at: iso() });
+    }
   }
   // The PR waits on him: the master's guess is written down before he decides (Phase 4 ruling 15), and never stops the PR.
   notePending(storedJob(job.id) ?? job, { ...r, prNumber: pr.number, prUrl: pr.url }, Date.now(), inspection);
@@ -719,8 +766,10 @@ async function pushMode(
     if (res.protected) {
       // GitHub takes changes to this branch only through a pull request: no retry, and the next ship goes straight there.
       rememberProtected(repo.fullName, def, res.rule ?? 'the branch is protected', log);
-      return new Fallback(`${def} is protected (${plain(res.rule ?? 'the branch is protected')}), so push mode opens a PR and merges it`, true);
+      return new Fallback(`${def} is protected (${plain(res.rule ?? 'the branch is protected')}), so push mode opens a PR and merges it`, true, false, tip);
     }
+    // A repository rule that is not about pull requests (signatures, a secret): trying again cannot help, and it is no protection to remember.
+    if (res.ruled) return new Fallback(plain(`GitHub refused the push to ${def} under a repository rule (${res.rule ?? 'a repository rule'})`), false, true);
     // Not refused, just failed (the network, a timeout): the finished work still goes up as a PR.
     if (!res.rejected) return new Fallback(plain(`the push to ${def} failed (${res.detail.slice(0, 200)})`), false, true);
   }

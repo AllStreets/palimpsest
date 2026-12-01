@@ -414,7 +414,7 @@ const STYLE_REFUSED = /(?:Squash merges|Merge commits|Rebase merges) are not all
 export type MergeStyle = 'squash' | 'merge';
 
 /** GitHub still working out whether a fresh PR can merge. */
-const MERGE_NOT_READY = /still being processed|mergeable state is unknown|try again/i;
+const MERGE_NOT_READY = /still being processed|mergeable state is unknown/i;
 const MERGE_RETRY_MS = 5_000;
 
 /**
@@ -439,23 +439,26 @@ export async function mergeCityPR(
   if (refused) return { merged: false, detail: refused };
   let detail = '';
   let waited = false;
-  for (let i = 0; i < 2; i++) {
-    const style: MergeStyle = i === 0 ? 'squash' : 'merge';
+  const attempt = async (style: MergeStyle): Promise<boolean> => {
     const args = ['pr', 'merge', String(number), '--repo', fullName, `--${style}`, '--match-head-commit', headSha, `--subject=${msg.subject}`, `--body=${msg.body}`];
     let result: { stdout: string; stderr: string; code: number };
     try {
       result = await getRunner()('gh', args, { timeoutMs: TIMEOUT_MS });
     } catch (err) {
-      return { merged: false, detail: classifySpawnError(err).message };
+      detail = classifySpawnError(err).message;
+      return false;
     }
-    if (result.code === 0) return { merged: true, style };
+    if (result.code === 0) return true;
     detail = `${result.stderr}\n${result.stdout}`.trim().split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' ').slice(0, 300);
-    // A PR opened a moment ago may not have its mergeability worked out yet: one more try, a few seconds on.
+    return false;
+  };
+  for (const style of ['squash', 'merge'] as const) {
+    if (await attempt(style)) return { merged: true, style };
+    // A PR opened a moment ago may not have its mergeability worked out yet: the same style once more, a few seconds on.
     if (!waited && MERGE_NOT_READY.test(detail)) {
       waited = true;
-      i--;
       await new Promise((ok) => setTimeout(ok, MERGE_RETRY_MS));
-      continue;
+      if (await attempt(style)) return { merged: true, style };
     }
     if (!STYLE_REFUSED.test(detail)) break;
   }
