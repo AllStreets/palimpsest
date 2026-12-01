@@ -197,8 +197,9 @@ test('openBidding opens a window of bidWindowSec and eligibleAgents filters by f
 });
 
 test('a boastful firm loses to a calibrated one at the same price', async () => {
-  history('boast', 'boaster', 0.9, false);
-  history('calm', 'steady', 0.6, true);
+  // A full window each, so the record is the agents' own with no new agent prior.
+  history('boast', 'boaster', 0.9, false, 20);
+  history('calm', 'steady', 0.6, true, 20);
   addAgent('boaster', 'boast', 'ollama:qwen');
   addAgent('steady', 'calm', 'ollama:qwen');
   script({ boaster: { price: 30, confidence: 0.95 }, steady: { price: 30, confidence: 0.7 } });
@@ -231,9 +232,9 @@ test('a bid is calibrated by its agent’s own record, not its firm’s: the Spa
   // Anselm is charged the new agent overclaim of 0.15: 0.8 * 0.85 = 0.68, and 0.68 * 60 - 25 = 15.8.
   assert.equal(of('anselm').calibrated, 0.68);
   assert.equal(of('anselm').ev, 15.8);
-  // Wren is charged his own record, 0.9.
-  assert.equal(of('wren').calibrated, 0.09);
-  // Oskar's own three: (0.9 - 0) + 2 * (0.9 - 1), over 3, is 0.233...; 0.9 * 0.7667 * 60 - 45 is negative.
+  // Wren is charged his own record of ten failures at 0.9, weighed with three bids' worth of 0.15: 9.45 / 13.
+  assert.equal(of('wren').calibrated, 0.245769231);
+  // Oskar's own three average 0.2333; with the prior, 1.15 / 6 = 0.1917, and 0.9 * 0.8083 * 60 - 45 is negative.
   assert.ok(of('oskar').ev < 0);
   const chosen = award(job(j.id) as Job, NOW + 1);
   assert.equal(chosen?.agentId, 'anselm');

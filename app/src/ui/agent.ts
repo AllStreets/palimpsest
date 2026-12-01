@@ -1,3 +1,4 @@
+import { NEW_AGENT_OVERCLAIM, OVERCLAIM_WINDOW, OWN_RECORD_WEIGHT } from '../../../shared/market-rules';
 import type { Agent, AgentDetail, FirmView, Job, RunView } from '../../../shared/types';
 import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
@@ -338,9 +339,9 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
       el(
         'p',
         'cal-said',
-        c.samples >= 3
-          ? `${first} has had ${plural(c.samples, 'bid')} resolved. When ${first} says 80% sure, the city reckons ${trimmed}%${c.overclaim > 0 ? `: ${first} has claimed ${Math.round(c.overclaim * 100)} points more than the record shows` : `, since ${first}’s record bears out what is claimed`}.`
-          : `${first} has ${c.samples ? `only ${plural(c.samples, 'bid')}` : 'no bids'} resolved, so every claim is trimmed by ${Math.round(c.overclaim * 100)}% until there are three. ${firm}’s record is not charged to ${first}.`,
+        c.samples === 0
+          ? `${first} has no bids resolved yet, so every claim is trimmed by ${Math.round(NEW_AGENT_OVERCLAIM * 100)}% until the record says otherwise. ${firm}’s record is not charged to ${first}.`
+          : `${first} has had ${plural(c.samples, 'bid')} resolved. When ${first} says 80% sure, the city reckons ${trimmed}%${c.overclaim > 0 ? `, a trim of ${Math.round(c.overclaim * 100)} points` : `, since ${first}’s record bears out what is claimed`}.${c.samples < OVERCLAIM_WINDOW ? ` Until there are ${OVERCLAIM_WINDOW}, the record is weighed with a new agent’s ${Math.round(NEW_AGENT_OVERCLAIM * 100)}% trim, counted as ${OWN_RECORD_WEIGHT} more bids.` : ''}`,
       ),
     );
     if (d.firm) {

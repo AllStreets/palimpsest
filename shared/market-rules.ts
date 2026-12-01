@@ -70,8 +70,12 @@ export function tierFromLabels(labels: string[], base = 'palimpsest'): Tier | nu
 export const NEW_AGENT_OVERCLAIM = 0.15;
 /** How many of an agent's (or a firm's) most recent resolved bids its overclaim is measured over. */
 export const OVERCLAIM_WINDOW = 20;
-/** The fewest resolved bids of its own an agent needs before the award trims its confidence by its own record (Dec 1). */
-export const OWN_RECORD_MIN = 3;
+/**
+ * How many resolved bids' worth the new agent overclaim counts for in an
+ * agent's own overclaim, until it has OVERCLAIM_WINDOW of its own (Dec 1):
+ * the record moves the trim one bid at a time, never all at once.
+ */
+export const OWN_RECORD_WEIGHT = 3;
 
 export const START_BALANCE = 300;
 export const HIRE_FEE = 80;
@@ -132,14 +136,27 @@ export function expectedValue(calibratedP: number, value: number, price: number)
 /**
  * Mean of (confidence - outcome) over the last OVERCLAIM_WINDOW resolved bids
  * (oldest first, most recent last), clamped to [0, 1]. NEW_AGENT_OVERCLAIM
- * when there are fewer than `min` (an agent's own bids are read with
- * OWN_RECORD_MIN; a firm's, for its page, with 1).
+ * when there are none. A firm's, for its page.
  */
-export function overclaimOf(resolved: Array<{ confidence: number; passed: boolean }>, min = 1): number {
-  if (resolved.length === 0 || resolved.length < min) return NEW_AGENT_OVERCLAIM;
+export function overclaimOf(resolved: Array<{ confidence: number; passed: boolean }>): number {
   const recent = resolved.slice(-OVERCLAIM_WINDOW);
+  if (recent.length === 0) return NEW_AGENT_OVERCLAIM;
   const sum = recent.reduce((s, r) => s + (r.confidence - (r.passed ? 1 : 0)), 0);
   return tidy(clamp01(sum / recent.length));
+}
+
+/**
+ * An agent's own overclaim, which the award trims its bids by (Dec 1): with
+ * n of its own resolved bids under OVERCLAIM_WINDOW, (n * mean + k *
+ * NEW_AGENT_OVERCLAIM) / (n + k) with k = OWN_RECORD_WEIGHT, so a new agent
+ * starts at NEW_AGENT_OVERCLAIM and its record takes over one bid at a time;
+ * with a full window, overclaimOf of its last OVERCLAIM_WINDOW.
+ */
+export function agentOverclaimOf(resolved: Array<{ confidence: number; passed: boolean }>): number {
+  const mean = overclaimOf(resolved);
+  const n = Math.min(resolved.length, OVERCLAIM_WINDOW);
+  if (n >= OVERCLAIM_WINDOW) return mean;
+  return tidy((n * mean + OWN_RECORD_WEIGHT * NEW_AGENT_OVERCLAIM) / (n + OWN_RECORD_WEIGHT));
 }
 
 /** score = 0.5 * passRate + 0.3 * (1 - brier) + 0.2 * durability, each unknown term at 0.5 (ruling 5). */

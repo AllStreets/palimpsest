@@ -112,17 +112,18 @@ test('calibration is each agent’s own: a new agent is not charged its firm’s
     record('run.ended', { run: { jobId, outcome: 'failed' } });
   }
   assert.equal(reputation('sparrow').overclaim, 0.9, 'the firm’s record stands, for its page');
-  assert.deepEqual(agentCalibration('wren-sparrow'), { agentId: 'wren-sparrow', overclaim: 0.9, samples: 4 });
+  // Wren's own four failures at 0.9, weighed with three bids' worth of 0.15: 4.05 / 7.
+  assert.deepEqual(agentCalibration('wren-sparrow'), { agentId: 'wren-sparrow', overclaim: 0.578571429, samples: 4 });
   // Anselm, hired today, has no record of his own: he is charged the new agent overclaim, not his firm's.
   assert.deepEqual(agentCalibration('anselm-rook'), { agentId: 'anselm-rook', overclaim: 0.15, samples: 0 });
 
-  // Two resolved bids are not yet a record; the third is.
+  // Each merge at 0.8 pulls his trim down a step: 0.45 / 4, 0.45 / 5, 0.45 / 6.
   for (let i = 0; i < 3; i++) {
     const jobId = `job-a${i}`;
     record('job.awarded', { jobId, chosen: bid(jobId, 'sparrow', 'anselm-rook', 0.8), considered: [], satOut: [], why: '' });
     record('merge.detected', { jobId, runId: `run-a${i}`, size: 'medium' });
     const c = agentCalibration('anselm-rook');
     assert.equal(c.samples, i + 1);
-    assert.equal(c.overclaim, i < 2 ? 0.15 : 0);
+    assert.equal(c.overclaim, [0.1125, 0.09, 0.075][i]);
   }
 });

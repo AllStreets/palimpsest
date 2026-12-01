@@ -119,7 +119,7 @@ import { schoolRoster } from '../school/roster.js';
 import { PINS, type TrainerStatus } from '../school/trainer-env.js';
 import { voyages as storedVoyages } from '../school/voyage-table.js';
 import { AGREE, ARENA, COMMISSION, itemKey, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
-import { agentCalibration, reputation } from './reputation.js';
+import { agentCalibration, reputation, reputationLog, resolvedBids, type Resolved } from './reputation.js';
 import { localDay, writeDailyReport } from './report.js';
 import { haltRepo, listRuns, run as storedRun } from './runs.js';
 import { agentFloorId, layJobFloors, layScar, pollPRs, repoFloorId, repoTowerId, resetShipping } from './ship.js';
@@ -143,6 +143,13 @@ const sha = (seed: string) => createHash('sha1').update(seed).digest('hex');
 const round2 = (x: number) => Math.round(x * 100) / 100;
 
 const TIER_SIZE: Record<Tier, FloorSize> = { low: 'small', normal: 'medium', high: 'large' };
+
+/** The ledger as reputation reads it, resolved once: what one bid, or one round of them, calibrates against. */
+type Book = { log: ReturnType<typeof reputationLog>; resolved: Resolved[] };
+function ledgerBook(): Book {
+  const log = reputationLog();
+  return { log, resolved: resolvedBids(log) };
+}
 const SITE_OF: Record<RunStage, SiteStage> = {
   preparing: 'crane',
   installing: 'crane',
@@ -575,13 +582,13 @@ class Pipeline {
    * outside the job's current round (after its close, or on a job no longer
    * bidding) is refused before anything is charged.
    */
-  bid(j: Job, a: Agent, price: number, confidence: number, plan: string = this.plan(a, j), now: number = Date.now()): Bid {
+  bid(j: Job, a: Agent, price: number, confidence: number, plan: string = this.plan(a, j), now: number = Date.now(), book: Book = ledgerBook()): Bid {
     const round = storedJob(j.id);
     if (!roundOpen(round, now)) throw new Error(`sample economy: ${a.id}'s bid on ${j.title} is outside its round (${round?.status ?? 'gone'}, closing ${round?.bidsCloseAt ?? 'never'})`);
     const cost = modelCost(a.model).bid * (a.workflow.shape === 'vote' ? a.workflow.n ?? 3 : 1);
     const charged = charge({ runId: null, firmId: a.firmId, model: a.model, kind: 'bid', usage: usageOf(a.model, cost), unattended: false, at: Date.now(), minCredits: cost });
-    const rep = reputation(a.firmId);
-    const cal = calibrate(confidence, agentCalibration(a.id).overclaim);
+    const rep = reputation(a.firmId, book.log, book.resolved);
+    const cal = calibrate(confidence, agentCalibration(a.id, book.log, book.resolved).overclaim);
     const bid: Bid = {
       id: `bid-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
       jobId: j.id,
@@ -622,13 +629,15 @@ class Pipeline {
    * firm that wants the margin does). Rivals are other eligible agents.
    */
   round(j: Job, winner: Agent, rivals: Agent[], sitOut: Agent | null = null, plans: Record<string, string> = {}): Bid {
+    // The ledger, read and resolved once for the round: no bid of it resolves before the award.
+    const book = ledgerBook();
     const w = this.quote(winner, j);
-    const wCal = calibrate(w.confidence, agentCalibration(winner.id).overclaim);
+    const wCal = calibrate(w.confidence, agentCalibration(winner.id, book.log, book.resolved).overclaim);
     if (wCal * j.value - w.price < 0.12 * j.value) w.price = round2(Math.max(1, wCal * j.value - 0.12 * j.value));
     const wEv = expectedValue(wCal, j.value, w.price);
     const quotes = rivals.map((a) => {
       const q = this.quote(a, j);
-      const cal = calibrate(q.confidence, agentCalibration(a.id).overclaim);
+      const cal = calibrate(q.confidence, agentCalibration(a.id, book.log, book.resolved).overclaim);
       if (expectedValue(cal, j.value, q.price) >= wEv - 0.5) q.price = round2(Math.min(j.value, cal * j.value - wEv + 1 + this.r() * 3));
       if (expectedValue(cal, j.value, q.price) >= wEv - 0.5) q.confidence = round2(Math.max(0.3, q.confidence - 0.2));
       return { a, q };
@@ -637,7 +646,7 @@ class Pipeline {
     // Bids come in as the plan calls finish: the cheap local ones last.
     const order = [{ a: winner, q: w }, ...quotes].sort(() => this.r() - 0.5);
     for (const { a, q } of order) {
-      const b = this.bid(j, a, q.price, q.confidence, plans[a.id]);
+      const b = this.bid(j, a, q.price, q.confidence, plans[a.id], undefined, book);
       if (a.id === winner.id) won = b;
     }
     if (sitOut) this.satOut(j, sitOut, NO_SLOT);

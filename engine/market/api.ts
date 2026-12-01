@@ -63,7 +63,7 @@ import { job, listJobs, postManualJob, redact, repost, setScope, setTier, transi
 import { listMilestones, weekTour } from './milestones.js';
 import { latestReport } from './report.js';
 import { firmBooks, firmDeals, firmRounds } from './firm-story.js';
-import { agentCalibration, reputation, reputationLine, reputationLog } from './reputation.js';
+import { agentCalibration, reputation, reputationLine, reputationLog, resolvedBids } from './reputation.js';
 import { kill, killJob, listRuns, resumeJob, run, sites } from './runs.js';
 import { balances, negativeSinceOf } from './treasury.js';
 import { activeTrips } from './trips.js';
@@ -421,6 +421,10 @@ function agentDetail(a: Agent): AgentDetail {
   const parents = a.lineage.parents.map((p) => agent(p)).filter((x): x is Agent => x !== null);
   const children = listAgents().filter((x) => x.lineage.parents.includes(a.id));
   const tower = quarters().flatMap((q) => q.towers).find((t) => t.agentId === a.id) ?? null;
+  // The ledger, read and resolved once for the firm's reputation and the agent's own calibration.
+  const log = reputationLog();
+  const resolved = resolvedBids(log);
+  const { overclaim, samples } = agentCalibration(a.id, log, resolved);
   return {
     agent: a,
     firm: ((f) => (f ? liveFirm(f) : null))(firm(a.firmId)),
@@ -428,8 +432,8 @@ function agentDetail(a: Agent): AgentDetail {
     runs: listRuns().filter((r) => r.agentId === a.id).map(publicRun),
     genome: toGenome(a),
     lineage: { agent: a.lineage, parents, children },
-    reputation: firm(a.firmId) ? reputation(a.firmId) : null,
-    calibration: ((c) => ({ overclaim: c.overclaim, samples: c.samples }))(agentCalibration(a.id)),
+    reputation: firm(a.firmId) ? reputation(a.firmId, log, resolved) : null,
+    calibration: { overclaim, samples },
     towerFirmId: tower?.firmId ?? null,
     school: schoolOf(a),
   };

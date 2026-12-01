@@ -16,7 +16,7 @@
  * Size comes from the outcome's `size` (or its `floor.size`), else from the
  * awarded job's tier (low small, normal medium, high large), else medium.
  */
-import { eraForScore, ERA_ORDER, overclaimOf, OWN_RECORD_MIN, reputationScore } from '../../shared/market-rules.js';
+import { agentOverclaimOf, eraForScore, ERA_ORDER, overclaimOf, reputationScore } from '../../shared/market-rules.js';
 import type { Agent, Bid, Era, FloorSize, Reputation, ReputationPoint, Tier } from '../../shared/types.js';
 import { query, type LedgerEntry, type LedgerKind } from '../ledger.js';
 import { listAgents } from './firms.js';
@@ -156,9 +156,13 @@ function firmCapability(firmId: string): Era {
   return pool.length === 0 ? 'stone' : ERA_ORDER[best];
 }
 
-/** `firmId`'s reputation from the ledger. A firm with no resolved bids has null rates and the new-firm overclaim. */
-export function reputation(firmId: string, log: LedgerEntry[] = reputationLog()): Reputation {
-  const mine = resolvedBids(log).filter((r) => r.firmId === firmId);
+/**
+ * `firmId`'s reputation from the ledger. A firm with no resolved bids has
+ * null rates and the new agent overclaim. `resolved` is resolvedBids(log),
+ * passed in by a caller that reads it for more than one firm or agent.
+ */
+export function reputation(firmId: string, log: LedgerEntry[] = reputationLog(), resolved: Resolved[] = resolvedBids(log)): Reputation {
+  const mine = resolved.filter((r) => r.firmId === firmId);
   const merges = mine.filter((r) => r.passed);
   const brier = mine.length === 0 ? null : tidy(mine.reduce((s, r) => s + (r.confidence - (r.passed ? 1 : 0)) ** 2, 0) / mine.length);
   const durability = merges.length === 0 ? null : tidy(merges.filter((r) => !r.reverted).length / merges.length);
@@ -183,13 +187,14 @@ export function reputation(firmId: string, log: LedgerEntry[] = reputationLog())
 
 /**
  * The overclaim the award trims `agentId`'s bids by: the mean of (confidence
- * - outcome) over its own last OVERCLAIM_WINDOW resolved bids, or
- * NEW_AGENT_OVERCLAIM until it has OWN_RECORD_MIN of them. A new agent is not
- * charged its firm's record, good or bad.
+ * - outcome) over its own last OVERCLAIM_WINDOW resolved bids, weighed
+ * with NEW_AGENT_OVERCLAIM as OWN_RECORD_WEIGHT more bids until it has a
+ * full window (agentOverclaimOf). A new agent is not charged its firm's
+ * record, good or bad. `resolved` as for reputation().
  */
-export function agentCalibration(agentId: string, log: LedgerEntry[] = reputationLog()): { agentId: string; overclaim: number; samples: number } {
-  const mine = resolvedBids(log).filter((r) => r.agentId === agentId);
-  return { agentId, overclaim: overclaimOf(mine, OWN_RECORD_MIN), samples: mine.length };
+export function agentCalibration(agentId: string, log: LedgerEntry[] = reputationLog(), resolved: Resolved[] = resolvedBids(log)): { agentId: string; overclaim: number; samples: number } {
+  const mine = resolved.filter((r) => r.agentId === agentId);
+  return { agentId, overclaim: agentOverclaimOf(mine), samples: mine.length };
 }
 
 /** The era an agent builds in now: its firm's score, capped by what its model can reach. */

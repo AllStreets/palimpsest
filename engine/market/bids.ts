@@ -45,7 +45,7 @@ import { job as storedJob, transition } from './jobs.js';
 import { EXCHANGE, siteOf, startTrip, whereIs } from './trips.js';
 import type { Usage } from './provider.js';
 import { providerFor } from './providers.js';
-import { agentCalibration, reputation, reputationLog } from './reputation.js';
+import { agentCalibration, reputation, reputationLog, resolvedBids } from './reputation.js';
 
 export const MIN_PRICE = 1;
 export const MIN_CONFIDENCE = 0.05;
@@ -454,10 +454,11 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
   const confidence = tidy(clamp(median(answers.map((x) => x.confidence)), MIN_CONFIDENCE, MAX_CONFIDENCE));
   // The plan of the answer whose price sits nearest the median.
   const plan = [...answers].sort((x, y) => Math.abs(x.price - price) - Math.abs(y.price - price))[0].plan;
+  // The ledger is read and resolved once for both: the agent's own record calibrates its bid; the firm's pass rate is still the fallback estimate.
   const log = reputationLog();
-  const rep = reputation(a.firmId, log);
-  // The agent's own record calibrates its bid; the firm's pass rate is still the fallback estimate.
-  const cal = calibrate(confidence, agentCalibration(a.id, log).overclaim);
+  const resolved = resolvedBids(log);
+  const rep = reputation(a.firmId, log, resolved);
+  const cal = calibrate(confidence, agentCalibration(a.id, log, resolved).overclaim);
   const bid: Bid = {
     id: `bid-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
     jobId: cur.id,

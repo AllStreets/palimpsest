@@ -28,7 +28,8 @@ import {
   legalMove,
   MAX_ATTEMPTS,
   NEW_AGENT_OVERCLAIM,
-  OWN_RECORD_MIN,
+  OWN_RECORD_WEIGHT,
+  agentOverclaimOf,
   overclaimOf,
   proposalKey,
   QUIET_DAYS,
@@ -50,7 +51,7 @@ test('constants', () => {
   assert.deepEqual(TIER_LABELS(), ['palimpsest', 'palimpsest:low', 'palimpsest:high']);
   assert.deepEqual(TIER_LABELS('city'), ['city', 'city:low', 'city:high']);
   assert.equal(NEW_AGENT_OVERCLAIM, 0.15);
-  assert.equal(OWN_RECORD_MIN, 3);
+  assert.equal(OWN_RECORD_WEIGHT, 3);
   assert.equal(START_BALANCE, 300);
   assert.equal(HIRE_FEE, 80);
   assert.equal(REVIEWER_SHARE, 0.05);
@@ -104,19 +105,26 @@ test('overclaim counts only the last 20 resolved bids', () => {
   assert.equal(overclaimOf([...old, ...recent]), 0);
 });
 
-test('an agent with fewer than OWN_RECORD_MIN resolved bids of its own is charged the new agent overclaim', () => {
-  const two = [
-    { confidence: 0.9, passed: false },
-    { confidence: 0.9, passed: false },
-  ];
-  assert.equal(overclaimOf(two, OWN_RECORD_MIN), NEW_AGENT_OVERCLAIM);
-  assert.equal(overclaimOf([...two, { confidence: 0.9, passed: false }], OWN_RECORD_MIN), 0.9);
-  // Without a minimum, one resolved bid is a record.
-  assert.equal(overclaimOf(two), 0.9);
+test('an agent’s own overclaim starts at the new agent overclaim and moves one bid at a time, with no cliff', () => {
+  const fail = { confidence: 0.9, passed: false };
+  assert.equal(agentOverclaimOf([]), NEW_AGENT_OVERCLAIM);
+  // n failures at 0.9: (n * 0.9 + 3 * 0.15) / (n + 3).
+  assert.equal(agentOverclaimOf([fail]), 0.3375);
+  assert.equal(agentOverclaimOf([fail, fail]), 0.45);
+  assert.equal(agentOverclaimOf([fail, fail, fail]), 0.525);
+  const steps = Array.from({ length: 25 }, (_, n) => agentOverclaimOf(Array.from({ length: n }, () => fail)));
+  for (let n = 1; n < 20; n++) assert.ok(steps[n] > steps[n - 1] && steps[n] - steps[n - 1] < 0.2, `step ${n} is small and upward`);
+  // With a full window of its own the prior is gone.
+  assert.equal(steps[20], 0.9);
+  assert.equal(steps[24], 0.9);
+  // A good record pulls the trim under 0.15 as gently: three merges at 0.8 give (3 * 0 + 0.45) / 6.
+  assert.equal(agentOverclaimOf(Array.from({ length: 3 }, () => ({ confidence: 0.8, passed: true }))), 0.075);
+  // The firm's own figure has no prior: one resolved bid is its record.
+  assert.equal(overclaimOf([fail]), 0.9);
 });
 
 test('the Sparrow round of Dec 1: a new agent at 0.15 bids 25 on a 60 credit job at 0.8 and is worth 15.8', () => {
-  const cal = calibrated(0.8, overclaimOf([], OWN_RECORD_MIN));
+  const cal = calibrated(0.8, agentOverclaimOf([]));
   assert.equal(cal, 0.68);
   assert.equal(expectedValue(cal, TIER_VALUE.normal, 25), 15.8);
   // Charged its firm's overclaim of 0.9 instead, as before, it was worth -20.2.
