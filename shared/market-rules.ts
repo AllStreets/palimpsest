@@ -441,6 +441,18 @@ export interface RunsUnderWay {
   api: number;
 }
 
+/**
+ * The run stage of an inspection parked for a reviewer: its checks passed and
+ * every reviewer who could read the change was turned away for now (a budget
+ * pause, the school's hold on the local slot, no slot free). It holds no slot
+ * and survives an engine restart; the scheduler takes the review up on the
+ * first tick a reviewer can start. Not a run under way: tools/restart-engine.sh
+ * does not wait for it.
+ */
+export const AWAITING_REVIEWER = 'awaiting-reviewer' as const;
+/** The longest an inspection waits for a reviewer before it ends inconclusive, as it did before it could wait. */
+export const MAX_REVIEW_WAIT_MS = 24 * 60 * 60_000;
+
 /** The job statuses while a run is at work on it: the job board's running section. */
 export const LIVE_JOB_STATUSES: JobStatus[] = ['awarded', 'running', 'inspecting', 'shipping'];
 
@@ -452,11 +464,12 @@ export const LIVE_JOB_STATUSES: JobStatus[] = ['awarded', 'running', 'inspecting
  * three screens agree whether a run holds one of the runner's slots (a real
  * run) or not (the sample economy's).
  */
-export function runsUnderWay(runs: Array<Pick<Run, 'model' | 'endedAt' | 'jobId'>>, jobs: Array<Pick<Job, 'id' | 'status'>>): RunsUnderWay {
+export function runsUnderWay(runs: Array<Pick<Run, 'model' | 'endedAt' | 'jobId'> & Partial<Pick<Run, 'stage'>>>, jobs: Array<Pick<Job, 'id' | 'status'>>): RunsUnderWay {
   const live = new Set(jobs.filter((j) => LIVE_JOB_STATUSES.includes(j.status)).map((j) => j.id));
   const out: RunsUnderWay = { total: 0, claude: 0, local: 0, api: 0 };
   for (const r of runs) {
-    if (r.endedAt !== null || !live.has(r.jobId)) continue;
+    // A change parked for a reviewer holds no slot and nothing works on it until a reviewer is free.
+    if (r.endedAt !== null || !live.has(r.jobId) || r.stage === AWAITING_REVIEWER) continue;
     out.total++;
     out[poolOfModel(r.model)]++;
   }

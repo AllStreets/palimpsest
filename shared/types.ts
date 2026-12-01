@@ -280,7 +280,12 @@ export interface Bid {
   at: string;
 }
 
-export type RunStage = 'preparing' | 'installing' | 'working' | 'inspecting' | 'shipping' | 'waiting' | 'done';
+/**
+ * `awaiting-reviewer`: the checks passed and every reviewer who could read the change was busy
+ * or paused for now (market-rules AWAITING_REVIEWER). The run holds no slot and no lease; its
+ * change is kept and the scheduler takes the review up again once a reviewer is free.
+ */
+export type RunStage = 'preparing' | 'installing' | 'working' | 'inspecting' | 'shipping' | 'awaiting-reviewer' | 'waiting' | 'done';
 export type RunOutcome = 'merged' | 'failed' | 'closed' | 'killed' | 'capped' | 'crashed' | null;
 
 export interface RunProgress {
@@ -317,6 +322,12 @@ export interface Run {
   inspectionId: string | null;
   scar: boolean;
   unattended: boolean;
+  /**
+   * The inspection parked for a reviewer (stage `awaiting-reviewer`): since when, why, the
+   * checks already done (kept, never run again) and the change, so the review can be taken up
+   * where it stopped. Kept on the run once the review has been taken up, for the record.
+   */
+  reviewWait?: ReviewWait | null;
   /** The agent's own summary of its change (model output: shown as data, never run). */
   summary?: string | null;
   /**
@@ -362,6 +373,20 @@ export interface CheckResult {
   limitMs?: number;
 }
 
+/** An inspection waiting for a reviewer (Run.reviewWait). */
+export interface ReviewWait {
+  /** When it first parked; the wait ends inconclusive MAX_REVIEW_WAIT_MS after. */
+  since: string;
+  /** Why no reviewer could take it, the last time one was asked. */
+  reason: string;
+  /** The checks done before the review, in order. */
+  checks: CheckResult[];
+  /** The run's change as the runner kept it (its patch is at patchPath). */
+  diff: { files: string[]; lines: number; sha256: string; patchPath: string };
+  /** The length of the diff the reviewer reads, so a reviewer whose window holds it is the one waited for. */
+  reviewChars: number;
+}
+
 export interface Inspection {
   id: string;
   runId: string;
@@ -396,6 +421,13 @@ export interface Inspection {
    * the firm; the job returns to the board without spending an attempt.
    */
   inconclusive?: string | null;
+  /**
+   * Never stored: the inspection stopped before the review because every
+   * reviewer who could read the change was busy or paused for now (review.ts
+   * waitFor). Why, in words. The runner parks the run (`awaiting-reviewer`)
+   * with these checks and takes the review up later; there is no verdict yet.
+   */
+  awaitingReviewer?: { reason: string; reviewChars: number } | null;
 }
 
 export interface Reputation {

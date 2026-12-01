@@ -181,6 +181,21 @@ export interface InspectContext {
   judgeModels?: ModelRef[];
   /** Kills whatever of the run is left before its scratch dirs are wiped (default reapRun). */
   reap?: (runRoot: string) => Promise<unknown>;
+  /**
+   * Whether the inspection may stop before the review to wait for a reviewer
+   * (default true): when every reviewer who could read the change is busy or
+   * paused for now and nothing else failed, it returns with `awaitingReviewer`
+   * set and records no verdict. False once the wait is spent: no reviewer is
+   * inconclusive, as before.
+   */
+  mayWait?: boolean;
+  /**
+   * The review taken up again after a wait: the checks done before it, kept
+   * as they were and never run or recorded again. The change is taken from a
+   * fresh clone at the engine's commit as always; the install runs again only
+   * when the design check needs the head built.
+   */
+  resume?: { checks: CheckResult[] };
 }
 
 class Stopped extends Error {
@@ -393,6 +408,8 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   let reviewer: { agentId: string | null; firmId: string | null; model: ModelRef | null } = { agentId: null, firmId: null, model: null };
   let design: Inspection['design'] = null;
   let designTooLarge = false;
+  let designUnrun = false;
+  const resumed = ictx.resume ?? null;
   halt();
 
   // 0. Exactly the committed change, in a fresh engine clone at headSha (ruling 20). Nothing the
@@ -429,6 +446,10 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   if (moved) {
     // Nothing that does not match the commit is run or reviewed.
     done(check('scope', 'fail', moved));
+  } else if (resumed) {
+    // The checks ran before the wait for a reviewer: kept as they were, never run or recorded again.
+    checks.push(...resumed.checks);
+    note('the review is taken up again; the checks done before the wait stand');
   } else {
     // 1. A clean install in the fresh clone.
     let installFailed = false;
@@ -477,6 +498,28 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     // A push-mode repo merges only past a Claude review, so it asks for one first (ship.ts).
     const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode });
     halt();
+    // Every reviewer who could read it was busy or paused for now, and nothing else failed: no verdict yet.
+    // The runner parks the run with these checks and takes the review up once a reviewer is free.
+    if (rv.waitFor && ictx.mayWait !== false && !checks.some((c) => c.status === 'fail')) {
+      note(`no reviewer is free yet; the change waits for one. ${rv.waitFor}`);
+      return {
+        id: '',
+        runId: run.id,
+        jobId: job.id,
+        repo: repo.fullName,
+        reviewerAgentId: null,
+        reviewerFirmId: null,
+        reviewerModel: null,
+        checks,
+        passed: false,
+        pushable: false,
+        design: null,
+        cost: Math.round((cost + rv.credits) * 1e6) / 1e6,
+        at: new Date().toISOString(),
+        inconclusive: null,
+        awaitingReviewer: { reason: rv.waitFor, reviewChars: patch.length },
+      };
+    }
     cost += rv.credits;
     reviewer = { agentId: rv.reviewerAgentId, firmId: rv.reviewerFirmId, model: rv.reviewerModel };
     done(rv.result);
@@ -487,8 +530,15 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     if (statusOf(checks, 'build') === 'fail') {
       design = { before: null, after: 0, diffOnly: false, shots: [] };
       done(check('design', 'fail', 'Not judged: the change does not build, so it cannot be shown.'));
+    } else if (resumed && repo.checks?.install && !(await reinstalled(headCtx, repo, ictx, egress))) {
+      // The fresh clone has no dependencies; without them the head cannot be shown. The city's step, never the firm's.
+      halt();
+      design = { before: null, after: 0, diffOnly: false, shots: [] };
+      designUnrun = true;
+      done(check('design', 'fail', 'Not judged: the install before the design check failed when the review was taken up again.'));
     } else {
-      const d = await designCheck(headCtx, run, repo, files, patch.slice(0, MAX_JUDGE_DIFF), lease, ictx, statusOf(checks, 'build') === 'pass');
+      // A resumed review's fresh clone was never built: the design check builds it.
+      const d = await designCheck(headCtx, run, repo, files, patch.slice(0, MAX_JUDGE_DIFF), lease, ictx, !resumed && statusOf(checks, 'build') === 'pass');
       halt();
       cost += d.credits;
       design = d.design;
@@ -502,7 +552,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   // So is a design judge that may not have read the change (its prompt filled the context), and so is a
   // check that never answered (out of its time cap, or refused): a verdict needs a check that really failed.
   const failing = checks.filter((c) => c.status === 'fail');
-  const unread = (c: CheckResult) => (c.name === 'review' && reviewer.agentId === null) || (c.name === 'design' && designTooLarge);
+  const unread = (c: CheckResult) => (c.name === 'review' && reviewer.agentId === null) || (c.name === 'design' && (designTooLarge || designUnrun));
   const silent = (c: CheckResult) => unread(c) || unanswered(c);
   const inconclusive =
     !passed && failing.length > 0 && failing.every(silent)
@@ -524,25 +574,72 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     at: new Date().toISOString(),
     inconclusive,
   };
-  openDb().prepare('INSERT OR REPLACE INTO inspections (id, run_id, json) VALUES (?, ?, ?)').run(inspection.id, run.id, JSON.stringify(inspection));
+  recordVerdict(inspection, job);
+  note(inspectionSummary(inspection));
+  if (!inconclusive) strike(repo.fullName, passed, run.id);
+  return inspection;
+}
+
+/** Stores an inspection and records its verdict (`inspection.done`, which the treasury pays the reviewer from). */
+function recordVerdict(inspection: Inspection, job: Pick<Job, 'value'>): void {
+  openDb().prepare('INSERT OR REPLACE INTO inspections (id, run_id, json) VALUES (?, ?, ?)').run(inspection.id, inspection.runId, JSON.stringify(inspection));
   record('inspection.done', {
     inspectionId: inspection.id,
-    runId: run.id,
-    jobId: job.id,
-    repo: repo.fullName,
+    runId: inspection.runId,
+    jobId: inspection.jobId,
+    repo: inspection.repo,
     value: job.value,
-    reviewerAgentId: reviewer.agentId,
-    reviewerFirmId: reviewer.firmId,
+    reviewerAgentId: inspection.reviewerAgentId,
+    reviewerFirmId: inspection.reviewerFirmId,
     passed: inspection.passed,
     pushable: inspection.pushable,
-    inconclusive,
+    inconclusive: inspection.inconclusive ?? null,
     summary: inspectionSummary(inspection),
     inspection,
   });
   emit('inspection.done', { inspection });
-  note(inspectionSummary(inspection));
-  if (!inconclusive) strike(repo.fullName, passed, run.id);
+}
+
+/** Why a review that waited for a reviewer ends without one: the wait ran out. */
+export function waitedOutDetail(hours: number, reason: string): string {
+  return `No reviewer from another firm could review the change in ${hours} hours of waiting. The last reason: ${reason}`.slice(0, 4000);
+}
+
+/**
+ * The verdict on a change that waited MAX_REVIEW_WAIT_MS for a reviewer and
+ * got none: the checks done before the wait and a review nobody gave, stored
+ * and recorded as an inconclusive inspection (no strike, nothing against the
+ * firm), as it would have ended had it never waited.
+ */
+export function recordWaitedOut(run: Pick<Run, 'id' | 'jobId' | 'repo'>, job: Pick<Job, 'value'>, checks: CheckResult[], detail: string): Inspection {
+  const rv = check('review', 'fail', detail);
+  const all = [...checks, rv];
+  const inspection: Inspection = {
+    id: `insp-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+    runId: run.id,
+    jobId: run.jobId,
+    repo: run.repo,
+    reviewerAgentId: null,
+    reviewerFirmId: null,
+    reviewerModel: null,
+    checks: all,
+    passed: false,
+    pushable: false,
+    design: null,
+    cost: 0,
+    at: new Date().toISOString(),
+    inconclusive: rv.detail.slice(0, 600),
+  };
+  recordVerdict(inspection, job);
   return inspection;
+}
+
+/** The install again in a resumed review's fresh clone, for the design check: whether it passed. */
+async function reinstalled(ctx: RunContext, repo: Repo, ictx: InspectContext, egress: Pick<Egress, 'setStage'> | undefined): Promise<boolean> {
+  const r = await (ictx.installDeps ?? defaultInstallDeps)(ctx, repo);
+  egress?.setStage('checks', []);
+  ctx.log({ at: new Date().toISOString(), kind: 'engine', text: `[inspection] the install again before the design check: ${r.status}` });
+  return r.status !== 'fail';
 }
 
 /** Counts a failed inspection against the repo (three in a row halt it) or clears the count on a pass. */

@@ -18,7 +18,7 @@ import { realSpawner, setSpawner, type Spawned } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { entries, record } from '../engine/ledger.js';
 import { mirrorDir } from '../engine/mirror.js';
-import { acquire, noteSseClients, resetBudget, treasury } from '../engine/market/budget.js';
+import { acquire, claimLocalForSchool, noteSseClients, resetBudget, treasury } from '../engine/market/budget.js';
 import { resolvedBids } from '../engine/market/reputation.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
 import { bidList, openBidding } from '../engine/market/bids.js';
@@ -52,8 +52,9 @@ import { emptyChecks } from '../engine/guild/checks.js';
 import { engineFault } from '../engine/market/treasury.js';
 import { patchSettings } from '../engine/settings.js';
 import { CHECKS_UNKNOWN, getRepo, updateRepoMarket } from '../engine/repos.js';
-import { repoMarketDefaults } from '../shared/market-rules.js';
+import { AWAITING_REVIEWER, MAX_REVIEW_WAIT_MS, repoMarketDefaults } from '../shared/market-rules.js';
 import type { Agent, Bid, CheckResult, Firm, Inspection, Job, ModelRef, Repo, Run } from '../shared/types.js';
+import type { InspectContext } from '../engine/guild/inspect.js';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -1767,4 +1768,217 @@ test('a slow fetch before bidding is cut short so the bid window stays whole', a
   assert.ok(Date.now() - t0 < 3000, 'the plans did not wait for the fetch');
   release();
   await s.idle();
+});
+
+// ---------------------------------------------------------------- a change that waits for a reviewer
+
+const WAIT_REASON = 'Every reviewer who could read the change was busy or paused. Agent g1 (beta): The school holds the local slot in its training window, so this local run waits its turn.';
+const passedTest: CheckResult = { name: 'test', status: 'pass', detail: 'node --test', durationMs: 1_000, logPath: null, testsRun: 2 };
+
+/** An inspection that stops before its review because every reviewer is busy for now, then passes once the review is taken up. */
+function waitingInspect(seen: Array<InspectContext | undefined>): SchedulerDeps['inspect'] {
+  return async (r, _j, _repo, _diff, _lease, ctx) => {
+    seen.push(ctx);
+    if (!ctx?.resume && ctx?.mayWait !== false) return { ...inspection(r, false), id: '', checks: [passedTest], awaitingReviewer: { reason: WAIT_REASON, reviewChars: 40 } };
+    if (ctx?.mayWait === false) return { ...inspection(r, false), checks: [...(ctx.resume?.checks ?? []), { ...passedTest, name: 'review', status: 'fail', detail: 'No reviewer from another firm could review the change.' }], inconclusive: 'No reviewer from another firm could review the change.' };
+    return { ...inspection(r, true), checks: [...ctx.resume!.checks, { ...passedTest, name: 'review', detail: 'Approved.' }] };
+  };
+}
+
+/** A job of a Claude worker whose only reviewer is local, with the school holding the local slot: its review must wait. */
+async function parkedRun(seen: Array<InspectContext | undefined>): Promise<{ j: Job; r: Run; s: ReturnType<typeof createScheduler>; letGo: () => void; calls: Calls }> {
+  useScript({});
+  makeRepo();
+  const { job: j } = awarded(FULL, addAgent('c1', 'alpha', 'claude:sonnet'));
+  addAgent('g1', 'beta', 'ollama:coder:7b');
+  const letGo = claimLocalForSchool();
+  const { deps: d, calls } = deps({ inspect: waitingInspect(seen) });
+  const s = createScheduler(d);
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(j.id);
+  return { j, r, s, letGo, calls };
+}
+
+test('a change whose reviewers are all busy for now waits for one: no verdict, its change and checks kept, its slot given back', async () => {
+  const seen: Array<InspectContext | undefined> = [];
+  const { j, r, s, letGo, calls } = await parkedRun(seen);
+  try {
+    assert.equal(r.stage, AWAITING_REVIEWER);
+    assert.equal(r.outcome, null);
+    assert.equal(r.endedAt, null);
+    assert.equal(r.scar, false);
+    assert.deepEqual(r.reviewWait?.checks, [passedTest]);
+    assert.equal(r.reviewWait?.reason, WAIT_REASON);
+    assert.equal(r.reviewWait?.since, new Date(NOW).toISOString());
+    assert.equal(job(j.id)?.status, 'inspecting', 'the job is still in inspection');
+    assert.equal(job(j.id)?.inconclusive ?? 0, 0);
+    assert.deepEqual(liveRunIds(), [], 'not live: no slot, no lease');
+    assert.ok(existsSync(join(paths().runs, r.id, 'repo')), 'the run dir is kept for the review');
+    assert.equal(calls.shipped.length, 0);
+    const stage = entries().find((e) => e.kind === 'run.stage' && (e.data as { stage: string }).stage === AWAITING_REVIEWER)?.data as { reason: string; until: string };
+    assert.equal(stage.reason, WAIT_REASON);
+    assert.equal(stage.until, new Date(NOW + MAX_REVIEW_WAIT_MS).toISOString());
+    assert.equal(sites().find((x) => x.runId === r.id)?.stage, 'inspecting', 'the site still shows the inspection');
+    const slot = await acquire('claude:sonnet', 'work', 1, { now: clock });
+    assert.equal(slot.ok, true, 'the Claude slot is free again');
+    if (slot.ok) slot.lease.release();
+
+    // The school still holds the local slot: the next tick leaves it waiting.
+    clock += MIN;
+    await s.tick();
+    await s.idle();
+    assert.equal(storedRun(r.id)?.stage, AWAITING_REVIEWER);
+    assert.equal(seen.length, 1, 'nothing was inspected again');
+
+    // The slot opens: the next tick takes the review up on the checks it had, and the change ships.
+    letGo();
+    clock += MIN;
+    await s.tick();
+    await s.idle();
+    assert.equal(seen.length, 2);
+    assert.deepEqual(seen[1]?.resume?.checks, [passedTest], 'the checks done before the wait are handed back, not run again');
+    assert.equal(seen[1]?.mayWait, true);
+    const after = storedRun(r.id)!;
+    assert.equal(after.stage, 'waiting');
+    assert.equal(after.outcome, null);
+    assert.equal(calls.shipped.length, 1);
+    assert.equal(job(j.id)?.status, 'waiting');
+    assert.equal(job(j.id)?.attempts, 0);
+    assert.ok(!existsSync(join(paths().runs, r.id, 'repo')), 'the run dir goes once the run is done with it');
+  } finally {
+    letGo();
+  }
+});
+
+test('a change that waited 24 hours for a reviewer ends inconclusive as before: refunded, no scar, no attempt, back on the board', async () => {
+  const seen: Array<InspectContext | undefined> = [];
+  const { j, r, s, letGo } = await parkedRun(seen);
+  try {
+    assert.equal(r.stage, AWAITING_REVIEWER);
+    clock = NOW + MAX_REVIEW_WAIT_MS;
+    await s.tick();
+    await s.idle();
+    const ended = storedRun(r.id)!;
+    assert.equal(ended.outcome, 'crashed');
+    assert.equal(ended.stage, 'done');
+    assert.equal(ended.scar, false);
+    assert.match(ended.endedReason ?? '', /in 24 hours of waiting/);
+    assert.match(ended.endedReason ?? '', /school holds the local slot/);
+    assert.doesNotMatch(ended.endedReason ?? '', /\u2014|--/);
+    assert.equal(engineFault(ended), true, 'refunded as the engine\'s fault');
+    assert.ok(ended.inspectionId);
+    const verdict = entries().find((e) => e.kind === 'inspection.done')?.data as { inconclusive: string; passed: boolean };
+    assert.equal(verdict.passed, false);
+    assert.match(verdict.inconclusive, /No reviewer from another firm/);
+    const after = job(j.id)!;
+    assert.equal(after.inconclusive, 1);
+    assert.equal(after.attempts, 0);
+    assert.deepEqual(after.excludedFirms, []);
+    assert.ok(['open', 'bidding'].includes(after.status));
+    assert.equal(getRepo(FULL)!.strikes, 0);
+    assert.ok(!existsSync(join(paths().runs, r.id, 'repo')));
+    assert.equal(seen.length, 1, 'no review was taken up after the wait ran out');
+  } finally {
+    letGo();
+  }
+});
+
+test('a change waiting for a reviewer whose job is halted meanwhile ends stopped, the firm not blamed', async () => {
+  const seen: Array<InspectContext | undefined> = [];
+  const { j, r, s, letGo } = await parkedRun(seen);
+  try {
+    haltRepo(FULL, 'He halted it.');
+    assert.equal(job(j.id)?.status, 'halted');
+    clock += MIN;
+    await s.tick();
+    await s.idle();
+    const ended = storedRun(r.id)!;
+    assert.equal(ended.outcome, 'killed');
+    assert.equal(ended.scar, false);
+    assert.match(ended.endedReason ?? '', /moved on while the change waited for a reviewer/);
+    assert.equal(job(j.id)?.status, 'halted');
+    assert.equal(job(j.id)?.attempts, 0);
+  } finally {
+    letGo();
+  }
+});
+
+test('a change waiting for a reviewer survives an engine restart, and the new engine takes the review up', async () => {
+  const seen: Array<InspectContext | undefined> = [];
+  const { j, r, letGo, calls } = await parkedRun(seen);
+  try {
+    // The engine restarts: everything in memory is gone; the runs it had live are ended at start.
+    resetRuns();
+    const interrupted = await failInterruptedRuns({ reap: async () => [] });
+    assert.deepEqual(interrupted, [], 'a parked review is not a run the restart cut off');
+    assert.equal(storedRun(r.id)?.stage, AWAITING_REVIEWER);
+    assert.ok(existsSync(join(paths().runs, r.id, 'repo')));
+    letGo();
+    const again = createScheduler({ ...deps({ inspect: waitingInspect(seen) }).deps, ship: async (run, jj) => {
+      calls.shipped.push(run);
+      transition(jj, 'waiting');
+      return { ...run, stage: 'waiting', prNumber: 8, prUrl: `https://github.com/${run.repo}/pull/8` };
+    } });
+    clock += MIN;
+    await again.tick();
+    await again.idle();
+    assert.equal(storedRun(r.id)?.stage, 'waiting');
+    assert.equal(job(j.id)?.status, 'waiting');
+  } finally {
+    letGo();
+  }
+});
+
+test("the restart script's live count leaves out a change waiting for a reviewer and a PR waiting on him", async () => {
+  const seen: Array<InspectContext | undefined> = [];
+  const { r, letGo } = await parkedRun(seen);
+  try {
+    const script = readFileSync(join(import.meta.dirname, '..', 'tools', 'restart-engine.sh'), 'utf8');
+    const sql = /"(SELECT COUNT\(\*\) FROM runs WHERE [^"]+)"/.exec(script)?.[1];
+    assert.ok(sql, 'the script counts live runs with one query');
+    const count = (q: string) => (openDb().prepare(q.replace(/'\$\./g, "'$.")).get() as Record<string, number>)['COUNT(*)'];
+    assert.equal(storedRun(r.id)?.stage, AWAITING_REVIEWER);
+    assert.equal(count(sql!), 0, 'a parked review never blocks a restart');
+    // A run under way still counts.
+    openDb().prepare('UPDATE runs SET json = json_set(json, \'$.stage\', \'working\') WHERE id = ?').run(r.id);
+    assert.equal(count(sql!), 1);
+  } finally {
+    letGo();
+  }
+});
+
+test('with the real inspection, a change parked for a reviewer is reviewed from a fresh clone of its commit once the school lets the local slot go', async () => {
+  useScript({});
+  makeRepo();
+  const { job: j } = awarded(FULL, addAgent('c1', 'alpha', 'claude:sonnet'));
+  addAgent('g1', 'beta', 'ollama:coder:7b');
+  const letGo = claimLocalForSchool();
+  try {
+    const { deps: d, calls } = deps();
+    delete (d as Partial<SchedulerDeps>).inspect;
+    const s = createScheduler(d);
+    await s.tick();
+    await s.idle();
+    const [r] = runsOf(j.id);
+    assert.equal(r.stage, AWAITING_REVIEWER, r.endedReason ?? '');
+    assert.match(r.reviewWait?.reason ?? '', /school holds the local slot/);
+    assert.ok(r.reviewWait!.checks.some((c) => c.name === 'test' && c.status === 'pass'));
+    assert.ok(!r.reviewWait!.checks.some((c) => c.name === 'review'));
+    assert.equal(entries().filter((e) => e.kind === 'inspection.done').length, 0);
+
+    letGo();
+    clock += MIN;
+    await s.tick();
+    await s.idle();
+    const after = storedRun(r.id)!;
+    assert.equal(after.stage, 'waiting', after.endedReason ?? '');
+    assert.equal(calls.shipped.length, 1);
+    const verdict = entries().find((e) => e.kind === 'inspection.done')?.data as { passed: boolean; reviewerAgentId: string };
+    assert.equal(verdict.passed, true);
+    assert.equal(verdict.reviewerAgentId, 'g1');
+    assert.equal(entries().filter((e) => e.kind === 'check.done' && (e.data as { runId: string; check: CheckResult }).runId === r.id && (e.data as { check: CheckResult }).check.name === 'test').length, 1, 'the tests ran once');
+  } finally {
+    letGo();
+  }
 });

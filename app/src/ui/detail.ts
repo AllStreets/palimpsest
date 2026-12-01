@@ -637,6 +637,8 @@ function sentence(row: LedgerRow, names: Names): string {
       return r.agentId ? `${names.agent(String(r.agentId))} of ${names.firm(String(r.firmId))} started the run.` : 'The run started.';
     }
     case 'run.stage':
+      if (d.stage === 'awaiting-reviewer') return 'The checks passed. Every reviewer was busy or paused, so the change waits for one.';
+      if (d.stage === 'inspecting' && d.resumed === true) return 'A reviewer was free, so the review was taken up.';
       return d.stage === 'waiting' ? 'The run is waiting on you.' : d.stage === 'done' ? 'The run finished.' : `The run started ${t(d.stage, 40)}.`;
     case 'run.refused':
       return `Refused: ${t(d.what, 120)}${d.reason ? ` (${t(d.reason, 160)})` : ''}.`;
@@ -714,7 +716,7 @@ const RUN_ENDED: Record<string, string> = {
 function repeats(row: LedgerRow): boolean {
   const d = (row.data ?? {}) as Record<string, unknown>;
   if (row.kind === 'job.changed') return d.from !== d.to && d.to === 'awarded';
-  if (row.kind === 'run.stage') return d.stage === 'preparing' || d.stage === 'working' || d.stage === 'inspecting';
+  if (row.kind === 'run.stage') return d.stage === 'preparing' || d.stage === 'working' || (d.stage === 'inspecting' && d.resumed !== true);
   return false;
 }
 

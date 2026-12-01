@@ -10,7 +10,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { openDb } from '../engine/db.js';
 import { entries } from '../engine/ledger.js';
 import { pickReviewer, review } from '../engine/guild/review.js';
-import { acquire, liveLeaseCount } from '../engine/market/budget.js';
+import { acquire, claimLocalForSchool, liveLeaseCount } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { firm } from '../engine/market/firms.js';
 import type { ReviewInput } from '../engine/market/provider.js';
@@ -314,4 +314,50 @@ test("a preexisting check with no new failures reaches the reviewer marked as th
   const seen = reviewed[0].checks.find((c) => c.name === 'test')!;
   assert.match(seen.detail, /base's state, not the change's/);
   assert.match(seen.detail, /No new failures: the same 128 tests/);
+});
+
+// ---------------------------------------------------------------- a review that can wait
+
+test('every reviewer turned away for a passing reason (the school holds the local slot, Claude paused) is a review that can wait', { timeout: 60_000 }, async () => {
+  const { job, run, diff } = await setting({ id: 'ann', firmId: 'aaa', model: 'claude:sonnet' });
+  addAgent('gus', 'bbb', 'ollama:coder:7b');
+  addAgent('cal', 'ccc', 'claude:sonnet');
+  const lease = await workLease();
+  const letGo = claimLocalForSchool();
+  noReading();
+  try {
+    const out = await review(run, job, diff.patch, [], lease);
+    assert.equal(out.result.status, 'fail');
+    assert.equal(out.reviewerAgentId, null);
+    assert.equal(reviewed.length, 0, 'no call went out');
+    assert.ok(out.waitFor, 'the review can wait for a reviewer');
+    assert.match(out.waitFor!, /school holds the local slot/);
+    assert.match(out.waitFor!, /usage reading/);
+    assert.doesNotMatch(out.waitFor!, /\u2014|--/, 'plain words: no em dash, no double hyphen');
+  } finally {
+    letGo();
+    lease.release();
+  }
+});
+
+test('a review nobody can ever give does not wait: no other firm, a diff too large for every reviewer, or a call that failed', { timeout: 60_000 }, async () => {
+  const { job, run, diff } = await setting({ id: 'ann', firmId: 'aaa', model: 'claude:sonnet' });
+  const lease = await workLease();
+  try {
+    const alone = await review(run, job, diff.patch, [], lease);
+    assert.equal(alone.result.status, 'fail');
+    assert.equal(alone.waitFor ?? null, null, 'no other firm: nothing to wait for');
+
+    addAgent('gus', 'bbb', 'ollama:coder:7b');
+    const huge = await review(run, job, `+${'x'.repeat(200_000)}\n`, [], lease);
+    assert.match(huge.result.detail, /too large to review/);
+    assert.equal(huge.waitFor ?? null, null, 'too large for every window: nothing to wait for');
+
+    setProvider('ollama', fakeProvider({ review: () => { throw new Error('the model fell over'); } }));
+    const broke = await review(run, job, diff.patch, [], lease);
+    assert.equal(broke.reviewerAgentId, null);
+    assert.equal(broke.waitFor ?? null, null, 'a call went out and failed: the verdict stands as today');
+  } finally {
+    lease.release();
+  }
 });

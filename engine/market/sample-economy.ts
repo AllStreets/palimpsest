@@ -149,6 +149,7 @@ const SITE_OF: Record<RunStage, SiteStage> = {
   working: 'framing',
   inspecting: 'inspecting',
   shipping: 'curing',
+  'awaiting-reviewer': 'inspecting',
   waiting: 'waiting',
   done: 'teardown',
 };

@@ -298,6 +298,8 @@ test('runs under way are the runs with no end, counted by the pool their model d
     { model: 'claude:sonnet' as const, endedAt: '2026-11-10T14:00:00.000Z', jobId: 'j5' },
     // Its PR waits on him: no end yet, but nothing works on it.
     { model: 'claude:sonnet' as const, endedAt: null, jobId: 'j6' },
+    // Parked for a reviewer: its job is inspecting, but it holds no slot.
+    { model: 'claude:sonnet' as const, endedAt: null, jobId: 'j2', stage: 'awaiting-reviewer' as const },
   ];
   assert.deepEqual(runsUnderWay(runs, jobs), { total: 4, claude: 2, local: 1, api: 1 });
   assert.deepEqual(runsUnderWay([], []), { total: 0, claude: 0, local: 0, api: 0 });

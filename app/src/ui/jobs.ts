@@ -27,12 +27,12 @@
  * Every title and body came from GitHub or from him: cleaned (board.ts
  * cleanText) and set as text, never as markup.
  */
-import type { AuditView, Bid, FirmView, Job, JobDetail, Repo, RunView, Tier } from '../../../shared/types';
+import type { AuditView, Bid, FirmView, Job, JobDetail, Repo, RunStage, RunView, Tier } from '../../../shared/types';
 import { estimateCellTip, estimateHeaderTip, estimateSource } from './bid-words';
 import { MAX_ATTEMPTS, TIER_VALUE } from '../../../shared/market-rules';
 import { api, ApiError, type EngineEvent } from '../api';
 import { placeHref } from '../router';
-import { BOARD_SOURCES, bidOrder, boardSections, cleanText, closesIn, eligible, excerpt, githubUrl, LIVE_STAGES, money, pct, type Section, sectionCount, sectionOf } from './board';
+import { BOARD_SOURCES, bidOrder, boardSections, cleanText, closesIn, eligible, excerpt, githubUrl, LIVE_STAGES, money, pct, type Section, sectionCount, sectionOf, stageOf, stripStage } from './board';
 import {
   auditLink,
   auditTip,
@@ -731,10 +731,10 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
   /** A running row's instrument: the five live stages as a tick strip, the stage reached lit. */
   function stagesOf(j: Job, r: RunView | null): HTMLElement {
     const stage = j.status === 'awarded' ? null : (r?.stage ?? null);
-    const at = stage ? LIVE_STAGES.indexOf(stage) : -1;
+    const at = stage ? LIVE_STAGES.indexOf(stripStage(stage) as RunStage) : -1;
     const box = el('div', 'job-stages-box');
     const strip = tickStrip(at + 1, LIVE_STAGES.length, 'job-stages');
-    strip.setAttribute('aria-label', `Stage ${Math.max(0, at + 1)} of ${LIVE_STAGES.length}${stage ? `, ${stage}` : ', starting'}`);
+    strip.setAttribute('aria-label', `Stage ${Math.max(0, at + 1)} of ${LIVE_STAGES.length}${stage ? `, ${stageOf(j, stage).toLowerCase()}` : ', starting'}`);
     const words = el('span', 'job-stage-words os-figs');
     words.setAttribute('aria-hidden', 'true');
     LIVE_STAGES.forEach((s, i) => words.append(el('span', i === at ? 'now' : i < at ? 'done' : '', s)));

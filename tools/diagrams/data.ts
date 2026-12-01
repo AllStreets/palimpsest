@@ -57,7 +57,7 @@ export const JOB_STATE_LABEL: Record<JobStatus, string> = {
 };
 
 /** A run's stages, in order. */
-export const RUN_STAGES = ['preparing', 'installing', 'working', 'inspecting', 'shipping', 'waiting', 'done'] as const satisfies readonly RunStage[];
+export const RUN_STAGES = ['preparing', 'installing', 'working', 'inspecting', 'awaiting-reviewer', 'shipping', 'waiting', 'done'] as const satisfies readonly RunStage[];
 const runStagesComplete: Complete<Exclude<RunStage, (typeof RUN_STAGES)[number]>> = true;
 
 export const RUN_STAGE_LABEL: Record<RunStage, string> = {
@@ -65,6 +65,7 @@ export const RUN_STAGE_LABEL: Record<RunStage, string> = {
   installing: 'Installing',
   working: 'Working',
   inspecting: 'Inspecting',
+  'awaiting-reviewer': 'Waits for a reviewer',
   shipping: 'Shipping',
   waiting: 'Waiting',
   done: 'Done',
@@ -80,6 +81,7 @@ export const RUN_STAGE_UNDER: Record<RunStage, JobStatus> = {
   installing: 'awarded',
   working: 'running',
   inspecting: 'inspecting',
+  'awaiting-reviewer': 'inspecting',
   shipping: 'shipping',
   waiting: 'waiting',
   done: 'merged',

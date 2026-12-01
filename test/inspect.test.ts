@@ -15,7 +15,7 @@ import { entries } from '../engine/ledger.js';
 import { paths } from '../engine/home.js';
 import { baseline } from '../engine/guild/baseline.js';
 import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, scopeCheck } from '../engine/guild/inspect.js';
-import { abortLease } from '../engine/market/budget.js';
+import { abortLease, claimLocalForSchool } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
 import { getRepo } from '../engine/repos.js';
@@ -23,7 +23,7 @@ import { resolvedBids } from '../engine/market/reputation.js';
 import { record } from '../engine/ledger.js';
 import type { ReviewInput } from '../engine/market/provider.js';
 import type { CheckResult } from '../shared/types.js';
-import { addAgent, checks, FULL, git, makeRepo, makeRun, postJob, setUp, suite, tearDown, workLease, write } from './guild-fixtures.js';
+import { addAgent, checks, FULL, git, makeRepo, makeRun, noReading, postJob, reading, setUp, suite, tearDown, workLease, write } from './guild-fixtures.js';
 
 let reviewed: ReviewInput[] = [];
 
@@ -454,6 +454,78 @@ test('no reviewer available is inconclusive: no strike, nothing against the firm
     assert.match(insp.inconclusive ?? '', /reviewer/);
     assert.equal(getRepo(FULL)!.strikes, 0);
     assert.equal(resolvedBids().length, 0, 'the inconclusive verdict is no outcome for the firm');
+  } finally {
+    lease.release();
+  }
+});
+
+test('every reviewer busy or paused for now: the inspection stops before the review with no verdict, and the review is taken up later on the same checks', { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ test: 'node --test', build: 'node -e 0' }), { 'test/a.test.mjs': suite(), 'src/a.ts': 'export const a = 1;\n' });
+  const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+  addAgent('oskar', 'kiln', 'ollama:coder:7b');
+  addAgent('anselm', 'rook', 'claude:sonnet');
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/a.ts', 'export const a = 2;\n'));
+  const lease = await workLease();
+  const letGo = claimLocalForSchool();
+  noReading();
+  let parked;
+  try {
+    parked = await inspect(run, job, repo, diff, lease);
+  } finally {
+    letGo();
+    lease.release();
+  }
+  assert.equal(parked.passed, false);
+  assert.equal(parked.inconclusive, null, 'no verdict: nothing is inconclusive yet');
+  assert.ok(parked.awaitingReviewer, 'the inspection waits for a reviewer');
+  assert.match(parked.awaitingReviewer!.reason, /school holds the local slot/);
+  assert.ok(parked.awaitingReviewer!.reviewChars > 0);
+  assert.deepEqual(parked.checks.map((c) => c.name), ['test', 'typecheck', 'lint', 'build', 'scope']);
+  assert.equal(statusOf(parked.checks, 'test'), 'pass');
+  assert.equal(reviewed.length, 0);
+  assert.equal(entries().filter((e) => e.kind === 'inspection.done').length, 0, 'no verdict recorded');
+  assert.equal((openDb().prepare('SELECT COUNT(*) AS n FROM inspections').get() as { n: number }).n, 0, 'nothing stored');
+  assert.equal(getRepo(FULL)!.strikes, 0);
+  const testRuns = entries().filter((e) => e.kind === 'check.done' && (e.data as { check: CheckResult }).check.name === 'test').length;
+
+  // The reviewers are free again: the review is taken up on the checks already done, which never run again.
+  reading();
+  const again = await workLease();
+  let insp;
+  try {
+    insp = await inspect(run, job, repo, diff, again, { resume: { checks: parked.checks } });
+  } finally {
+    again.release();
+  }
+  assert.equal(insp.passed, true);
+  assert.equal(insp.awaitingReviewer ?? null, null);
+  assert.ok(insp.reviewerFirmId && insp.reviewerFirmId !== 'alpha', 'read by another firm');
+  assert.deepEqual(insp.checks.map((c) => c.name), ['test', 'typecheck', 'lint', 'build', 'scope', 'review']);
+  assert.equal(reviewed.length, 1);
+  assert.equal(entries().filter((e) => e.kind === 'check.done' && (e.data as { check: CheckResult }).check.name === 'test').length, testRuns, 'the tests did not run again');
+  assert.equal(entries().filter((e) => e.kind === 'inspection.done').length, 1);
+});
+
+test('a review that may no longer wait ends inconclusive as before, and a failed check never waits', { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ build: 'node -e "process.exit(1)"' }), { 'src/a.ts': 'export const a = 1;\n' });
+  const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+  addAgent('anselm', 'rook', 'claude:sonnet');
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/a.ts', 'export const a = 2;\n'));
+  const lease = await workLease();
+  noReading();
+  try {
+    const failed = await inspect(run, job, repo, diff, lease);
+    assert.equal(failed.awaitingReviewer ?? null, null, 'the build failed: a verdict, no wait');
+    assert.equal(failed.passed, false);
+
+    const fine = makeRepo(checks(), { 'src/b.ts': 'export const b = 1;\n' }, 'acme/gadgets');
+    const job2 = postJob(['src/**'], 'acme/gadgets');
+    const r2 = await makeRun(fine, job2, worker, (dir) => write(dir, 'src/b.ts', 'export const b = 2;\n'));
+    const spent = await inspect(r2.run, job2, fine, r2.diff, lease, { mayWait: false });
+    assert.equal(spent.awaitingReviewer ?? null, null);
+    assert.match(spent.inconclusive ?? '', /No reviewer from another firm could review the change/);
   } finally {
     lease.release();
   }

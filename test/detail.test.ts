@@ -311,6 +311,18 @@ test('the ledger trail is a dated list of plain sentences', () => {
   assert.equal(dayHeading('2026-11-04T09:00:00', Date.parse('2026-11-10T15:00:00')), 'Wednesday 4 November');
 });
 
+test('the ledger trail says in plain words when a change waits for a reviewer and when the review is taken up', () => {
+  const rows: LedgerRow[] = [
+    { id: 1, at: '2026-12-01T09:00:00', kind: 'run.stage', data: { stage: 'inspecting' } },
+    { id: 2, at: '2026-12-01T09:20:00', kind: 'run.stage', data: { stage: 'awaiting-reviewer', reason: 'Every reviewer who could read the change was busy or paused.' } },
+    { id: 3, at: '2026-12-01T11:00:00', kind: 'run.stage', data: { stage: 'inspecting', resumed: true } },
+  ];
+  const text = ledgerTrail(rows, names).flatMap((d) => d.rows.map((r) => r.text));
+  assert.deepEqual(text, ['The checks passed. Every reviewer was busy or paused, so the change waits for one.', 'A reviewer was free, so the review was taken up.']);
+  for (const t of text) assert.doesNotMatch(t, /\u2014|--|[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
+  assert.ok(!text.some((t) => t.includes('awaiting-reviewer')));
+});
+
 test('a long diff splits into blocks the page can fill and empty one at a time', () => {
   assert.deepEqual(blockRanges(0, 200), []);
   assert.deepEqual(blockRanges(5, 200), [[0, 5]]);

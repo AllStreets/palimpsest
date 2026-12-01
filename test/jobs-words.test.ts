@@ -120,6 +120,14 @@ test('a running job reads its stage and spent of price', () => {
   assert.ok(out.some((r) => r.v === 'Quickset' && r.tone === 'quiet'), 'the firm at work is named, quietly');
 });
 
+test('a job whose change waits for a reviewer reads it in words, never the raw stage key', () => {
+  const j = job('j', 'inspecting', { runId: 'r1', awardedBid: 'b1' });
+  const d: Detail = { round: null, bids: [bid('b1', { price: 48 })], satOut: [], runs: [run({ stage: 'awaiting-reviewer' })] };
+  const out = jobReadouts(j, d, names, NOW);
+  assert.deepEqual(out[0], { v: 'awaiting reviewer', tone: 'ok' });
+  assert.ok(!out.some((r) => r.v.includes('awaiting-reviewer')), JSON.stringify(out));
+});
+
 test('an awarded job with no run yet reads awarded, and a stage the run has not reached is not guessed', () => {
   const j = job('j', 'awarded', { awardedBid: 'b1' });
   const out = jobReadouts(j, { round: null, bids: [bid('b1', { price: 48 })], satOut: [], runs: [] }, names, NOW);

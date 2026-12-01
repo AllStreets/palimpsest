@@ -186,6 +186,16 @@ export function reviewerCandidates(run: Pick<Run, 'firmId'>): Agent[] {
 }
 
 /**
+ * The reviewers who could read a diff of `chars` characters, in the order a
+ * review tries them: the candidates whose window holds it whole, Claude
+ * reviewers first when `preferClaude` (a push-mode repo).
+ */
+export function reviewOrder(run: Pick<Run, 'firmId'>, chars: number, preferClaude = false): Agent[] {
+  const fitting = reviewerCandidates(run).filter((a) => chars <= reviewWindow(a.model));
+  return preferClaude ? [...fitting.filter((a) => claudeReviewed(a.model)), ...fitting.filter((a) => !claudeReviewed(a.model))] : fitting;
+}
+
+/**
  * The reviewer for `run`: the best candidate whose model can take a review
  * call now. With the run's `lease`, "can" means a review sub-lease is
  * granted (it is released at once); without one, that the treasury would
@@ -228,6 +238,15 @@ export interface ReviewOutcome {
   usage: Usage;
   /** Credits the city was charged for the review calls. */
   credits: number;
+  /**
+   * Set when nobody read the change only because every reviewer who could was
+   * turned away for now (a budget pause, the school's hold on the local slot,
+   * no slot free) and no call went out: why, in words. The inspection may wait
+   * for a reviewer instead of ending inconclusive. Absent when the review
+   * cannot be had by waiting (no other firm, a diff too large for every
+   * window, a call that failed).
+   */
+  waitFor?: string;
 }
 
 /** What the reviewer is told of a preexisting check that shows no new failures (inspect.ts compareTestCheck). */
@@ -268,8 +287,9 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   let tooLarge = false;
   const shown = checksForReviewer(checks);
   const candidates = reviewerCandidates(run);
-  const fitting = candidates.filter((a) => diff.length <= reviewWindow(a.model));
-  const fits = pre.preferClaude ? [...fitting.filter((a) => claudeReviewed(a.model)), ...fitting.filter((a) => !claudeReviewed(a.model))] : fitting;
+  const fits = reviewOrder(run, diff.length, pre.preferClaude);
+  // Reviewers turned away for now, each with why: a budget pause, the school's hold, no slot free.
+  const refused: string[] = [];
   if (candidates.length && fits.length === 0) {
     const widest = Math.max(...candidates.map((a) => reviewWindow(a.model)));
     return {
@@ -294,6 +314,7 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
     const sub = lease.sub('review', a.model, REVIEW_ESTIMATE);
     if (!('signal' in sub)) {
       problems.push(`${a.id}: ${sub.reason.detail}`);
+      refused.push(`${a.name} (${a.firmId}): ${sub.reason.detail}`);
       continue;
     }
     tries++;
@@ -335,7 +356,10 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   }
   const why = problems.length ? ` (${problems.join('; ')})` : '';
   const lead = tooLarge ? `The change is ${TOO_LARGE}: a reviewer's prompt filled its context, so it may not have read the change. ` : '';
+  // Only refusals, and no call out: each of those reasons passes (the window resets, the school's hours end, a slot frees).
+  const waitFor = tries === 0 && refused.length > 0 ? `Every reviewer who could read the change was busy or paused. ${refused.join(' ')}`.slice(0, 2000) : undefined;
   return {
+    ...(waitFor ? { waitFor } : {}),
     result: { name: 'review', status: 'fail', detail: [`${lead}No reviewer from another firm could review the change${why}.`, ...found].join('\n').slice(0, 4000), durationMs: Date.now() - started, logPath: null, testsRun: null },
     reviewerAgentId: null,
     reviewerFirmId: null,
