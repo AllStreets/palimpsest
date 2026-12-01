@@ -144,10 +144,12 @@ async function compute(repo: Repo, sha: string, opts: BaselineOptions): Promise<
     for (const name of CHECK_ORDER) {
       const command = checks[name];
       if (!command) continue;
-      const r = await runCheck(ctx, name, command, log, { capMs: checkCapMs(name, prior) });
+      // The test check keeps the names that passed, so a later failure of one can be told flaky (inspect.ts).
+      const r = await runCheck(ctx, name, command, log, { capMs: checkCapMs(name, prior), keepPassing: true });
       stopped();
       results.push(r);
-      record('check.done', { runId, baseline: true, repo: repo.fullName, sha, check: r });
+      const { passingTests: _passing, ...shown } = r;
+      record('check.done', { runId, baseline: true, repo: repo.fullName, sha, check: shown });
     }
     // A check refused by the guard or ended by its time cap never answered: kept, a later real failure
     // would read as preexisting. Such a baseline is returned for this run and computed again next time.

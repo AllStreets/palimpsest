@@ -367,7 +367,9 @@ export interface CheckResult {
   failingTests?: string[];
   /** Test: the failing tests whose output shows the tool sandbox refused them a nested sandbox-exec or the setuid /bin/ps (checks.ts parseSandboxRefused). */
   sandboxRefused?: string[];
-  /** Test: the tests that failed at head and not at the baseline, then passed when run again (inspect.ts markFlaky): flaky, never counted against the change. */
+  /** Test, at a baseline: the names of the tests that passed, so only a test known to pass before a change can be called flaky after it. Kept off the ledger. */
+  passingTests?: string[];
+  /** Test: the tests that failed at head and had passed at the baseline, then passed when the whole suite ran again (inspect.ts markFlaky): flaky, never counted against the change. */
   flakyTests?: string[];
   /** Scope: each changed file outside the job's scope and why, as the detail says it in prose. */
   offenders?: Array<{ path: string; why: string }>;

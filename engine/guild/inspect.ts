@@ -37,7 +37,7 @@
  * row halt the repo (`repo.halted`); a pass resets the strikes.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -56,7 +56,7 @@ import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
-import { CHECK_ORDER, checkCapMs, MAX_RERUN, parsePassingTests, rerunCommand, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
+import { CHECK_ORDER, checkCapMs, MAX_RERUN, runCheck, unanswered, unansweredWhy } from './checks.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -380,28 +380,69 @@ export function newFailures(r: CheckResult, was: CheckResult | undefined): strin
 }
 
 /**
- * Whether a re-run of the new failures `fresh` clears them as flaky. Each
- * must be seen passing by name and none failing; the re-run must have
- * answered; and whatever else it names failing must have failed at the
- * baseline (`was`) too, so a file that no longer loads, say, is never
- * passed over. A re-run that failed and names nothing clears nothing.
- * A test that fails twice is a failure.
+ * A failure named by a file rather than a test: the runner reports a test file
+ * that crashed, exited or would not load by its path. It is never called flaky.
  */
-export function rerunClears(fresh: string[], was: CheckResult, rerun: CheckResult, passing: string[]): boolean {
+const PATH_NAME = /[\\/]|\.(?:[cm]?[jt]sx?|py)$/;
+
+/**
+ * Why the new failures `fresh` cannot be called flaky, or null when each may
+ * be: a test that passed at the baseline by name (so a test the change adds
+ * or renames never is), and no file-level failure. A baseline cached before
+ * passing names were kept clears nothing.
+ */
+export function notClearable(fresh: string[], was: CheckResult): string | null {
+  if (!fresh.length) return 'no new failure is named';
+  if (fresh.some((n) => PATH_NAME.test(n))) return 'a test file failed as a whole';
+  if (!was.passingTests) return 'the baseline does not name the tests that passed';
+  const passed = new Set(was.passingTests);
+  if (!fresh.every((n) => passed.has(n))) return 'a failing test did not pass before the change';
+  return null;
+}
+
+/** Changed files that are tests, test helpers or test config, or the package manifest that runs them. */
+const TEST_FILE = [
+  /(?:^|\/)(?:tests?|__tests__|spec|specs)\//,
+  /\.(?:test|spec)\.[^/]+$/,
+  /(?:^|\/)package\.json$/,
+  /(?:^|\/)(?:vitest|jest|vite|playwright|karma|ava)\.config\.[^/]+$/,
+  /(?:^|\/)(?:jest\.setup\.[^/]+|\.mocharc[^/]*|\.taprc|pytest\.ini|conftest\.py|tox\.ini|tsconfig[^/]*\.json)$/,
+];
+
+/** The changed files (`paths`) that touch the tests or how they run; a failure then is never called flaky. */
+export function touchedTestFiles(paths: string[]): string[] {
+  return paths.filter((p) => TEST_FILE.some((re) => re.test(p)));
+}
+
+/**
+ * Whether the whole suite run again (`rerun`) clears the new failures
+ * `fresh` of the head's first run (`r`) as flaky. The re-run must have
+ * answered and run at least as many tests as the first run; each new failure
+ * must be seen passing by name and none failing; anything else it names
+ * failing must have failed at the baseline (`was`) too. When the new
+ * failures were the first run's only ones, the re-run must have passed
+ * outright, so an exit no test was named for is never excused. A test that
+ * fails twice is a failure.
+ */
+export function rerunClears(fresh: string[], was: CheckResult, r: CheckResult, rerun: CheckResult): boolean {
   if (!fresh.length || rerun.inconclusive) return false;
+  if (rerun.testsRun === null || r.testsRun === null || rerun.testsRun < r.testsRun) return false;
   const failing = rerun.failingTests ?? [];
   if (rerun.status !== 'pass' && !failing.length) return false;
   const old = new Set(was.failingTests ?? []);
   if (!failing.every((n) => old.has(n))) return false;
-  const seen = new Set(passing);
+  const out = new Set(fresh);
+  const othersFailed = (r.failingTests ?? []).some((n) => !out.has(n));
+  if (!othersFailed && rerun.status !== 'pass') return false;
+  const seen = new Set(rerun.passingTests ?? []);
   return fresh.every((n) => seen.has(n));
 }
 
 /**
  * The head's test check once its `flaky` tests, new failures that passed
- * when run again, are taken out of its failures and named in its detail and
- * its flakyTests. With no other failure it is a pass; with old failures left
- * it is read against the baseline as before (preexisting).
+ * when the suite ran again, are taken out of its failures and named in its
+ * detail and its flakyTests. With no other failure it is a pass; with old
+ * failures left it is read against the baseline as before (preexisting).
  */
 export function markFlaky(r: CheckResult, was: CheckResult | undefined, flaky: string[]): CheckResult {
   const out = new Set(flaky);
@@ -414,30 +455,34 @@ export function markFlaky(r: CheckResult, was: CheckResult | undefined, flaky: s
 }
 
 /**
- * The head's test check read against the baseline, with its new failures
- * run once more when there are at most MAX_RERUN of them: by name for the
- * node test runner (checks.ts rerunCommand), else the whole command, under
- * the same time cap. The baseline is never run again. When every new
- * failure passes then, the check is read without them (markFlaky);
- * otherwise it stands as compareTestCheck read it.
+ * The head's test check read against the baseline. When it fails on at most
+ * MAX_RERUN new failures that each passed at the baseline, and the change
+ * touches no test file, test config or package.json, the whole test command
+ * runs once more under the same time cap, so a failure that depends on the
+ * order tests run in shows again. The baseline is never run again. When the
+ * re-run clears every new failure (rerunClears), the check is read without
+ * them (markFlaky); otherwise it stands as compareTestCheck read it.
  */
-async function testCheckWithRerun(ctx: RunContext, command: string, r: CheckResult, was: CheckResult | undefined, capMs: number, log: (line: RunLogLine) => void, note: (text: string) => void): Promise<CheckResult> {
+async function testCheckWithRerun(ctx: RunContext, command: string, r: CheckResult, was: CheckResult | undefined, capMs: number, changed: string[], log: (line: RunLogLine) => void, note: (text: string) => void): Promise<CheckResult> {
   const c = compareTestCheck(r, was);
   if (c.status !== 'fail' || c.inconclusive || !was) return c;
   const fresh = newFailures(r, was);
   if (!fresh.length || fresh.length > MAX_RERUN) return c;
-  const again = rerunCommand(command, fresh, testScriptIn(ctx.dir));
-  note(`${fresh.length === 1 ? '1 new test failure' : `${fresh.length} new test failures`} run once more${again.targeted ? ' by name' : ', the whole suite'}: ${named(fresh)}`);
-  const rerun = await runCheck(ctx, 'test', again.command, log, { capMs, logName: 'test-rerun' });
-  if (ctx.signal.aborted) return c;
-  let output = '';
-  try {
-    output = rerun.logPath ? readFileSync(rerun.logPath, 'utf8') : '';
-  } catch {
-    output = '';
+  const why = notClearable(fresh, was);
+  if (why) {
+    note(`the new test failures are not run again: ${why}`);
+    return c;
   }
-  if (!rerunClears(fresh, was, rerun, parsePassingTests(output))) {
-    note('the new failures failed again when run again');
+  const touched = touchedTestFiles(changed);
+  if (touched.length) {
+    note(`the new test failures are not run again: the change touches ${named(touched)}`);
+    return { ...c, detail: `Not run again to check for a flaky test: the change touches the tests or how they run (${named(touched)}). ${c.detail}`.slice(0, 4000) };
+  }
+  note(`${fresh.length === 1 ? '1 new test failure' : `${fresh.length} new test failures`}, the whole suite run once more: ${named(fresh)}`);
+  const rerun = await runCheck(ctx, 'test', command, log, { capMs, logName: 'test-rerun', keepPassing: true });
+  if (ctx.signal.aborted) return c;
+  if (!rerunClears(fresh, was, r, rerun)) {
+    note('the new test failures were not cleared when the suite ran again');
     return c;
   }
   note(`flaky: passed on a second run: ${named(fresh)}`);
@@ -559,7 +604,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
       halt();
       const was = before?.find((b) => b.name === name);
       if (name === 'test') {
-        const t = await testCheckWithRerun(headCtx, command, r, was, capMs, log, note);
+        const t = await testCheckWithRerun(headCtx, command, r, was, capMs, files.filter((f) => !f.gitlink).map((f) => f.path), log, note);
         halt();
         done(t);
       }
