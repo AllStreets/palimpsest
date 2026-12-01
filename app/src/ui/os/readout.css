@@ -156,6 +156,40 @@
 .os-range.is-over .os-range-cap {
   border-color: var(--os-warn);
 }
+/* A mark beside the cap (marksModel): a struck line through the scale, its label under it. */
+.os-range.has-marks {
+  padding-bottom: 16px;
+}
+.os-range-mark {
+  position: absolute;
+  left: var(--os-mark);
+  bottom: -4px;
+  width: 0;
+  height: 18px;
+  margin-left: -0.75px;
+  border-left: 1.5px solid var(--os-dim);
+}
+.os-range-mark[data-kind='stop'] {
+  border-left-color: var(--os-warn);
+}
+.os-range-mark-label {
+  position: absolute;
+  top: 19px;
+  left: 3px;
+  font-family: var(--os-mono);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--os-dim);
+}
+.os-range-mark.is-left .os-range-mark-label {
+  left: auto;
+  right: 3px;
+}
+.os-range.is-stopped .os-range-fig,
+.os-range.is-stopped .os-range-mark[data-kind='stop'] .os-range-mark-label {
+  color: var(--os-warn);
+}
 
 /* ---------------------------------------------------------------- tick scales */
 

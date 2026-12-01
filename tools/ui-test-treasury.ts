@@ -7,10 +7,19 @@
  * reading six hours old pauses the city, and Resume anyway clears it.
  *
  * Saves treasury.png, treasury-spend.png, treasury-stale.png and report.png at 1600 x 1000 for the quality rounds.
+ *
+ * Every write the page sends while the checks run (any method but GET, with
+ * its body) is recorded in order and held to tools/fixtures/treasury-act-calls.json,
+ * the contract the Treasury screen's rebuild must keep (screens redesign stage
+ * 5, Tasks 4 and 5). Its one write is Resume anyway, past the planted stale
+ * reading. The fixture is written when it is missing, or with
+ * TREASURY_ACT_CALLS=record; otherwise the run's writes must deep-equal it.
  */
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import type { Page } from 'playwright';
+import type { Page, Request } from 'playwright';
 
 import { SAMPLE_USED } from '../engine/sample.js';
 import { LIVE_JOB_STATUSES, runsHoldingSlots } from '../shared/market-rules.js';
@@ -19,6 +28,33 @@ import type { Job, TreasuryView } from '../shared/types.js';
 type Check = (ok: boolean, what: string) => void;
 
 const SIZE = { width: 1600, height: 1000 };
+
+/** One write the treasury made: its method, its path and its JSON body ({} when it sent none). */
+export interface TreasuryCall {
+  method: string;
+  path: string;
+  body: Record<string, unknown>;
+}
+
+export const TREASURY_ACT_CALLS = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'treasury-act-calls.json');
+
+/** Collects every write the page sends (any method but GET), by listening to its requests, not by asking the page. */
+function treasuryRecorder(page: Page): { calls: TreasuryCall[]; stop: () => void } {
+  const calls: TreasuryCall[] = [];
+  const on = (r: Request): void => {
+    if (r.method() === 'GET' || r.method() === 'HEAD' || r.method() === 'OPTIONS') return;
+    const path = new URL(r.url()).pathname;
+    let body: Record<string, unknown> = {};
+    try {
+      body = (r.postDataJSON() as Record<string, unknown> | null) ?? {};
+    } catch {
+      body = { unread: r.postData() };
+    }
+    calls.push({ method: r.method(), path, body });
+  };
+  page.on('request', on);
+  return { calls, stop: () => page.off('request', on) };
+}
 
 async function within(page: Page, ms: number, ok: () => Promise<boolean>): Promise<boolean> {
   const deadline = Date.now() + ms;
@@ -47,6 +83,7 @@ export async function treasuryChecks(page: Page, check: Check, shots: string): P
   await page.setViewportSize(SIZE);
   const { sampleReading } = await import('../engine/market/sample-economy.js');
   const { patchSettings } = await import('../engine/settings.js');
+  const recorder = treasuryRecorder(page);
   try {
     // ------------------------------------------------------------ his plan, fresh
     sampleReading(Date.now());
@@ -210,7 +247,6 @@ export async function treasuryChecks(page: Page, check: Check, shots: string): P
 
     // The stop switch: Settings is the way out.
     const { paths } = await import('../engine/home.js');
-    const { writeFileSync, rmSync } = await import('node:fs');
     writeFileSync(paths().stop, 'stop\n');
     try {
       await go(page, '#/');
@@ -221,7 +257,24 @@ export async function treasuryChecks(page: Page, check: Check, shots: string): P
     } finally {
       rmSync(paths().stop, { force: true });
     }
+
+    // The writes: what was meant (Resume anyway, once), and the contract the rebuild must keep.
+    await page.waitForTimeout(300);
+    recorder.stop();
+    const made = recorder.calls;
+    const meant: TreasuryCall[] = [{ method: 'POST', path: '/api/treasury/resume-stale', body: {} }];
+    check(JSON.stringify(made) === JSON.stringify(meant), `every click made exactly its write, in order (${made.map((c) => `${c.method} ${c.path} ${JSON.stringify(c.body)}`).join(', ') || 'none'})`);
+    writeFileSync(join(shots, 'treasury-act-calls.json'), `${JSON.stringify(made, null, 2)}\n`);
+    if (!existsSync(TREASURY_ACT_CALLS) || process.env.TREASURY_ACT_CALLS === 'record') {
+      mkdirSync(dirname(TREASURY_ACT_CALLS), { recursive: true });
+      writeFileSync(TREASURY_ACT_CALLS, `${JSON.stringify(made, null, 2)}\n`);
+      check(made.length > 0, `the treasury's writes are recorded as the contract (${TREASURY_ACT_CALLS})`);
+    } else {
+      const want = JSON.parse(readFileSync(TREASURY_ACT_CALLS, 'utf8')) as TreasuryCall[];
+      check(JSON.stringify(made) === JSON.stringify(want), `the treasury's writes are main's contract (${made.length} against ${want.length})`);
+    }
   } finally {
+    recorder.stop();
     patchSettings({ resumeStaleUntil: null });
     sampleReading(Date.now());
     if (before) await page.setViewportSize(before);

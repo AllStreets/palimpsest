@@ -7,7 +7,7 @@ import { ago, button, checkRadio, createSheet, el, rovingRadios } from './contro
 import { gauge, svgEl } from './firms';
 import { coalesce, keyedSlot, namesOf, outLink, refusal, secHead } from './pages';
 import { figure, shortDate } from './story';
-import { calibrationLine, meterFigure, pauseWords, reportBlocks, resetWords, runningWords, spendFigure, type ReportBlock, type ReportSpan } from './treasury-words';
+import { calibrationLine, CITY_ROWS, KIND_WORDS, meterFigure, pauseWords, reportBlocks, resetWords, runningWords, spendFigure, type ReportBlock, type ReportSpan } from './treasury-words';
 import { trainedLine } from './school-words';
 import { clock } from './time-words';
 import './market.css';
@@ -23,15 +23,6 @@ const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 /** The city's own reviews and design checks, asked for by a key no firm id can take (engine/market/spend.ts). */
 const CITY = '~city';
-const KIND_WORDS: Record<string, string> = { bid: 'Bid', run: 'Run', review: 'Review', judge: 'Design check', audit: 'Audit', school: 'School call', train: 'Training' };
-/** The city's own calls, a row each by kind, in the budget's order (engine/market/budget.ts SPEND_KINDS). */
-const CITY_ROWS: Record<string, string> = {
-  review: 'The city’s reviews',
-  judge: 'The city’s design checks',
-  audit: 'The city’s audits',
-  school: 'The school’s model calls',
-  train: 'The school’s training',
-};
 
 /** A percentage of a window: whole when it is whole, else one decimal. */
 function pctOf(n: number): string {
@@ -532,7 +523,7 @@ export function createTreasury(parent: HTMLElement, opts: { listen(fn: (e: Engin
       const blank = el('div', 'spend-cell c-fig');
       blank.setAttribute('role', 'cell');
       const today = (v.spend.today.city ?? []).find((x) => x.kind === k.kind)?.credits ?? 0;
-      byFirm.append(...spendRow(entryKey('kind', k.kind), el('span', 'spend-name city', CITY_ROWS[k.kind] ?? `The city’s ${k.kind}`), today, k.credits, k.entries, blank, names, false, { firm: CITY, kind: k.kind }));
+      byFirm.append(...spendRow(entryKey('kind', k.kind), el('span', 'spend-name city', CITY_ROWS[k.kind] ?? cleanText(k.kind, 40)), today, k.credits, k.entries, blank, names, false, { firm: CITY, kind: k.kind }));
     }
     sec.append(byFirm);
 
