@@ -82,6 +82,8 @@ export interface SchoolView {
   voyages: VoyageView[];
   graduates: Graduate[];
   trains: TrainState[];
+  /** Seconds the school trained over the last seven days, every train counted: the engine's figure, the treasury's own. */
+  trainedSeconds: number;
   lora: {
     /** The examples the trainer would use (the same count it checks against `needs`). */
     examples: number;

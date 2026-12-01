@@ -67,16 +67,16 @@ const HOME_ROOT = redesignHome();
  *   open: what shows once it is open.  row: one row of its list.
  *   scroll: the element its list scrolls in.  search: its find field, if any.
  *   at: the parts its extras point at or open.
- * School and Settings point at their old screens' rows until each is rebuilt
- * (Stage 5 Tasks 7 and 11 change their own lines); Treasury's is its new rows
- * (Task 5).
+ * Settings points at its old screen's rows until it is rebuilt (Stage 5 Task
+ * 11 changes its own line); Treasury's is its new rows (Task 5), School's its
+ * new rows and the master's row (Task 7).
  */
 const SCREENS = {
   jobs: { hash: '#/jobs', key: null, open: '.sheet.jobs .job-row', row: '.sheet.jobs .job-row', scroll: '.sheet.jobs .sheet-body', search: null },
   repos: { hash: '#/repos', key: null, open: '.sheet.repos .repo-row', row: '.sheet.repos .repo-row', scroll: '.sheet.repos .sheet-body', search: '.sheet.repos .repos-search' },
   firms: { hash: '#/firms', key: null, open: '.sheet.firms .firm-row', row: '.sheet.firms .firm-row', scroll: '.sheet.firms .sheet-body', search: null },
   palette: { hash: null, key: 'Meta+K', open: '.palette:not([hidden])', row: '.palette .palette-row', scroll: '.palette .palette-list', search: '.palette .palette-input' },
-  school: { hash: '#/school', key: null, open: '.sheet.school .net-row', row: '.sheet.school .net-row', scroll: '.sheet.school .sheet-body', search: null, at: { master: '.sheet.school .master-card', net: '.sheet.school .net-page', voyage: '.sheet.school .voyage-page' } },
+  school: { hash: '#/school', key: null, open: '.sheet.school .sch-row', row: '.sheet.school .sch-row', scroll: '.sheet.school .sheet-body', search: null, at: { master: '.sheet.school .net-row[data-net="master"]', net: '.sheet.school .net-page', voyage: '.sheet.school .voyage-page' } },
   treasury: { hash: '#/treasury', key: null, open: '.sheet.treasury .treasury-row', row: '.sheet.treasury .treasury-row', scroll: '.sheet.treasury .sheet-body', search: null, at: { stale: '.sheet.treasury .treasury-pause[data-reason="stale"]', open: '.sheet.treasury .treasury-row .treasury-open:not([disabled])', entries: '.sheet.treasury .treasury-entries .entry', firm: '.sheet.treasury .treasury-row[data-target^="firm:"]' } },
   settings: { hash: '#/settings', key: null, open: '.sheet.settings .set-row', row: '.sheet.settings .set-row', scroll: '.sheet.settings .sheet-body', search: null, at: { caps: '.sheet.settings .set-sec.caps', autonomy: '.sheet.settings .set-sec.autonomy', grant: '.sheet.settings .grant-entry', api: '.sheet.settings .prov:has(.apikey-row)', stop: '.sheet.settings .set-sec.stop' } },
 } as const;

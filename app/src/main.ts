@@ -1634,7 +1634,7 @@ async function main(): Promise<void> {
   // A district's own page: its market switches, label, checks, network, halt, jobs and floors (Task 40).
   const districtPage = createDistrictPage(document.body, { listen, onDismiss: toCity });
   // The school: the nets, the master, arenas, voyages, graduates and training, and a page each for a net, a voyage and a graduate (Phase 4 Task 30).
-  const schoolPage = createSchool(document.body, { listen, onDismiss: toCity });
+  const schoolPage = createSchool(document.body, { listen, onDismiss: toCity, city: osCity });
   // A README audit's own page (Phase 3 Task 10): the claims, their evidence and the jobs that close the gap.
   const auditPage = createAuditPage(document.body, { listen, onDismiss: toCity });
 

@@ -377,6 +377,7 @@ function home(over: Partial<SchoolView> = {}): SchoolView {
     voyages: [],
     graduates: [],
     trains: [],
+    trainedSeconds: 0,
     lora: { examples: 0, needs: 100, verified: null, skipped: { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0 }, readAt: null, stale: false, counts: {}, baseReady: false, download: null },
     ...over,
   } as SchoolView;
@@ -395,6 +396,8 @@ function economy(now: number): SchoolView {
     voyages: [voyage({}), voyage({ id: 'v-done', status: 'done', generation: 4, runs: { done: 480, of: 480 } }), voyage({ id: 'v-q', status: 'paused', generation: 0, queued: true, scores: [] })],
     graduates: [graduate()],
     trains: [train('t1', 30, 3 * 3600), train('t2', 6, 12 * 60), train('t-old', 9 * 24, 5 * 3600)],
+    // The engine's own week (trainedSince over every train), as the treasury counts it.
+    trainedSeconds: 3 * 3600 + 12 * 60,
   });
 }
 
@@ -479,9 +482,14 @@ test("the head's figures: nets trusted of seven, the master's agreement, voyages
   }
   assert.equal(empty[0].value, '0 of 7');
   assert.deepEqual(empty[1], { value: 'none', label: "master's agreement", tone: 'quiet' });
-  // A train's seconds the engine could not count are no hours, not NaN.
-  const odd = home({ trains: [{ id: 't', kind: 'nets', status: 'done', reason: null, startedAt: new Date(now - 3_600_000).toISOString(), endedAt: null, seconds: Number.NaN, steps: null, credits: 0 }] });
+  // Seconds the engine could not count are no hours, not NaN.
+  const odd = home({ trainedSeconds: Number.NaN });
   assert.doesNotMatch(JSON.stringify(voiceOf.schoolFigures(odd, now)), /NaN|null/);
+  // The hours are the engine's own week, never a sum of the 20 trains the school lists (Task 6 review): a busy week
+  // whose listed trains hold two hours still reads the engine's eleven.
+  const busy = home({ trains: [{ id: 't', kind: 'nets', status: 'done', reason: null, startedAt: new Date(now - 3_600_000).toISOString(), endedAt: new Date(now - 3_600_000 + 7_200_000).toISOString(), seconds: 7200, steps: null, credits: 0 }], trainedSeconds: 11 * 3600 });
+  assert.deepEqual(voiceOf.schoolFigures(busy, now)[4], { value: '11 h', label: 'trained this week' });
+  assert.equal(voiceOf.schoolPinFigure('clock', busy, now), '11 h this week');
   // The school off says so where the hours stand.
   assert.deepEqual(voiceOf.schoolFigures(home({ settings: { ...home().settings, enabled: false } }), now)[4], { value: 'off', label: 'school', tone: 'quiet' });
 });
@@ -530,4 +538,68 @@ test("the rebuilt screen's words keep his voice too (preflight F9)", () => {
   for (const p of ['dome', 'library', 'clock'] as const) said.push(voiceOf.schoolPinFigure(p, v, now), voiceOf.schoolPinFigure(p, home(), now));
   said.push(...voiceOf.streamWords(v, now), ...voiceOf.streamWords(home(), now));
   assertVoice(said, 'school-words (the screen)');
+});
+
+// ---------------------------------------------------------------- screens redesign stage 5, Task 7: the rows on the shell
+
+test("a kind's readouts: its rate with the interval and whether it is enough, or plainly why it has none", () => {
+  const a = { kind: 'merge:low', repo: null, rows: 50, agreed: 48, rate: I(0.96, 0.9, 0.99, 50), eligible: true, repoOk: null, skewed: false } as const;
+  assert.deepEqual(voiceOf.kindReadouts(a), [
+    { v: '0.96', k: 'agreed, 0.90 to 0.99' },
+    { v: 'enough', k: 'for autonomy', tone: 'ok' },
+  ]);
+  assert.deepEqual(voiceOf.kindReadouts({ ...a, eligible: false }).at(-1), { v: 'short', k: 'for autonomy', tone: 'quiet' });
+  assert.deepEqual(voiceOf.kindReadouts({ ...a, skewed: true }), [{ v: 'not offerable', tone: 'quiet' }]);
+  assert.deepEqual(voiceOf.kindReadouts({ ...a, rows: 0, agreed: 0, rate: null, eligible: false }), [{ v: 'none yet', k: 'decisions', tone: 'quiet' }]);
+});
+
+test("a grant's readouts: its state in a word, toned, and how often the city acted on it; no red", () => {
+  const g = { kind: 'merge:low', repo: 'tidewater/harbor-ledger', state: 'suspended', at: '2026-11-08T03:00:00.000Z', by: 'school', rate: null, reason: 'x', acted: 3, quietUntil: null } as const;
+  assert.deepEqual(voiceOf.grantReadouts(g), [{ v: 'suspended', tone: 'warn' }, { v: '3', k: 'acts' }]);
+  assert.deepEqual(voiceOf.grantReadouts({ ...g, state: 'granted', acted: 1 }), [{ v: 'granted', tone: 'ok' }, { v: '1', k: 'act' }]);
+  assert.deepEqual(voiceOf.grantReadouts({ ...g, state: 'revoked', acted: 0 })[0], { v: 'taken back', tone: 'quiet' });
+  assert.deepEqual(voiceOf.grantReadouts({ ...g, state: 'asked', acted: 0 })[0], { v: 'asked' });
+});
+
+test("an arena's readouts: its race and sealed tasks, its sealed uses of ten, its state", () => {
+  const a = { id: 'a', repo: 'tidewater/harbor-ledger', kind: 'planted', status: 'ready', reason: null, sha: 'abc', builtAt: '2026-11-08T03:00:00.000Z', tasks: { breeding: 20, race: 12, sealed: 8 }, candidates: 60, kept: 40, sealedUses: 3 } as unknown as Parameters<typeof voiceOf.arenaReadouts>[0];
+  assert.deepEqual(voiceOf.arenaReadouts(a), [
+    { v: '12', k: 'race tasks' },
+    { v: '8', k: 'sealed tasks' },
+    { v: '3/10', k: 'sealed uses' },
+    { v: 'ready', tone: 'ok' },
+  ]);
+  assert.deepEqual(voiceOf.arenaReadouts({ ...a, status: 'spent' }).at(-1), { v: 'spent', tone: 'quiet' });
+  assert.deepEqual(voiceOf.arenaReadouts({ ...a, status: 'failed' }).at(-1), { v: 'failed', tone: 'fail' });
+});
+
+test("a train's readouts: its state, how long it ran, its credits", () => {
+  const t = { id: 't', kind: 'lora', status: 'paused', reason: 'on battery', startedAt: '2026-11-08T03:00:00.000Z', endedAt: '2026-11-08T04:00:00.000Z', seconds: 3 * 3600 + 600, steps: null, credits: 4 } as TrainState;
+  assert.deepEqual(voiceOf.trainReadouts(t), [{ v: 'paused', tone: 'benched' }, { v: '3 h 10 min', k: 'ran' }, { v: '4.00', k: 'credits' }]);
+  assert.deepEqual(voiceOf.trainReadouts({ ...t, status: 'running', endedAt: null, seconds: 41, credits: 0 }), [{ v: 'running', tone: 'ok' }, { v: '41 s', k: 'so far' }]);
+  assert.doesNotMatch(JSON.stringify(voiceOf.trainReadouts({ ...t, seconds: Number.NaN, credits: Number.NaN })), /NaN/);
+});
+
+test("the gate's hours: the share of this week's window the school trained, on a scale named by the window", () => {
+  const s = home().settings;
+  // 01:00 to 06:00 is five hours a night, 35 a week; 3.5 hours trained is a tenth.
+  assert.deepEqual(voiceOf.gateHours(s, 3.5 * 3600), { label: '01:00 to 06:00', pct: 10, hours: 35 });
+  // A window across midnight, and one whole day.
+  assert.equal(voiceOf.gateHours({ ...s, window: { from: '22:00', to: '07:00' } }, 0).hours, 63);
+  assert.equal(voiceOf.gateHours({ ...s, window: { from: '00:00', to: '00:00' } }, 0).hours, 168);
+  assert.equal(voiceOf.gateHours({ ...s, window: { from: 'x', to: '07:00' } }, 100).pct, null, 'a window it cannot read has no reading');
+  assert.equal(voiceOf.gateHours(s, Number.NaN).pct, 0);
+});
+
+test("the LoRA's readouts: its usable changes of what it needs, and the base model", () => {
+  assert.deepEqual(voiceOf.loraReadouts(home().lora), [{ v: 'not counted', k: 'usable changes', tone: 'quiet' }, { v: 'not downloaded', k: 'base model', tone: 'quiet' }]);
+  assert.deepEqual(voiceOf.loraReadouts({ ...home().lora, examples: 112, readAt: '2026-11-08T03:00:00.000Z', baseReady: true }), [{ v: '112/100', k: 'usable changes', tone: 'ok' }, { v: 'ready', k: 'base model' }]);
+});
+
+test('the campus buildings are named for their pins, and the stage 5 Task 7 words keep his voice', () => {
+  assert.deepEqual(voiceOf.CAMPUS_NAME, { dome: 'Observatory', library: 'Library', clock: 'Clock tower' });
+  const said: string[] = [...Object.values(voiceOf.CAMPUS_NAME), voiceOf.gateHours(home().settings, 0).label];
+  const read = (rs: Array<{ v: string; k?: string }>) => rs.forEach((r) => said.push(r.v, r.k ?? ''));
+  read(voiceOf.loraReadouts(home().lora));
+  assertVoice(said, 'school-words (Task 7)');
 });

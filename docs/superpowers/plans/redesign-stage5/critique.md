@@ -47,3 +47,30 @@ Weaknesses left:
 1. Payers under about 2% of the period (Quickset's 7.20 and Sparrow's 2.40 today) are slivers with no number. Their rows below name them, and hovering a sliver still locks its tower. A minimum width would break the beam's one promise, that both bands are the same length in the same units.
 2. The model band names only the models over 14% of the period. The rest say themselves through their tooltips and the band's reading in words. A legend would add a second list of models, which is what the old screen's model table was.
 3. The rows are as tall as Firms' (about 170 px), so only four payers show under the beam at 1600 x 1000. That is the uniform rhythm, and it is kept.
+
+## Task 7
+
+Stills: `stills/task-7/`, from `tools/redesign-screens.ts stills school` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are `school.webp`, `-scrolled`, `-overview`, `-1280`, `-reduced-motion`, `-hover`, `-closed`, `school-hover-dome.webp` (the pointer on the master's row), `school-net.webp` and `school-voyage.webp`. Rounds 1 and 2 are kept in `round1/` and `round2/`.
+
+Set beside Treasury (`task-5/treasury.webp`), Firms and Jobs: it is one of the family. It has the same near plate and head (an `h1`, then five figures on one line), the same folded slim bar, the same section heads (a name, its count, a rule, then a look key), the same row rhythm (designator in corner ticks, a meta line, a display headline, mono readouts), and pins on its subjects. Newsreader and Plex are gone from the whole sheet, pages included. What is its own is the net map: the six nets in two columns of three round the master, each net's labels as an arc on its ring, trusted nets lit amber with lit feeds, a trained net in the bench's ink, thin ones quiet, the master's 0.92 at the centre.
+
+### Round 1
+
+- **At 1280 the master's figure sat over its key.** The circle shrinks with the region, but the 22 px figure did not, so "0.92" overlapped "agreement". Fix: the figure is sized to the circle (0.42 of its radius, 12 to 24 px), and the name, figure and key are spaced by the radius.
+- **The kinds of work were noisy.** Each kind's run repeated the label "Last 50, every repo" under a 20 px count, four times over, and the master's section ran past two screens. Fix: a kind's one run sits on one line with its count small. The grants keep both scales at full size, because there the two runs are the evidence.
+
+### Round 2
+
+- **The training's log was twenty full rows.** Each train took about 92 px, with a date, a headline and readouts on three lines, so the gate scrolled away from its trains. Fix: a train is one line: when, what, then its state, how long it ran and its credits. Twenty now fit under the gate in one screen (`school-scrolled.webp`).
+
+### Round 3 (final)
+
+What works:
+- **The map** reads at a glance: three trusted, one benched (Router), two thin, each net's labels on its ring, and the master's agreement at the centre. Its box is the 3D view's and does not move: the ui-test measures it the same before and after a school event at 1600 and at 1280. Hovering a net lights its row and locks the dome through the shell. Hovering a row lights its net.
+- **The pins** stand on the campus: the observatory carries the six nets and the master ("01 +6"), the library the voyages and the graduate's fallback, the clock tower the training, plus the arenas' districts and Ada Quarry's tower. Hovering the master's row locks the observatory with the row's own number, 07 (`school-hover-dome.webp`).
+- **The rows** are headlines and figures. Every sentence (a thin net's cause, the suspended grant's reason, the voyage's last run) is behind its section's Why, and the first sentence is also the headline's hover.
+
+Weaknesses left:
+1. The gate's rangefinder reads 102% on the sample economy, which trains more than its five-hour window holds in a week (the sample's trains run outside the window). With no cap it shows no "over" word. That is what the data says.
+2. The net, voyage and graduate pages are the old ledger in the new faces (`school-net.webp`). Their section heads still slant and their tables are the old grid. Task 8 rebuilds them.
+3. The net readouts say "78/40 labels" for a net with more labels than it needs. That is the contract's reading (Task 6), and the arc is full.

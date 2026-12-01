@@ -6,7 +6,7 @@
  */
 import { pctFor } from '../../../shared/credits.js';
 import { AGREE, LORA, NET_MIN, SEALED_USES, SURVIVE_DAYS } from '../../../shared/school-rules.js';
-import type { Agreement, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, Prediction, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
+import type { Agreement, ArenaInfo, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, Prediction, SchoolSettings, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
 import type { SchoolView } from '../api.js';
 import type { SCHOOL_SECTIONS } from '../router.js';
 import { cleanText } from './board.js';
@@ -459,7 +459,6 @@ export const SECTION_TITLE: Record<(typeof SCHOOL_SECTIONS)[number], string> = {
   training: 'Training',
 };
 
-const WEEK = 7 * 86_400_000;
 const finiteOr0 = (n: number): number => (Number.isFinite(n) ? n : 0);
 const trustedOf = (v: SchoolView): number => v.nets.filter((n) => n.status === 'trusted').length;
 const sailingOf = (v: SchoolView): number => v.voyages.filter((x) => x.status === 'sailing' && !x.queued).length;
@@ -470,18 +469,10 @@ const agreementOf = (v: SchoolView): number | null => {
 };
 
 /**
- * Seconds trained over the last seven days, from the trains the school lists: each train started in the week counts
- * what it ran, a running one up to now. Seconds the engine could not count are none.
+ * Seconds trained over the last seven days: the engine's own figure (trainedSince, every train counted), the one the
+ * treasury reads, never a sum of the trains the school lists (Task 6 review). Seconds it could not count are none.
  */
-function weekSeconds(v: SchoolView, now: number): number {
-  let total = 0;
-  for (const t of v.trains) {
-    const start = Date.parse(t.startedAt);
-    if (!Number.isFinite(start) || start < now - WEEK || start > now) continue;
-    total += t.status === 'running' && !t.endedAt ? Math.max(0, (now - start) / 1000) : Math.max(0, finiteOr0(t.seconds));
-  }
-  return total;
-}
+const weekSeconds = (v: SchoolView): number => Math.max(0, finiteOr0(v.trainedSeconds ?? 0));
 
 /** The head's figures: nets trusted of seven, the master's agreement, voyages sailing, graduates, hours trained this week. */
 export function schoolFigures(v: SchoolView, now = Date.now()): Array<{ value: string; label: string; tone?: Tone | 'hot' }> {
@@ -494,7 +485,7 @@ export function schoolFigures(v: SchoolView, now = Date.now()): Array<{ value: s
     agreement === null ? { value: 'none', label: "master's agreement", tone: 'quiet' } : { value: fixed(agreement), label: "master's agreement" },
     { value: String(sailing), label: sailing === 1 ? 'voyage sailing' : 'voyages sailing', ...(sailing ? {} : { tone: 'quiet' as const }) },
     { value: String(grads), label: grads === 1 ? 'graduate' : 'graduates', ...(grads ? {} : { tone: 'quiet' as const }) },
-    v.settings.enabled ? { value: hoursText(weekSeconds(v, now)), label: 'trained this week' } : { value: 'off', label: 'school', tone: 'quiet' },
+    v.settings.enabled ? { value: hoursText(weekSeconds(v)), label: 'trained this week' } : { value: 'off', label: 'school', tone: 'quiet' },
   ];
 }
 
@@ -578,7 +569,7 @@ export function schoolPinFigure(part: CampusPart, v: SchoolView, now = Date.now(
       return [sailing && `${sailing} sailing`, grads && plural(grads, 'graduate')].filter(Boolean).join(', ');
     }
     case 'clock':
-      return v.settings.enabled ? `${hoursText(weekSeconds(v, now))} this week` : 'school off';
+      return v.settings.enabled ? `${hoursText(weekSeconds(v))} this week` : 'school off';
   }
 }
 
@@ -592,6 +583,95 @@ export function streamWords(v: SchoolView, now = Date.now()): string[] {
     const full = cleanText(x.repo ?? x.arena, 120);
     return [cleanText(full.split('/')[1] ?? full, 60), `gen ${x.generation}/${x.of}`];
   });
-  const hours = v.settings.enabled ? ['Trained', hoursText(weekSeconds(v, now))] : ['School', 'off'];
+  const hours = v.settings.enabled ? ['Trained', hoursText(weekSeconds(v))] : ['School', 'off'];
   return ['Nets', `${trustedOf(v)} of ${v.nets.length} trusted`, 'Master', agreement === null ? 'none' : fixed(agreement), ...voyages, 'Graduates', String(v.graduates.length), ...hours].filter((w) => /\w/.test(w)).slice(0, STREAM_MAX);
+}
+
+// ---------------------------------------------------------------- the rows on the shell (screens redesign stage 5, Task 7)
+
+/** The campus's buildings as their pins name them. */
+export const CAMPUS_NAME: Record<CampusPart, string> = { dome: 'Observatory', library: 'Library', clock: 'Clock tower' };
+
+/** A kind of his work as figures: the master's rate with its interval and whether it is enough; or plainly why none. */
+export function kindReadouts(a: Agreement): Readout[] {
+  if (a.skewed) return [{ v: 'not offerable', tone: 'quiet' }];
+  if (a.rows === 0) return [{ v: 'none yet', k: 'decisions', tone: 'quiet' }];
+  const out: Readout[] = [];
+  if (a.rate) out.push({ v: fixed(a.rate.value), k: `agreed, ${fixed(a.rate.lo)} to ${fixed(a.rate.hi)}` });
+  out.push(a.eligible ? { v: 'enough', k: 'for autonomy', tone: 'ok' } : { v: 'short', k: 'for autonomy', tone: 'quiet' });
+  return out;
+}
+
+const GRANT_WORD: Record<Grant['state'], Readout> = {
+  asked: { v: 'asked' },
+  granted: { v: 'granted', tone: 'ok' },
+  suspended: { v: 'suspended', tone: 'warn' },
+  revoked: { v: 'taken back', tone: 'quiet' },
+  declined: { v: 'declined', tone: 'quiet' },
+};
+
+/** A grant as figures: its state in a word (never red: School only reads it) and how often the city acted on it. */
+export function grantReadouts(g: Grant): Readout[] {
+  const acted = Math.max(0, finiteOr0(g.acted));
+  return [{ ...GRANT_WORD[g.state] }, { v: String(acted), k: acted === 1 ? 'act' : 'acts' }];
+}
+
+const ARENA_TONE: Record<ArenaInfo['status'], Tone | undefined> = { building: undefined, paused: 'benched', ready: 'ok', failed: 'fail', spent: 'quiet' };
+
+/** An arena as figures: its race and sealed tasks, its sealed set's uses of what it is allowed, its state. */
+export function arenaReadouts(a: ArenaInfo): Readout[] {
+  const tone = ARENA_TONE[a.status];
+  return [
+    { v: String(finiteOr0(a.tasks.race)), k: 'race tasks' },
+    { v: String(finiteOr0(a.tasks.sealed)), k: 'sealed tasks' },
+    { v: `${finiteOr0(a.sealedUses)}/${SEALED_USES}`, k: 'sealed uses' },
+    { v: a.status, ...(tone ? { tone } : {}) },
+  ];
+}
+
+/** Seconds as a clerk would note them: "41 s", "12 min", "3 h 10 min". */
+function duration(seconds: number): string {
+  const s = Math.max(0, finiteOr0(seconds));
+  if (s < 90) return `${Math.round(s)} s`;
+  return hoursText(s);
+}
+
+const TRAIN_TONE: Record<TrainState['status'], Tone> = { waiting: 'quiet', running: 'ok', done: 'quiet', paused: 'benched', failed: 'fail' };
+
+/** A train as figures: its state, how long it ran (so far, while it runs) and the credits it cost. */
+export function trainReadouts(t: TrainState): Readout[] {
+  const running = t.status === 'running' && !t.endedAt;
+  const credits = finiteOr0(t.credits);
+  return [{ v: t.status, tone: TRAIN_TONE[t.status] ?? 'quiet' }, { v: duration(t.seconds), k: running ? 'so far' : 'ran' }, ...(credits > 0 ? [{ v: credits.toFixed(2), k: 'credits' }] : [])];
+}
+
+const minutesOf = (hm: string): number | null => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hm);
+  return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+/**
+ * The gate's hours as a rangefinder reads them: the scale named by the window ("01:00 to 06:00"), the hours it
+ * opens a week, and the share of them the school trained this week (the engine's own seconds). A window it cannot
+ * read has no reading.
+ */
+export function gateHours(s: Pick<SchoolSettings, 'window'>, trainedSeconds: number): { label: string; pct: number | null; hours: number } {
+  const label = `${s.window.from} to ${s.window.to}`;
+  const from = minutesOf(s.window.from);
+  const to = minutesOf(s.window.to);
+  if (from === null || to === null) return { label, pct: null, hours: 0 };
+  const nightly = (to - from + 1440) % 1440 || 1440;
+  const hours = Math.round((nightly * 7) / 60);
+  const pct = Math.round((Math.max(0, finiteOr0(trainedSeconds)) / (nightly * 7 * 60)) * 1000) / 10;
+  return { label, pct, hours };
+}
+
+/** The LoRA as figures: the usable changes it has of what it needs (none counted yet, it says so), and its base model. */
+export function loraReadouts(l: SchoolView['lora']): Readout[] {
+  const counted = l.readAt !== null;
+  const enough = counted && l.examples >= l.needs;
+  return [
+    { v: counted ? `${finiteOr0(l.examples)}/${l.needs}` : 'not counted', k: 'usable changes', tone: enough ? 'ok' : 'quiet' },
+    l.baseReady ? { v: 'ready', k: 'base model' } : { v: 'not downloaded', k: 'base model', tone: 'quiet' },
+  ];
 }

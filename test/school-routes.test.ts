@@ -423,6 +423,9 @@ test("the treasury counts the week's training and opens the school's and trainin
   assert.equal(t.school.enabled, false);
   // 12 minutes, 3 hours and the running 10 minutes; the train nine days ago is outside the week.
   assert.ok(Math.abs(t.school.trainedSeconds - (720 + 3 * 3600 + 600)) <= 2, String(t.school.trainedSeconds));
+  // The school's own view carries the same week (stage 5 Task 7): its head reads the engine's figure, not its listed trains.
+  const s = (await call('GET', '/api/school')).json;
+  assert.ok(Math.abs(s.trainedSeconds - t.school.trainedSeconds) <= 2, `school ${s.trainedSeconds}, treasury ${t.school.trainedSeconds}`);
 
   charge({ runId: 'v-1', firmId: null, model: 'ollama:qwen2.5-coder:7b', kind: 'school', usage: { weightedTokens: 0, seconds: 600, usd: 0, credits: 3 }, unattended: true, at: now - 60_000 });
   charge({ runId: 't-nets', firmId: null, model: 'mlx:nets', kind: 'train', usage: { weightedTokens: 0, seconds: 720, usd: 0, credits: 1 }, unattended: true, at: now - 120_000 });

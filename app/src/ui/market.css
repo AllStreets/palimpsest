@@ -48,11 +48,6 @@
   line-height: 1.5;
   color: var(--ink-3);
 }
-.jobs-key.school-score-key {
-  margin: 2px 0 18px;
-  font-size: 13px;
-  color: var(--ink-2);
-}
 /* A section head on the detail pages (pages.ts, the district, agent, run and treasury pages): moved from screens.css when the Repos screen left it (stage 4 Task 8). */
 .repos-sec {
   display: flex;
@@ -3551,11 +3546,8 @@ li:focus-within > .term-remove,
 }
 
 /* ================================================================ the school (Phase 4 Task 30) */
-/* The school's ledger: each claim a number with its interval and n, each empty card a sentence. */
+/* What the school's pages (a net, a voyage, a graduate) and an agent's page still read; the ledger is school.css's (stage 5 Task 7). */
 
-.school-sub {
-  max-width: 78ch;
-}
 .school-sec {
   margin-top: 4px;
 }
@@ -3567,15 +3559,7 @@ li:focus-within > .term-remove,
   font-size: 15.5px;
   color: var(--ink-2);
 }
-.school-empty {
-  margin-top: 16px;
-  max-width: 64ch;
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 15px;
-  line-height: 1.5;
-  color: var(--ink-3);
-}
+
 .school-table {
   margin-top: 14px;
 }
@@ -3597,95 +3581,25 @@ li:focus-within > .term-remove,
   color: var(--ink-3);
   white-space: nowrap;
 }
-.school-th.c-n,
-.school-th.c-fig,
-.school-cell.c-n,
-.school-cell.c-fig {
-  text-align: right;
-}
-.school-cell.c-n,
-.school-cell.c-fig {
-  padding-top: 4px;
-  font-family: var(--mono);
-  font-size: 12.5px;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
-}
+
 .school-cell {
   min-width: 0;
 }
 
-/* The nets: name and standing, the score with its interval, the plate against the baseline, the labels. */
-.net-ledger .school-head,
-.net-ledger .school-row {
-  grid-template-columns: minmax(0, 1fr) 150px 168px 44px;
-}
-.net-name-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 10px;
-}
-.net-name,
-.voyage-name {
-  font-family: var(--serif);
-  font-size: 19px;
-  line-height: 1.2;
-  color: var(--ink);
-  text-decoration: none;
-}
-.net-name:hover,
-.voyage-name:hover,
+/* A score with its interval, and the plate against the baseline. */
+
 .grant-repo:hover {
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-decoration-color: var(--ink-3);
   text-underline-offset: 4px;
 }
-.net-name:focus-visible,
-.voyage-name:focus-visible,
 .grant-repo:focus-visible,
 .gate-settings:focus-visible {
   outline: 1px solid var(--focus);
   outline-offset: 3px;
 }
-.net-status,
-.voyage-by {
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.net-status.s-trusted {
-  color: var(--bronze);
-}
-.net-learns {
-  margin-top: 2px;
-  font-family: var(--serif);
-  font-style: italic;
-  font-size: 13.5px;
-  color: var(--ink-3);
-}
-.net-line,
-.kind-line,
-.grant-line,
-.arena-line,
-.voyage-line,
-.train-line,
-.graduate-diff,
-.graduate-sealed-line {
-  margin-top: 5px;
-  max-width: 56ch;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
-.net-self,
-.arena-when {
-  margin-top: 4px;
-  max-width: 56ch;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ink-3);
-}
+
 .school-cell.c-score {
   display: flex;
   flex-direction: column;
@@ -3761,18 +3675,8 @@ li:focus-within > .term-remove,
   stroke-dasharray: 2 2;
 }
 
-/* The master: its Brier large, its words beside; then his kinds of work and the grants. */
-.master-card {
-  display: grid;
-  grid-template-columns: 168px minmax(0, 1fr);
-  column-gap: 26px;
-  padding: 20px 0 18px;
-  border-bottom: 1px solid var(--rule);
-}
-.master-card:has(.master-words.wide) {
-  grid-template-columns: minmax(0, 1fr);
-}
-.master-fig,
+/* A figure large, its name and note: the graduate's page and an agent's. */
+
 .graduate-score {
   display: flex;
   flex-direction: column;
@@ -3798,9 +3702,7 @@ li:focus-within > .term-remove,
   line-height: 1.45;
   color: var(--ink-3);
 }
-.master-words {
-  min-width: 0;
-}
+
 .master-line {
   max-width: 66ch;
   font-size: 13.5px;
@@ -3810,217 +3712,19 @@ li:focus-within > .term-remove,
 .master-line + .master-line {
   margin-top: 8px;
 }
-.master-key {
-  margin-top: 10px;
-  max-width: 66ch;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-3);
-}
-.kinds .school-head,
-.kinds .school-row {
-  grid-template-columns: minmax(0, 1fr) 168px 72px;
-}
-.kind-name {
-  font-family: var(--serif);
-  font-size: 16px;
-  color: var(--ink);
-}
-.grants {
-  margin-top: 6px;
-}
-.grant-ledger .school-head,
-.grant-ledger .school-row,
-.arena-ledger .school-head,
-.arena-ledger .school-row {
-  grid-template-columns: minmax(0, 1fr) 150px;
-}
-.grant-name-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-}
-.grant-on,
-.arena-kind {
-  font-size: 13px;
-  color: var(--ink-3);
-  white-space: pre;
-}
+
 .grant-repo {
   font-family: var(--mono);
   font-size: 13px;
   color: var(--ink);
   text-decoration: none;
 }
-.school-cell.c-state {
-  display: flex;
-  flex-direction: column;
-  padding-top: 4px;
-}
-.grant-state {
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
-.grant-state.g-granted,
-.grant-state.g-ready {
-  color: var(--bronze);
-}
-.grant-state.g-suspended,
-.grant-state.g-failed,
-.grant-state.g-spent {
-  color: var(--rust);
-}
-.grant-state.g-asked,
-.grant-state.g-building {
-  color: var(--ink);
-}
-.arena-reason {
-  margin-top: 3px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--ink-3);
-}
-.arena-refusals {
-  margin-top: 14px;
-  list-style: none;
-}
-.arena-refusal {
-  position: relative;
-  max-width: 64ch;
-  padding: 8px 0 8px 14px;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
-.arena-refusal::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 11px;
-  bottom: 11px;
-  width: 2px;
-  background: var(--rust);
-}
-.refusal-when {
-  color: var(--rust);
-}
 
-/* Voyages, graduates and trains: the name and its line, the date at the right. */
-.voyage-ledger .school-head,
-.voyage-ledger .school-row,
-.graduate-ledger .school-head,
-.graduate-ledger .school-row {
-  grid-template-columns: minmax(0, 1fr) 110px;
-}
-.train-ledger .school-head,
-.train-ledger .school-row {
-  grid-template-columns: minmax(0, 1fr) 150px 64px;
-}
-.school-cell.c-when {
-  display: flex;
-  flex-direction: column;
-  padding-top: 4px;
-  font-size: 12.5px;
-  color: var(--ink-2);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.voyage-when-note {
-  margin-top: 3px;
-  font-size: 11.5px;
-  color: var(--ink-3);
-}
-.voyage-row[data-status='sailing'] .voyage-name::after {
-  content: '';
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 9px;
-  border-radius: 50%;
-  background: var(--bronze);
-  vertical-align: 3px;
-}
-.train-row .train-line {
-  margin-top: 0;
-}
-.lora-card {
-  padding: 18px 0 16px;
-  border-bottom: 1px solid var(--rule);
-}
-.lora-line {
-  font-family: var(--serif);
-  font-size: 21px;
-  line-height: 1.2;
-  color: var(--ink);
-  font-variant-numeric: lining-nums tabular-nums;
-}
-.lora-aside {
-  margin-top: 4px;
-  font-size: 13px;
-  color: var(--ink-2);
-}
-.lora-base {
-  margin-top: 6px;
-  max-width: 66ch;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
-
-/* Training: the gate, the trainer and the settings they read. */
-.gate-card {
-  padding: 18px 0 16px;
-  border-bottom: 1px solid var(--rule);
-}
-.gate-off {
-  margin-bottom: 10px;
-  max-width: 66ch;
-  font-size: 13.5px;
-  line-height: 1.55;
-  color: var(--ink);
-}
 .gate-settings {
   color: var(--ink);
   text-decoration: underline;
   text-decoration-color: rgba(236, 230, 218, 0.3);
   text-underline-offset: 3px;
-}
-.gate-line {
-  font-family: var(--serif);
-  font-size: 17px;
-  line-height: 1.4;
-  color: var(--ink);
-}
-.gate-line.light {
-  font-size: 15px;
-  color: var(--ink-2);
-}
-.gate-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  column-gap: 12px;
-}
-.gate-row + .gate-row {
-  margin-top: 4px;
-}
-.gate-scope {
-  font-size: 12px;
-  color: var(--ink-3);
-}
-.trainer-line {
-  margin-top: 8px;
-  max-width: 66ch;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--ink-2);
-}
-.gate-settings-line {
-  margin-top: 4px;
-  max-width: 66ch;
-  font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--ink-3);
 }
 
 /* A net's page: the plate of its versions, then every version. */
