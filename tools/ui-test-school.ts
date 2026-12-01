@@ -45,6 +45,23 @@ async function go(page: Page, hash: string): Promise<void> {
 
 const text = async (page: Page, sel: string): Promise<string> => ((await page.locator(sel).first().textContent()) ?? '').trim();
 
+/**
+ * School only reads (screens redesign stage 5, Task 6): every key on it is look, so from its opening to the end
+ * of its checks no request but a GET to the engine leaves it or its pages. Returns the stop, which reports what
+ * left: `[]` when only GETs did.
+ */
+function onlyGets(page: Page): () => string[] {
+  const written: string[] = [];
+  const onRequest = (r: { method(): string; url(): string }): void => {
+    if (r.method() !== 'GET' && /\/api\//.test(r.url())) written.push(`${r.method()} ${new URL(r.url()).pathname}`);
+  };
+  page.on('request', onRequest);
+  return () => {
+    page.off('request', onRequest);
+    return written;
+  };
+}
+
 /** Scrolls the sheet so `sel` stands at the top of the body, for a shot. */
 async function toTop(page: Page, sel: string): Promise<void> {
   await page.locator(sel).first().evaluate((sec) => {
@@ -57,6 +74,7 @@ async function toTop(page: Page, sel: string): Promise<void> {
 export async function schoolChecks(page: Page, check: Check, shots: string): Promise<void> {
   const before = page.viewportSize();
   await page.setViewportSize(SIZE);
+  const stopWatch = onlyGets(page);
   try {
     const view = await api<SchoolView>(page, '/api/school');
     const scored = view.nets.filter((n) => n.current);
@@ -258,9 +276,12 @@ export async function schoolChecks(page: Page, check: Check, shots: string): Pro
       check(/Score 0\.61, 95% interval 0\.52 to 0\.70/.test((await sheet.locator('.graduate-sealed').textContent()) ?? '') && /Score 0\.47, 95% interval 0\.38 to 0\.56/.test((await sheet.locator('.graduate-sealed').textContent()) ?? ''), 'its sealed score stands against the base’s');
       check((await sheet.locator('a[href^="#/agents/"]').count()) >= 1, 'and links to the agent it became');
     }
+    const written = stopWatch();
+    check(written.length === 0, `School and its pages send only GETs (${written.join(', ') || 'none other'})`);
     await go(page, '#/');
     await within(page, 4000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'city');
   } finally {
+    stopWatch();
     if (before) await page.setViewportSize(before);
   }
 }
@@ -814,6 +835,7 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
   const onError = (e: Error) => errors.push(String(e));
   page.on('console', onConsole);
   page.on('pageerror', onError);
+  const stopWatch = onlyGets(page);
   const bredVoyage = 'v-ui-bred-1';
   let bredAgent: string | null = null;
   try {
@@ -911,7 +933,10 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
       await page.screenshot({ path: join(shots, 'agent-bred.png') });
     }
     check(errors.length === 0, `the agent pages have no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
+    const written = stopWatch();
+    check(written.length === 0, `the school's agent pages send only GETs (${written.join(', ') || 'none other'})`);
   } finally {
+    stopWatch();
     page.off('console', onConsole);
     page.off('pageerror', onError);
     // The fixture goes: the bred agent and its voyage, so nothing later sees a tower or a voyage the economy never made.

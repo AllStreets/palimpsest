@@ -33,6 +33,7 @@ import {
   NET_LEARNS,
   netLine,
   SCORE_KEY,
+  SECTION_TITLE,
   untrainedWhen,
   sealedLine,
   signed,
@@ -52,15 +53,6 @@ export interface SchoolScreen {
   show(route: SchoolRoute, id: string | null): void;
   hide(): void;
 }
-
-const SECTION_TITLE: Record<(typeof SCHOOL_SECTIONS)[number], string> = {
-  nets: 'The nets',
-  master: 'The master',
-  arenas: 'Arenas',
-  voyages: 'Voyages',
-  graduates: 'Graduates',
-  training: 'Training',
-};
 
 const hm = (iso: string): string => clock(iso);
 const when = (iso: string): string => `${shortDate(iso)} ${hm(iso)}`;
@@ -329,7 +321,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
     sec.dataset.sec = 'nets';
     sec.id = 'school-nets';
     const trusted = v.nets.filter((n) => n.status === 'trusted').length;
-    sec.append(secHead('The nets', trusted ? `${trusted} of ${v.nets.length} trusted` : 'none trusted yet'));
+    sec.append(secHead(SECTION_TITLE.nets, trusted ? `${trusted} of ${v.nets.length} trusted` : 'none trusted yet'));
     const t = table('net-ledger', 'The nets', [
       ['c-name', 'Net'],
       ['c-score', 'Score, held out'],
@@ -378,7 +370,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
     sec.id = 'school-master';
     const m = v.nets.find((n) => n.net === 'master');
     const cur = m?.current ?? null;
-    sec.append(secHead('The master', m ? (cur ? `v${cur.version}, ${m.status === 'trusted' ? 'trusted' : 'not trusted'}` : STATUS_WORD[m.status]) : undefined));
+    sec.append(secHead(SECTION_TITLE.master, m ? (cur ? `v${cur.version}, ${m.status === 'trusted' ? 'trusted' : 'not trusted'}` : STATUS_WORD[m.status]) : undefined));
     const card = el('div', 'master-card');
     if (m && cur) {
       const fig = el('div', 'master-fig');
@@ -463,7 +455,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
     const sec = el('section', 'school-sec');
     sec.dataset.sec = 'arenas';
     sec.id = 'school-arenas';
-    sec.append(secHead('Arenas', v.arenas.length ? plural(v.arenas.length, 'arena') : 'none'));
+    sec.append(secHead(SECTION_TITLE.arenas, v.arenas.length ? plural(v.arenas.length, 'arena') : 'none'));
     if (v.arenas.length === 0) sec.append(empty('No arena. An arena is built only on your click, on the district page of a repo with the market on and a test command; none has been asked for.'));
     else {
       const t = table('arena-ledger', 'The arenas', [
@@ -512,7 +504,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
     sec.dataset.sec = 'voyages';
     sec.id = 'school-voyages';
     const sailing = v.voyages.filter((x) => x.status === 'sailing').length;
-    sec.append(secHead('Voyages', v.voyages.length ? `${plural(v.voyages.length, 'voyage')}${sailing ? `, ${sailing} sailing` : ''}` : 'none'));
+    sec.append(secHead(SECTION_TITLE.voyages, v.voyages.length ? `${plural(v.voyages.length, 'voyage')}${sailing ? `, ${sailing} sailing` : ''}` : 'none'));
     if (v.voyages.length === 0) sec.append(empty(v.arenas.length ? 'No voyage has sailed. The school sails one on an arena on its next night that the gate allows, or a firm commissions one.' : 'No voyage has sailed. A voyage breeds agents on an arena, and there is no arena yet.'));
     else {
       const t = table('voyage-ledger', 'The voyages', [
@@ -559,7 +551,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
     const sec = el('section', 'school-sec');
     sec.dataset.sec = 'graduates';
     sec.id = 'school-graduates';
-    sec.append(secHead('Graduates', v.graduates.length ? plural(v.graduates.length, 'graduate') : 'none'));
+    sec.append(secHead(SECTION_TITLE.graduates, v.graduates.length ? plural(v.graduates.length, 'graduate') : 'none'));
     const lora = el('div', 'lora-card');
     const aside = loraSetAside(v.lora);
     lora.append(el('p', 'lora-line', loraLine(v.lora)));
@@ -602,7 +594,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
     sec.dataset.sec = 'training';
     sec.id = 'school-training';
     const running = v.trains.filter((t) => t.status === 'running').length;
-    sec.append(secHead('Training', running ? `${plural(running, 'train')} running` : v.settings.enabled ? 'nothing running' : 'the school is off'));
+    sec.append(secHead(SECTION_TITLE.training, running ? `${plural(running, 'train')} running` : v.settings.enabled ? 'nothing running' : 'the school is off'));
     const gate = el('div', 'gate-card');
     if (!v.settings.enabled) {
       const off = el('p', 'gate-off');
@@ -852,7 +844,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
       const label = id && Object.hasOwn(NET_LABEL, id) ? NET_LABEL[id as keyof typeof NET_LABEL] : cleanText(id ?? '', 40);
       setTrail(trail, [
         ['School', routeHref('school')],
-        ['The nets', placeHref('school', 'nets')],
+        [SECTION_TITLE.nets, placeHref('school', 'nets')],
         [label, null],
       ]);
       title.textContent = label;
@@ -868,7 +860,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
       const vv = v?.voyages.find((x) => x.id === id) ?? null;
       setTrail(trail, [
         ['School', routeHref('school')],
-        ['Voyages', placeHref('school', 'voyages')],
+        [SECTION_TITLE.voyages, placeHref('school', 'voyages')],
         [vv ? voyageName(vv) : 'Voyage', null],
       ]);
       title.textContent = vv ? voyageName(vv) : 'Voyage';
@@ -885,7 +877,7 @@ export function createSchool(parent: HTMLElement, opts: { listen(fn: (e: EngineE
     const g = v?.graduates.find((x) => x.id === id) ?? null;
     setTrail(trail, [
       ['School', routeHref('school')],
-      ['Graduates', placeHref('school', 'graduates')],
+      [SECTION_TITLE.graduates, placeHref('school', 'graduates')],
       [g ? graduateName(g) : 'Graduate', null],
     ]);
     title.textContent = g ? graduateName(g) : 'Graduate';

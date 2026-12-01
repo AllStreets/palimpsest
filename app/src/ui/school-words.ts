@@ -6,8 +6,14 @@
  */
 import { pctFor } from '../../../shared/credits.js';
 import { AGREE, LORA, NET_MIN, SEALED_USES, SURVIVE_DAYS } from '../../../shared/school-rules.js';
-import type { Agreement, GateState, Grant, Interval, JobSchool, NetCard, NetName, Prediction, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
+import type { Agreement, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, Prediction, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
+import type { SchoolView } from '../api.js';
+import type { SCHOOL_SECTIONS } from '../router.js';
+import { cleanText } from './board.js';
 import { ago, plural } from './controls.js';
+import type { Readout } from './os/readout-model.js';
+import type { CampusPart } from './os/subject.js';
+import type { Tone } from './os/tokens.js';
 import { shortDate } from './story.js';
 import { clock } from './time-words.js';
 
@@ -271,8 +277,16 @@ function sailingPulse(v: VoyageView, ctx?: { now: number; gateOpen: boolean }): 
   const sailed = last - Date.parse(v.startedAt);
   const rate = v.runs.done > 0 && sailed >= 10 * 60_000 ? `, about ${Math.max(1, Math.round((v.runs.done / sailed) * 3_600_000))} runs an hour` : '';
   const ran = ` Last run ${ago(last, ctx.now)}${rate}.`;
-  const stuck = ctx.gateOpen && ctx.now - last > STUCK_MINUTES * 60_000;
-  return stuck ? `${ran} It looks stuck: nothing has finished in over ${STUCK_MINUTES} minutes and the gate is open.` : ran;
+  return looksStuck(v, ctx.now, ctx.gateOpen) ? `${ran} It looks stuck: nothing has finished in over ${STUCK_MINUTES} minutes and the gate is open.` : ran;
+}
+
+/**
+ * The one stuck rule, for the line and the readouts alike: a voyage whose last run finished over STUCK_MINUTES ago
+ * while the gate is open. Without a timestamp nothing says it is stuck.
+ */
+function looksStuck(v: VoyageView, now: number, gateOpen: boolean): boolean {
+  const last = v.lastRunAt ? Date.parse(v.lastRunAt) : NaN;
+  return !Number.isNaN(last) && gateOpen && now - last > STUCK_MINUTES * 60_000;
 }
 
 /** A voyage in one line: how far it has sailed, or why it waits, or what its champion claims. */
@@ -431,4 +445,153 @@ export function graduatedLine(g: { examples: number; arenas: string[] }, arenas:
   });
   const where = raced.length ? `, and raced sealed on ${raced.length === 1 ? raced[0] : `${raced.slice(0, -1).join(', ')} and ${raced.at(-1)}`}` : '';
   return `Taught on ${plural(g.examples, 'verified change')}${where}.`;
+}
+
+// ---------------------------------------------------------------- the rebuilt screen (screens redesign stage 5, Task 6)
+
+/** The school's sections as the screen heads them, one or two words each (moved here from school.ts). */
+export const SECTION_TITLE: Record<(typeof SCHOOL_SECTIONS)[number], string> = {
+  nets: 'The nets',
+  master: 'The master',
+  arenas: 'Arenas',
+  voyages: 'Voyages',
+  graduates: 'Graduates',
+  training: 'Training',
+};
+
+const WEEK = 7 * 86_400_000;
+const finiteOr0 = (n: number): number => (Number.isFinite(n) ? n : 0);
+const trustedOf = (v: SchoolView): number => v.nets.filter((n) => n.status === 'trusted').length;
+const sailingOf = (v: SchoolView): number => v.voyages.filter((x) => x.status === 'sailing' && !x.queued).length;
+/** The master's agreement with him, as its current version reports it beside its Brier; null before one does. */
+const agreementOf = (v: SchoolView): number | null => {
+  const a = v.nets.find((n) => n.net === 'master')?.current?.agreement?.value;
+  return typeof a === 'number' && Number.isFinite(a) ? a : null;
+};
+
+/**
+ * Seconds trained over the last seven days, from the trains the school lists: each train started in the week counts
+ * what it ran, a running one up to now. Seconds the engine could not count are none.
+ */
+function weekSeconds(v: SchoolView, now: number): number {
+  let total = 0;
+  for (const t of v.trains) {
+    const start = Date.parse(t.startedAt);
+    if (!Number.isFinite(start) || start < now - WEEK || start > now) continue;
+    total += t.status === 'running' && !t.endedAt ? Math.max(0, (now - start) / 1000) : Math.max(0, finiteOr0(t.seconds));
+  }
+  return total;
+}
+
+/** The head's figures: nets trusted of seven, the master's agreement, voyages sailing, graduates, hours trained this week. */
+export function schoolFigures(v: SchoolView, now = Date.now()): Array<{ value: string; label: string; tone?: Tone | 'hot' }> {
+  const trusted = trustedOf(v);
+  const agreement = agreementOf(v);
+  const sailing = sailingOf(v);
+  const grads = v.graduates.length;
+  return [
+    { value: `${trusted} of ${v.nets.length}`, label: 'nets trusted', ...(trusted ? {} : { tone: 'quiet' as const }) },
+    agreement === null ? { value: 'none', label: "master's agreement", tone: 'quiet' } : { value: fixed(agreement), label: "master's agreement" },
+    { value: String(sailing), label: sailing === 1 ? 'voyage sailing' : 'voyages sailing', ...(sailing ? {} : { tone: 'quiet' as const }) },
+    { value: String(grads), label: grads === 1 ? 'graduate' : 'graduates', ...(grads ? {} : { tone: 'quiet' as const }) },
+    v.settings.enabled ? { value: hoursText(weekSeconds(v, now)), label: 'trained this week' } : { value: 'off', label: 'school', tone: 'quiet' },
+  ];
+}
+
+const NODE_TONE: Record<NetCard['status'], Tone> = { trusted: 'ok', trained: 'benched', untrained: 'quiet', thin: 'quiet' };
+
+/**
+ * A net as the map draws it: its label, how full its labels are (`labels / needs`, held to 0..1; a net that needs
+ * none has no fill to show), its tone (trusted lit, a trained net that does not yet beat its baseline benched, the
+ * rest quiet) and whether it is trusted.
+ */
+export function netNode(card: NetCard): { net: NetName; label: string; fill: number; tone: Tone; trusted: boolean } {
+  const fill = card.needs > 0 ? Math.max(0, Math.min(1, finiteOr0(card.labels) / card.needs)) : 0;
+  return { net: card.net, label: NET_LABEL[card.net] ?? cleanText(card.net, 40), fill, tone: NODE_TONE[card.status] ?? 'quiet', trusted: card.status === 'trusted' };
+}
+
+/**
+ * A net's row as figures: its labels of what it needs, its score with the interval once it has a version, and that
+ * version. Its reason and cause never stand here: they wait behind Why (netLine says them).
+ */
+export function netReadouts(card: NetCard): Readout[] {
+  const out: Readout[] = [{ v: `${finiteOr0(card.labels)}/${card.needs || NEEDS}`, k: 'labels', ...(card.status === 'thin' ? { tone: 'quiet' as const } : {}) }];
+  const cur = card.current;
+  if (cur) {
+    out.push({ v: fixed(cur.score.value), k: `${METRIC_WORD[cur.metric]} ${fixed(cur.score.lo)} to ${fixed(cur.score.hi)}`, ...(card.status === 'trusted' ? { tone: 'ok' as const } : {}) });
+    out.push({ v: `v${cur.version}`, k: 'version' });
+  }
+  return out;
+}
+
+/** A voyage's state, the stuck rule voyageLine uses included (preflight F4). */
+function voyageState(v: VoyageView, now: number, gateOpen: boolean): Readout {
+  if (v.queued) return { v: 'queued', tone: 'quiet' };
+  switch (v.status) {
+    case 'sailing':
+      return looksStuck(v, now, gateOpen) ? { v: 'stuck', tone: 'warn' } : { v: 'sailing', tone: 'ok' };
+    case 'paused':
+      return { v: 'paused', tone: 'benched' };
+    case 'capped':
+      return { v: 'capped', tone: 'warn' };
+    case 'failed':
+      return { v: 'failed', tone: 'fail' };
+    case 'done':
+      return { v: 'done', tone: v.claim ? 'ok' : 'quiet' };
+  }
+}
+
+/**
+ * A voyage's row as figures: its generation of generations, its champion's score once it has one (sealed when it
+ * raced sealed, else its own mean), and its state.
+ */
+export function voyageReadouts(v: VoyageView, now: number, gateOpen: boolean): Readout[] {
+  const out: Readout[] = [{ v: `${v.generation}/${v.of}`, k: 'generation' }];
+  if (v.champion) {
+    if (v.sealed) out.push({ v: fixed(v.sealed.value), k: 'champion, sealed' });
+    else {
+      const own = v.scores.find((s) => s.genome === v.champion?.genome && s.scored !== false);
+      if (own) out.push({ v: fixed(own.mean), k: 'champion' });
+    }
+  }
+  out.push(voyageState(v, now, gateOpen));
+  return out;
+}
+
+/** A graduate's row as figures: its sealed score, and what it beat its base by with the interval. */
+export function graduateReadouts(g: Graduate): Readout[] {
+  return [
+    { v: fixed(g.sealed.value), k: 'sealed' },
+    { v: diffText(g.vsBase), k: 'against its base', ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) },
+  ];
+}
+
+/** A campus pin's figure: the dome its nets trusted, the library its voyages and graduates, the clock its hours this week. */
+export function schoolPinFigure(part: CampusPart, v: SchoolView, now = Date.now()): string {
+  switch (part) {
+    case 'dome':
+      return `${trustedOf(v)} of ${v.nets.length} trusted`;
+    case 'library': {
+      const sailing = sailingOf(v);
+      const grads = v.graduates.length;
+      if (!sailing && !grads) return 'none sailing';
+      return [sailing && `${sailing} sailing`, grads && plural(grads, 'graduate')].filter(Boolean).join(', ');
+    }
+    case 'clock':
+      return v.settings.enabled ? `${hoursText(weekSeconds(v, now))} this week` : 'school off';
+  }
+}
+
+/** The most words the stream carries. */
+const STREAM_MAX = 24;
+
+/** The stream under the screen: the nets trusted, the master's agreement, each voyage sailing and its generation, the graduates, the hours. */
+export function streamWords(v: SchoolView, now = Date.now()): string[] {
+  const agreement = agreementOf(v);
+  const voyages = v.voyages.filter((x) => x.status === 'sailing' && !x.queued).flatMap((x) => {
+    const full = cleanText(x.repo ?? x.arena, 120);
+    return [cleanText(full.split('/')[1] ?? full, 60), `gen ${x.generation}/${x.of}`];
+  });
+  const hours = v.settings.enabled ? ['Trained', hoursText(weekSeconds(v, now))] : ['School', 'off'];
+  return ['Nets', `${trustedOf(v)} of ${v.nets.length} trusted`, 'Master', agreement === null ? 'none' : fixed(agreement), ...voyages, 'Graduates', String(v.graduates.length), ...hours].filter((w) => /\w/.test(w)).slice(0, STREAM_MAX);
 }
