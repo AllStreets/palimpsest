@@ -97,7 +97,7 @@ export interface CreditsMoved {
   agentId: string | null;
   at: string;
   /** A commission's fee (ruling 22): `reason: 'commission'` and the voyage it paid for. A clawback: why the advance came back. */
-  reason?: 'commission' | 'restatement' | ClawbackReason;
+  reason?: 'commission' | CorrectionReason | ClawbackReason;
   voyageId?: string;
   /** A restatement's correction: the runs whose charges it gave back. */
   refundedRuns?: string[];
@@ -108,9 +108,16 @@ export interface CreditsMoved {
 /** Why an advance was taken back: the PR closed unmerged, the waiting job was withdrawn, or the merge was reverted. */
 export type ClawbackReason = 'closed' | 'withdrawn' | 'reverted';
 
-/** What a restatement's correction carries on its row and its `credits.moved`. */
+/**
+ * Why the city booked a correction: the restatement of Nov 19, or the
+ * repair of runs failed by a reviewer that had no tools (Dec 1,
+ * tools/repair-toolless-reviews.ts).
+ */
+export type CorrectionReason = 'restatement' | 'toolless-review';
+
+/** What a correction carries on its row and its `credits.moved`. */
 export interface RestatementNote {
-  reason: 'restatement';
+  reason: CorrectionReason;
   refundedRuns: string[];
   restartClock: boolean;
   window: { from: string; to: string };
@@ -497,9 +504,9 @@ export function refundEngineFault(runId: string, now: number = clock()): Credits
  * With `restartClock` and the firm still below zero after it, its 72 hours
  * start again from `now`. Null when there is nothing to move.
  */
-export function bookCorrection(firmId: string, credits: number, note: RestatementNote, now: number = clock()): CreditsMoved | null {
+export function bookCorrection(firmId: string, credits: number, note: RestatementNote, now: number = clock(), about: { jobId?: string; agentId?: string } = {}): CreditsMoved | null {
   return atomically(() => {
-    const m = transfer({ kind: 'correction', firmId, micro: toMicro(credits), note }, now);
+    const m = transfer({ kind: 'correction', firmId, micro: toMicro(credits), note, jobId: about.jobId ?? null, agentId: about.agentId ?? null }, now);
     if (note.restartClock) restartNegativeClock(firmId, now);
     return m;
   });

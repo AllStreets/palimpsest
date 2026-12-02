@@ -79,7 +79,7 @@ export function firmBooks(firmId: string, limit = BOOK_ROWS): FirmBooks {
     micro += toMicro(delta);
     const jobId = str(d.jobId) ?? jobOfRun.get(str(d.runId) ?? '') ?? null;
     if (jobId && !titles.has(jobId)) titles.set(jobId, job(jobId)?.title ?? null);
-    out.push({ at: str(d.at) ?? e.at, kind: str(d.kind) ?? 'other', delta, balance: fromMicro(micro), runId: str(d.runId), jobId, agentId: str(d.agentId), title: jobId ? (titles.get(jobId) ?? null) : null });
+    out.push({ at: str(d.at) ?? e.at, kind: str(d.kind) ?? 'other', delta, balance: fromMicro(micro), runId: str(d.runId), jobId, agentId: str(d.agentId), title: jobId ? (titles.get(jobId) ?? null) : null, ...(str(d.reason) ? { reason: str(d.reason) as string } : {}) });
   }
   // Bid and run costs are charged as the models are called and settled into the ledger afterwards:
   // what is charged but not yet settled closes the books as one pending line, so they end where the

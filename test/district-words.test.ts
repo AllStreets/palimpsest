@@ -5,6 +5,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/district-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import { isRoute, sourceOf } from '../app/src/ui/district-words.js';
 import type { RepoChecks } from '../shared/types.js';
 
@@ -32,4 +35,11 @@ test('a route starts with a slash and holds no space, control character or backs
   assert.equal(isRoute('/a\\b'), false);
   assert.equal(isRoute('/\\evil.example'), false);
   assert.equal(isRoute(`/${'x'.repeat(200)}`), false);
+});
+
+test('every string district-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  // Its words: where each check came from.
+  for (const f of ['test', 'lint'] as const) words.push(voiceOf.sourceOf(checks(), f), voiceOf.sourceOf(checks({ setByYou: [f] }), f));
+  assertVoice(words, 'district-words');
 });

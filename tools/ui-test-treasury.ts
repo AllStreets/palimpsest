@@ -6,11 +6,28 @@
  * assay-kit harness job waiting on him. Then the stale variant: the same
  * reading six hours old pauses the city, and Resume anyway clears it.
  *
+ * On the screens' shell (screens redesign stage 5, Task 5): the two windows
+ * as rangefinders in the head, the spend beam by payer and by model, a row
+ * per payer with its balance on Firms' instrument, a pin on each firm payer's
+ * standing tower and none for a bankrupt firm whose towers are sold (a credits
+ * row is planted for Lodestar today), a hostile firm name shown as text in the
+ * beam and its pin, Now as one readout row, Resume as a spend key and nothing
+ * weighing grant, and no write from opening it.
+ *
  * Saves treasury.png, treasury-spend.png, treasury-stale.png and report.png at 1600 x 1000 for the quality rounds.
+ *
+ * Every write the page sends while the checks run (any method but GET, with
+ * its body) is recorded in order and held to tools/fixtures/treasury-act-calls.json,
+ * the contract the Treasury screen's rebuild must keep (screens redesign stage
+ * 5, Tasks 4 and 5). Its one write is Resume anyway, past the planted stale
+ * reading. The fixture is written when it is missing, or with
+ * TREASURY_ACT_CALLS=record; otherwise the run's writes must deep-equal it.
  */
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-import type { Page } from 'playwright';
+import type { Page, Request } from 'playwright';
 
 import { SAMPLE_USED } from '../engine/sample.js';
 import { LIVE_JOB_STATUSES, runsHoldingSlots } from '../shared/market-rules.js';
@@ -20,6 +37,33 @@ import { missingSeededDays } from './seeded-reports.js';
 type Check = (ok: boolean, what: string) => void;
 
 const SIZE = { width: 1600, height: 1000 };
+
+/** One write the treasury made: its method, its path and its JSON body ({} when it sent none). */
+export interface TreasuryCall {
+  method: string;
+  path: string;
+  body: Record<string, unknown>;
+}
+
+export const TREASURY_ACT_CALLS = join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'treasury-act-calls.json');
+
+/** Collects every write the page sends (any method but GET), by listening to its requests, not by asking the page. */
+function treasuryRecorder(page: Page): { calls: TreasuryCall[]; stop: () => void } {
+  const calls: TreasuryCall[] = [];
+  const on = (r: Request): void => {
+    if (r.method() === 'GET' || r.method() === 'HEAD' || r.method() === 'OPTIONS') return;
+    const path = new URL(r.url()).pathname;
+    let body: Record<string, unknown> = {};
+    try {
+      body = (r.postDataJSON() as Record<string, unknown> | null) ?? {};
+    } catch {
+      body = { unread: r.postData() };
+    }
+    calls.push({ method: r.method(), path, body });
+  };
+  page.on('request', on);
+  return { calls, stop: () => page.off('request', on) };
+}
 
 async function within(page: Page, ms: number, ok: () => Promise<boolean>): Promise<boolean> {
   const deadline = Date.now() + ms;
@@ -43,161 +87,211 @@ async function go(page: Page, hash: string): Promise<void> {
 const num = (s: string | null): number => Number((s ?? '').replace(/,/g, '').replace('\u2212', '-'));
 const text = async (page: Page, sel: string): Promise<string> => ((await page.locator(sel).first().textContent()) ?? '').trim();
 
+/** A firm's name as a hostile hand might set it (Review Focus 5): a bidi override and markup, to be shown only as text. */
+const HOSTILE = 'Quick\u202eset <img src=x onerror="window.__pwned=1">';
+
 export async function treasuryChecks(page: Page, check: Check, shots: string, seededAt: number): Promise<void> {
   const before = page.viewportSize();
   await page.setViewportSize(SIZE);
   const { sampleReading } = await import('../engine/market/sample-economy.js');
   const { patchSettings } = await import('../engine/settings.js');
+  const { openDb } = await import('../engine/db.js');
+  const recorder = treasuryRecorder(page);
+  // Lodestar's dark tower sold, as darkTowerChecks sells it in the full run (a no-op once it is), so its quarter stands in another's name.
+  const { sellDarkTowers } = await import('../engine/market/treasury.js');
+  sellDarkTowers(Date.now());
+  // A credits row for a bankrupt firm whose towers are sold, so it is a payer today: its row stands, its pin does not.
+  const plantedRow = Number(openDb().prepare("INSERT INTO credits (at, firm_id, run_id, kind, amount, usd, json) VALUES (?, 'lodestar', NULL, 'run', 3.5, NULL, '{}')").run(new Date().toISOString()).lastInsertRowid);
+  let renamed: { id: string; json: string } | null = null;
   try {
     // ------------------------------------------------------------ his plan, fresh
     sampleReading(Date.now());
     await go(page, '#/treasury');
     const sheet = page.locator('.sheet.treasury');
-    check(await within(page, 6000, async () => (await sheet.locator('.meter').count()) === 2), `the treasury shows two ruled meters (${await sheet.locator('.meter').count()})`);
+    const win = (w: 'five' | 'seven') => sheet.locator(`.treasury-window[data-window="${w}"]`);
+    check(await within(page, 6000, async () => (await sheet.locator('.treasury-window .os-range').count()) === 2), `the treasury's head holds the two windows as rangefinders (${await sheet.locator('.treasury-window .os-range').count()})`);
     check((await page.evaluate(() => document.body.dataset.route)) === 'treasury', 'the route is the treasury');
     check((await page.locator('.runhead-link[data-route="treasury"]').getAttribute('aria-current')) === 'page', 'the running head marks Treasury');
-    const five = sheet.locator('.meter[data-window="five"]');
-    const seven = sheet.locator('.meter[data-window="seven"]');
-    // The headline is the figure now (windowNowPct), the one Settings and the brief show for the same moment.
+    check((await page.locator('.sheet.treasury.os-panel h1.sheet-title').textContent()) === 'Treasury', 'on the screens shell, its title Treasury');
+    const labels = await sheet.locator('.sheet-head .os-figure .os-label').allTextContents();
+    check(JSON.stringify(labels) === JSON.stringify(['Five-hour window', 'Seven-day window', 'Spent today', 'Spent, last 7 days', 'Under way']), `the head's figures (${labels.join(', ')})`);
+    // The figure is the figure now (windowNowPct), the one Settings and the brief show for the same moment.
     const usageNow = ((await page.evaluate(() => fetch('/api/usage').then((r) => r.json()))) as { now: { fiveHour: number | null; sevenDay: number | null } | null }).now;
     const fiveNow = `${usageNow?.fiveHour ?? SAMPLE_USED.five}%`;
     const sevenNow = `${usageNow?.sevenDay ?? 21}%`;
-    check((await text(page, '.meter[data-window="five"] .meter-used')) === fiveNow, `the five-hour meter reads ${fiveNow}, as Settings and the brief do (${await text(page, '.meter[data-window="five"] .meter-used')})`);
-    check((await text(page, '.meter[data-window="seven"] .meter-used')) === sevenNow, `the seven-day meter reads ${sevenNow}, as Settings and the brief do (${await text(page, '.meter[data-window="seven"] .meter-used')})`);
-    for (const [name, m] of [['five-hour', five], ['seven-day', seven]] as const) {
-      check((await m.locator('svg.meter-rule .meter-his').count()) === 1, `the ${name} meter draws his use`);
-      check((await m.locator('svg.meter-rule .meter-city').count()) === 1, `the ${name} meter draws the city's share`);
-      check((await m.locator('svg.meter-rule .meter-stop').count()) === 1, `the ${name} meter marks the hard stop`);
-      check(/resets /.test((await m.locator('.meter-reset').textContent()) ?? ''), `the ${name} meter says when it resets (${await m.locator('.meter-reset').textContent()})`);
+    check((await text(page, '.treasury-window[data-window="five"] .os-range-fig')) === fiveNow, `the five-hour window reads ${fiveNow}, as Settings and the brief do (${await text(page, '.treasury-window[data-window="five"] .os-range-fig')})`);
+    check((await text(page, '.treasury-window[data-window="seven"] .os-range-fig')) === sevenNow, `the seven-day window reads ${sevenNow} (${await text(page, '.treasury-window[data-window="seven"] .os-range-fig')})`);
+    for (const w of ['five', 'seven'] as const) {
+      check((await win(w).locator('.os-range-mark[data-kind="stop"]').count()) === 1, `the ${w} window marks the hard stop`);
+      check(/hard stop 90%/.test((await win(w).locator('.os-range').getAttribute('aria-label')) ?? ''), `and says it in words (${await win(w).locator('.os-range').getAttribute('aria-label')})`);
+      check(/resets /.test((await win(w).locator('.treasury-window-reset').textContent()) ?? ''), `the ${w} window says when it resets (${await win(w).locator('.treasury-window-reset').textContent()})`);
     }
-    check((await five.locator('svg.meter-rule .meter-cap').count()) === 1, 'the five-hour meter marks the city’s cap');
-    check(/of the window, against its 50% cap/.test((await five.locator('.meter-legend').textContent()) ?? ''), `the city's share is said against its cap (${await five.locator('.meter-legend').textContent()})`);
-    // The night cap measures unattended use alone: its own darker segment, set against the night mark.
+    check((await win('five').locator('.os-range-cap').count()) === 1 && (await win('seven').locator('.os-range-cap').count()) === 0, 'the five-hour window marks the city’s cap; the week has none');
+    check((await sheet.locator('.treasury-windows').getAttribute('title')) === '1% of the window is about 58,000 weighted tokens, measured from 14 pairs.', `the calibration waits behind a hover (${await sheet.locator('.treasury-windows').getAttribute('title')})`);
+    check((await sheet.locator('.treasury-pause[data-reason]').count()) === 0, 'a fresh reading does not pause the city');
+    // The head stays compact: no more than a third of the window.
+    const headH = await sheet.locator('.sheet-head').evaluate((h) => Math.round(h.getBoundingClientRect().height));
+    check(headH <= SIZE.height / 3, `the head is compact (${headH} px of ${SIZE.height})`);
+
+    // ------------------------------------------------------------ now: one readout row
     const tNow = await api<TreasuryView>(page, '/api/treasury');
-    const night = seven.locator('svg.meter-rule .meter-night');
-    const nightMark = seven.locator('svg.meter-rule .meter-cap.night');
-    check((await night.count()) === 1 && (await nightMark.count()) === 1, 'the seven-day meter draws unattended use as its own segment, with the night mark');
-    check((await night.count()) === 1 && (await night.getAttribute('data-pct')) === String(tNow.night.usedPct), `measured from the night use, not the city's total (${(await night.count()) ? await night.getAttribute('data-pct') : 'none'} against ${tNow.night.usedPct}, city ${tNow.sevenDay.cityPct})`);
-    const onLine = (await night.count()) === 1 && (await nightMark.count()) === 1 && Number(await night.getAttribute('y')) >= (await nightMark.evaluate((e) => (e as SVGGraphicsElement).getBBox().y));
-    check(onLine, 'on the night mark’s own line');
-    // A night cap past about 60% of the scale reads to the left of its mark, so its label never runs into the hard stop.
-    const stopAt = async (): Promise<number> => seven.locator('svg.meter-rule .meter-stop').evaluate((e) => (e as SVGGraphicsElement).getBBox().x);
-    const nightLabel = seven.locator('svg.meter-rule .meter-mark-label.night');
-    check((await nightLabel.getAttribute('text-anchor')) !== 'end', `at the default 20% the night label reads to the right of its mark (${await nightLabel.getAttribute('text-anchor')})`);
-    patchSettings({ nightCapPct: 80 });
-    try {
-      await go(page, '#/');
-      await go(page, '#/treasury');
-      check(await within(page, 6000, async () => (await nightLabel.getAttribute('text-anchor')) === 'end'), `a night cap at 80% sets its label to the left of its mark (${await nightLabel.getAttribute('text-anchor').catch(() => null)})`);
-      const box = await nightLabel.evaluate((e) => {
-        const b = (e as SVGGraphicsElement).getBBox();
-        return { x: b.x, right: b.x + b.width };
-      });
-      const markX = await seven.locator('svg.meter-rule .meter-cap.night').evaluate((e) => (e as SVGGraphicsElement).getBBox().x);
-      check(box.right <= markX && box.right < (await stopAt()), `and clear of the hard stop (label ends at ${box.right.toFixed(1)}, mark at ${markX.toFixed(1)}, stop at ${(await stopAt()).toFixed(1)})`);
-    } finally {
-      patchSettings({ nightCapPct: 20 });
-      await go(page, '#/');
-      await go(page, '#/treasury');
-      await within(page, 6000, async () => (await sheet.locator('.meter').count()) === 2);
-    }
-    for (const sel of ['.meter-num', '.meter-mark-label']) {
-      const style = await seven.locator(`svg.meter-rule ${sel}`).first().evaluate((e) => getComputedStyle(e).fontSize);
-      check(style === '11px', `${sel} is set at 11 px (${style})`);
-    }
-    check((await text(page, '.treasury .calibration-line')) === '1% of the window is about 58,000 weighted tokens, measured from 14 pairs.', `the calibration line (${await text(page, '.treasury .calibration-line')})`);
-    check((await sheet.locator('.treasury-pause[data-reason="stale"]').count()) === 0, 'a fresh reading does not pause the city');
-    for (const key of ['concurrency', 'night', 'api', 'awake']) check((await sheet.locator(`.now-row[data-now="${key}"]`).count()) === 1, `it says the ${key} state now`);
-    const runningRow = sheet.locator('.now-row[data-now="concurrency"]');
+    const nowCell = (k: string) => sheet.locator(`.treasury-now .os-readout[data-now="${k}"]`);
+    for (const key of ['claude', 'local', 'night', 'api', 'school', 'awake']) check((await nowCell(key).count()) === 1, `Now reads the ${key} state as a readout`);
+    check(((await nowCell('claude').textContent()) ?? '').includes(`${tNow.concurrency.claude}/${tNow.concurrency.claudeMax}`), `Claude's slots read as the runner holds them (${await nowCell('claude').textContent()})`);
+    check(((await nowCell('night').textContent()) ?? '').includes(`/${tNow.night.capPct}%`), `the night cap reads against its cap (${await nowCell('night').textContent()})`);
+    check((await sheet.locator('.treasury-now p, .treasury-now .now-row').count()) === 0, 'Now is a row of readouts, not sentences');
     const jobsNow = await api<Job[]>(page, '/api/jobs');
     const onBoard = jobsNow.filter((j) => LIVE_JOB_STATUSES.includes(j.status) && !!j.runId).length;
-    const runsLine = (await runningRow.locator('.now-runs').textContent()) ?? '';
-    const said = Number((/^(\d+) runs? under way/.exec(runsLine) ?? [])[1] ?? (/^No run/.test(runsLine) ? 0 : -1));
-    // The books count the board's runs; the Running row counts only those that hold a slot (490ebce), so its runs
-    // line and its slots line agree. The sample's runs hold no lease, so here it reads "No run under way."
-    const tRun = await api<TreasuryView>(page, '/api/treasury');
-    const held = runsHoldingSlots(tRun.underWay, tRun.concurrency);
-    check(onBoard > 0 && tRun.underWay.total === onBoard, `the treasury's books count the same runs the job board counts (${tRun.underWay.total} against ${onBoard} on the board)`);
-    check(said === held.total, `Running counts the runs that hold a slot (${said} against ${held.total} held: ${runsLine})`);
-    check(/^Slots the runner holds: Claude \d+ of \d+, local \d+ of \d+, API \d+\.$/.test(((await runningRow.locator('.now-slots-held').textContent()) ?? '').trim()), `and names the slots the runner holds apart (${await runningRow.locator('.now-slots-held').textContent()})`);
+    const held = runsHoldingSlots(tNow.underWay, tNow.concurrency);
+    check(onBoard > 0 && tNow.underWay.total === onBoard, `the treasury's books count the same runs the job board counts (${tNow.underWay.total} against ${onBoard} on the board)`);
+    const underWay = await sheet.locator('.sheet-head .os-figure').nth(4).locator('.os-figure-v').textContent();
+    check(Number(underWay) === held.total, `Under way counts the runs that hold a slot (${underWay} against ${held.total} held)`);
 
-    // Spend by firm and by model, and the balances; every row opens to its credits entries.
+    // ------------------------------------------------------------ the spend beam
     const t = await api<TreasuryView>(page, '/api/treasury');
-    const firmRows = sheet.locator('.spend-firms .spend-row');
-    check((await firmRows.count()) >= Object.keys(t.balances).length, `every firm has a row (${await firmRows.count()})`);
-    const qs = sheet.locator('.spend-firms .spend-row[data-firm="quickset"]');
-    check(num(await qs.locator('.spend-bal').textContent()) === Math.round(t.balances.quickset * 100) / 100, `a firm's balance reads as the books (${await qs.locator('.spend-bal').textContent()} against ${t.balances.quickset})`);
-    check(/^#\/firms\/quickset$/.test((await qs.locator('.spend-bal').getAttribute('href')) ?? ''), 'and links to its books');
-    check((await sheet.locator('.spend-models .spend-row').count()) === t.spend.week.models.length, 'every model spent on this week has a row');
-    check((await sheet.locator('.spend-firms .spend-row[data-firm="~city"]').count()) === t.spend.week.city.length, `the city’s own rows, one per kind, have a key no firm can take (${t.spend.week.city.map((k) => k.kind).join(', ')})`);
-    check((await sheet.locator('.spend-th', { hasText: 'Last 7 days' }).count()) === 2, 'the rolling week is called the last 7 days');
-    check((await sheet.locator('.spend-table a[role]').count()) === 0, 'no link stands in for a cell');
-    check((await sheet.locator('.spend-table > :not([role="row"])').count()) === 0, 'every child of a spend table is a row: notes stand outside it');
+    const period = t.spend.today;
+    const beam = sheet.locator('.treasury-beam');
+    check(await within(page, 6000, async () => (await beam.locator('.beam-payer').count()) > 1), `the spend beam is drawn by payer (${await beam.locator('.beam-payer').count()})`);
+    check((await sheet.locator('.treasury-period .os-radio[aria-checked="true"]').getAttribute('data-value')) === 'today', 'its period is Today, then 7 days');
+    const firmPayers = period.firms.filter((f) => f.firmId !== null && f.credits > 0).map((f) => f.firmId!);
+    const cityPayers = period.city.filter((c) => c.credits > 0).map((c) => c.kind);
+    check(firmPayers.includes('lodestar'), `the bankrupt firm planted a payer today (${firmPayers.join(', ')})`);
+    check((await beam.locator('.beam-payer').count()) === firmPayers.length + cityPayers.length, `a segment for every payer: each firm, then the city's own kinds (${firmPayers.length} + ${cityPayers.length})`);
+    check((await beam.locator('.beam-model').count()) === period.models.filter((m) => m.credits > 0).length, 'and one above for every model');
+    // No named function inside the page: tsx's __name helper is not there.
+    const widths = await beam.evaluate((b) => ({
+      payers: [...b.querySelectorAll('.beam-payer')].reduce((s, e) => s + e.getBoundingClientRect().width, 0),
+      models: [...b.querySelectorAll('.beam-model')].reduce((s, e) => s + e.getBoundingClientRect().width, 0),
+    }));
+    check(Math.abs(widths.payers - widths.models) <= 6, `the payers and the models run the same length (${widths.payers.toFixed(1)} against ${widths.models.toFixed(1)})`);
+    const qsSeg = beam.locator('.beam-payer[data-payer="firm:quickset"]');
+    const qsToday = period.firms.find((f) => f.firmId === 'quickset')?.credits ?? 0;
+    check((await qsSeg.count()) === 1 && ((await qsSeg.getAttribute('aria-label')) ?? '').includes(qsToday.toFixed(2)), `a payer's segment is labelled with its credits (${await qsSeg.getAttribute('aria-label')})`);
+
+    // ------------------------------------------------------------ the rows, their balances, and the pins
+    const rows = sheet.locator('.treasury-row');
+    check((await rows.count()) === firmPayers.length + cityPayers.length, `a row for every payer, in the beam's order (${await rows.count()})`);
+    const order = await page.evaluate(() => ({
+      beam: [...document.querySelectorAll<HTMLElement>('.sheet.treasury .beam-payer')].map((e) => e.dataset.payer),
+      rows: [...document.querySelectorAll<HTMLElement>('.sheet.treasury .treasury-row')].map((e) => e.dataset.payer),
+    }));
+    check(JSON.stringify(order.beam) === JSON.stringify(order.rows), 'the rows stand in the beam’s order');
+    const qs = sheet.locator('.treasury-row[data-payer="firm:quickset"]');
+    check((await qs.locator('h3').count()) === 1, 'a row names its payer in a heading');
+    check(num(await qs.locator('.treasury-bal-num').textContent()) === Math.round(t.balances.quickset * 100) / 100, `a firm's balance reads as the books (${await qs.locator('.treasury-bal-num').textContent()} against ${t.balances.quickset})`);
+    check((await qs.locator('.firm-range[role="img"]').count()) === 1, 'on Firms’ balance instrument');
+    const pinned = await page.evaluate(async () => {
+      const qsr = (await fetch('/api/quarters').then((r) => r.json())) as Array<{ firmId: string; towers: Array<{ firmId?: string }> }>;
+      const fs = (await fetch('/api/firms').then((r) => r.json())) as Array<{ id: string }>;
+      const layer = [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden])')];
+      const pins = layer.flatMap((l) => [...l.querySelectorAll<HTMLElement>('.os-pin')]);
+      return { at: pins.map((p) => p.dataset.at ?? ''), quiet: pins.filter((p) => p.classList.contains('quiet')).length, standing: fs.map((f) => f.id).filter((id) => qsr.some((q) => q.firmId === id && q.towers.some((x) => (x.firmId ?? q.firmId) === id))), layers: layer.length };
+    });
+    const wantPins = firmPayers.filter((id) => pinned.standing.includes(id)).map((id) => `firm:${id}`);
+    check(pinned.layers === 1 && wantPins.length > 0 && wantPins.every((k) => pinned.at.includes(k)), `a pin on every firm payer's standing tower (${wantPins.join(', ')}; ${pinned.at.join(', ')})`);
+    check(!pinned.standing.includes('lodestar') && !pinned.at.includes('firm:lodestar') && (await sheet.locator('.treasury-row[data-payer="firm:lodestar"]').getAttribute('data-target')) === null, 'Lodestar, its towers sold, keeps its row and has no pin');
+    if (cityPayers.some((k) => k === 'school' || k === 'train')) check(pinned.at.includes('campus:clock'), 'the school’s rows pin the campus clock');
+    check(pinned.quiet === 0, 'no quiet pins');
+    check(pinned.at.every((a) => /^(firm:|campus:clock$)/.test(a)), `nothing else is pinned (${pinned.at.join(', ')})`);
+    // Hovering a payer's segment lights its row and locks its pin.
+    await qsSeg.hover();
+    check(await within(page, 2000, async () => (await qs.getAttribute('class'))?.includes('is-active') === true), 'hovering a payer’s segment lights its row');
+    check(await within(page, 2000, async () => ((await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()) ?? '') === (await qs.locator('h3').textContent())), `and locks its pin (${await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()})`);
+    await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'treasury.png') });
 
-    const busiest = t.spend.week.firms.find((f) => f.firmId !== null && f.entries > 0);
+    // A row opens to its entries, a compact ledger.
+    const busiest = period.firms.find((f) => f.firmId !== null && f.entries > 0 && f.firmId !== 'lodestar');
     if (busiest) {
-      const row = sheet.locator(`.spend-firms .spend-row[data-firm="${busiest.firmId}"]`);
-      await row.locator('.spend-open').click();
-      const entries = row.locator('xpath=following-sibling::*[1]').locator('.entry');
+      const row = sheet.locator(`.treasury-row[data-payer="firm:${busiest.firmId}"]`);
+      const open = row.locator('.treasury-open');
+      check((await open.getAttribute('data-weight')) === 'look', 'its open key is a look');
+      await open.click();
+      const entries = row.locator('.treasury-entries .entry');
       check(await within(page, 5000, async () => (await entries.count()) > 0), `a firm's row opens to its credits entries (${await entries.count()})`);
-      check((await row.locator('.spend-open').getAttribute('aria-expanded')) === 'true', 'and says it is open');
-      const block = row.locator('xpath=following-sibling::*[1]');
-      const cellOf = block.locator('> [role="cell"]');
-      const spanning = (await cellOf.count()) === 1;
-      check((await block.getAttribute('role')) === 'row' && spanning && (await cellOf.getAttribute('aria-colspan')) === '5', 'its entries sit in a row of their own, one cell spanning the table');
-      check(spanning && (await row.locator('.spend-open').getAttribute('aria-controls')) === (await cellOf.getAttribute('id')), 'and the row’s button names them');
-      check((await sheet.locator('.spend-table a[role]').count()) === 0 && (await sheet.locator('.spend-table > :not([role="row"])').count()) === 0, 'open, the table is still rows and cells');
+      check((await open.getAttribute('aria-expanded')) === 'true' && (await open.getAttribute('aria-controls')) === (await row.locator('.treasury-entries').getAttribute('id')), 'and says it is open, naming them');
       check(/^No\. \d+$/.test((await entries.first().locator('.entry-id').textContent()) ?? ''), `each entry names its credits row (${await entries.first().locator('.entry-id').textContent()})`);
       await row.scrollIntoViewIfNeeded();
       await page.waitForTimeout(300);
       await page.screenshot({ path: join(shots, 'treasury-spend.png') });
-      await row.locator('.spend-open').click();
+      // The period changed with the row open: its entries are read again for the new period at once, never left
+      // reading until the half-minute read (task 5 review, Important).
+      const weekRead = page.waitForRequest((r) => r.method() === 'GET' && /\/api\/treasury\/credits\?/.test(r.url()) && new URL(r.url()).searchParams.get('period') === 'week' && new URL(r.url()).searchParams.get('firm') === busiest.firmId, { timeout: 3000 }).then(() => true, () => false);
+      await sheet.locator('.treasury-period .os-radio[data-value="week"]').click();
+      const asked = await weekRead;
+      const weekShown = await within(page, 3000, async () => (await entries.count()) > 0 && !/Reading its entries/.test((await row.locator('.treasury-entries').textContent()) ?? ''));
+      check(asked && weekShown, `switching the period with a row open reads its entries for the new period at once (asked ${asked}, shown ${weekShown}: ${((await row.locator('.treasury-entries').textContent().catch(() => '')) ?? '').slice(0, 60)})`);
+      await sheet.locator('.treasury-period .os-radio[data-value="today"]').click();
+      await within(page, 3000, async () => (await entries.count()) > 0);
+      await open.click();
     }
-    const model = t.spend.week.models[0];
-    if (model) {
-      const row = sheet.locator('.spend-models .spend-row').first();
-      await row.locator('.spend-open').click();
-      check(await within(page, 5000, async () => (await row.locator('xpath=following-sibling::*[1]').locator('.entry').count()) > 0), 'a model’s row opens to its entries too');
-      await row.locator('.spend-open').click();
-    }
+    // The week: the beam redrawn on the other period.
+    await sheet.locator('.treasury-period .os-radio[data-value="week"]').click();
+    const weekPayers = t.spend.week.firms.filter((f) => f.firmId !== null && f.credits > 0).length + t.spend.week.city.filter((c) => c.credits > 0).length;
+    check(await within(page, 4000, async () => (await rows.count()) === weekPayers), `7 days shows the week's payers (${await rows.count()} against ${weekPayers})`);
+    await sheet.locator('.treasury-period .os-radio[data-value="today"]').click();
+    await within(page, 4000, async () => (await rows.count()) === firmPayers.length + cityPayers.length);
 
     // ------------------------------------------------------------ the daily report
     const report = sheet.locator('.report');
     check(await within(page, 6000, async () => (await report.locator('.report-h1').count()) === 1), 'the latest daily report renders below');
     const days = t.reports;
+    const dayRadio = (d: string) => sheet.locator(`.report-days .os-radio[data-value="${d}"]`);
     // The three days the seed wrote, from the seed's clock: a run that reaches here after midnight has a later today.
     const missing = missingSeededDays(days, seededAt);
     check(days.length >= 3 && missing.length === 0, `the economy wrote three reports (${days.join(', ')}${missing.length ? `; missing ${missing.join(', ')}` : ''})`);
-    check((await sheet.locator('.report-day[aria-checked="true"]').getAttribute('data-day')) === days[0], 'the latest day is picked');
+    check((await sheet.locator('.report-days .os-radio[aria-checked="true"]').getAttribute('data-value')) === days[0], 'the latest day is picked');
     const waiting = report.locator('.report-sec[data-sec="waiting-on-you"]');
     check(/assay-kit/.test((await waiting.textContent()) ?? '') && /proposed job/i.test((await waiting.textContent()) ?? ''), `the proposed harness job waits on him (${((await waiting.textContent()) ?? '').slice(0, 160)})`);
     check((await report.locator('table.report-table').count()) > 0, 'its tables are tables');
-    // The report's head at the top of the sheet, as he would scroll to it.
+    check((await report.locator('img, script, iframe').count()) === 0, 'the report is text, never markup');
     await sheet.locator('.treasury-report').evaluate((sec) => {
       const body = sec.closest('.sheet-body') as HTMLElement;
-      // Exactly at the top: nothing of the section above shows through the fade under the head.
-      body.scrollTop += sec.getBoundingClientRect().top - body.getBoundingClientRect().top;
+      body.scrollTop += sec.getBoundingClientRect().top - body.getBoundingClientRect().top - 80;
     });
-    await page.waitForTimeout(300);
+    await page.waitForTimeout(500);
     await page.screenshot({ path: join(shots, 'report.png') });
     const firstHead = await text(page, '.treasury .report-h1');
-    await sheet.locator(`.report-day[data-day="${days[1]}"]`).click();
+    await dayRadio(days[1]).click();
     check(await within(page, 5000, async () => (await text(page, '.treasury .report-h1')) !== firstHead), `the day picker opens an earlier day (${await text(page, '.treasury .report-h1')})`);
-    // The days run oldest to newest, left to right.
-    await sheet.locator(`.report-day[data-day="${days[1]}"]`).press('ArrowRight');
-    check(await within(page, 5000, async () => (await sheet.locator('.report-day[aria-checked="true"]').getAttribute('data-day')) === days[0]), 'and the arrow keys walk the days');
+    await dayRadio(days[1]).press('ArrowRight');
+    check(await within(page, 5000, async () => (await sheet.locator('.report-days .os-radio[aria-checked="true"]').getAttribute('data-value')) === days[0]), 'and the arrow keys walk the days');
+
+    // ------------------------------------------------------------ a hostile firm name (Review Focus 5)
+    const victim = wantPins.find((k) => k !== 'firm:quickset')?.slice(5) ?? 'quickset';
+    const row0 = openDb().prepare('SELECT json FROM firms WHERE id = ?').get(victim) as { json: string };
+    renamed = { id: victim, json: row0.json };
+    openDb().prepare("UPDATE firms SET json = json_set(json, '$.name', ?) WHERE id = ?").run(HOSTILE, victim);
+    await go(page, '#/');
+    await go(page, '#/treasury');
+    const seg = beam.locator(`.beam-payer[data-payer="firm:${victim}"]`);
+    const shown = { seg: '', pin: '' };
+    const asText = await within(page, 6000, async () => {
+      shown.seg = ((await seg.locator('.beam-label').textContent()) ?? '').trim();
+      shown.pin = ((await page.locator(`.os-pins:not([hidden]) .os-pin[data-at="firm:${victim}"] .os-pin-name`).textContent()) ?? '').trim();
+      return shown.seg.includes('<img') && shown.pin.includes('<img');
+    });
+    const tag = await page.evaluate(() => ({ imgs: document.querySelectorAll('.sheet.treasury img, .os-pins img').length, pwned: (window as unknown as { __pwned?: number }).__pwned }));
+    check(asText && !shown.seg.includes('\u202e') && !shown.pin.includes('\u202e') && tag.imgs === 0 && tag.pwned === undefined, `the hostile firm name shows in the beam and its pin as text (${JSON.stringify(shown)}, ${tag.imgs} images)`);
+    openDb().prepare('UPDATE firms SET json = ? WHERE id = ?').run(renamed.json, renamed.id);
+    renamed = null;
+
+    // Opening the treasury, reading it, picking a period and a day: no write leaves it (Review Focus 1).
+    check(recorder.calls.length === 0, `opening Treasury sends no write (${recorder.calls.map((c) => `${c.method} ${c.path}`).join(', ') || 'none'})`);
 
     // ------------------------------------------------------------ the stale variant
     sampleReading(Date.now(), { stale: true });
     await go(page, '#/');
     await go(page, '#/treasury');
-    const pause = sheet.locator('.treasury-pause[data-reason="stale"]');
+    const pause = sheet.locator('.sheet-head .treasury-pause[data-reason="stale"]');
     check(await within(page, 6000, async () => (await pause.count()) === 1), 'a reading six hours old pauses the city, said at the head');
-    check(/6 hours old/.test((await pause.textContent()) ?? ''), `in plain words (${(await pause.locator('.pause-title').textContent()) ?? ''})`);
+    check((await pause.locator('.os-readout-v').first().evaluate((e) => (e as HTMLElement).style.color)) === 'var(--os-fail)', 'as a fail readout');
+    check(/6 hours old/.test((await pause.textContent()) ?? ''), `in plain words (${(await pause.textContent()) ?? ''})`);
     const resume = pause.locator('button.pause-resume');
-    check((await resume.count()) === 1 && (await resume.textContent()) === 'Resume anyway', 'with the one action that clears it: Resume anyway');
+    check((await resume.count()) === 1 && (await resume.textContent()) === 'Resume anyway', 'with the one key that clears it: Resume anyway');
+    check((await resume.getAttribute('data-weight')) === 'spend', 'Resume weighs spend');
+    check((await sheet.locator('[data-weight="grant"]').count()) === 0 && (await page.locator('.os-pins:not([hidden]) .os-pin.grant').count()) === 0, 'nothing on the screen weighs grant');
     await sheet.locator('.sheet-body').evaluate((b) => {
       b.scrollTop = 0;
     });
@@ -206,14 +300,13 @@ export async function treasuryChecks(page: Page, check: Check, shots: string, se
     await resume.click();
     check(await within(page, 5000, async () => (await pause.count()) === 0), 'Resume anyway clears the stale pause');
     const after = await api<TreasuryView>(page, '/api/treasury');
-    check(await within(page, 3000, async () => page.evaluate(() => document.activeElement?.classList.contains('treasury-resumed') === true)), 'focus moves to the line that says the city resumed');
+    check(await within(page, 3000, async () => page.evaluate(() => document.activeElement?.classList.contains('treasury-resumed') === true)), 'focus moves to the readout that took the key’s place');
     check((await sheet.locator('.treasury-pause-host').count()) === 1 && (await sheet.locator('.treasury-pause-host').getAttribute('aria-live')) === 'polite', 'and the notice is announced politely as it changes');
     check(after.paused?.reason !== 'stale' && after.resumedUntil !== null, `and the engine carries on until ${after.resumedUntil ? new Date(after.resumedUntil).toLocaleTimeString('en-GB') : 'never'}`);
-    check(/Resumed on your say-so until \d\d:\d\d/.test((await sheet.locator('.treasury-resumed').textContent()) ?? ''), `the page says until when (${await sheet.locator('.treasury-resumed').textContent()})`);
+    check(/Resumed until \d\d:\d\d/.test((await sheet.locator('.treasury-resumed').textContent()) ?? ''), `the head says until when (${await sheet.locator('.treasury-resumed').textContent()})`);
 
     // The stop switch: Settings is the way out.
     const { paths } = await import('../engine/home.js');
-    const { writeFileSync, rmSync } = await import('node:fs');
     writeFileSync(paths().stop, 'stop\n');
     try {
       await go(page, '#/');
@@ -224,7 +317,26 @@ export async function treasuryChecks(page: Page, check: Check, shots: string, se
     } finally {
       rmSync(paths().stop, { force: true });
     }
+
+    // The writes: what was meant (Resume anyway, once), and the contract the rebuild must keep.
+    await page.waitForTimeout(300);
+    recorder.stop();
+    const made = recorder.calls;
+    const meant: TreasuryCall[] = [{ method: 'POST', path: '/api/treasury/resume-stale', body: {} }];
+    check(JSON.stringify(made) === JSON.stringify(meant), `every click made exactly its write, in order (${made.map((c) => `${c.method} ${c.path} ${JSON.stringify(c.body)}`).join(', ') || 'none'})`);
+    writeFileSync(join(shots, 'treasury-act-calls.json'), `${JSON.stringify(made, null, 2)}\n`);
+    if (!existsSync(TREASURY_ACT_CALLS) || process.env.TREASURY_ACT_CALLS === 'record') {
+      mkdirSync(dirname(TREASURY_ACT_CALLS), { recursive: true });
+      writeFileSync(TREASURY_ACT_CALLS, `${JSON.stringify(made, null, 2)}\n`);
+      check(made.length > 0, `the treasury's writes are recorded as the contract (${TREASURY_ACT_CALLS})`);
+    } else {
+      const want = JSON.parse(readFileSync(TREASURY_ACT_CALLS, 'utf8')) as TreasuryCall[];
+      check(JSON.stringify(made) === JSON.stringify(want), `the treasury's writes are main's contract (${made.length} against ${want.length})`);
+    }
   } finally {
+    recorder.stop();
+    if (renamed) openDb().prepare('UPDATE firms SET json = ? WHERE id = ?').run(renamed.json, renamed.id);
+    openDb().prepare('DELETE FROM credits WHERE id = ?').run(plantedRow);
     patchSettings({ resumeStaleUntil: null });
     sampleReading(Date.now());
     if (before) await page.setViewportSize(before);

@@ -7,6 +7,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/jobs-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import {
   boardEmpty,
   boardFacts,
@@ -118,6 +121,14 @@ test('a running job reads its stage and spent of price', () => {
   assert.ok(out.some((r) => r.v === '12.50 of 48' && r.k === 'cr spent'), JSON.stringify(out));
   assert.ok(out.some((r) => r.v === '14' && r.k === 'tool calls'), JSON.stringify(out));
   assert.ok(out.some((r) => r.v === 'Quickset' && r.tone === 'quiet'), 'the firm at work is named, quietly');
+});
+
+test('a job whose change waits for a reviewer reads it in words, never the raw stage key', () => {
+  const j = job('j', 'inspecting', { runId: 'r1', awardedBid: 'b1' });
+  const d: Detail = { round: null, bids: [bid('b1', { price: 48 })], satOut: [], runs: [run({ stage: 'awaiting-reviewer' })] };
+  const out = jobReadouts(j, d, names, NOW);
+  assert.deepEqual(out[0], { v: 'awaiting reviewer', tone: 'ok' });
+  assert.ok(!out.some((r) => r.v.includes('awaiting-reviewer')), JSON.stringify(out));
 });
 
 test('an awarded job with no run yet reads awarded, and a stage the run has not reached is not guessed', () => {
@@ -244,7 +255,6 @@ test('the full words the current screen still says', () => {
   assert.equal(boardFacts({ proposed: 0, taking: 0, waitingRound: 0, running: 0, starting: 0, waiting: 0 }), 'Nothing under way.');
 });
 
-const EMOJI = /\p{Extended_Pictographic}/u;
 test('no word on the board carries an em dash, a double hyphen or an emoji', () => {
   const said: string[] = [
     ...Object.values(SECTION_TITLES),
@@ -269,9 +279,7 @@ test('no word on the board carries an em dash, a double hyphen or an emoji', () 
   // The rebuilt screen's own words (Task 6), and the fixed words it still sets.
   said.push(...RAIL.map((r) => r.word), railAria([1, 2, 3, 4, 5]), railSegAria(2, 'bidding'), satOutKey(2), ...ladderHead('tip').flat(), ...Object.values(WORDS));
   for (const src of ['issue', 'manual', 'proposal', 'harness', 'brief'] as const) said.push(sourceWord(src));
-  for (const w of said) {
-    assert.ok(!w.includes('—') && !w.includes('--') && !EMOJI.test(w), w);
-  }
+  assertVoice(said, 'jobs-words');
 });
 
 test('the rebuilt board names its stages, its sources and its sit-outs in a word or two (Task 6)', () => {
@@ -283,4 +291,9 @@ test('the rebuilt board names its stages, its sources and its sit-outs in a word
   assert.equal(satOutKey(2), 'sat out 2');
   assert.deepEqual(ladderHead('x').map(([h]) => h), ['Firm', 'Price', 'Conf', 'Est', 'EV']);
   assert.equal(WORDS.title, 'Jobs');
+});
+
+test('every string jobs-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  assertVoice(words, 'jobs-words');
 });

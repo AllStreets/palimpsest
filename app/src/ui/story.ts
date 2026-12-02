@@ -6,7 +6,7 @@
  * drawn as, and an agent's workflow and lineage in words.
  */
 import { localDay as dayOf } from '../../../shared/day.js';
-import { BANKRUPT_HOURS, BENCH_AT, benched, creditsFixed, creditsText, STIPEND } from '../../../shared/market-rules.js';
+import { BANKRUPT_HOURS, BENCH_AT, creditsFixed, creditsText, STIPEND } from '../../../shared/market-rules.js';
 import type { Agent, BookRow, FirmRound, Quarter, WorkflowShape } from '../../../shared/types.js';
 import { cleanText, money } from './board.js';
 
@@ -93,6 +93,7 @@ function bookText(r: BookRow, count: number, names: StoryNames): string {
     case 'commission':
       return 'Paid the school to sail a voyage';
     case 'correction':
+      if (r.reason === 'toolless-review') return title ? `Refund: a reviewer with no tools failed the work on ${title}` : 'Refund: a reviewer with no tools failed the work';
       return 'Restated: last week’s bids and work charged again under the new rules';
     case 'refund':
       return title ? `Refund: the city ended the work on ${title}` : 'Refund: the city ended the work';
@@ -228,24 +229,6 @@ export function benchWords(balance: number, hoursLeft: number | null): string {
 /** A benched firm's note beside its balance on the firms list. */
 export function benchNote(): string {
   return 'benched, clock paused';
-}
-
-/** The mark beside a benched firm's name on the firms list. */
-export function benchMark(): string {
-  return 'benched';
-}
-
-/** The firms list's top line: every firm counted, the benched among them, and what the standing firms hold. */
-export function firmsFacts(firms: Array<{ status: 'active' | 'bankrupt'; balance: number }>): string {
-  if (firms.length === 0) return '';
-  const open = firms.filter((f) => f.status === 'active');
-  const bench = open.filter((f) => benched(f)).length;
-  const gone = firms.length - open.length;
-  const parts = [`${open.length - bench} trading`];
-  if (bench) parts.push(`${bench} benched`);
-  if (gone) parts.push(`${gone} bankrupt`);
-  const held = Math.round(open.reduce((s, f) => s + f.balance, 0) * 100) / 100;
-  return `${firms.length} ${firms.length === 1 ? 'firm' : 'firms'}: ${parts.join(', ')}. ${creditsText(held)} credits on the books of the firms still open.`;
 }
 
 /** The firms page's footer: how a firm fails, and how the bench holds it off. */

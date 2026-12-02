@@ -1,0 +1,7 @@
+[
+  {
+    "method": "POST",
+    "path": "/api/treasury/resume-stale",
+    "body": {}
+  }
+]

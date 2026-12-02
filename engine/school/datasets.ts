@@ -244,9 +244,11 @@ function appraisals(now: number): Appraisal[] {
  * job, the repo as it is now, the agent and its firm's standing (`rep`);
  * with a bid, its price, confidence and plan too (the router reads none of
  * them). The rows the nets train on and the rows they are asked about at
- * an award are built here alike.
+ * an award are built here alike. The price is the one the agent asked: a
+ * bid shaded at the award (Dec 1) was appraised at its asking price, so it
+ * trains on that too.
  */
-export function bidRaw(job: Job, bid: Pick<Bid, 'price' | 'confidence' | 'plan'> | null, a: Agent | null, repo: Repo | null, rep: { passRate: number | null; brier: number | null }, model: string): RawRow {
+export function bidRaw(job: Job, bid: (Pick<Bid, 'price' | 'confidence' | 'plan'> & { askedPrice?: number }) | null, a: Agent | null, repo: Repo | null, rep: { passRate: number | null; brier: number | null }, model: string): RawRow {
   const c = repo?.checks ?? null;
   return {
     tier: job.tier,
@@ -260,7 +262,7 @@ export function bidRaw(job: Job, bid: Pick<Bid, 'price' | 'confidence' | 'plan'>
     check_lint: Boolean(c?.lint),
     check_build: Boolean(c?.build),
     check_screenshot: Boolean(c?.screenshot),
-    price_over_value: bid && job.value > 0 ? bid.price / job.value : null,
+    price_over_value: bid && job.value > 0 ? (bid.askedPrice ?? bid.price) / job.value : null,
     confidence: bid ? bid.confidence : null,
     plan_words: bid ? words(bid.plan) : null,
     workflow: a?.workflow.shape ?? null,

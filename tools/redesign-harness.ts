@@ -9,13 +9,14 @@
  * functions, so a test can import the harness without a scratch home.
  */
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 
 import { cityExtent, viewLimits } from '../app/src/city/view.js';
+import type { Spawner } from '../engine/exec.js';
 import type { District } from '../shared/types.js';
 import { paneFraming } from './pane-framing.js';
 
@@ -38,11 +39,40 @@ export function guardPort(port: number): number {
 /** REDESIGN_PORT, 4789 by default, guarded. */
 export const redesignPort = (): number => guardPort(Number(process.env.REDESIGN_PORT ?? 4789));
 
-/** REDESIGN_HOME, which must name a scratch folder. */
+/** REDESIGN_HOME, which must name a scratch folder by an absolute path (the run folder under it is removed and made again). */
 export function redesignHome(): string {
   const home = process.env.REDESIGN_HOME;
   if (!home) throw new Error('REDESIGN_HOME must name a scratch folder');
+  if (!isAbsolute(home)) throw new Error(`REDESIGN_HOME ${home} must be an absolute path`);
   return home;
+}
+
+/**
+ * Installs the spawner the harness's engine runs with: the sample spawner,
+ * which starts nothing (claude, gh, git, a trainer, caffeinate all end at once
+ * as not started), with `security` answered by the sample keychain in memory.
+ * It is installed before the engine starts, so the engine's sample mode finds
+ * a spawner of its own already there and keeps it.
+ */
+export async function installSampleSpawner(): Promise<Spawner> {
+  const { setSpawner } = await import('../engine/exec.js');
+  const { sampleSpawner, withSampleKeychain } = await import('../engine/sample.js');
+  const spawner = withSampleKeychain(sampleSpawner);
+  setSpawner(spawner);
+  return spawner;
+}
+
+/**
+ * The keychain file the harness's engine is named, which must stand inside
+ * its scratch run folder (not the folder itself, not beside it), so Settings'
+ * key routes never reach his login keychain.
+ */
+export function guardKeychain(keychain: string, tmp: string): string {
+  const inside = relative(resolve(tmp), resolve(keychain));
+  if (!isAbsolute(keychain) || inside === '' || inside.startsWith('..') || isAbsolute(inside)) {
+    throw new Error(`the keychain ${keychain} is not inside ${tmp}; refusing to run, so his login keychain is never read`);
+  }
+  return keychain;
 }
 
 /** The built UI's address on the harness's engine, with the debug handle and the quality held. */
@@ -110,8 +140,19 @@ export async function launch(opts: { uncapped?: boolean } = {}): Promise<Launche
   await seedEconomy(at, {});
   const { setRunner } = await import('../engine/exec.js');
   setRunner(sampleGh());
+  // Nothing a still provokes starts a process on this Mac: the sample spawner, with Settings' Anthropic key
+  // answered by the sample keychain in memory (so `security` never starts), and the engine is named a keychain
+  // file in this run's folder besides, so his login keychain is never touched.
+  const spawner = await installSampleSpawner();
+  const keychain = guardKeychain(join(tmp, 'redesign.keychain-db'), tmp);
+  writeFileSync(keychain, '');
   const { startServer } = await import('../engine/server.js');
-  const server = await startServer({ port, claudeSettingsPath });
+  const server = await startServer({ port, claudeSettingsPath, keychain });
+  const { getSpawner } = await import('../engine/exec.js');
+  if (getSpawner() !== spawner) {
+    await server.close();
+    throw new Error('the engine is not on the harness sample spawner; refusing to run, so nothing starts on this Mac');
+  }
   (await import('../engine/school/campus.js')).ensureCampus();
   const uncapped = opts.uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : [];
   const browser = await chromium.launch({ args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', ...uncapped] });

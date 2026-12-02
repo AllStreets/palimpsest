@@ -8,7 +8,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import type { Agreement, GateState, Grant, Interval, NetCard, Prediction, TrainState, VoyageView } from '../shared/types.js';
+import * as voiceOf from '../app/src/ui/school-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
+import type { Agreement, GateState, Graduate, Grant, Interval, NetCard, Prediction, TrainState, VoyageView } from '../shared/types.js';
+import type { SchoolView } from '../app/src/api.js';
 import {
   agreementLine,
   kindScore,
@@ -348,4 +352,355 @@ test('a kind with no score yet says it is not offerable yet, with its reason, in
   assert.deepEqual(kindScore(skewed), { text: 'not offerable', reason: 'you approve nearly all of these' });
   assert.deepEqual(kindScore(agreement({})), { text: '48 of 50', reason: null });
   for (const k of [none, skewed]) assert.doesNotMatch(JSON.stringify(kindScore(k)), /—|--|·|\p{Extended_Pictographic}/u);
+});
+
+test('every string school-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  assertVoice(words, 'school-words');
+});
+
+// ---------------------------------------------------------------- screens redesign stage 5, Task 6: the rebuilt screen's words
+
+/** A home as the engine reads one with nothing in it: seven thin nets, no voyage, graduate or train. */
+function home(over: Partial<SchoolView> = {}): SchoolView {
+  const nets = (['appraiser-pass', 'appraiser-cost', 'router', 'durability', 'triage', 'taste', 'master'] as const).map((net) => card({ net, labels: 0, reason: '0 of 40 labels', cause: 'Nothing to learn from yet' }));
+  return {
+    settings: { enabled: true, window: { from: '01:00', to: '06:00' }, idleMinutes: 20, allowLowPower: false, trainNowUntil: null, claudeCreditsPerDay: 30, designer: 'claude:sonnet', understudy: false, commitsAsWork: false, baseModel: 'qwen', baseModelReady: false },
+    gate: { light: gate({ kind: 'light' }), heavy: gate({}) },
+    trainer: { ready: false, reason: 'The trainer is not set up on this Mac', arch: null, mlx: null, mlxLm: null, pinned: false },
+    nets,
+    agreements: [],
+    grants: [],
+    grantAgreements: [],
+    arenas: [],
+    arenaRefusals: [],
+    voyages: [],
+    graduates: [],
+    trains: [],
+    trainedSeconds: 0,
+    lora: { examples: 0, needs: 100, verified: null, skipped: { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0 }, readAt: null, stale: false, counts: {}, baseReady: false, download: null },
+    ...over,
+  } as SchoolView;
+}
+
+const trustedTriage = (): NetCard => card({ net: 'triage', status: 'trusted', reason: null, cause: null, labels: 120, needs: 40, current: version({ net: 'triage', version: 4 }) });
+const master = (): NetCard => card({ net: 'master', status: 'trusted', reason: null, cause: null, labels: 90, needs: 40, current: version({ net: 'master', version: 5, agreement: I(0.92, 0.84, 0.98, 50) }) });
+
+/** The economy's school, much as the sample city has it: three nets trusted, a voyage sailing, one graduate, two trains this week. */
+function economy(now: number): SchoolView {
+  const base = home();
+  const nets = base.nets.map((n) => (n.net === 'triage' ? trustedTriage() : n.net === 'master' ? master() : n.net === 'appraiser-pass' ? card({ net: 'appraiser-pass', status: 'trusted', reason: null, cause: null, labels: 77, current: version() }) : n));
+  const train = (id: string, hoursAgo: number, seconds: number): TrainState => ({ id, kind: 'nets', status: 'done', reason: null, startedAt: new Date(now - hoursAgo * 3_600_000).toISOString(), endedAt: new Date(now - hoursAgo * 3_600_000 + seconds * 1000).toISOString(), seconds, steps: null, credits: 0 });
+  return home({
+    nets,
+    voyages: [voyage({}), voyage({ id: 'v-done', status: 'done', generation: 4, runs: { done: 480, of: 480 } }), voyage({ id: 'v-q', status: 'paused', generation: 0, queued: true, scores: [] })],
+    graduates: [graduate()],
+    trains: [train('t1', 30, 3 * 3600), train('t2', 6, 12 * 60), train('t-old', 9 * 24, 5 * 3600)],
+    // The engine's own week (trainedSince over every train), as the treasury counts it.
+    trainedSeconds: 3 * 3600 + 12 * 60,
+  });
+}
+
+const graduate = (): Graduate => ({ id: 'grad-qwen25c7-1', model: 'ollama:grad-qwen25c7-1' as Graduate['model'], base: 'qwen', loraId: 'lora-1', sealed: I(0.61, 0.52, 0.7, 15), baseSealed: I(0.47, 0.38, 0.56, 15), vsBase: { diff: 0.14, lo: 0.06, hi: 0.22 }, examples: 112, arenas: ['arena-harbor-ledger-1'], at: '2026-11-09T02:10:00.000Z', agentId: 'grad-qwen25c7-1' });
+
+test("a net on the map fills by its labels and lights only when trusted", () => {
+  assert.deepEqual(voiceOf.netNode(card({ labels: 27, needs: 40 })), { net: 'durability', label: 'Durability', fill: 0.675, tone: 'quiet', trusted: false });
+  const triage = voiceOf.netNode(trustedTriage());
+  assert.equal(triage.trusted, true);
+  assert.equal(triage.tone, 'ok');
+  assert.equal(triage.fill, 1, 'more labels than it needs fills the arc, no further');
+  assert.equal(voiceOf.netNode(card({ labels: 12, needs: 0 })).fill, 0, 'a net that needs nothing has no fill to show');
+  assert.equal(voiceOf.netNode(card({ labels: -3, needs: 40 })).fill, 0);
+  assert.equal(voiceOf.netNode(card({ net: 'router', status: 'trained', reason: null, cause: null, labels: 77, current: version({ net: 'router', trusted: false }) })).trusted, false);
+});
+
+test("a net's readouts are its labels, its score with the interval and its version, never its reason", () => {
+  assert.deepEqual(voiceOf.netReadouts(card({ labels: 27, needs: 40 })), [{ v: '27/40', k: 'labels', tone: 'quiet' }]);
+  assert.deepEqual(voiceOf.netReadouts(trustedTriage()), [
+    { v: '120/40', k: 'labels' },
+    { v: '0.14', k: 'Brier 0.10 to 0.19', tone: 'ok' },
+    { v: 'v4', k: 'version' },
+  ]);
+  // A thin net's cause and an untrained one's reason stay behind Why.
+  const why = card({ status: 'untrained', reason: "v3's weights are missing", cause: 'No city merge has had 30 days yet', labels: 44 });
+  const said = JSON.stringify(voiceOf.netReadouts(why));
+  assert.doesNotMatch(said, /weights|city merge/);
+  assert.doesNotMatch(JSON.stringify(voiceOf.netReadouts(card({}))), /No city merge|18 of 40 labels/);
+  // A needs of 0 still says what a net needs (netLine's fallback), never "0".
+  assert.equal(voiceOf.netReadouts(card({ labels: 5, needs: 0 }))[0].v, '5/40');
+});
+
+test("a voyage's readouts are its generation, its champion's score and its state, stuck by the line's own rule", () => {
+  const at = (hm: string) => Date.parse(`2026-11-08T${hm}:00.000Z`);
+  const sailing = voyage({});
+  const r = voiceOf.voyageReadouts(sailing, at('03:34'), true);
+  assert.deepEqual(r[0], { v: `${sailing.generation}/${sailing.of}`, k: 'generation' });
+  assert.deepEqual(r.at(-1), { v: 'sailing', tone: 'ok' });
+  // Quiet past STUCK_MINUTES with the gate open: stuck, in warn. With the gate shut the quiet is expected.
+  const quiet = voyage({ lastRunAt: '2026-11-08T03:30:00.000Z' });
+  assert.equal(voiceOf.STUCK_MINUTES, 90);
+  assert.deepEqual(voiceOf.voyageReadouts(quiet, at('05:10'), true).at(-1), { v: 'stuck', tone: 'warn' });
+  assert.deepEqual(voiceOf.voyageReadouts(quiet, at('04:59'), true).at(-1), { v: 'sailing', tone: 'ok' });
+  assert.deepEqual(voiceOf.voyageReadouts(quiet, at('05:10'), false).at(-1), { v: 'sailing', tone: 'ok' });
+  // Every state it can stand in (preflight F4).
+  const state = (over: Partial<VoyageView>) => voiceOf.voyageReadouts(voyage(over), at('03:34'), true).at(-1);
+  assert.deepEqual(state({ status: 'paused', generation: 0, scores: [], queued: true }), { v: 'queued', tone: 'quiet' });
+  assert.deepEqual(state({ status: 'paused' }), { v: 'paused', tone: 'benched' });
+  assert.deepEqual(state({ status: 'capped' }), { v: 'capped', tone: 'warn' });
+  assert.deepEqual(state({ status: 'failed' }), { v: 'failed', tone: 'fail' });
+  assert.deepEqual(state({ status: 'done', claim: true }), { v: 'done', tone: 'ok' });
+  assert.deepEqual(state({ status: 'done', claim: false }), { v: 'done', tone: 'quiet' });
+  // The champion's score: its sealed score when raced sealed, else its own mean; none before a champion.
+  const champion = { genome: 'g', name: 'Harbor 2.1', model: 'ollama:qwen', generation: 2, parents: [] };
+  assert.deepEqual(voiceOf.voyageReadouts(voyage({ status: 'done', champion, sealed: I(0.58, 0.46, 0.7, 15) }), at('03:34'), true)[1], { v: '0.58', k: 'champion, sealed' });
+  assert.deepEqual(voiceOf.voyageReadouts(voyage({ status: 'done', champion }), at('03:34'), true)[1], { v: '0.50', k: 'champion' });
+  assert.equal(voiceOf.voyageReadouts(sailing, at('03:34'), true).length, 2, 'no champion yet: no score');
+});
+
+test("a graduate's readouts are its sealed score and its margin over its base", () => {
+  assert.deepEqual(voiceOf.graduateReadouts(graduate()), [
+    { v: '0.61', k: 'sealed' },
+    { v: '+0.14, 95% interval +0.06 to +0.22', k: 'against its base', tone: 'ok' },
+  ]);
+});
+
+test("the head's figures: nets trusted of seven, the master's agreement, voyages sailing, graduates, hours trained this week", () => {
+  const now = Date.parse('2026-11-10T12:00:00.000Z');
+  assert.deepEqual(voiceOf.schoolFigures(economy(now), now), [
+    { value: '3 of 7', label: 'nets trusted' },
+    { value: '0.92', label: "master's agreement" },
+    { value: '1', label: 'voyage sailing' },
+    { value: '1', label: 'graduate' },
+    { value: '3 h 12 min', label: 'trained this week' },
+  ]);
+  // The empty home has a figure in every place, never an empty one, NaN or null (Review Focus 3).
+  const empty = voiceOf.schoolFigures(home(), now);
+  assert.equal(empty.length, 5);
+  for (const f of empty) {
+    assert.ok(f.value.trim().length > 0, `an empty figure for ${f.label}`);
+    assert.doesNotMatch(f.value, /NaN|null|undefined|Infinity/, f.label);
+  }
+  assert.equal(empty[0].value, '0 of 7');
+  assert.deepEqual(empty[1], { value: 'none', label: "master's agreement", tone: 'quiet' });
+  // Seconds the engine could not count are no hours, not NaN.
+  const odd = home({ trainedSeconds: Number.NaN });
+  assert.doesNotMatch(JSON.stringify(voiceOf.schoolFigures(odd, now)), /NaN|null/);
+  // The hours are the engine's own week, never a sum of the 20 trains the school lists (Task 6 review): a busy week
+  // whose listed trains hold two hours still reads the engine's eleven.
+  const busy = home({ trains: [{ id: 't', kind: 'nets', status: 'done', reason: null, startedAt: new Date(now - 3_600_000).toISOString(), endedAt: new Date(now - 3_600_000 + 7_200_000).toISOString(), seconds: 7200, steps: null, credits: 0 }], trainedSeconds: 11 * 3600 });
+  assert.deepEqual(voiceOf.schoolFigures(busy, now)[4], { value: '11 h', label: 'trained this week' });
+  assert.equal(voiceOf.schoolPinFigure('clock', busy, now), '11 h this week');
+  // The school off says so where the hours stand.
+  assert.deepEqual(voiceOf.schoolFigures(home({ settings: { ...home().settings, enabled: false } }), now)[4], { value: 'off', label: 'school', tone: 'quiet' });
+});
+
+test("a campus pin's figure: the dome its nets, the library its voyages and graduates, the clock its hours", () => {
+  const now = Date.parse('2026-11-10T12:00:00.000Z');
+  const v = economy(now);
+  assert.equal(voiceOf.schoolPinFigure('dome', v, now), '3 of 7 trusted');
+  assert.equal(voiceOf.schoolPinFigure('library', v, now), '1 sailing, 1 graduate');
+  assert.equal(voiceOf.schoolPinFigure('clock', v, now), '3 h 12 min this week');
+  const e = home();
+  assert.equal(voiceOf.schoolPinFigure('dome', e, now), '0 of 7 trusted');
+  assert.equal(voiceOf.schoolPinFigure('library', e, now), 'none sailing');
+  assert.equal(voiceOf.schoolPinFigure('clock', e, now), '0 min this week');
+  assert.equal(voiceOf.schoolPinFigure('clock', home({ settings: { ...e.settings, enabled: false } }), now), 'school off');
+});
+
+test('the stream carries the school in short words: nets, the master, each voyage sailing, graduates, the hours', () => {
+  const now = Date.parse('2026-11-10T12:00:00.000Z');
+  assert.deepEqual(voiceOf.streamWords(economy(now), now), ['Nets', '3 of 7 trusted', 'Master', '0.92', 'harbor-ledger', 'gen 2/4', 'Graduates', '1', 'Trained', '3 h 12 min']);
+  const words = voiceOf.streamWords(home(), now);
+  assert.ok(words.length > 0 && words.length <= 24);
+  for (const w of words) assert.match(w, /\w/);
+  // A repo's name is untrusted: cleaned of hidden and control characters (the page sets it as text only).
+  const odd = home({ voyages: [voyage({ repo: 'tidewater/harbor\u202e-ledger\u0007' })] });
+  assert.ok(voiceOf.streamWords(odd, now).includes('harbor-ledger'));
+});
+
+test("the sections' titles are one or two words", () => {
+  assert.deepEqual(Object.keys(voiceOf.SECTION_TITLE), ['nets', 'master', 'arenas', 'voyages', 'graduates', 'training']);
+  for (const t of Object.values(voiceOf.SECTION_TITLE)) assert.ok(t.split(' ').length <= 2, t);
+});
+
+test("the rebuilt screen's words keep his voice too (preflight F9)", () => {
+  const now = Date.parse('2026-11-10T12:00:00.000Z');
+  const v = economy(now);
+  const said: string[] = [];
+  const read = (rs: Array<{ v: string; k?: string }>) => rs.forEach((r) => said.push(r.v, r.k ?? ''));
+  for (const f of [...voiceOf.schoolFigures(v, now), ...voiceOf.schoolFigures(home(), now)]) said.push(f.value, f.label);
+  for (const n of v.nets) {
+    said.push(voiceOf.netNode(n).label);
+    read(voiceOf.netReadouts(n));
+  }
+  for (const x of v.voyages) read(voiceOf.voyageReadouts(x, now, true));
+  read(voiceOf.graduateReadouts(graduate()));
+  for (const p of ['dome', 'library', 'clock'] as const) said.push(voiceOf.schoolPinFigure(p, v, now), voiceOf.schoolPinFigure(p, home(), now));
+  said.push(...voiceOf.streamWords(v, now), ...voiceOf.streamWords(home(), now));
+  assertVoice(said, 'school-words (the screen)');
+});
+
+// ---------------------------------------------------------------- screens redesign stage 5, Task 7: the rows on the shell
+
+test("a kind's readouts: its rate with the interval and whether it is enough, or plainly why it has none", () => {
+  const a = { kind: 'merge:low', repo: null, rows: 50, agreed: 48, rate: I(0.96, 0.9, 0.99, 50), eligible: true, repoOk: null, skewed: false } as const;
+  assert.deepEqual(voiceOf.kindReadouts(a), [
+    { v: '0.96', k: 'agreed, 0.90 to 0.99' },
+    { v: 'enough', k: 'for autonomy', tone: 'ok' },
+  ]);
+  assert.deepEqual(voiceOf.kindReadouts({ ...a, eligible: false }).at(-1), { v: 'short', k: 'for autonomy', tone: 'quiet' });
+  assert.deepEqual(voiceOf.kindReadouts({ ...a, skewed: true }), [{ v: 'not offerable', tone: 'quiet' }]);
+  assert.deepEqual(voiceOf.kindReadouts({ ...a, rows: 0, agreed: 0, rate: null, eligible: false }), [{ v: 'none yet', k: 'decisions', tone: 'quiet' }]);
+});
+
+test("a grant's readouts: its state in a word, toned, and how often the city acted on it; no red", () => {
+  const g = { kind: 'merge:low', repo: 'tidewater/harbor-ledger', state: 'suspended', at: '2026-11-08T03:00:00.000Z', by: 'school', rate: null, reason: 'x', acted: 3, quietUntil: null } as const;
+  assert.deepEqual(voiceOf.grantReadouts(g), [{ v: 'suspended', tone: 'warn' }, { v: '3', k: 'acts' }]);
+  assert.deepEqual(voiceOf.grantReadouts({ ...g, state: 'granted', acted: 1 }), [{ v: 'granted', tone: 'ok' }, { v: '1', k: 'act' }]);
+  assert.deepEqual(voiceOf.grantReadouts({ ...g, state: 'revoked', acted: 0 })[0], { v: 'taken back', tone: 'quiet' });
+  assert.deepEqual(voiceOf.grantReadouts({ ...g, state: 'asked', acted: 0 })[0], { v: 'asked' });
+});
+
+test("an arena's readouts: its race and sealed tasks, its sealed uses of ten, its state", () => {
+  const a = { id: 'a', repo: 'tidewater/harbor-ledger', kind: 'planted', status: 'ready', reason: null, sha: 'abc', builtAt: '2026-11-08T03:00:00.000Z', tasks: { breeding: 20, race: 12, sealed: 8 }, candidates: 60, kept: 40, sealedUses: 3 } as unknown as Parameters<typeof voiceOf.arenaReadouts>[0];
+  assert.deepEqual(voiceOf.arenaReadouts(a), [
+    { v: '12', k: 'race tasks' },
+    { v: '8', k: 'sealed tasks' },
+    { v: '3/10', k: 'sealed uses' },
+    { v: 'ready', tone: 'ok' },
+  ]);
+  assert.deepEqual(voiceOf.arenaReadouts({ ...a, status: 'spent' }).at(-1), { v: 'spent', tone: 'quiet' });
+  assert.deepEqual(voiceOf.arenaReadouts({ ...a, status: 'failed' }).at(-1), { v: 'failed', tone: 'fail' });
+});
+
+test("a train's readouts: its state, how long it ran, its credits", () => {
+  const t = { id: 't', kind: 'lora', status: 'paused', reason: 'on battery', startedAt: '2026-11-08T03:00:00.000Z', endedAt: '2026-11-08T04:00:00.000Z', seconds: 3 * 3600 + 600, steps: null, credits: 4 } as TrainState;
+  assert.deepEqual(voiceOf.trainReadouts(t), [{ v: 'paused', tone: 'benched' }, { v: '3 h 10 min', k: 'ran' }, { v: '4.00', k: 'credits' }]);
+  assert.deepEqual(voiceOf.trainReadouts({ ...t, status: 'running', endedAt: null, seconds: 41, credits: 0 }), [{ v: 'running', tone: 'ok' }, { v: '41 s', k: 'so far' }]);
+  assert.doesNotMatch(JSON.stringify(voiceOf.trainReadouts({ ...t, seconds: Number.NaN, credits: Number.NaN })), /NaN/);
+});
+
+test("the gate's hours: the share of this week's window the school trained, on a scale named by the window", () => {
+  const s = home().settings;
+  // 01:00 to 06:00 is five hours a night, 35 a week; 3.5 hours trained is a tenth.
+  assert.deepEqual(voiceOf.gateHours(s, 3.5 * 3600), { label: '01:00 to 06:00', pct: 10, hours: 35, of: 'of 35 h', over: false });
+  // Past the week's window hours (Task 7's minor): the reading says over, in a word, and of how many hours.
+  assert.equal(voiceOf.gateHours(s, 36 * 3600).over, true);
+  assert.equal(voiceOf.gateHours(s, 35 * 3600).over, false, 'the whole window is full, not over');
+  // A window across midnight, and one whole day.
+  assert.equal(voiceOf.gateHours({ ...s, window: { from: '22:00', to: '07:00' } }, 0).hours, 63);
+  assert.equal(voiceOf.gateHours({ ...s, window: { from: '00:00', to: '00:00' } }, 0).hours, 168);
+  assert.equal(voiceOf.gateHours({ ...s, window: { from: 'x', to: '07:00' } }, 100).pct, null, 'a window it cannot read has no reading');
+  assert.equal(voiceOf.gateHours(s, Number.NaN).pct, 0);
+});
+
+test("the LoRA's readouts: its usable changes of what it needs, and the base model", () => {
+  assert.deepEqual(voiceOf.loraReadouts(home().lora), [{ v: 'not counted', k: 'usable changes', tone: 'quiet' }, { v: 'not downloaded', k: 'base model', tone: 'quiet' }]);
+  assert.deepEqual(voiceOf.loraReadouts({ ...home().lora, examples: 112, readAt: '2026-11-08T03:00:00.000Z', baseReady: true }), [{ v: '112/100', k: 'usable changes', tone: 'ok' }, { v: 'ready', k: 'base model' }]);
+});
+
+test('the campus buildings are named for their pins, and the stage 5 Task 7 words keep his voice', () => {
+  assert.deepEqual(voiceOf.CAMPUS_NAME, { dome: 'Observatory', library: 'Library', clock: 'Clock tower' });
+  const said: string[] = [...Object.values(voiceOf.CAMPUS_NAME), voiceOf.gateHours(home().settings, 0).label];
+  const read = (rs: Array<{ v: string; k?: string }>) => rs.forEach((r) => said.push(r.v, r.k ?? ''));
+  read(voiceOf.loraReadouts(home().lora));
+  assertVoice(said, 'school-words (Task 7)');
+});
+
+// ---------------------------------------------------------------- screens redesign stage 5, Task 8: the pages' words
+
+test("a net's page head: its labels, then once it has a version its score, the master's agreement, the baseline, and its version trusted or not", () => {
+  assert.deepEqual(voiceOf.netPageFigures(card({ labels: 18, needs: 40 })), [
+    { value: '18/40', label: 'labels', tone: 'quiet' },
+    { value: 'none', label: 'version', tone: 'quiet' },
+  ]);
+  assert.deepEqual(voiceOf.netPageFigures(trustedTriage()), [
+    { value: '120/40', label: 'labels' },
+    { value: '0.14', label: 'Brier, held out', tone: 'ok' },
+    { value: '0.22', label: 'baseline' },
+    { value: 'v4', label: 'trusted' },
+  ]);
+  const m = voiceOf.netPageFigures(master());
+  assert.deepEqual(m[2], { value: '0.92', label: 'agreement' });
+  assert.equal(m.length, 5);
+  const router = card({ net: 'router', status: 'trained', reason: null, cause: null, labels: 77, current: version({ net: 'router', version: 3, trusted: false, metric: 'mae' }) });
+  assert.deepEqual(voiceOf.netPageFigures(router).slice(1), [
+    { value: '0.14', label: 'Error, held out' },
+    { value: '0.22', label: 'baseline' },
+    { value: 'v3', label: 'not trusted', tone: 'quiet' },
+  ]);
+});
+
+test("a version's row: its score with the interval, trusted or not, its margin on its baseline, its held-out rows", () => {
+  assert.deepEqual(voiceOf.versionReadouts(version()), [
+    { v: '0.14', k: 'Brier 0.10 to 0.19', tone: 'ok' },
+    { v: 'trusted', tone: 'ok' },
+    { v: '−0.08', k: 'on baseline 0.22' },
+    { v: '64', k: 'held out' },
+  ]);
+  assert.deepEqual(voiceOf.versionReadouts(version({ trusted: false }))[1], { v: 'not trusted', tone: 'quiet' });
+});
+
+test("a voyage's page head: its generation, runs, champion, credits and state", () => {
+  const at = Date.parse('2026-11-08T03:34:00.000Z');
+  assert.deepEqual(voiceOf.voyagePageFigures(voyage({}), at, true), [
+    { value: '2/4', label: 'generation' },
+    { value: '137/480', label: 'runs' },
+    { value: 'none', label: 'champion', tone: 'quiet' },
+    { value: '12.00', label: 'credits' },
+    { value: 'sailing', label: 'state', tone: 'ok' },
+  ]);
+  const champion = { genome: 'g', name: 'Harbor 2.1', model: 'ollama:qwen', generation: 2, parents: [] };
+  assert.deepEqual(voiceOf.voyagePageFigures(voyage({ status: 'done', champion, sealed: I(0.58, 0.46, 0.7, 15), claim: true }), at, true)[2], { value: '0.58', label: 'champion, sealed' });
+  // Queued: no runs yet, so no runs figure.
+  const q = voiceOf.voyagePageFigures(voyage({ status: 'paused', generation: 0, scores: [], queued: true }), at, true);
+  assert.deepEqual(q.map((f) => f.label), ['generation', 'champion', 'credits', 'state']);
+  assert.doesNotMatch(JSON.stringify(voiceOf.voyagePageFigures(voyage({ credits: Number.NaN }), at, true)), /NaN/);
+});
+
+test("a generation's row: how many raced of those bred, its best; a genome's line: its mean with the interval, or racing now, and kept", () => {
+  const rows = [
+    { genome: 'a', name: 'Harbor 2.1', generation: 2, mean: 0.62, lo: 0.53, hi: 0.71, parents: [] },
+    { genome: 'b', name: 'Harbor 2.2', generation: 2, mean: 0.4, lo: 0.3, hi: 0.5, parents: [] },
+    { genome: 'c', name: 'Harbor 2.3', generation: 2, mean: 0, lo: 0, hi: 0, parents: [], scored: false },
+  ];
+  assert.deepEqual(voiceOf.generationReadouts(rows), [{ v: '2/3', k: 'raced' }, { v: '0.62', k: 'best, Harbor 2.1' }]);
+  assert.deepEqual(voiceOf.generationReadouts([rows[2]]), [{ v: '0/1', k: 'raced', tone: 'quiet' }]);
+  assert.equal(voiceOf.generationMeta(1, 4), 'the seeded local agents');
+  assert.equal(voiceOf.generationMeta(2, 8), '8 children bred');
+  assert.equal(voiceOf.generationMeta(3, 1), '1 child bred');
+  assert.deepEqual(voiceOf.genomeReadouts(rows[0], null), [{ v: '0.62', k: '0.53 to 0.71' }]);
+  assert.deepEqual(voiceOf.genomeReadouts(rows[0], { diff: 0.21, lo: 0.12, hi: 0.3 }), [{ v: '0.62', k: '0.53 to 0.71' }, { v: 'kept', k: 'beat its parent by +0.21', tone: 'ok' }]);
+  assert.deepEqual(voiceOf.genomeReadouts(rows[2], null), [{ v: 'racing now', tone: 'quiet' }]);
+});
+
+test("a champion's readouts, and its margin on each seeded local agent", () => {
+  const champion = { genome: 'g', name: 'Harbor 2.1', model: 'ollama:qwen', generation: 2, parents: [] };
+  assert.deepEqual(voiceOf.championReadouts(voyage({ status: 'done', champion, sealed: I(0.58, 0.46, 0.7, 15), claim: true })), [{ v: '0.58', k: 'sealed, 0.46 to 0.70' }, { v: 'claim stands', tone: 'ok' }]);
+  assert.deepEqual(voiceOf.championReadouts(voyage({ status: 'done', champion, claim: false })), [{ v: '0.50', k: 'its own mean' }, { v: 'no claim', tone: 'quiet' }]);
+  assert.deepEqual(voiceOf.vsLocalReadouts({ diff: 0.19, lo: 0.11, hi: 0.27 }), [{ v: '+0.19', k: '+0.11 to +0.27', tone: 'ok' }]);
+  assert.deepEqual(voiceOf.vsLocalReadouts({ diff: 0.05, lo: -0.02, hi: 0.12 }), [{ v: '+0.05', k: '−0.02 to +0.12' }]);
+});
+
+test("a graduate's page head: its sealed score, its base's, the margin, the changes it was taught on", () => {
+  assert.deepEqual(voiceOf.graduatePageFigures(graduate()), [
+    { value: '0.61', label: 'sealed' },
+    { value: '0.47', label: 'its base' },
+    { value: '+0.14', label: 'against its base', tone: 'ok' },
+    { value: '112', label: 'verified changes' },
+  ]);
+  assert.deepEqual(voiceOf.sealedReadouts(graduate().sealed), [{ v: '0.61', k: '0.52 to 0.70' }, { v: '15', k: 'sealed tasks' }]);
+});
+
+test("the pages' words keep his voice (Task 8)", () => {
+  const said: string[] = [];
+  const read = (rs: Array<{ v: string; k?: string }>) => rs.forEach((r) => said.push(r.v, r.k ?? ''));
+  const fig = (fs: Array<{ value: string; label: string }>) => fs.forEach((f) => said.push(f.value, f.label));
+  fig(voiceOf.netPageFigures(master()));
+  fig(voiceOf.voyagePageFigures(voyage({}), Date.now(), true));
+  fig(voiceOf.graduatePageFigures(graduate()));
+  read(voiceOf.versionReadouts(version()));
+  read(voiceOf.genomeReadouts({ genome: 'a', name: 'Harbor 2.1', generation: 2, mean: 0.62, lo: 0.53, hi: 0.71, parents: [] }, { diff: 0.21, lo: 0.12, hi: 0.3 }));
+  said.push(voiceOf.generationMeta(1, 4), voiceOf.gateHours(home().settings, 0).of);
+  assertVoice(said, 'school-words (Task 8)');
 });

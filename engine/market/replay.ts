@@ -377,6 +377,9 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
       for (const b of [...((d.considered as Bid[] | undefined) ?? []), d.chosen as Bid | null | undefined]) {
         if (b?.id && !s.bids[b.id]) s.bids[b.id] = clone(b);
       }
+      // A winner the award shaded (Dec 1) is stored as shaded: the price it is paid.
+      const won = d.chosen as Bid | null | undefined;
+      if (won?.id && won.askedPrice !== undefined) s.bids[won.id] = clone(won);
       return s;
     }
 

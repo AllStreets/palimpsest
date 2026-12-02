@@ -551,7 +551,7 @@ function awardProse(chosen: Bid | null, bids: Bid[], names: Names, worth: number
   const firm = names.firm(chosen.firmId);
   // In the table's own units, percentages, so the prose and the columns read alike.
   const stated = pct(chosen.calibrated) === pct(chosen.confidence) ? '(as it stated)' : `(it stated ${pct(chosen.confidence)}; its record trims that)`;
-  const parts = [`${firm} won at ${money(chosen.price)} credits, an expected value of ${money(chosen.ev)}: the ${worth} credit job, times the ${pct(chosen.calibrated)} chance the city gives its work of passing ${stated}, less the ${money(chosen.price)} it asked.`];
+  const parts = [`${firm} won at ${money(chosen.price)} credits, an expected value of ${money(chosen.ev)}: the ${worth} credit job, times the ${pct(chosen.calibrated)} chance the city gives its work of passing ${stated}, less ${chosen.askedPrice !== undefined ? `the ${money(chosen.price)} it is paid. It asked ${money(chosen.askedPrice)}, a little more than the work was worth at that chance, so the city shaded it to the highest whole price still worth awarding, which still covers what the work is expected to cost` : `the ${money(chosen.price)} it asked`}.`];
   parts.push(`${names.agent(chosen.agentId)} ${current ? 'does' : 'did'} the work.`);
   // The next best is another firm's best bid. A firm can bid more than once (one bid per agent),
   // so the winner's own other bids are told apart by agent, never named as its rival.
@@ -637,6 +637,8 @@ function sentence(row: LedgerRow, names: Names): string {
       return r.agentId ? `${names.agent(String(r.agentId))} of ${names.firm(String(r.firmId))} started the run.` : 'The run started.';
     }
     case 'run.stage':
+      if (d.stage === 'awaiting-reviewer') return 'The checks passed. Every reviewer was busy or paused, so the change waits for one.';
+      if (d.stage === 'inspecting' && d.resumed === true) return 'A reviewer was free, so the review was taken up.';
       return d.stage === 'waiting' ? 'The run is waiting on you.' : d.stage === 'done' ? 'The run finished.' : `The run started ${t(d.stage, 40)}.`;
     case 'run.refused':
       return `Refused: ${t(d.what, 120)}${d.reason ? ` (${t(d.reason, 160)})` : ''}.`;
@@ -662,6 +664,7 @@ function sentence(row: LedgerRow, names: Names): string {
         return `${names.firm(String(d.from))} gave back its ${amount} credit advance: ${why}.`;
       }
       if (d.kind === 'review-pay') return `${names.firm(String(d.to))} was paid ${amount} credits for the review.`;
+      if (d.kind === 'correction' && d.reason === 'toolless-review') return `${names.firm(String(d.to))} got back the ${amount} credits the work cost: the reviewer that failed it had no tools to read the repo.`;
       if (d.kind === 'correction') return `${names.firm(String(d.to))} got back ${amount} credits when the city restated last week’s books under the new rules.`;
       if (d.kind === 'stipend') return `${names.firm(String(d.to))} was paid its ${amount} credit stipend: it is benched, so the city pays it once a day.`;
       if (d.kind === 'refund') return `${names.firm(String(d.to))} got back the ${amount} credits the work cost: the city ended the run, not the firm.`;
@@ -714,7 +717,7 @@ const RUN_ENDED: Record<string, string> = {
 function repeats(row: LedgerRow): boolean {
   const d = (row.data ?? {}) as Record<string, unknown>;
   if (row.kind === 'job.changed') return d.from !== d.to && d.to === 'awarded';
-  if (row.kind === 'run.stage') return d.stage === 'preparing' || d.stage === 'working' || d.stage === 'inspecting';
+  if (row.kind === 'run.stage') return d.stage === 'preparing' || d.stage === 'working' || (d.stage === 'inspecting' && d.resumed !== true);
   return false;
 }
 

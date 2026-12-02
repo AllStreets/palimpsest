@@ -467,8 +467,8 @@ async function main(): Promise<void> {
    */
   const osCity: OsCity = {
     camera: city.camera,
-    // A pin's subject (subject.ts): a district, one of its floors, a firm's tallest tower or an agent's. A key that
-    // names nothing has no frame, so it gets no pin.
+    // A pin's subject (subject.ts): a district, one of its floors, a firm's tallest tower or an agent's, or a campus
+    // building. A key that names nothing has no frame, so it gets no pin. The campus never gets a quiet pin.
     frameOf: (at) => {
       const s = parseSubject(at);
       if (!s) return null;
@@ -481,6 +481,8 @@ async function main(): Promise<void> {
           return city.firmFrame(s.firmId);
         case 'agent':
           return city.agentFrame(s.agentId);
+        case 'campus':
+          return city.campusFrame(s.part);
       }
     },
     onFrame: (fn) => city.onFrame(fn),
@@ -885,7 +887,8 @@ async function main(): Promise<void> {
     runhead.setStopped(s);
     city.setStopped(s);
   };
-  const settings = createSettings(document.body, { listen, onDismiss: toCity, onStopped: setStopped, drawn: () => ({ quality: city.quality(), drop: droppedAt }) });
+  // Settings on the screens' shell (stage 5 Task 11): each autonomy pair pinned over its district.
+  const settings = createSettings(document.body, { listen, onDismiss: toCity, onStopped: setStopped, drawn: () => ({ quality: city.quality(), drop: droppedAt }), city: osCity });
   // The job board on the screens' shell (stage 4 Task 6): each job in flight pinned over its floor in the city.
   const jobBoard = createJobs(document.body, { listen, onDismiss: toCity, city: osCity });
   void api.health().then((h) => setStopped(h.stopped), () => {});
@@ -1627,12 +1630,12 @@ async function main(): Promise<void> {
   });
 
   // The treasury: his plan's windows, what the city spends of them, and the daily report (Task 39).
-  const treasuryPage = createTreasury(document.body, { listen, onDismiss: toCity });
+  const treasuryPage = createTreasury(document.body, { listen, onDismiss: toCity, city: osCity, flyToQuarter });
 
   // A district's own page: its market switches, label, checks, network, halt, jobs and floors (Task 40).
   const districtPage = createDistrictPage(document.body, { listen, onDismiss: toCity });
   // The school: the nets, the master, arenas, voyages, graduates and training, and a page each for a net, a voyage and a graduate (Phase 4 Task 30).
-  const schoolPage = createSchool(document.body, { listen, onDismiss: toCity });
+  const schoolPage = createSchool(document.body, { listen, onDismiss: toCity, city: osCity });
   // A README audit's own page (Phase 3 Task 10): the claims, their evidence and the jobs that close the gap.
   const auditPage = createAuditPage(document.body, { listen, onDismiss: toCity });
 

@@ -4,12 +4,24 @@
  * the one action that clears it, when a window resets, a spend figure, and
  * the daily report's Markdown read into blocks the page builds from text
  * nodes only (its tables included).
+ *
+ * Screens redesign stage 5, Task 4: the words the rebuilt screen (Task 5)
+ * draws from. The head's figures (treasuryFigures), a window on the shared
+ * rangefinder with its cap and hard stop marked (windowModel), the week's
+ * spend as one beam by payer and by model (spendBeam), a pin's figure
+ * (treasuryPinFigure), the stream (streamWords), and the entry kinds and the
+ * city's rows moved here from the screen (KIND_WORDS, CITY_ROWS). A firm's
+ * name and a model's are untrusted: only ever cleaned (board.ts cleanText)
+ * and set as text by the page.
  */
-import type { BudgetWindow, TreasuryView } from '../../../shared/types.js';
+import type { BudgetWindow, SpendPeriod, TreasuryView } from '../../../shared/types.js';
 import { runsHoldingSlots, windowNowPct } from '../../../shared/market-rules.js';
 import { resetWords } from './time-words.js';
-import { githubUrl } from './board.js';
-import { inline, type Inline } from './detail.js';
+import { cleanText, githubUrl } from './board.js';
+import { inline, type Inline, type Names } from './detail.js';
+import { marksModel, type Mark, type Readout } from './os/readout-model.js';
+import { subjectKey } from './os/subject.js';
+import type { Tone } from './os/tokens.js';
 import { figure } from './story.js';
 
 const HOUR = 3_600_000;
@@ -91,6 +103,197 @@ export function meterFigure(w: Pick<BudgetWindow, 'usedPct' | 'estimatedPct' | '
 /** A spend figure: two decimals with a thousands comma, and nothing set as a quiet dot. */
 export function spendFigure(n: number): string {
   return Math.abs(n) < 0.005 ? '·' : figure(n);
+}
+
+// ---------------------------------------------------------------- the screen's words (stage 5)
+
+/** A credits entry's kind, as an entry names it. */
+export const KIND_WORDS: Record<string, string> = { bid: 'Bid', run: 'Run', review: 'Review', judge: 'Design check', audit: 'Audit', school: 'School call', train: 'Training' };
+
+/** The city's own calls, a row each by kind, in the budget's order (engine/market/budget.ts SPEND_KINDS). */
+export const CITY_ROWS: Record<string, string> = {
+  review: 'Reviews',
+  judge: 'Design checks',
+  audit: 'Audits',
+  school: 'School calls',
+  train: 'Training',
+};
+
+/** The longest a payer's or a model's name runs on the beam. */
+const NAME_MAX = 40;
+/** The city's kinds the school makes stand on the campus's clock tower. */
+const SCHOOL_KINDS = new Set(['school', 'train']);
+
+const finiteOr0 = (n: number | null | undefined): number => (typeof n === 'number' && Number.isFinite(n) ? n : 0);
+
+/** A percentage of a window: whole when it is whole, else one decimal. */
+function pctOf(n: number): string {
+  const r = Math.round(n * 10) / 10;
+  return `${Number.isInteger(r) ? r.toFixed(0) : r.toFixed(1)}%`;
+}
+
+/** The figure a window reads now (windowNowPct), or null when nothing has read it or it reset since the reading. */
+function windowNow(w: BudgetWindow, now: number): number | null {
+  return meterFigure(w, now).unread ? null : windowNowPct(w);
+}
+
+/**
+ * A window on the shared rangefinder (preflight F5): the figure now, the cap
+ * (read from the window's own capPct unless given; null for the seven-day
+ * window, which has no cap today), the hard stop as a mark, and the whole
+ * reading in words. Tone: quiet unread, fail at or past the hard stop, warn at
+ * or past the cap, ok under both.
+ */
+export function windowModel(w: BudgetWindow, hardStopPct: number, now: number, cap: number | null = w.capPct): { pct: number | null; cap: number | null; stop: number; tone: Tone; label: string; marks: Mark[] } {
+  const pct = windowNow(w, now);
+  const capped = typeof cap === 'number' && Number.isFinite(cap) ? cap : null;
+  const stop = finiteOr0(hardStopPct);
+  const tone: Tone = pct === null ? 'quiet' : pct >= stop ? 'fail' : capped !== null && pct >= capped ? 'warn' : 'ok';
+  const read = pct === null ? 'not read' : `${pct}% now`;
+  const against = capped === null ? '' : tone === 'warn' || tone === 'fail' ? `, over the ${pctOf(capped)} cap` : `, under the ${pctOf(capped)} cap`;
+  const label = `${read}${against}, hard stop at ${pctOf(stop)}${tone === 'fail' ? ', reached' : ''}, ${resetWords(w.resetsAt, now)}`;
+  return { pct, cap: capped, stop, tone, label, marks: marksModel([{ at: stop, label: `hard stop ${pctOf(stop)}`, kind: 'stop' }]) };
+}
+
+/**
+ * The head's figures, in order: the five-hour window, the seven-day window, the
+ * credits spent today and over the last 7 days, and the runs under way (those
+ * holding a slot, as the Running row counts them). A window at or past the hard
+ * stop is hot: it wants him now.
+ */
+export function treasuryFigures(v: TreasuryView, now: number): Array<{ value: string; label: string; tone?: Tone | 'hot' }> {
+  const win = (w: BudgetWindow, label: string) => {
+    const shown = meterFigure(w, now);
+    const pct = windowNow(w, now);
+    return { value: shown.text, label, ...(pct !== null && pct >= v.hardStopPct ? { tone: 'hot' as const } : shown.unread ? { tone: 'quiet' as const } : {}) };
+  };
+  const held = runsHoldingSlots(v.underWay, v.concurrency).total;
+  return [
+    win(v.fiveHour, 'five-hour window'),
+    win(v.sevenDay, 'seven-day window'),
+    { value: spendFigure(finiteOr0(v.spend.today.total)), label: 'spent today' },
+    { value: spendFigure(finiteOr0(v.spend.week.total)), label: 'spent, last 7 days' },
+    { value: String(finiteOr0(held)), label: 'under way' },
+  ];
+}
+
+export interface SpendBeam {
+  total: number;
+  /** Who was charged: each firm (standing on its quarter), then the city's own kinds (the school's on the campus clock). */
+  payers: Array<{ key: string; label: string; n: number; at: string | null }>;
+  /** The same credits by the model that made the calls. */
+  models: Array<{ key: string; label: string; n: number }>;
+}
+
+/**
+ * A period's spend as one beam, cut two ways: by payer and by model, each
+ * summing to the period's total. The firms' rows are the firms charged; the
+ * city's own calls are its null row in `firms`, which `city` splits by kind,
+ * so that row is left out and the kinds stand in its place (preflight F11).
+ * Null under two payers, or with nothing spent: one payer is no beam.
+ */
+export function spendBeam(p: SpendPeriod, names: Names): SpendBeam | null {
+  const total = finiteOr0(p.total);
+  const payers = beamPayers(p, names);
+  if (total <= 0 || payers.length < 2) return null;
+  const models = p.models.filter((m) => finiteOr0(m.credits) > 0).map((m) => ({ key: m.model, label: cleanText(m.model, NAME_MAX), n: m.credits }));
+  return { total, payers, models };
+}
+
+/**
+ * The payers of a period in the beam's order, whether or not there are enough
+ * to draw a beam (Task 5: a row stands for each, under two payers too): each
+ * firm charged, then the city's own kinds, the firms' null row left out.
+ */
+export function beamPayers(p: SpendPeriod, names: Names): SpendBeam['payers'] {
+  return [
+    ...p.firms
+      .filter((f): f is typeof f & { firmId: string } => f.firmId !== null && finiteOr0(f.credits) > 0)
+      .map((f) => {
+        const key = subjectKey({ kind: 'firm', firmId: f.firmId });
+        return { key, label: cleanText(names.firm(f.firmId), NAME_MAX) || cleanText(f.firmId, NAME_MAX), n: f.credits, at: key };
+      }),
+    ...(p.city ?? [])
+      .filter((c) => finiteOr0(c.credits) > 0)
+      .map((c) => ({ key: `kind:${c.kind}`, label: CITY_ROWS[c.kind] ?? cleanText(c.kind, NAME_MAX), n: c.credits, at: SCHOOL_KINDS.has(c.kind) ? subjectKey({ kind: 'campus', part: 'clock' }) : null })),
+  ];
+}
+
+/** Why no beam is drawn: nothing spent, or one payer alone (one payer is no split). */
+export function noBeamWords(p: SpendPeriod, names: Names, period: 'today' | 'week'): string {
+  const when = period === 'today' ? 'today' : 'in the last 7 days';
+  const payers = beamPayers(p, names);
+  if (finiteOr0(p.total) <= 0 || payers.length === 0) return `Nothing spent ${when}.`;
+  return `Only ${payers[0].label} spent ${when}, so there is no split to draw.`;
+}
+
+/**
+ * The open rows whose entries must be read for `period` now (task 5 review): those with nothing cached under it,
+ * not even a read in flight. A period switched with a row open reads its entries at once, never waiting for the
+ * half-minute read. The cache is keyed `${period}|${payer key}`.
+ */
+export function entriesToRead(open: Iterable<string>, cache: { has(k: string): boolean }, period: 'today' | 'week'): string[] {
+  return [...open].filter((k) => !cache.has(`${period}|${k}`));
+}
+
+/** Hours trained, as a figure: "35 h 44 min", "12 min". */
+export function trainedFigure(seconds: number): string {
+  const s = Math.max(0, Math.floor(finiteOr0(seconds)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  return h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`;
+}
+
+/**
+ * Now, as one readout row (Task 5): the runner's slots, the night cap, the
+ * API's dollars today, the school's training this week and keep awake. Each
+ * carries the key the screen marks it with.
+ */
+export function nowReadouts(v: Pick<TreasuryView, 'concurrency' | 'night' | 'api' | 'school' | 'keepAwake' | 'interactiveActive'>): Array<Readout & { key: string }> {
+  const c = v.concurrency;
+  const n = v.night;
+  const out: Array<Readout & { key: string }> = [
+    { key: 'claude', v: `${finiteOr0(c.claude)}/${finiteOr0(c.claudeMax)}`, k: 'Claude slots' },
+    { key: 'local', v: `${finiteOr0(c.local)}/${finiteOr0(c.localMax)}`, k: 'local slots' },
+    { key: 'apiruns', v: String(finiteOr0(c.api)), k: 'API runs' },
+    { key: 'night', v: `${pctOf(finiteOr0(n.usedPct))}/${pctOf(finiteOr0(n.capPct))}`, k: n.unattended ? 'night cap, on now' : 'night cap', ...(finiteOr0(n.usedPct) >= finiteOr0(n.capPct) ? { tone: 'warn' as const } : {}) },
+    v.api.enabled ? { key: 'api', v: `$${finiteOr0(v.api.spentUsdToday).toFixed(2)}/$${finiteOr0(v.api.dailyUsd).toFixed(2)}`, k: 'API today' } : { key: 'api', v: 'off', k: 'API', tone: 'quiet' },
+  ];
+  const sch = v.school;
+  if (sch) out.push(sch.enabled || sch.trainedSeconds > 0 ? { key: 'school', v: trainedFigure(sch.trainedSeconds), k: sch.enabled ? 'trained this week' : 'trained, school off' } : { key: 'school', v: 'off', k: 'school', tone: 'quiet' });
+  const k = v.keepAwake;
+  out.push({ key: 'awake', v: k.on ? (k.held ? 'holding' : 'on') : 'off', k: 'keep awake', ...(k.on ? {} : { tone: 'quiet' as const }) });
+  if (v.interactiveActive) out.push({ key: 'interactive', v: 'busy', k: 'your Claude Code, one city run', tone: 'warn' });
+  return out;
+}
+
+/**
+ * A pause as the head's fail readout: its word (Paused, Stopped) and the rest
+ * of its title as the key; the full sentence waits behind a hover.
+ */
+export function pauseReadout(p: PauseWords): { v: string; k: string; why: string } {
+  const at = p.title.indexOf(': ');
+  if (at >= 0) return { v: p.title.slice(0, at), k: p.title.slice(at + 2), why: p.text };
+  const words = p.title.split(' ');
+  return { v: words[0], k: words.slice(1).join(' '), why: p.text };
+}
+
+/** A pin's figure: what the city spent today, "12.40 cr today". */
+export function treasuryPinFigure(credits: number): string {
+  return `${figure(finiteOr0(credits))} cr today`;
+}
+
+/** The most words the stream carries. */
+const STREAM_MAX = 24;
+
+/** The stream under the screen: the two windows now, then each payer this week and its credits, the beam's order. */
+export function streamWords(v: TreasuryView, names: Names): string[] {
+  const now = (w: BudgetWindow, name: string): string => {
+    const pct = windowNowPct(w);
+    return pct === null ? `${name} unread` : `${name} ${pct}%`;
+  };
+  const beam = spendBeam(v.spend.week, names);
+  return [now(v.fiveHour, 'Five-hour'), now(v.sevenDay, 'Seven-day'), ...(beam?.payers ?? []).flatMap((p) => [p.label, `${figure(p.n)} cr`])].filter((w) => /\w/.test(w)).slice(0, STREAM_MAX);
 }
 
 // ---------------------------------------------------------------- the report

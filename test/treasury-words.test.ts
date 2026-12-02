@@ -7,6 +7,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/treasury-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import { runsHoldingSlots } from '../shared/market-rules.js';
 import { calibrationLine, pauseWords, reportBlocks, resetWords, runningWords, spendFigure } from '../app/src/ui/treasury-words.js';
 
@@ -107,4 +110,203 @@ test('the Running row never says runs are under way while the slot line says non
   assert.equal(real.slots, 'Slots the runner holds: Claude 2 of 2, local 1 of 1, API 0.');
   assert.deepEqual(runsHoldingSlots({ total: 3, claude: 2, local: 1, api: 0 }, { ...none, claude: 1, local: 1 }), { total: 2, claude: 1, local: 1, api: 0 });
   assert.equal(runningWords({ total: 1, claude: 0, local: 0, api: 1 }, { ...none, api: 1 }).runs, '1 run under way: API 1.');
+});
+
+test('every string treasury-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  // Its main sentences: the calibration, the runs under way, a spend and a reset.
+  words.push(voiceOf.calibrationLine({ tokensPerPct: 58_000, samples: 14, calibrated: true }), voiceOf.calibrationLine({ tokensPerPct: 60_000, samples: 0, calibrated: false }));
+  const r = voiceOf.runningWords({ total: 3, claude: 2, local: 1, api: 0 }, { claude: 2, local: 1, api: 0, claudeMax: 2, localMax: 1 });
+  words.push(r.runs, r.slots, voiceOf.spendFigure(12.5), voiceOf.resetWords(null, NOW));
+  assertVoice(words, 'treasury-words');
+});
+
+// ---------------------------------------------------------------- stage 5 Task 4: the screen's words
+
+const NAMES = { agent: (id: string) => id, firm: (id: string) => ({ quickset: 'Quickset', kiln: 'Kiln Brothers' })[id] ?? id };
+
+/** A sample week as the engine builds it (engine/market/spend.ts): the firms, a null row for the city's own calls, the same credits by kind and by model. */
+function sampleWeek(): import('../shared/types.js').SpendPeriod {
+  const row = (credits: number, entries = 1) => ({ credits, usd: 0, entries });
+  return {
+    from: '2026-11-04',
+    to: '2026-11-10',
+    total: 100,
+    firms: [
+      { firmId: 'quickset', ...row(40, 6) },
+      { firmId: 'kiln', ...row(25, 4) },
+      { firmId: null, ...row(35, 9) },
+    ],
+    models: [
+      { model: 'claude:sonnet', windowPct: 2.5, ...row(70, 12) },
+      { model: 'local:qwen', windowPct: null, ...row(30, 7) },
+    ],
+    city: [
+      { kind: 'review', ...row(20, 5) },
+      { kind: 'school', ...row(10, 3) },
+      { kind: 'train', ...row(5, 1) },
+    ],
+  };
+}
+
+const win = (pct: number, capPct: number): import('../shared/types.js').BudgetWindow => ({ capPct, cityPct: 10, usedPct: pct, estimatedPct: pct, resetsAt: Math.floor((NOW + 2 * H) / 1000) });
+
+test('windowModel: over its cap is warn, at the hard stop is fail, and the cap is read from the window', () => {
+  const m = voiceOf.windowModel(win(72, 60), 85, NOW);
+  assert.equal(m.tone, 'warn');
+  assert.equal(m.cap, 60);
+  assert.equal(m.stop, 85);
+  assert.equal(m.pct, 72);
+  assert.equal(voiceOf.windowModel(win(86, 60), 85, NOW).tone, 'fail');
+  assert.equal(voiceOf.windowModel(win(30, 60), 85, NOW).tone, 'ok');
+  // The seven-day window has no cap today: null, and no cap mark.
+  const week = voiceOf.windowModel(win(30, 60), 85, NOW, null);
+  assert.equal(week.cap, null);
+  assert.deepEqual(week.marks.map((k) => k.kind), ['stop']);
+  assert.deepEqual(m.marks, [{ at: 85, label: 'hard stop 85%', kind: 'stop' }]);
+  assert.match(m.label, /72% now, over the 60% cap, hard stop at 85%, resets at 17:00/);
+  const unread = voiceOf.windowModel({ capPct: 60, cityPct: 0, usedPct: null, estimatedPct: 0, resetsAt: null }, 85, NOW);
+  assert.equal(unread.pct, null);
+  assert.equal(unread.tone, 'quiet');
+  assert.ok(!/NaN|null|undefined/.test(unread.label), unread.label);
+});
+
+test('spendBeam: payers and models sum to the total, the city’s null row is never added twice', () => {
+  const b = voiceOf.spendBeam(sampleWeek(), NAMES)!;
+  assert.ok(b);
+  const sum = (xs: Array<{ n: number }>) => xs.reduce((s, x) => s + x.n, 0);
+  assert.equal(b.total, 100);
+  assert.ok(Math.abs(sum(b.payers) - b.total) < 1e-9, `payers ${sum(b.payers)} against ${b.total}`);
+  assert.ok(Math.abs(sum(b.models) - b.total) < 1e-9, `models ${sum(b.models)} against ${b.total}`);
+  assert.equal(b.payers.length, 5, 'two firms and three of the city’s kinds, no null row');
+  assert.ok(!b.payers.some((p) => /null/.test(p.key)));
+  const by = (k: string) => b.payers.find((p) => p.key === k)!;
+  assert.deepEqual(by('firm:quickset'), { key: 'firm:quickset', label: 'Quickset', n: 40, at: 'firm:quickset' });
+  assert.equal(by('kind:review').at, null);
+  assert.equal(by('kind:review').label, 'Reviews');
+  assert.equal(by('kind:school').at, 'campus:clock');
+  assert.equal(by('kind:train').at, 'campus:clock');
+  assert.deepEqual(b.models.map((m) => m.label), ['claude:sonnet', 'local:qwen']);
+});
+
+test('spendBeam: under two payers, or nothing spent, there is no beam', () => {
+  const one = { ...sampleWeek(), total: 40, firms: [{ firmId: 'quickset', credits: 40, usd: 0, entries: 6 }], city: [], models: [{ model: 'claude:sonnet', windowPct: 1, credits: 40, usd: 0, entries: 6 }] };
+  assert.equal(voiceOf.spendBeam(one, NAMES), null);
+  const zero = { ...sampleWeek(), total: 0, firms: sampleWeek().firms.map((f) => ({ ...f, credits: 0 })), city: sampleWeek().city.map((c) => ({ ...c, credits: 0 })), models: [] };
+  assert.equal(voiceOf.spendBeam(zero, NAMES), null);
+});
+
+test('spendBeam: a firm’s name is cleaned and held to 40 characters', () => {
+  const long = `‮evil⁦ ${'x'.repeat(300)}`;
+  const b = voiceOf.spendBeam(sampleWeek(), { agent: (id) => id, firm: (id) => (id === 'kiln' ? long : 'Quickset') })!;
+  const kiln = b.payers.find((p) => p.key === 'firm:kiln')!;
+  assert.ok(kiln.label.length <= 40, `${kiln.label.length} characters`);
+  assert.ok(!/[‪-‮⁦-⁩]/.test(kiln.label), 'no bidi controls');
+  assert.ok(kiln.label.startsWith('evil'));
+});
+
+test('treasuryFigures: the two windows, the spend and the runs under way; nothing reads empty, NaN or null', () => {
+  const v = sampleView();
+  const f = voiceOf.treasuryFigures(v, NOW);
+  assert.deepEqual(f.map((x) => x.label), ['five-hour window', 'seven-day window', 'spent today', 'spent, last 7 days', 'under way']);
+  assert.equal(f[4].value, '1', 'the runs holding a slot, as the Running row counts them');
+  assert.equal(f[0].value, '44%');
+  assert.equal(f[2].value, '12.40');
+  const hot = voiceOf.treasuryFigures({ ...v, fiveHour: { ...v.fiveHour, usedPct: 90, estimatedPct: 90 } }, NOW);
+  assert.equal(hot[0].tone, 'hot', 'a window at the hard stop wants him now');
+  const bare = voiceOf.treasuryFigures({ ...v, reading: null, fiveHour: { ...v.fiveHour, usedPct: null, estimatedPct: 0 }, spend: { today: { ...v.spend.today, total: Number.NaN }, week: v.spend.week } }, NOW);
+  for (const x of bare) assert.ok(x.value !== '' && !/NaN|null|undefined/.test(x.value), `${x.label}: "${x.value}"`);
+});
+
+test('treasuryPinFigure and the stream', () => {
+  assert.equal(voiceOf.treasuryPinFigure(12.4), '12.40 cr today');
+  assert.equal(voiceOf.treasuryPinFigure(Number.NaN), '0.00 cr today');
+  const s = voiceOf.streamWords(sampleView(), NAMES);
+  assert.deepEqual(s.slice(0, 4), ['Five-hour 44%', 'Seven-day 21%', 'Quickset', '40.00 cr']);
+  assert.ok(s.includes('Reviews'));
+  assert.ok(s.length <= 24);
+  assert.ok(s.every((w) => /\w/.test(w)));
+});
+
+test('the words moved from the screen: the entry kinds and the city’s rows, cut short', () => {
+  assert.deepEqual(Object.values(voiceOf.CITY_ROWS), ['Reviews', 'Design checks', 'Audits', 'School calls', 'Training']);
+  assert.equal(voiceOf.KIND_WORDS.judge, 'Design check');
+});
+
+test('the new words keep his voice too', () => {
+  const v = sampleView();
+  const words = [...voiceOf.treasuryFigures(v, NOW).flatMap((f) => [f.value, f.label]), voiceOf.windowModel(win(86, 60), 85, NOW).label, voiceOf.windowModel(win(30, 60), 85, NOW, null).label, voiceOf.treasuryPinFigure(3), ...voiceOf.streamWords(v, NAMES)];
+  const b = voiceOf.spendBeam(sampleWeek(), NAMES)!;
+  words.push(...b.payers.map((p) => p.label), ...b.models.map((m) => m.label));
+  assertVoice(words, 'treasury-words');
+});
+
+function sampleView(): import('../shared/types.js').TreasuryView {
+  const week = sampleWeek();
+  const today = { ...week, total: 12.4, firms: [{ firmId: 'quickset', credits: 12.4, usd: 0, entries: 2 }], city: [], models: [] };
+  return {
+    tokensPerPct: 58_000,
+    calibrated: true,
+    samples: 14,
+    fiveHour: { capPct: 50, cityPct: 8, usedPct: 44, estimatedPct: 44, resetsAt: Math.floor((NOW + 2 * H) / 1000) },
+    sevenDay: { capPct: 100, cityPct: 3, usedPct: 21, estimatedPct: 21, resetsAt: Math.floor((NOW + 50 * H) / 1000) },
+    night: { capPct: 20, usedPct: 2, unattended: false },
+    interactiveActive: false,
+    paused: null,
+    concurrency: { claude: 1, local: 0, api: 0, claudeMax: 2, localMax: 1 },
+    api: { enabled: false, spentUsdToday: 0, dailyUsd: 0 },
+    keepAwake: { on: false, held: false },
+    citySpent: { today: 0, week: 0 },
+    todayCapPct: null,
+    balances: { quickset: 278.5, kiln: 313.5 },
+    calibration: { tokensPerPct: 58_000, samples: 14, calibrated: true },
+    hardStopPct: 85,
+    reading: { at: NOW - H, stale: false },
+    resumedUntil: null,
+    spend: { today, week },
+    reports: [],
+    underWay: { total: 2, claude: 2, local: 0, api: 0 },
+    school: { enabled: false, trainedSeconds: 0 },
+  } as import('../shared/types.js').TreasuryView;
+}
+
+// ---------------------------------------------------------------- stage 5 Task 5: the rebuilt screen's words
+
+test('beamPayers: the rows stand under two payers too, in the beam’s order; noBeamWords says why there is no beam', () => {
+  const one = { ...sampleWeek(), total: 40, firms: [{ firmId: 'quickset', credits: 40, usd: 0, entries: 6 }], city: [], models: [] };
+  assert.deepEqual(voiceOf.beamPayers(one, NAMES).map((p) => p.key), ['firm:quickset']);
+  assert.deepEqual(voiceOf.beamPayers(sampleWeek(), NAMES).map((p) => p.key), voiceOf.spendBeam(sampleWeek(), NAMES)!.payers.map((p) => p.key));
+  assert.equal(voiceOf.noBeamWords(one, NAMES, 'today'), 'Only Quickset spent today, so there is no split to draw.');
+  assert.equal(voiceOf.noBeamWords({ ...one, total: 0, firms: [] }, NAMES, 'week'), 'Nothing spent in the last 7 days.');
+});
+
+test('nowReadouts: one readout each, marked by key; a figure never NaN; the school in hours', () => {
+  const v = sampleView();
+  const r = voiceOf.nowReadouts({ ...v, school: { enabled: true, trainedSeconds: 35 * 3600 + 44 * 60 } });
+  assert.deepEqual(r.map((x) => x.key), ['claude', 'local', 'apiruns', 'night', 'api', 'school', 'awake']);
+  assert.equal(r.find((x) => x.key === 'school')!.v, '35 h 44 min');
+  assert.equal(voiceOf.trainedFigure(12 * 60), '12 min');
+  assert.equal(voiceOf.trainedFigure(3600), '1 h');
+  for (const x of r) assert.ok(x.v !== '' && !/NaN|null|undefined/.test(x.v), `${x.key}: ${x.v}`);
+  const busy = voiceOf.nowReadouts({ ...v, interactiveActive: true });
+  assert.equal(busy.at(-1)!.key, 'interactive');
+  assertVoice([...r, ...busy].flatMap((x) => [x.v, x.k ?? '']), 'treasury-words');
+});
+
+test('pauseReadout: the word, then the rest of the title; the sentence behind a hover', () => {
+  const stale = voiceOf.pauseReadout(pauseWords({ reason: 'stale', detail: '' }, { at: NOW - 6 * H, stale: true }, NOW)!);
+  assert.equal(stale.v, 'Paused');
+  assert.equal(stale.k, 'your last usage reading is 6 hours old');
+  assert.match(stale.why, /resume anyway/);
+  const hard = voiceOf.pauseReadout(pauseWords({ reason: 'hard', detail: 'At 90%.' }, null, NOW)!);
+  assert.deepEqual([hard.v, hard.k], ['Paused', 'at the hard stop']);
+  const stopped = voiceOf.pauseReadout(pauseWords({ reason: 'stopped', detail: '' }, null, NOW)!);
+  assert.deepEqual([stopped.v, stopped.k], ['Stopped', 'the stop switch is on']);
+});
+
+test('entriesToRead: switching the period re-reads every open row with nothing cached for the new period (task 5 review)', () => {
+  const cache = new Map<string, unknown>([['today|firm:kiln', {}], ['week|firm:quickset', 'loading']]);
+  assert.deepEqual(voiceOf.entriesToRead(['firm:kiln', 'firm:quickset'], cache, 'week'), ['firm:kiln']);
+  assert.deepEqual(voiceOf.entriesToRead(['firm:kiln', 'firm:quickset'], cache, 'today'), ['firm:quickset']);
+  assert.deepEqual(voiceOf.entriesToRead([], cache, 'week'), []);
 });

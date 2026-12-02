@@ -17,8 +17,9 @@ import { join } from 'node:path';
 
 import type { Browser, Page } from 'playwright';
 
-import type { Graduate, Grant, NetCard, VoyageView } from '../shared/types.js';
+import type { Graduate, Grant, NetCard, VoyageView, WorkKind } from '../shared/types.js';
 import type { SchoolView } from '../app/src/api.js';
+import { answered, holdSettingsContract, type SettingsCall, settingsOldFaces, settingsRecorder, settingsRed } from './ui-test-screens.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -45,6 +46,23 @@ async function go(page: Page, hash: string): Promise<void> {
 
 const text = async (page: Page, sel: string): Promise<string> => ((await page.locator(sel).first().textContent()) ?? '').trim();
 
+/**
+ * School only reads (screens redesign stage 5, Task 6): every key on it is look, so from its opening to the end
+ * of its checks no request but a GET to the engine leaves it or its pages. Returns the stop, which reports what
+ * left: `[]` when only GETs did.
+ */
+function onlyGets(page: Page): () => string[] {
+  const written: string[] = [];
+  const onRequest = (r: { method(): string; url(): string }): void => {
+    if (r.method() !== 'GET' && /\/api\//.test(r.url())) written.push(`${r.method()} ${new URL(r.url()).pathname}`);
+  };
+  page.on('request', onRequest);
+  return () => {
+    page.off('request', onRequest);
+    return written;
+  };
+}
+
 /** Scrolls the sheet so `sel` stands at the top of the body, for a shot. */
 async function toTop(page: Page, sel: string): Promise<void> {
   await page.locator(sel).first().evaluate((sec) => {
@@ -54,63 +72,130 @@ async function toTop(page: Page, sel: string): Promise<void> {
   await page.waitForTimeout(350);
 }
 
+/** The net map's reserved region, as laid out: its box on screen with the list at its top. */
+async function regionBox(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const body = document.querySelector<HTMLElement>('.sheet.school .sheet-body');
+    if (body) body.scrollTop = 0;
+    const r = document.querySelector<HTMLElement>('.sheet.school [data-region="netview"]')?.getBoundingClientRect();
+    return r ? [r.left, r.top, r.width, r.height].map((n) => Math.round(n)).join(',') : 'none';
+  });
+}
+
+/** Announces the sailing voyage's next runs as voyages.ts would, so the school redraws on a school event. */
+async function advance(sailing: VoyageView, by: number): Promise<VoyageView> {
+  const { voyage: stored } = await import('../engine/school/voyage-table.js');
+  const { openDb } = await import('../engine/db.js');
+  const { record } = await import('../engine/ledger.js');
+  const { emit } = await import('../engine/events.js');
+  const v = stored(sailing.id)!;
+  const next: VoyageView = { ...v, runs: { ...v.runs, done: v.runs.done + by } };
+  openDb().prepare('INSERT OR REPLACE INTO voyages (id, json) VALUES (?, ?)').run(next.id, JSON.stringify(next));
+  const data = { voyageId: next.id, voyage: structuredClone(next), repo: next.repo ?? null };
+  record('voyage.generation', data);
+  emit('voyage.generation', structuredClone(data));
+  return next;
+}
+
 export async function schoolChecks(page: Page, check: Check, shots: string): Promise<void> {
   const before = page.viewportSize();
   await page.setViewportSize(SIZE);
+  const stopWatch = onlyGets(page);
   try {
     const view = await api<SchoolView>(page, '/api/school');
     const scored = view.nets.filter((n) => n.current);
     check(view.nets.length === 7 && scored.length >= 3, `the economy's school has seven nets, ${scored.length} with a version (${view.nets.map((n) => `${n.net} ${n.status}`).join(', ')})`);
 
-    // ------------------------------------------------------------ the school
+    // ------------------------------------------------------------ the school, on the screens' shell (stage 5 Task 7)
     await go(page, '#/school');
     const sheet = page.locator('.sheet.school');
     const rows = sheet.locator('.net-row');
-    check(await within(page, 8000, async () => (await rows.count()) === 7), `the school lists seven nets (${await rows.count()})`);
+    check(await within(page, 8000, async () => (await rows.count()) === 7), `the school lists seven nets, the master among them (${await rows.count()})`);
+    check((await sheet.getAttribute('class'))?.includes('os-panel') === true, 'the school stands on the screens’ panel');
     check((await page.evaluate(() => document.body.dataset.route)) === 'school', 'the route is the school');
     check((await page.locator('.runhead-link[data-route="school"]').getAttribute('aria-current')) === 'page', 'the running head marks School');
     check((await page.locator('.runhead-link[data-route="firms"] + .runhead-link[data-route="school"]').count()) === 1, 'School stands after Firms in the running head');
     check((await page.locator('.inspector.open').count()) === 0, 'the campus inspector does not open under the school');
-    // Every net with a version shows its score with the interval and n; every one without says why.
+    // The head: the title, then the figures, nets trusted of seven first.
+    check((await sheet.locator('.sheet-title').textContent()) === 'School', 'the head is titled School');
+    const figs = (await sheet.locator('.school-figs .os-figure').allTextContents()).map((t) => t.trim());
+    check(figs.length === 5 && /^\d of 7Nets trusted$/.test(figs[0]) && /trained this week|School$/i.test(figs[4]), `the head's figures: nets trusted of seven to the hours trained (${figs.join(' | ')})`);
+    check(!/NaN|null|undefined/.test(figs.join(' ')), 'no figure reads NaN, null or undefined');
+    // The signature: the net map in the region kept for the 3D view, directly under the head.
+    const region = sheet.locator('[data-region="netview"]');
+    check((await region.count()) === 1 && (await region.locator('svg.netmap').count()) === 1, 'the net map stands in the 3D view’s reserved region');
+    check((await sheet.locator('.sheet-body > :not(.school-trouble)').first().getAttribute('data-region')) === 'netview', 'directly under the head, first in the list');
+    check((await region.locator('.netmap-net').count()) === 6 && (await region.locator('.netmap-master').count()) === 1, 'six nets round the master');
+    check((await region.locator('.netmap-feed').count()) === 6, 'each with its feed to the master');
+    const lit = view.nets.filter((n) => n.net !== 'master' && n.status === 'trusted').map((n) => n.net).sort();
+    const litDrawn = (await region.locator('.netmap-net.is-trusted').evaluateAll((ns) => ns.map((n) => (n as HTMLElement).dataset.net ?? ''))).sort();
+    check(JSON.stringify(lit) === JSON.stringify(litDrawn), `the trusted nets are lit (${litDrawn.join(', ')})`);
+    const agree = view.nets.find((n) => n.net === 'master')?.current?.agreement?.value;
+    check(((await region.locator('.netmap-agree').textContent()) ?? '') === (typeof agree === 'number' ? agree.toFixed(2) : 'none'), `the master's agreement stands at its centre (${await region.locator('.netmap-agree').textContent()})`);
+    // Every net with a version reads its score with the interval; every one says why behind Why.
     for (const n of view.nets) {
       const row = sheet.locator(`.net-row[data-net="${n.net}"]`);
-      const line = (await row.locator('.net-line').textContent()) ?? '';
-      if (n.current) {
-        const score = (await row.locator('.net-score').textContent()) ?? '';
-        check(/^(Brier|Error) \d\.\d\d$/.test(score.trim()) && /\d\.\d\d to \d\.\d\d, \d+ rows/.test(((await row.locator('.net-ci').textContent()) ?? '').trim()), `${n.net} shows its score with the interval and n (${score.trim()}; ${((await row.locator('.net-ci').textContent()) ?? '').trim()})`);
-        check((await row.locator('svg.ciplate').count()) === 1, `${n.net} draws its interval against the baseline as a plate`);
-      } else {
-        check(n.status === 'thin' ? new RegExp(`\\b${n.labels} of ${n.needs}\\b`).test(line) && line.endsWith('.') && (!n.cause || line.includes(n.cause)) : /not trained|weights|beat its baseline|enough to train/.test(line), `${n.net} says why it has no score (${line})`);
-        check((await row.locator('svg').count()) === 0, `${n.net} draws no plate`);
-      }
-      check(line.length > 0 && !/undefined|null|NaN/.test(line), `${n.net}'s line reads (${line})`);
+      const reads = ((await row.locator('.os-readouts').first().textContent()) ?? '').trim();
+      const line = ((await row.locator('.net-line').textContent()) ?? '').trim();
+      if (n.current) check(/\d\.\d\d(Brier|Error) \d\.\d\d to \d\.\d\d/.test(reads) && new RegExp(`v${n.current.version}`).test(reads), `${n.net} reads its score with the interval and version (${reads})`);
+      else check(new RegExp(`^${n.labels}/${n.needs || 40}labels`).test(reads), `${n.net} reads its labels of what it needs (${reads})`);
+      if (!n.current && n.status === 'thin') check(new RegExp(`\\b${n.labels} of ${n.needs}\\b`).test(line) && line.endsWith('.') && (!n.cause || line.includes(n.cause)), `the thin ${n.net} names its cause behind Why (${line})`);
+      check(line.length > 0 && !/undefined|null|NaN/.test(line), `${n.net}'s line reads (${line.slice(0, 80)})`);
     }
-    const thin = view.nets.filter((n) => n.status === 'thin');
-    for (const n of thin) {
-      const line = await text(page, `.net-row[data-net="${n.net}"] .net-line`);
-      check(!!n.cause && line.includes(n.cause) && line.endsWith('.'), `the thin ${n.net} names its cause (${line})`);
-    }
+    const why = sheet.locator('.school-part[data-sec="nets"] .sch-why').first();
+    check(!(await why.isVisible()), 'a net’s sentence waits behind Why');
+    await sheet.locator('.school-part[data-sec="nets"] .school-why-key').click();
+    check(await within(page, 2000, () => why.isVisible()), 'and Why shows it');
+    check((await sheet.locator('.school-part[data-sec="nets"] .school-why-key').getAttribute('aria-expanded')) === 'true', 'the Why key says it is open');
+    await sheet.locator('.school-part[data-sec="nets"] .school-why-key').click();
+    check(await within(page, 2000, async () => !(await why.isVisible())), 'and a second press puts it away');
     check((await sheet.locator('.net-row[data-net="appraiser-pass"] .net-self').count()) === (view.nets.find((n) => n.net === 'appraiser-pass')?.selfSelected ? 1 : 0), 'the appraiser says when its rows are partly self-selected');
     // The cost head's rows leave out the runs that hit their credit cap, and it says so (Phase 5 Task 17).
     const bias = (await sheet.locator('.net-row[data-net="appraiser-cost"] .net-bias').textContent().catch(() => null)) ?? '';
     check(/credit cap/.test(bias) && /reads costs low/.test(bias) && (await sheet.locator('.net-bias').count()) === 1, `the cost head discloses its bias from the capped runs it leaves out (${bias.slice(0, 60)})`);
+    // Every key on the screen is a look.
+    const weights = await sheet.locator('[data-weight]').evaluateAll((ns) => [...new Set(ns.map((n) => (n as HTMLElement).dataset.weight))]);
+    check(weights.length > 0 && weights.every((w) => w === 'look'), `every key on the school is a look (${weights.join(', ')})`);
+    await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'school.png') });
 
+    // ------------------------------------------------------------ the pins: the campus and the arenas' districts
+    const pins = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden]) .os-pin')].map((p) => ({ at: p.dataset.at ?? '', quiet: p.classList.contains('quiet') })));
+    const campus = await page.evaluate(() => (window as unknown as { __palimpsest?: { campus(): unknown } }).__palimpsest?.campus() ?? null);
+    check(pins.every((p) => !p.quiet) && pins.every((p) => /^(campus:(dome|library|clock)|repo:|agent:)/.test(p.at)), `the school pins the campus, the arenas' districts and graduates' towers only (${pins.map((p) => p.at).join(', ')})`);
+    if (campus) check(['campus:dome', 'campus:library', 'campus:clock'].every((a) => pins.some((p) => p.at === a)), 'the dome, the library and the clock each carry a pin');
+    const masterRow = sheet.locator('.net-row[data-net="master"]');
+    check((await masterRow.getAttribute('data-target')) === (campus ? 'net:master' : null), `the master's row aims at the dome when the campus stands (${await masterRow.getAttribute('data-target')})`);
+    if (campus) {
+      await masterRow.locator('.sch-title').hover();
+      check(await within(page, 3000, async () => (await masterRow.getAttribute('class'))?.includes('is-active') === true), 'hovering the master’s row lights it');
+      check(
+        await within(page, 4000, async () => (await page.locator('.os-pins:not([hidden]) .os-pin[data-at="campus:dome"].locked').count()) === 1 || ((await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()) ?? '') === 'Observatory'),
+        `and locks the dome's pin (${await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()})`,
+      );
+      const n = ((await masterRow.locator('.sch-des').textContent()) ?? '').trim();
+      check(((await page.locator('.os-pins:not([hidden]) .os-lock-n').textContent()) ?? '').startsWith(n) && n.length === 2, `the lock carries the master row's number (${n})`);
+      // Hovering a net on the map lights its row, through the shell's own lock.
+      await region.locator('.netmap-net[data-net="triage"] .netmap-node').hover();
+      check(await within(page, 3000, async () => (await sheet.locator('.net-row[data-net="triage"]').getAttribute('class'))?.includes('is-active') === true), 'hovering a net on the map lights its row');
+      await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
+    }
+
     // ------------------------------------------------------------ the master
-    const master = sheet.locator('.school-sec[data-sec="master"]');
+    const master = sheet.locator('.school-part[data-sec="master"]');
     const skewed = view.agreements.find((a) => a.skewed);
     check(!!skewed, `the economy marks a kind skewed (${skewed?.kind ?? 'none'})`);
     if (skewed) {
       const row = master.locator(`.kind-row[data-kind="${skewed.kind}"]`);
       check(/You approve nearly all of these, so the master cannot show it knows better than that; this kind may never be offered\./.test((await row.textContent()) ?? ''), `the skewed kind carries its sentence (${((await row.locator('.kind-line').textContent()) ?? '').trim()})`);
-      check((await row.locator('svg').count()) === 0, 'and no plate stands in for it');
+      check((await row.locator('svg').count()) === 0, 'and no scale stands in for it');
     }
     const eligible = view.agreements.find((a) => a.eligible && !a.skewed && a.rate);
     if (eligible) {
       const row = master.locator(`.kind-row[data-kind="${eligible.kind}"]`);
       check(/Agreed with you on \d+ of the last \d+ decisions: \d\.\d\d, 95% interval \d\.\d\d to \d\.\d\d\. Enough for autonomy\./.test(((await row.locator('.kind-line').textContent()) ?? '').trim()), `an eligible kind reads its count and interval (${((await row.locator('.kind-line').textContent()) ?? '').trim()})`);
-      check((await row.locator('svg.ciplate').count()) === 1, 'with its rate drawn against the 95% mark');
+      check((await row.locator('svg.os-ticks').count()) === 1 && ((await row.locator('.os-agree-v').textContent()) ?? '') === `${eligible.agreed}/${eligible.rows}`, `with its run of decisions as ticks (${await row.locator('.os-agree-v').textContent()})`);
     }
     check((await master.locator('.kind-row').count()) === 6, `every kind of work has a row (${await master.locator('.kind-row').count()})`);
     const suspended = view.grants.find((g) => g.state === 'suspended');
@@ -118,10 +203,12 @@ export async function schoolChecks(page: Page, check: Check, shots: string): Pro
     if (suspended) {
       const row = master.locator(`.grant-row[data-kind="${suspended.kind}"][data-repo="${suspended.repo}"]`);
       check((await row.getAttribute('data-state')) === 'suspended' && /Suspended by the school: the master agreed with you on 44 of the last 50 merge:low decisions; autonomy needs 50 at 95%\./.test((await row.textContent()) ?? ''), `the suspended grant reads the engine's sentence (${((await row.locator('.grant-line').textContent()) ?? '').trim()})`);
+      check((await row.locator('.os-agree').count()) === 1, 'with the master’s two agreement scales');
     }
     check((await master.locator('.grant-row[data-state="asked"]').count()) === view.grants.filter((g) => g.state === 'asked').length, 'the open ask is listed as asked');
-    check((await master.locator('.master-card .net-score').count()) === 1 && /Brier \d\.\d\d/.test((await master.locator('.master-card').textContent()) ?? ''), 'the master card carries its Brier');
-    check(/Agreement \d\.\d\d, 95% interval \d\.\d\d to \d\.\d\d, on \d+ decisions/.test((await master.locator('.master-card').textContent()) ?? ''), 'and its agreement with him, with the interval and n');
+    const mreads = ((await masterRow.locator('.os-readouts').first().textContent()) ?? '').trim();
+    check(/\d\.\d\dBrier \d\.\d\d to \d\.\d\d/.test(mreads), `the master's row carries its Brier with the interval (${mreads})`);
+    check(/Agreement \d\.\d\d, 95% interval \d\.\d\d to \d\.\d\d, on \d+ decisions/.test((await masterRow.textContent()) ?? ''), 'and its agreement with him, with the interval and n, behind Why');
     await go(page, '#/school/master');
     check(
       await within(page, 4000, async () => {
@@ -132,16 +219,19 @@ export async function schoolChecks(page: Page, check: Check, shots: string): Pro
     );
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'school-master.png') });
-    await toTop(page, '.school-sec[data-sec="arenas"]');
+    await toTop(page, '.school-part[data-sec="arenas"]');
     await page.screenshot({ path: join(shots, 'school-arenas.png') });
-    await toTop(page, '.school-sec[data-sec="graduates"]');
+    await toTop(page, '.school-part[data-sec="graduates"]');
     await page.screenshot({ path: join(shots, 'school-graduates.png') });
 
     // ------------------------------------------------------------ arenas, voyages, graduates, training
-    const arenas = sheet.locator('.school-sec[data-sec="arenas"] .arena-row');
+    const arenas = sheet.locator('.school-part[data-sec="arenas"] .arena-row');
     check((await arenas.count()) === view.arenas.length && view.arenas.length >= 2, `every arena has a row (${await arenas.count()})`);
     const planted = view.arenas.find((a) => a.kind === 'planted');
-    if (planted) check(new RegExp(`sealed set used ${planted.sealedUses} of 10 times`).test((await sheet.locator(`.arena-row[data-arena="${planted.id}"]`).textContent()) ?? ''), `the planted arena counts its sealed uses (${planted.sealedUses})`);
+    if (planted) check(new RegExp(`${planted.sealedUses}/10sealed uses`).test((await sheet.locator(`.arena-row[data-arena="${planted.id}"] .os-readouts`).textContent()) ?? ''), `the planted arena counts its sealed uses (${planted.sealedUses})`);
+    const aimed = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.sheet.school .arena-row[data-target]')].map((r) => r.dataset.arena ?? ''));
+    const wantAt = view.arenas.filter((a) => aimed.includes(a.id)).map((a) => `repo:${a.repo}`);
+    check(wantAt.length > 0 && wantAt.every((at) => pins.some((x) => x.at === at)), `an arena aims at its district's pin (${wantAt.join(', ')})`);
     // A refused arena build, as the engine records one when a build is turned away as it starts.
     {
       const { record } = await import('../engine/ledger.js');
@@ -154,13 +244,14 @@ export async function schoolChecks(page: Page, check: Check, shots: string): Pro
       check(/hoshi\/kumo/.test((await shown.textContent()) ?? '') && /past/.test((await shown.textContent()) ?? ''), 'naming the repo and the kind');
     }
 
-    const voyages = sheet.locator('.school-sec[data-sec="voyages"] .voyage-row');
+    const voyages = sheet.locator('.school-part[data-sec="voyages"] .voyage-row');
     check((await voyages.count()) === view.voyages.length && view.voyages.length >= 3, `every voyage has a row (${await voyages.count()})`);
     const queued = view.voyages.find((v) => v.queued);
     check(!!queued, 'the economy holds a queued commission');
     if (queued) {
       const row = sheet.locator(`.voyage-row[data-voyage="${queued.id}"]`);
       check((await row.getAttribute('data-status')) === 'queued' && /^Queued\. Commissioned by Quickset/.test(((await row.locator('.voyage-line').textContent()) ?? '').trim()), `the commission reads as queued, not paused (${((await row.locator('.voyage-line').textContent()) ?? '').trim()})`);
+      check(/queued/.test((await row.locator('.os-readouts').first().textContent()) ?? ''), 'and its state readout says queued');
     }
     const sailing = view.voyages.find((v) => v.status === 'sailing');
     check(!!sailing, 'a voyage is sailing');
@@ -171,96 +262,180 @@ export async function schoolChecks(page: Page, check: Check, shots: string): Pro
       const place = `Sailing: generation ${sailing.generation} of ${sailing.of}, ${sailing.runs.done} of ${sailing.runs.of} runs\\.`;
       const pulse = sailing.lastRunAt ? ' Last run [^.]+ ago(, about \\d+ runs an hour)?\\.' : '';
       check(new RegExp(`^${place}${pulse} A voyage spans several nights\\.$`).test(line), `the sailing voyage reads its generation and runs (${line})`);
+      check(new RegExp(`${sailing.generation}/${sailing.of}generation`).test((await row.locator('.os-readouts').first().textContent()) ?? ''), 'its readouts say its generation of its generations');
+      check((await row.locator('svg.os-ticks').count()) === 1, 'with its generations as a strip of ticks');
       // The engine races on: the next generation is announced as voyages.ts announces one, and the row moves with it.
-      const { voyage: stored } = await import('../engine/school/voyage-table.js');
-      const { openDb } = await import('../engine/db.js');
-      const { record } = await import('../engine/ledger.js');
-      const { emit } = await import('../engine/events.js');
-      const v = stored(sailing.id)!;
-      const next: VoyageView = { ...v, runs: { ...v.runs, done: v.runs.done + 23 } };
-      openDb().prepare('INSERT OR REPLACE INTO voyages (id, json) VALUES (?, ?)').run(next.id, JSON.stringify(next));
-      const data = { voyageId: next.id, voyage: structuredClone(next), repo: next.repo ?? null };
-      record('voyage.generation', data);
-      emit('voyage.generation', structuredClone(data));
-      check(await within(page, 8000, async () => new RegExp(`${next.runs.done} of ${next.runs.of} runs`).test((await row.locator('.voyage-line').textContent()) ?? '')), `the sailing voyage advances live (${((await row.locator('.voyage-line').textContent()) ?? '').trim()})`);
+      // The reserved region keeps its box through the redraw, at 1600 and at 1280 (the 3D view replaces it whole).
+      const box1600 = await regionBox(page);
+      const next = await advance(sailing, 23);
+      check(await within(page, 8000, async () => new RegExp(`${next.runs.done}/${next.runs.of}runs`).test((await row.locator('.os-readouts').first().textContent()) ?? '') && new RegExp(`${next.runs.done} of ${next.runs.of} runs`).test((await row.locator('.voyage-line').textContent()) ?? '')), `the sailing voyage advances live (${((await row.locator('.os-readouts').first().textContent()) ?? '').trim()})`);
+      check((await regionBox(page)) === box1600 && box1600 !== 'none', `the net map's region keeps its box through a school event at 1600 (${box1600})`);
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.waitForTimeout(500);
+      const box1280 = await regionBox(page);
+      const after = await advance(next, 7);
+      check(await within(page, 8000, async () => new RegExp(`${after.runs.done}/${after.runs.of}runs`).test((await row.locator('.os-readouts').first().textContent()) ?? '')), 'and advances again at 1280');
+      check((await regionBox(page)) === box1280 && box1280 !== 'none', `and keeps its box at 1280 (${box1280})`);
+      check((await region.locator('.netmap-net').count()) === 6, 'the map still draws its six nets at 1280');
+      await page.setViewportSize(SIZE);
+      await page.waitForTimeout(400);
     }
     const done = view.voyages.find((v) => v.status === 'done');
     if (done) check(/beat every seeded local agent on the sealed tasks/.test((await sheet.locator(`.voyage-row[data-voyage="${done.id}"]`).textContent()) ?? ''), 'the finished voyage carries its champion’s claim');
 
-    const grads = sheet.locator('.school-sec[data-sec="graduates"] .graduate-row');
+    const grads = sheet.locator('.school-part[data-sec="graduates"] .graduate-row');
     check((await grads.count()) === view.graduates.length && view.graduates.length === 1, `the graduate has a row (${await grads.count()})`);
     const g = view.graduates[0] as Graduate | undefined;
     if (g) {
       const row = sheet.locator(`.graduate-row[data-graduate="${g.id}"]`);
-      check(/\+0\.14, 95% interval \+0\.06 to \+0\.22/.test((await row.textContent()) ?? ''), `the graduate's difference carries its interval (${((await row.locator('.graduate-diff').textContent()) ?? '').trim()})`);
-      check(/Ada Quarry/.test((await row.textContent()) ?? ''), 'and is named as the roster named it');
-      check(/Score 0\.61, 95% interval 0\.52 to 0\.70, on \d+ sealed tasks/.test((await row.textContent()) ?? ''), 'with its sealed score and n');
+      check(/\+0\.14, 95% interval \+0\.06 to \+0\.22against its base/.test((await row.locator('.os-readouts').first().textContent()) ?? ''), `the graduate's difference carries its interval (${((await row.locator('.os-readouts').first().textContent()) ?? '').trim()})`);
+      check(/Ada Quarry/.test((await row.locator('.sch-title').textContent()) ?? ''), 'and is named as the roster named it');
+      check(/0\.61sealed/.test((await row.locator('.os-readouts').first().textContent()) ?? ''), 'with its sealed score');
     }
-    check(/enough to train|verified changes/.test((await sheet.locator('.school-sec[data-sec="graduates"] .lora-line').textContent()) ?? ''), `the LoRA counts its verified changes (${await text(page, '.school-sec[data-sec="graduates"] .lora-line')})`);
-    check(/is downloaded/.test((await sheet.locator('.school-sec[data-sec="graduates"] .lora-base').textContent()) ?? ''), `the base model is downloaded on the economy (${await text(page, '.school-sec[data-sec="graduates"] .lora-base')})`);
+    check(/enough to train|verified changes/.test((await sheet.locator('.school-part[data-sec="graduates"] .lora-line').textContent()) ?? ''), `the LoRA counts its verified changes (${await text(page, '.school-part[data-sec="graduates"] .lora-line')})`);
+    check(/is downloaded/.test((await sheet.locator('.school-part[data-sec="graduates"] .lora-base').textContent()) ?? ''), `the base model is downloaded on the economy (${await text(page, '.school-part[data-sec="graduates"] .lora-base')})`);
 
-    const training = sheet.locator('.school-sec[data-sec="training"]');
-    check(/^Training (waits|may run): .+\.$/.test(await text(page, '.school-sec[data-sec="training"] .gate-line')), `the gate says whether training may run (${await text(page, '.school-sec[data-sec="training"] .gate-line')})`);
+    const training = sheet.locator('.school-part[data-sec="training"]');
+    check(/^Training (waits|may run): .+\.$/.test(await text(page, '.school-part[data-sec="training"] .gate-line')), `the gate says whether training may run (${await text(page, '.school-part[data-sec="training"] .gate-line')})`);
+    check((await training.locator('.gate-row .os-range').count()) === 1, 'the gate’s hours stand as a rangefinder');
     check((await training.locator('.train-row').count()) === view.trains.length && view.trains.length > 0, `every recent train has a row (${await training.locator('.train-row').count()} of ${view.trains.length})`);
     const pausedLora = view.trains.find((t) => t.kind === 'lora' && t.status === 'paused');
     if (pausedLora) check(/A LoRA, paused: on battery\. \d+ of \d+ steps, \d+ lost to the pause, the optimizer reset\./.test((await training.locator(`.train-row[data-train="${pausedLora.id}"]`).textContent()) ?? ''), `the paused LoRA says what the pause lost (${await text(page, `.train-row[data-train="${pausedLora.id}"] .train-line`)})`);
-    check(/^The trainer /.test(await text(page, '.school-sec[data-sec="training"] .trainer-line')), `the trainer says where it stands (${await text(page, '.school-sec[data-sec="training"] .trainer-line')})`);
+    check(/^The trainer /.test(await text(page, '.school-part[data-sec="training"] .trainer-line')), `the trainer says where it stands (${await text(page, '.school-part[data-sec="training"] .trainer-line')})`);
+    check((await sheet.locator('.sheet-body').evaluate((b) => /\b(undefined|NaN)\b/.test(b.textContent ?? ''))) === false, 'no undefined or NaN anywhere on the school');
 
-    // ------------------------------------------------------------ a net's page
+    // ------------------------------------------------------------ a net's page (stage 5 Task 8: on the screens' layer)
     await go(page, '#/school/nets/appraiser-pass');
-    const detail = await api<NetCard & { versions: unknown[] }>(page, '/api/school/nets/appraiser-pass');
-    check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'net' && (await sheet.locator('.sheet-title').textContent()) === 'Appraiser, pass'), `a net's address opens its page (${await sheet.locator('.sheet-title').textContent()})`);
-    const plot = sheet.locator('svg.netplot');
+    const detail = await api<NetCard & { versions: Array<{ version: number; current: boolean; trusted: boolean }> }>(page, '/api/school/nets/appraiser-pass');
+    const netPage = sheet.locator('.school-page.net-page');
+    check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'net' && (await sheet.locator('.sheet-title').textContent()) === 'Appraiser, pass' && (await netPage.locator('.version-row').count()) > 0), `a net's address opens its page (${await sheet.locator('.sheet-title').textContent()})`);
+    check(!(await region.isVisible()), 'the net map stands only on the school itself');
+    // The head: the trail, the net's name, then its readouts as figures.
+    check(/School/.test((await sheet.locator('.detail-trail').textContent()) ?? '') && /The nets/.test((await sheet.locator('.detail-trail').textContent()) ?? ''), 'with the trail back to the school');
+    check(await sheet.locator('.detail-trail').isVisible(), 'the trail shows on a page');
+    const trailFont = await sheet.locator('.detail-trail').evaluate((e) => getComputedStyle(e).fontFamily);
+    check(!/Plex|Newsreader/i.test(trailFont), `the trail is set in the screens' faces (${trailFont})`);
+    const netFigs = (await sheet.locator('.school-figs .os-figure').allTextContents()).map((t) => t.trim());
+    check((await sheet.locator('.school-figs').isVisible()) && /^\d+\/\d+Labels$/.test(netFigs[0] ?? '') && netFigs.some((f) => /^\d\.\d\dBrier, held out$/.test(f)) && netFigs.some((f) => /^v\d+(Trusted|Not trusted)$/.test(f)), `the net's figures stand under its name (${netFigs.join(' | ')})`);
+    check((await sheet.locator('.detail-sub').count()) === 0, 'no paragraph stands under the title');
+    // The plate, kept: one point per version, each with its whisker, the baseline across.
+    const plot = netPage.locator('svg.netplot');
     check((await plot.count()) === 1 && (await plot.locator('.netplot-point').count()) === detail.versions.length && detail.versions.length >= 2, `the net's plate carries one point per version (${await plot.locator('.netplot-point').count()} of ${detail.versions.length})`);
     check((await plot.locator('.netplot-whisker').count()) === detail.versions.length, 'each with its interval as a whisker');
     check((await plot.locator('.netplot-base').count()) >= 1, 'and the baseline ruled across it');
-    check((await sheet.locator('.version-row').count()) === detail.versions.length, 'and every version listed beneath');
-    check(/School/.test((await sheet.locator('.detail-trail').textContent()) ?? '') && /The nets/.test((await sheet.locator('.detail-trail').textContent()) ?? ''), 'with the trail back to the school');
     for (const sel of ['.netplot-axis', '.netplot-tick-label']) {
       const style = await plot.locator(sel).first().evaluate((e) => getComputedStyle(e).fontSize);
       check(style === '11px', `${sel} is set at 11 px (${style})`);
     }
+    // The versions as rows: the version, its score with the interval, trusted or not.
+    const versions = netPage.locator('.school-part[data-sec="versions"] .sch-row.version-row');
+    check((await versions.count()) === detail.versions.length, `every version is a row (${await versions.count()} of ${detail.versions.length})`);
+    const cur = detail.versions.find((v) => v.current);
+    if (cur) {
+      const row = netPage.locator(`.version-row[data-version="${cur.version}"]`);
+      const reads = ((await row.locator('.os-readouts').textContent()) ?? '').trim();
+      check(((await row.locator('.sch-title').textContent()) ?? '').trim() === `v${cur.version}` && /^\d\.\d\dBrier \d\.\d\d to \d\.\d\d(trusted|not trusted)/.test(reads), `the current version reads its score with the interval and its trust (${reads})`);
+      check((await row.locator('svg').count()) === 0, 'and no second plate: the versions\' plate above draws the intervals');
+    }
+    check((await netPage.locator('.version-row[data-trusted="true"]').count()) === detail.versions.filter((v) => v.trusted).length, 'the trusted versions say so');
+    // The sentence waits behind Why.
+    const netKey = netPage.locator('.school-part[data-sec="versions"] .school-key');
+    check(!(await netKey.isVisible()) && /labels|held-out|interval/.test((await netKey.textContent()) ?? ''), `the net's sentence waits behind Why (${((await netKey.textContent()) ?? '').slice(0, 80)})`);
+    await netPage.locator('.school-part[data-sec="versions"] .school-why-key').click();
+    check(await within(page, 2000, () => netKey.isVisible()), 'and Why shows it');
+    const pageWeights = await sheet.locator('.school-page [data-weight]').evaluateAll((ns) => [...new Set(ns.map((n) => (n as HTMLElement).dataset.weight))]);
+    check(pageWeights.length > 0 && pageWeights.every((w) => w === 'look'), `every key on a page is a look (${pageWeights.join(', ')})`);
+    // The pin: the observatory's dome, locked while no row is aimed at.
+    const pinsAt = async () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden]) .os-pin')].map((p) => p.dataset.at ?? ''));
+    const lockName = async () => ((await page.locator('.os-pins:not([hidden]) .os-lock-name').textContent()) ?? '').trim();
+    if (campus) {
+      check(await within(page, 4000, async () => (await pinsAt()).includes('campus:dome') && (await lockName()) === 'Observatory'), `a net's page pins the dome and locks it (${(await pinsAt()).join(', ')}; ${await lockName()})`);
+      check((await pinsAt()).every((a) => a === 'campus:dome'), 'and pins nothing else');
+    } else check((await pinsAt()).length === 0, 'no campus: a net’s page pins nothing');
+    await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'school-net.png') });
+    // The master's page: its agreement with him on the agreement scales.
+    await go(page, '#/school/nets/master');
+    const agreeSec = sheet.locator('.school-page .school-part[data-sec="agreement"]');
+    check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) === 'Master' && (await agreeSec.count()) === 1), 'the master’s page has its agreement');
+    check((await agreeSec.locator('.os-agree').count()) >= 1 && (await agreeSec.locator('.kind-row').count()) === 6, `on the agreement scales, every kind of work a row (${await agreeSec.locator('.os-agree').count()} scales, ${await agreeSec.locator('.kind-row').count()} kinds)`);
+    // Back on the school, the page's trail is gone: hidden means hidden (stage 5 Task 3's finding, market.css's flex beat it).
+    await go(page, '#/school');
+    check(await within(page, 4000, async () => (await sheet.getAttribute('data-page')) === 'school'), 'back on the school');
+    check(!(await sheet.locator('.detail-trail').isVisible()) && (await sheet.locator('.detail-trail').evaluate((e) => getComputedStyle(e).display)) === 'none', 'and the page’s trail does not stand over the school’s title');
+    check((await sheet.locator('.sheet-title').textContent()) === 'School' && (await region.isVisible()), 'the title and the map are the school’s again');
+    check(/^\d of 7Nets trusted$/.test(((await sheet.locator('.school-figs .os-figure').first().textContent()) ?? '').trim()), 'and the school’s own figures');
     // A net with one version draws no plate: the sentence stands instead.
     const one = view.nets.find((n) => n.history.length === 1 && n.current);
     if (one) {
       await go(page, `#/school/nets/${one.net}`);
-      check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) !== 'Appraiser, pass' && (await sheet.locator('.version-row').count()) === 1), `a net with one version opens (${one.net})`);
+      check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) !== 'Appraiser, pass' && (await sheet.locator('.school-page .version-row').count()) === 1), `a net with one version opens (${one.net})`);
       check((await sheet.locator('svg.netplot').count()) === 0 && /one version/i.test((await sheet.locator('.netplot-none').textContent()) ?? ''), `and says a plate needs two (${await text(page, '.netplot-none')})`);
     }
-    // A thin net's page says why, and draws nothing.
+    // A thin net's page says why, and draws nothing: none yet.
     await go(page, '#/school/nets/taste');
     check(await within(page, 8000, async () => (await sheet.locator('.sheet-title').textContent()) === 'Taste'), 'a thin net opens its page');
-    check((await sheet.locator('svg').count()) === 0 && /labels/.test((await sheet.locator('.detail-sub').textContent()) ?? ''), `with its counts and cause, no plate (${await text(page, '.sheet.school .detail-sub')})`);
+    check((await sheet.locator('.school-page svg').count()) === 0 && /labels/.test((await sheet.locator('.school-page .school-part[data-sec="versions"] .school-key').textContent()) ?? ''), `with its counts and cause behind Why, no plate (${await text(page, '.school-page .school-part[data-sec="versions"] .school-key')})`);
+    check(((await sheet.locator('.school-page .school-part[data-sec="versions"] .school-sec-count').textContent()) ?? '').trim() === 'none yet' && (await sheet.locator('.school-page .school-empty').count()) === 1, 'its versions say none yet');
 
     // ------------------------------------------------------------ a voyage's page
     if (sailing) {
       await go(page, `#/school/voyages/${sailing.id}`);
-      check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'voyage' && (await sheet.locator('.voyage-gen').count()) >= 2), `the sailing voyage's page lists its generations (${await sheet.locator('.voyage-gen').count()})`);
-      check((await sheet.locator('.voyage-gen[data-generation="1"] .genome-row').count()) === 4, 'generation 1 is the four seeded local agents');
-      check((await sheet.locator('.genome-row[data-scored="false"]').count()) > 0 && /racing now/.test((await sheet.locator('.genome-row[data-scored="false"]').first().textContent()) ?? ''), 'the generation racing now says so instead of a number');
-      check(/Sailing: generation/.test((await sheet.locator('.detail-sub').textContent()) ?? ''), 'its line stands under the title');
+      const vp = sheet.locator('.school-page.voyage-page');
+      const gens = vp.locator('.school-part[data-sec="generations"] .sch-row.gen-row');
+      check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'voyage' && (await gens.count()) >= 2), `the sailing voyage's page lists its generations as rows (${await gens.count()})`);
+      check((await vp.locator('.gen-row[data-generation="1"] .genome-row').count()) === 4, 'generation 1 is the four seeded local agents');
+      check((await vp.locator('.gen-row svg.os-ticks').count()) === (await gens.count()), 'each generation with its ticks');
+      check((await vp.locator('.genome-row[data-scored="false"]').count()) > 0 && /racing now/.test((await vp.locator('.genome-row[data-scored="false"]').first().textContent()) ?? ''), 'the generation racing now says so instead of a number');
+      check(/Sailing: generation/.test((await vp.locator('.school-part[data-sec="generations"] .school-key').textContent()) ?? ''), 'its line waits behind Why');
+      const vf = (await sheet.locator('.school-figs .os-figure').allTextContents()).map((t) => t.trim());
+      check(vf.some((f) => /^\d+\/\d+Generation$/.test(f)) && vf.some((f) => /^\d+\.\d\dCredits$/.test(f)), `its figures: generation, runs, champion, credits, state (${vf.join(' | ')})`);
+      const arenaRow = vp.locator('.school-part[data-sec="arena"] .arena-row');
+      check((await arenaRow.count()) === 1 && (await vp.locator('.school-part[data-sec="arena"] .cost-row').count()) === 1, 'the arena and the cost as rows');
+      if (campus) check(await within(page, 4000, async () => (await pinsAt()).includes('campus:library') && (await lockName()) === 'Library'), `a voyage's page pins the library and locks it (${(await pinsAt()).join(', ')}; ${await lockName()})`);
+      const arenaAim = await arenaRow.getAttribute('data-target');
+      if (arenaAim) {
+        check((await pinsAt()).some((a) => a.startsWith('repo:')), 'and the arena’s district');
+        await arenaRow.locator('.sch-title').hover();
+        check(await within(page, 3000, async () => (await arenaRow.getAttribute('class'))?.includes('is-active') === true), 'hovering the arena’s row moves the lock to its district');
+      }
+      check((await pinsAt()).every((a) => /^(campus:library|repo:)/.test(a)), `and pins nothing else (${(await pinsAt()).join(', ')})`);
+      await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
       await page.waitForTimeout(400);
       await page.screenshot({ path: join(shots, 'school-voyage.png') });
     }
     if (done) {
       await go(page, `#/school/voyages/${done.id}`);
-      check(await within(page, 8000, async () => (await sheet.locator('.voyage-champion').count()) === 1), 'the finished voyage shows its champion');
-      check((await sheet.locator('.vslocal-row').count()) === (done.vsLocal?.length ?? 0) && (done.vsLocal?.length ?? 0) > 0, `against each seeded local agent (${await sheet.locator('.vslocal-row').count()})`);
+      check(await within(page, 8000, async () => (await sheet.locator('.school-page .champion-row').count()) === 1), 'the finished voyage shows its champion');
+      check((await sheet.locator('.school-page .vslocal-row').count()) === (done.vsLocal?.length ?? 0) && (done.vsLocal?.length ?? 0) > 0, `against each seeded local agent (${await sheet.locator('.school-page .vslocal-row').count()})`);
       check((await sheet.locator('svg.genplot').count()) === 1 && (await sheet.locator('svg.genplot .genplot-point').count()) === done.of, 'with the best of each generation as a plate');
     }
 
     // ------------------------------------------------------------ a graduate's page
     if (g) {
       await go(page, `#/school/graduates/${g.id}`);
-      check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'graduate' && (await sheet.locator('.sheet-title').textContent()) === 'Ada Quarry'), `the graduate's page is named for the agent (${await sheet.locator('.sheet-title').textContent()})`);
-      check(/Score 0\.61, 95% interval 0\.52 to 0\.70/.test((await sheet.locator('.graduate-sealed').textContent()) ?? '') && /Score 0\.47, 95% interval 0\.38 to 0\.56/.test((await sheet.locator('.graduate-sealed').textContent()) ?? ''), 'its sealed score stands against the base’s');
-      check((await sheet.locator('a[href^="#/agents/"]').count()) >= 1, 'and links to the agent it became');
+      const gp = sheet.locator('.school-page.graduate-page');
+      check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'graduate' && (await sheet.locator('.sheet-title').textContent()) === 'Ada Quarry' && (await gp.count()) === 1), `the graduate's page is named for the agent (${await sheet.locator('.sheet-title').textContent()})`);
+      const sealedSec = gp.locator('.school-part[data-sec="sealed"]');
+      check(((await sealedSec.locator('.school-sec-count').textContent()) ?? '').trim() === '15 sealed tasks', `the sealed race counts its tasks (${await sealedSec.locator('.school-sec-count').textContent()})`);
+      const its = ((await sealedSec.locator('.sealed-row[data-who="graduate"] .os-readouts').textContent()) ?? '').trim();
+      const base = ((await sealedSec.locator('.sealed-row[data-who="base"] .os-readouts').textContent()) ?? '').trim();
+      check(/^0\.610\.52 to 0\.70/.test(its) && /^0\.470\.38 to 0\.56/.test(base), `its sealed score stands against the base's (${its} | ${base})`);
+      check((await sealedSec.locator('.sealed-row[data-who="graduate"] svg.ciplate').count()) === 1, 'the two intervals on one plate');
+      check((await gp.locator('.school-part[data-sec="lineage"] .lineage-row a[href="#/agents/grad-qwen25c7-1"]').count()) === 1, 'and its lineage links to the agent it became');
+      const gf = (await sheet.locator('.school-figs .os-figure').allTextContents()).map((t) => t.trim());
+      check(gf[0] === '0.61Sealed' && gf[2] === '+0.14Against its base', `its figures (${gf.join(' | ')})`);
+      await within(page, 4000, async () => (await pinsAt()).length > 0);
+      const at = await pinsAt();
+      check(campus ? at.length === 1 && (at[0] === `agent:${g.agentId}` || at[0] === 'campus:library') : at.every((a) => a === `agent:${g.agentId}`), `a graduate's page pins its agent's tower, else the library (${at.join(', ') || 'none'})`);
     }
+    const written = stopWatch();
+    check(written.length === 0, `School and its pages send only GETs (${written.join(', ') || 'none other'})`);
     await go(page, '#/');
     await within(page, 4000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'city');
   } finally {
+    stopWatch();
     if (before) await page.setViewportSize(before);
   }
 }
@@ -268,7 +443,8 @@ export async function schoolChecks(page: Page, check: Check, shots: string): Pro
 /**
  * The school on a fresh home with no repos (the economy's is never empty):
  * every net thin with its cause, no arena, no voyage, no graduate, the base
- * model not downloaded, the trainer not set up, and no chart anywhere.
+ * model not downloaded, the trainer not set up, and no chart anywhere but the
+ * net map, which draws its seven nodes thin. No campus plot: no campus pin.
  */
 export async function schoolEmptyChecks(browser: Browser, origin: string, check: Check, shots: string): Promise<void> {
   const page = await browser.newPage({ viewport: SIZE });
@@ -291,22 +467,30 @@ export async function schoolEmptyChecks(browser: Browser, origin: string, check:
       check(new RegExp(`^0 of ${n.needs} labels[.:] .+\\.$`).test(line), `${n.net} names its cause (${line})`);
       check(n.cause !== null && line.includes(n.cause), `in the engine's words (${n.cause})`);
     }
-    check(/No arena/.test(await text(page, '.school-sec[data-sec="arenas"] .school-empty')), `no arena, and why (${await text(page, '.school-sec[data-sec="arenas"] .school-empty')})`);
-    check(/No voyage/.test(await text(page, '.school-sec[data-sec="voyages"] .school-empty')), `no voyage, and why (${await text(page, '.school-sec[data-sec="voyages"] .school-empty')})`);
-    check((await text(page, '.school-sec[data-sec="graduates"] .lora-line')) === 'Not counted yet, 100 usable changes needed', `before any count, the LoRA says it is not counted yet and what it needs (${await text(page, '.school-sec[data-sec="graduates"] .lora-line')})`);
-    check(/is not downloaded\.$/.test(await text(page, '.school-sec[data-sec="graduates"] .lora-base')), `the base model is not downloaded (${await text(page, '.school-sec[data-sec="graduates"] .lora-base')})`);
-    check((await text(page, '.school-sec[data-sec="training"] .trainer-line')) === 'The trainer is not set up on this Mac.', `the trainer is not set up (${await text(page, '.school-sec[data-sec="training"] .trainer-line')})`);
-    check((await sheet.locator('.school-sec[data-sec="master"] .kind-row').count()) === 6 && (await sheet.locator('.school-sec[data-sec="master"] .kind-row .kind-line', { hasText: 'No decision of this kind has had a prediction yet.' }).count()) === 6, 'every kind says no decision has had a prediction yet');
-    check(/^The master is thin/.test(await text(page, '.school-sec[data-sec="master"] .master-card')), `the master card says it is thin (${(await text(page, '.school-sec[data-sec="master"] .master-card')).slice(0, 80)})`);
-    check(/No autonomy/.test(await text(page, '.school-sec[data-sec="master"] .grants .school-empty')), `no autonomy asked, and why (${await text(page, '.school-sec[data-sec="master"] .grants .school-empty')})`);
-    check(/No train/.test(await text(page, '.school-sec[data-sec="training"] .school-empty')), `no train yet, and why (${await text(page, '.school-sec[data-sec="training"] .school-empty')})`);
-    check((await sheet.locator('svg').count()) === 0, `no chart element anywhere on the empty school (${await sheet.locator('svg').count()})`);
+    const map = sheet.locator('[data-region="netview"]');
+    check((await map.locator('.netmap-net[data-tone="quiet"]').count()) === 6 && (await map.locator('.netmap-master[data-tone="quiet"]').count()) === 1, 'the net map draws its seven nodes thin');
+    check(((await map.locator('.netmap-agree').textContent()) ?? '') === 'none', 'the master’s centre says none');
+    check(/No arena/.test(await text(page, '.school-part[data-sec="arenas"] .school-empty')), `no arena, and why (${await text(page, '.school-part[data-sec="arenas"] .school-empty')})`);
+    check(/No voyage/.test(await text(page, '.school-part[data-sec="voyages"] .school-empty')), `no voyage, and why (${await text(page, '.school-part[data-sec="voyages"] .school-empty')})`);
+    check((await text(page, '.school-part[data-sec="graduates"] .lora-line')) === 'Not counted yet, 100 usable changes needed', `before any count, the LoRA says it is not counted yet and what it needs (${await text(page, '.school-part[data-sec="graduates"] .lora-line')})`);
+    check(/is not downloaded\.$/.test(await text(page, '.school-part[data-sec="graduates"] .lora-base')), `the base model is not downloaded (${await text(page, '.school-part[data-sec="graduates"] .lora-base')})`);
+    check((await text(page, '.school-part[data-sec="training"] .trainer-line')) === 'The trainer is not set up on this Mac.', `the trainer is not set up (${await text(page, '.school-part[data-sec="training"] .trainer-line')})`);
+    check((await sheet.locator('.school-part[data-sec="master"] .kind-row').count()) === 6 && (await sheet.locator('.school-part[data-sec="master"] .kind-row .kind-line', { hasText: 'No decision of this kind has had a prediction yet.' }).count()) === 6, 'every kind says no decision has had a prediction yet');
+    check(/^The master is thin/.test(await text(page, '.net-row[data-net="master"] .master-line')), `the master's row says it is thin (${(await text(page, '.net-row[data-net="master"] .master-line')).slice(0, 80)})`);
+    check(/No autonomy/.test(await text(page, '.school-part[data-sec="master"] .school-empty')), `no autonomy asked, and why (${await text(page, '.school-part[data-sec="master"] .school-empty')})`);
+    check(/No train/.test(await text(page, '.school-part[data-sec="training"] .school-empty')), `no train yet, and why (${await text(page, '.school-part[data-sec="training"] .school-empty')})`);
+    check((await sheet.locator('svg:not(.netmap):not(.netmap *)').count()) === 0, `no chart element anywhere on the empty school but the net map (${await sheet.locator('svg:not(.netmap):not(.netmap *)').count()})`);
+    check((await page.locator('.os-pins:not([hidden]) .os-pin[data-at^="campus:"]').count()) === 0 && (await sheet.locator('[data-target]:not([data-alias])').count()) === 0, 'with no campus plot, no campus pin and no row aims at one');
     check((await sheet.locator('.sheet-body').evaluate((b) => /\b(undefined|null|NaN)\b/.test(b.textContent ?? ''))) === false, 'no undefined, null or NaN in its text');
+    check(!/NaN|null|undefined/.test((await sheet.locator('.school-figs').textContent()) ?? ''), 'nor in its figures');
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'school-empty.png') });
     await go(page, '#/school/nets/master');
     check(await within(page, 8000, async () => (await sheet.getAttribute('data-page')) === 'net' && (await sheet.locator('.sheet-title').textContent()) === 'Master'), 'a thin net’s page opens on the empty home');
-    check((await sheet.locator('svg').count()) === 0 && /^0 of 40 labels\. /.test(await text(page, '.sheet.school .detail-sub')), `with its counts and cause, no plate (${await text(page, '.sheet.school .detail-sub')})`);
+    const emptyKey = '.sheet.school .school-page .school-part[data-sec="versions"] .school-key';
+    check((await sheet.locator('.school-page svg').count()) === 0 && /^0 of 40 labels\. /.test(await text(page, emptyKey)), `with its counts and cause behind Why, no plate (${await text(page, emptyKey)})`);
+    check((await text(page, '.sheet.school .school-page .school-part[data-sec="versions"] .school-sec-count')) === 'none yet', 'its versions say none yet');
+    check((await page.locator('.os-pins:not([hidden]) .os-pin[data-at^="campus:"]').count()) === 0, 'and with no campus, no pin');
     check(errors.length === 0, `the empty school has no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
   } finally {
     await page.close();
@@ -331,8 +515,9 @@ async function keyFocus(page: Page, sel: string): Promise<boolean> {
 /** Every action in `scope` is a button or a link in the tab order (none taken out of it). */
 async function tabbable(page: Page, scope: string): Promise<{ all: boolean; n: number }> {
   return page.locator(scope).evaluate((root) => {
-    const acts = [...root.querySelectorAll<HTMLElement>('button, a[href]')];
-    return { all: acts.every((a) => a.tabIndex >= 0 && !a.closest('[hidden]') && !a.hasAttribute('inert')), n: acts.length };
+    // What is drawn: a key standing in a hidden line (Settings' Run the school while the school is on) is not offered.
+    const acts = [...root.querySelectorAll<HTMLElement>('button, a[href]')].filter((a) => !a.closest('[hidden]'));
+    return { all: acts.every((a) => a.tabIndex >= 0 && !a.hasAttribute('inert')), n: acts.length };
   });
 }
 
@@ -362,6 +547,11 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
   const harbor = 'tidewater/harbor-ledger';
   const kind = 'propose:readme-gap';
   const pairSel = (root: string) => `${root} .grant-entry[data-kind="${kind}"][data-repo="${harbor}"]`;
+  /** Two pairs the economy never asked about, on a repo the district checks below do not list: one to grant, one to decline. */
+  const planted: Array<[WorkKind, string]> = [
+    ['merge:high', 'lantern/assay-kit'],
+    ['merge:ui', 'lantern/assay-kit'],
+  ];
   const second = await page.context().browser()!.newPage({ viewport: SIZE });
   const errors2: string[] = [];
   second.on('console', (m) => {
@@ -380,6 +570,11 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
     check(await within(second, 15_000, async () => (await second.locator(pairSel('.sheet.district')).count()) === 1), 'the harbor’s district page lists its ask');
     check((await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'asked' && /^asked (today|yesterday)$/.test(((await second.locator(`${pairSel('.sheet.district')} .grant-entry-state`).textContent()) ?? '').trim()), `as asked (${((await second.locator(`${pairSel('.sheet.district')} .grant-entry-state`).textContent()) ?? '').trim()})`);
     check((await district2.locator('.district-note').count()) === 0, 'the Phase 3 note is gone');
+    {
+      // The district's moves are the screens' keys at Task 10's weights (screens redesign stage 5, Task 11; preflight F15).
+      const moves = await second.locator(`${pairSel('.sheet.district')} [data-move]`).evaluateAll((bs) => bs.map((b) => `${(b as HTMLElement).dataset.move}=${(b as HTMLElement).dataset.weight}${b.classList.contains('os-key') ? '' : ' (no key)'}`));
+      check(moves.join() === 'grant=grant,decline=decide', `the district's ask offers Grant and Decline as keys of their weights (${moves.join(', ')})`);
+    }
 
     // ------------------------------------------------------------ the brief: the ask, granted by the keyboard
     await go(page, '#/brief');
@@ -414,81 +609,154 @@ export async function autonomyChecks(page: Page, check: Check, shots: string): P
     check(/^granted \d+ [A-Z][a-z]+, none since$/.test(((await second.locator(`${pairSel('.sheet.district')} .grant-entry-state`).textContent()) ?? '').trim()), `in a ledger's words (${((await second.locator(`${pairSel('.sheet.district')} .grant-entry-state`).textContent()) ?? '').trim()})`);
 
     // ------------------------------------------------------------ Settings: every pair, Take it back, grant it again
-    await go(page, '#/settings');
-    const settings = page.locator('.sheet.settings .set-sec.autonomy');
-    const now = await api<SchoolView>(page, '/api/school');
-    check(await within(page, 8000, async () => (await settings.locator('.grant-entry').count()) === now.grants.length), `Settings lists every pair (${await settings.locator('.grant-entry').count()} of ${now.grants.length})`);
-    const srow = page.locator(pairSel('.sheet.settings'));
-    check((await srow.getAttribute('data-state')) === 'granted', 'the harbor’s pair reads granted in Settings');
-    check((await srow.locator('.grant-entry-repo').getAttribute('href')) === '#/repos/tidewater/harbor-ledger', 'its repo links to the district page');
-    check(/^\d\.\d\d$/.test(((await srow.locator('.grant-entry-rate').textContent()) ?? '').trim()) && /^\d+ of \d+$/.test(((await srow.locator('.grant-entry-of').textContent()) ?? '').trim()), `with the master's agreement on the kind (${((await srow.locator('.grant-entry-fig').textContent()) ?? '').trim()})`);
-    check(((await srow.locator('.grant-entry-where').textContent()) ?? '').trim() === 'on all repos', 'Settings labels it the kind’s, on all repos');
-    {
-      const fig = second.locator(`${pairSel('.sheet.district')} .grant-entry-fig`);
-      const where = ((await fig.locator('.grant-entry-where').textContent().catch(() => '')) ?? '').trim();
-      const of = ((await fig.locator('.grant-entry-of').textContent().catch(() => '')) ?? '').trim();
-      const own = (await api<SchoolView>(page, '/api/school')).grantAgreements.find((a) => a.kind === kind && a.repo === harbor);
-      check(where === 'on this repo' && !!own && of === `${own.repoAgreed} of ${own.repoRows}`, `the district page shows the repo's own agreement, labelled (${of} ${where}; engine ${own?.repoAgreed} of ${own?.repoRows})`);
-    }
-    const kumo = now.grants.find((g) => g.state === 'suspended');
-    if (kumo) {
-      const k = page.locator(`.sheet.settings .grant-entry[data-kind="${kumo.kind}"][data-repo="${kumo.repo}"] .grant-entry-state`);
-      check(/^suspended: the master agreed with you on 44 of the last 50 low-tier merges; autonomy needs 50 at 95%$/.test(((await k.textContent()) ?? '').trim()), `the window's suspension keeps the engine's sentence, its kind in words (${((await k.textContent()) ?? '').trim()})`);
-    }
-    const reverted = now.grants.find((g) => g.state === 'revoked' && g.by === 'revert');
-    if (reverted) check(/^revoked by a revert on \d+ [A-Z][a-z]+$/.test(((await page.locator(`.sheet.settings .grant-entry[data-kind="${reverted.kind}"][data-repo="${reverted.repo}"] .grant-entry-state`).textContent()) ?? '').trim()), 'a revert’s revocation says so');
-    check((await page.locator('.sheet.settings .grant-entry[data-repo="AllStreets/beagle" i] [data-move="grant"], .sheet.settings .grant-entry[data-repo="AllStreets/beagle" i] [data-move="regrant"]').count()) === 0, 'Beagle is never offered a grant');
-    const tab = await tabbable(page, '.sheet.settings .set-sec.autonomy');
-    check(tab.all && tab.n > 0, `every move in Settings is in the tab order (${tab.n})`);
-    check(await keyFocus(page, `${pairSel('.sheet.settings')} [data-move="revoke"]`), 'Take it back takes the keyboard’s focus, visibly');
-    await page.keyboard.press('Enter');
-    const quiet = dayMonth(Date.now() + 30 * 86_400_000);
-    check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === `you took it back; quiet until ${quiet}`), `Take it back revokes it and shows the quiet date (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
-    check((await page.evaluate(() => document.activeElement?.closest('[data-pair]')?.getAttribute('data-pair') ?? '')) === `${kind} ${harbor}`, 'focus stays on the pair after the move');
-    check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'revoked'), 'the district page shows it taken back, live');
-    check((await second.locator(`${pairSel('.sheet.district')} [data-move]`).count()) === 0 && (await second.locator(`${pairSel('.sheet.district')} .grant-entry-to`).getAttribute('href')) === '#/settings', 'and there sends him to Settings to grant it again');
-    check(await keyFocus(page, `${pairSel('.sheet.settings')} [data-move="regrant"]`), 'Grant it again takes the keyboard’s focus, visibly');
-    await page.keyboard.press('Enter');
-    check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'granted'), 'Settings grants it again');
-    check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'granted'), 'and the district page follows, live');
-
-    // His undo of an accepted proposal suspends the pair (decisions.ts's hook, UNDO_REASON): the row names it.
-    suspend(kind, harbor, 'he undid it', Date.now());
-    check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === 'suspended: you undid an accepted proposal'), `the suspended row names his undo (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
-    check((await srow.locator('[data-move]').allTextContents()).join() === 'Take it back', 'and offers to take it back');
-    await page.locator('.sheet.settings .sheet-body').evaluate((b) => {
-      const sec = b.querySelector('.set-sec.autonomy') as HTMLElement;
-      b.scrollTop += sec.getBoundingClientRect().top - b.getBoundingClientRect().top - 24;
-    });
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: join(shots, 'autonomy-settings.png') });
-
-    // A move the engine refuses keeps its sentence under the row. He takes the suspended pair back; meanwhile it is
-    // granted again where this window cannot hear (the row and its ledger entry written, no event), so his Grant it
-    // again meets the engine's refusal.
-    // The revoke reads the school again twice over (the move's own changed() and its autonomy event): both land before
-    // the grant is written behind the page's back, or a late read shows it granted and takes the Grant it again move
-    // away before it is clicked (a full run on phase-5, 2026-11-17: the click waited 30 s on a detached button).
-    let lastSchoolRead = Date.now();
-    const onSchoolRead = (r: { url(): string }): void => {
-      if (new URL(r.url()).pathname === '/api/school') lastSchoolRead = Date.now();
+    // Every write Settings sends from here to the district part, in order (Task 9's contract, key `autonomy`).
+    const recorder = settingsRecorder(page);
+    const meant: SettingsCall[] = [];
+    const moveOn = (k: string, repo: string, m: 'grant' | 'decline' | 'revoke', body: Record<string, unknown> = {}): void => {
+      const [owner, name] = repo.split('/');
+      meant.push({ method: 'POST', path: `/api/autonomy/${encodeURIComponent(k)}/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/${m}`, body });
     };
-    page.on('response', onSchoolRead);
-    await srow.locator('[data-move="revoke"]').click();
-    check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'revoked'), 'Take it back on the suspended pair revokes it');
-    await within(page, 8000, async () => Date.now() - lastSchoolRead > 1000);
-    page.off('response', onSchoolRead);
-    {
-      const row = openDb().prepare('SELECT json FROM grants WHERE kind = ? AND repo = ?').get(kind, harbor) as { json: string };
-      const g = { ...(JSON.parse(row.json) as Grant), state: 'granted' as const, at: new Date().toISOString(), by: 'him' as const, reason: null, quietUntil: null };
-      openDb().prepare('UPDATE grants SET state = ?, at = ?, json = ? WHERE kind = ? AND repo = ?').run(g.state, g.at, JSON.stringify(g), kind, harbor);
-      record('autonomy.granted', { kind, repo: harbor, fromSettings: true, grant: g, at: g.at });
+    const movePath = /^\/api\/autonomy\//;
+    const now = await api<SchoolView>(page, '/api/school');
+    try {
+      await go(page, '#/settings');
+      const settings = page.locator('.sheet.settings .set-sec.autonomy');
+      check(await within(page, 8000, async () => (await settings.locator('.grant-entry').count()) === now.grants.length), `Settings lists every pair (${await settings.locator('.grant-entry').count()} of ${now.grants.length})`);
+      const srow = page.locator(pairSel('.sheet.settings'));
+      check((await srow.getAttribute('data-state')) === 'granted', 'the harbor’s pair reads granted in Settings');
+      // The authority column: a pin per pair on its district, the standing grant locked in red, and red nowhere else.
+      await page.mouse.move(SIZE.width - 8, SIZE.height - 8);
+      const desInk = (): Promise<string> => srow.locator('.grant-entry-des').evaluate((d) => getComputedStyle(d).color).catch(() => '');
+      check(/255, 85, 50/.test(await desInk()), `the granted pair carries the red designator (${await desInk()})`);
+      {
+        const pinned = await page.evaluate(() => {
+          const layer = [...document.querySelectorAll<HTMLElement>('.os-pins:not([hidden])')];
+          const pins = layer.flatMap((l) => [...l.querySelectorAll<HTMLElement>('.os-pin')]).filter((p) => !p.classList.contains('quiet'));
+          return { at: pins.map((p) => p.dataset.at ?? ''), grant: pins.filter((p) => p.classList.contains('grant')).map((p) => p.dataset.at ?? ''), lock: layer.some((l) => !!l.querySelector('.os-lock.on.grant')), layers: layer.length };
+        });
+        const repos = [...new Set(now.grants.map((g) => `repo:${g.repo}`))];
+        check(pinned.layers === 1 && pinned.at.length > 0 && pinned.at.every((a) => repos.includes(a)) && pinned.at.includes(`repo:${harbor}`), `a pin per pair, on its district (${pinned.at.join(', ')})`);
+        // The lock rests on the standing grant in red (drawn on the tower whenever the camera frames it).
+        const lockName = async (): Promise<string> => page.evaluate(() => document.querySelector('.os-pins:not([hidden]) .os-lock.grant .os-lock-name')?.textContent ?? '');
+        check(pinned.grant.includes(`repo:${harbor}`) && (await within(page, 3000, async () => (await lockName()) === 'harbor-ledger')), `the granted pair's tower takes the red lock (${pinned.grant.join(', ')}; lock on ${await lockName() || 'nothing'})`);
+        const rows = await page.locator('.sheet.settings .grant-entry').evaluateAll((rs) => rs.map((r) => (r as HTMLElement).dataset.target ?? ''));
+        check(rows.every((t) => /^pair:/.test(t)), 'every pair row pins, and no other row of Settings does');
+        check((await page.locator('.sheet.settings [data-target]:not(.grant-entry)').count()) === 0, 'no other row has a subject');
+      }
+      {
+        const red = await settingsRed(page);
+        check(red.stray.length === 0 && red.grant.some((x) => x.includes('grant-entry-des')), `nothing else on Settings is red (${red.stray.join(', ') || 'none'})`);
+        const faces = await settingsOldFaces(page);
+        check(faces.length === 0, `no pair is set in IBM Plex or Newsreader (${faces.join(', ') || 'none'})`);
+      }
+      check((await srow.locator('[data-move="revoke"]').getAttribute('data-weight')) === 'decide', 'Take it back weighs decide');
+      check((await srow.locator('.grant-entry-repo').getAttribute('href')) === '#/repos/tidewater/harbor-ledger', 'its repo links to the district page');
+      check(/^\d\.\d\d$/.test(((await srow.locator('.grant-entry-rate').textContent()) ?? '').trim()) && /^\d+ of \d+$/.test(((await srow.locator('.grant-entry-of').textContent()) ?? '').trim()), `with the master's agreement on the kind (${((await srow.locator('.grant-entry-fig').textContent()) ?? '').trim()})`);
+      check(((await srow.locator('.grant-entry-where').textContent()) ?? '').trim() === 'on all repos', 'Settings labels it the kind’s, on all repos');
+      {
+        const fig = second.locator(`${pairSel('.sheet.district')} .grant-entry-fig`);
+        const where = ((await fig.locator('.grant-entry-where').textContent().catch(() => '')) ?? '').trim();
+        const of = ((await fig.locator('.grant-entry-of').textContent().catch(() => '')) ?? '').trim();
+        const own = (await api<SchoolView>(page, '/api/school')).grantAgreements.find((a) => a.kind === kind && a.repo === harbor);
+        check(where === 'on this repo' && !!own && of === `${own.repoAgreed} of ${own.repoRows}`, `the district page shows the repo's own agreement, labelled (${of} ${where}; engine ${own?.repoAgreed} of ${own?.repoRows})`);
+      }
+      const kumo = now.grants.find((g) => g.state === 'suspended');
+      if (kumo) {
+        const k = page.locator(`.sheet.settings .grant-entry[data-kind="${kumo.kind}"][data-repo="${kumo.repo}"] .grant-entry-state`);
+        check(/^suspended: the master agreed with you on 44 of the last 50 low-tier merges; autonomy needs 50 at 95%$/.test(((await k.textContent()) ?? '').trim()), `the window's suspension keeps the engine's sentence, its kind in words (${((await k.textContent()) ?? '').trim()})`);
+      }
+      const reverted = now.grants.find((g) => g.state === 'revoked' && g.by === 'revert');
+      if (reverted) check(/^revoked by a revert on \d+ [A-Z][a-z]+$/.test(((await page.locator(`.sheet.settings .grant-entry[data-kind="${reverted.kind}"][data-repo="${reverted.repo}"] .grant-entry-state`).textContent()) ?? '').trim()), 'a revert’s revocation says so');
+      check((await page.locator('.sheet.settings .grant-entry[data-repo="AllStreets/beagle" i] [data-move="grant"], .sheet.settings .grant-entry[data-repo="AllStreets/beagle" i] [data-move="regrant"]').count()) === 0, 'Beagle is never offered a grant');
+      const tab = await tabbable(page, '.sheet.settings .set-sec.autonomy');
+      check(tab.all && tab.n > 0, `every move in Settings is in the tab order (${tab.n})`);
+      check(await keyFocus(page, `${pairSel('.sheet.settings')} [data-move="revoke"]`), 'Take it back takes the keyboard’s focus, visibly');
+      await answered(page, 'POST', movePath, () => page.keyboard.press('Enter'));
+      moveOn(kind, harbor, 'revoke');
+      const quiet = dayMonth(Date.now() + 30 * 86_400_000);
+      check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === `you took it back; quiet until ${quiet}`), `Take it back revokes it and shows the quiet date (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
+      check(!/255, 85, 50/.test(await desInk()), `taken back, its designator is quiet (${await desInk()})`);
+      check((await srow.locator('[data-move="regrant"]').getAttribute('data-weight')) === 'grant', 'Grant it again weighs grant');
+      check((await page.evaluate(() => document.activeElement?.closest('[data-pair]')?.getAttribute('data-pair') ?? '')) === `${kind} ${harbor}`, 'focus stays on the pair after the move');
+      check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'revoked'), 'the district page shows it taken back, live');
+      check((await second.locator(`${pairSel('.sheet.district')} [data-move]`).count()) === 0 && (await second.locator(`${pairSel('.sheet.district')} .grant-entry-to`).getAttribute('href')) === '#/settings', 'and there sends him to Settings to grant it again');
+      check(await keyFocus(page, `${pairSel('.sheet.settings')} [data-move="regrant"]`), 'Grant it again takes the keyboard’s focus, visibly');
+      await answered(page, 'POST', movePath, () => page.keyboard.press('Enter'));
+      moveOn(kind, harbor, 'grant', { fromSettings: true });
+      check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'granted'), 'Settings grants it again');
+      check(await within(second, 8000, async () => (await second.locator(pairSel('.sheet.district')).getAttribute('data-state')) === 'granted'), 'and the district page follows, live');
+
+      // His undo of an accepted proposal suspends the pair (decisions.ts's hook, UNDO_REASON): the row names it.
+      suspend(kind, harbor, 'he undid it', Date.now());
+      check(await within(page, 8000, async () => ((await srow.locator('.grant-entry-state').textContent()) ?? '').trim() === 'suspended: you undid an accepted proposal'), `the suspended row names his undo (${((await srow.locator('.grant-entry-state').textContent()) ?? '').trim()})`);
+      check((await srow.locator('[data-move]').allTextContents()).join() === 'Take it back', 'and offers to take it back');
+      await page.locator('.sheet.settings .sheet-body').evaluate((b) => {
+        const sec = b.querySelector('.set-sec.autonomy') as HTMLElement;
+        b.scrollTop += sec.getBoundingClientRect().top - b.getBoundingClientRect().top - 24;
+      });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, 'autonomy-settings.png') });
+
+      // A move the engine refuses keeps its sentence under the row. He takes the suspended pair back; meanwhile it is
+      // granted again where this window cannot hear (the row and its ledger entry written, no event), so his Grant it
+      // again meets the engine's refusal.
+      // The revoke reads the school again twice over (the move's own changed() and its autonomy event): both land before
+      // the grant is written behind the page's back, or a late read shows it granted and takes the Grant it again move
+      // away before it is clicked (a full run on phase-5, 2026-11-17: the click waited 30 s on a detached button).
+      let lastSchoolRead = Date.now();
+      const onSchoolRead = (r: { url(): string }): void => {
+        if (new URL(r.url()).pathname === '/api/school') lastSchoolRead = Date.now();
+      };
+      page.on('response', onSchoolRead);
+      await answered(page, 'POST', movePath, () => srow.locator('[data-move="revoke"]').click());
+      moveOn(kind, harbor, 'revoke');
+      check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'revoked'), 'Take it back on the suspended pair revokes it');
+      await within(page, 8000, async () => Date.now() - lastSchoolRead > 1000);
+      page.off('response', onSchoolRead);
+      {
+        const row = openDb().prepare('SELECT json FROM grants WHERE kind = ? AND repo = ?').get(kind, harbor) as { json: string };
+        const g = { ...(JSON.parse(row.json) as Grant), state: 'granted' as const, at: new Date().toISOString(), by: 'him' as const, reason: null, quietUntil: null };
+        openDb().prepare('UPDATE grants SET state = ?, at = ?, json = ? WHERE kind = ? AND repo = ?').run(g.state, g.at, JSON.stringify(g), kind, harbor);
+        record('autonomy.granted', { kind, repo: harbor, fromSettings: true, grant: g, at: g.at });
+      }
+      await answered(page, 'POST', movePath, () => srow.locator('[data-move="regrant"]').click());
+      moveOn(kind, harbor, 'grant', { fromSettings: true });
+      const refused = srow.locator('.grant-entry-error');
+      check(await within(page, 8000, async () => ((await refused.textContent().catch(() => '')) ?? '').trim() === `Grant it again refused: ${kind} on ${harbor} is already granted.`), `the engine's refusal stands under the row in its own words (${((await refused.textContent().catch(() => '')) ?? '').trim()})`);
+      check((await refused.getAttribute('role')) === 'alert', 'and is announced');
+      check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'granted'), 'and the row reads the pair as the engine has it');
+
+      // A fresh ask granted and taken back, and another declined, from Settings (planted for Task 9's contract: no
+      // step reached Grant or Decline there). Each ask is written as the tick writes one, on repos outside the
+      // district checks below, and taken out again after.
+      for (const [k, repo] of planted) {
+        const rate = (JSON.parse((openDb().prepare('SELECT json FROM grants WHERE kind = ? AND repo = ?').get(kind, harbor) as { json: string }).json) as Grant).rate;
+        const g: Grant = { kind: k, repo, state: 'asked', at: new Date().toISOString(), by: 'school', rate, reason: null, acted: 0, quietUntil: null };
+        openDb().prepare('INSERT INTO grants (kind, repo, state, at, json) VALUES (?, ?, ?, ?, ?) ON CONFLICT(kind, repo) DO UPDATE SET state = excluded.state, at = excluded.at, json = excluded.json').run(g.kind, g.repo, g.state, g.at, JSON.stringify(g));
+        record('autonomy.asked', { kind: k, repo, grant: g, at: g.at });
+        emit('autonomy.asked', { kind: k, repo, grant: g });
+      }
+      const [[grantKind, grantRepo], [declineKind, declineRepo]] = planted;
+      const pRow = (k: string, repo: string) => page.locator(`.sheet.settings .grant-entry[data-kind="${k}"][data-repo="${repo}"]`);
+      check(await within(page, 8000, async () => (await pRow(grantKind, grantRepo).getAttribute('data-state')) === 'asked' && (await pRow(declineKind, declineRepo).getAttribute('data-state')) === 'asked'), 'Settings lists the two fresh asks');
+      const askMoves = await pRow(grantKind, grantRepo).locator('[data-move]').evaluateAll((bs) => bs.map((b) => (b as HTMLElement).dataset.move));
+    check(askMoves.join() === 'grant,decline', `an ask offers its grant and its decline in Settings (${askMoves.join(', ')})`);
+      await answered(page, 'POST', movePath, () => pRow(grantKind, grantRepo).locator('[data-move="grant"]').click());
+      moveOn(grantKind, grantRepo, 'grant');
+      check(await within(page, 8000, async () => (await pRow(grantKind, grantRepo).getAttribute('data-state')) === 'granted'), 'Grant in Settings grants the ask');
+      await answered(page, 'POST', movePath, () => pRow(declineKind, declineRepo).locator('[data-move="decline"]').click());
+      moveOn(declineKind, declineRepo, 'decline');
+      check(await within(page, 8000, async () => (await pRow(declineKind, declineRepo).getAttribute('data-state')) === 'declined'), 'Decline in Settings declines the ask');
+      await answered(page, 'POST', movePath, () => pRow(grantKind, grantRepo).locator('[data-move="revoke"]').click());
+      moveOn(grantKind, grantRepo, 'revoke');
+      check(await within(page, 8000, async () => (await pRow(grantKind, grantRepo).getAttribute('data-state')) === 'revoked'), 'and Take it back leaves no authority standing');
+      await page.waitForTimeout(300);
+      recorder.stop();
+      holdSettingsContract('autonomy', recorder.calls, meant, check, shots);
+    } finally {
+      recorder.stop();
+      for (const [k, repo] of planted) openDb().prepare('DELETE FROM grants WHERE kind = ? AND repo = ?').run(k, repo);
     }
-    await srow.locator('[data-move="regrant"]').click();
-    const refused = srow.locator('.grant-entry-error');
-    check(await within(page, 8000, async () => ((await refused.textContent().catch(() => '')) ?? '').trim() === `Grant it again refused: ${kind} on ${harbor} is already granted.`), `the engine's refusal stands under the row in its own words (${((await refused.textContent().catch(() => '')) ?? '').trim()})`);
-    check((await refused.getAttribute('role')) === 'alert', 'and is announced');
-    check(await within(page, 8000, async () => (await srow.getAttribute('data-state')) === 'granted'), 'and the row reads the pair as the engine has it');
 
     // ------------------------------------------------------------ the district page: the arena held with its reason
     await second.close();
@@ -604,6 +872,13 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
   const runner = getRunner();
   let refusals = 0;
   const wasSchool = getSettings().school;
+  // Every write Settings' School section sends below, in order (Task 9's contract, key `school`).
+  const recorder = settingsRecorder(page);
+  const meant: SettingsCall[] = [];
+  const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meant.push({ method, path, body });
+  };
+  const settingsPath = /^\/api\/settings$/;
   try {
     // ------------------------------------------------------------ no placeholder in any bundle
     const assets = join(dist, 'assets');
@@ -613,15 +888,28 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
 
     await go(page, '#/settings');
     const sec = page.locator('.sheet.settings .set-sec.school');
-    check(await within(page, 8000, async () => (await sec.locator('.slide.school-on').isVisible()) && ((await sec.locator('.school-gate').textContent()) ?? '').length > 0), 'Settings has its School section, read from the engine');
+    check(await within(page, 8000, async () => (await sec.locator('[role="switch"].school-on').isVisible()) && ((await sec.locator('.school-gate').textContent()) ?? '').length > 0), 'Settings has its School section, read from the engine');
     const labels = (await sec.locator('.set-label-name').allTextContents()).map((s) => s.trim());
     const want = ['Run the school', 'Train between', 'Only after the Mac has been idle for', 'Train in Low Power mode on power', 'Train now', 'The school may spend on Claude each day', 'Design agents with', 'Count my own commits as verified work', 'Read your taste from Understudy', 'Base model for coders', 'Trainer'];
     check(want.every((w, i) => labels[i] === w), `its rows in order (${labels.join(' | ')})`);
-    check(((await sec.locator('.school-on-row .set-text, .set-row.school-on .set-text').first().textContent()) ?? '').trim() === 'Off by default. While on, the city trains its nets at night, races agents on arenas you build, and trains coders on this Mac.', 'the switch says what the school does');
+    // Every sentence that is no privacy promise waits behind the section's Why (screens redesign stage 5, Task 11).
+    check(((await sec.locator('.set-row.school-on .set-why').first().textContent()) ?? '').trim() === 'Off by default. While on, the city trains its nets at night, races agents on arenas you build, and trains coders on this Mac.', 'the switch says what the school does, behind Why');
     check(((await sec.locator('.school-credits-of').textContent()) ?? '').trim() === `${getSettings().school.claudeCreditsPerDay} credits, ${Math.round(getSettings().school.claudeCreditsPerDay * 0.1 * 10) / 10}% of a window`, `the daily Claude credits read against a window (${await sec.locator('.school-credits-of').textContent()})`);
-    check((await sec.locator('.set-note', { hasText: "It takes one of the city's Claude slots and waits while you are using Claude." }).count()) === 1, 'and say they take a Claude slot and wait for him');
-    check((await sec.locator('.set-text', { hasText: 'Commits that touched source, lasted 30 days with no revert or fix, and pass their tests. This goes beyond changes the guild inspected.' }).count()) === 1, 'his commits say what counts');
-    check((await sec.locator('.set-text', { hasText: 'Read only, on this Mac. Your taste statements are also added to the bar every UI change in the market is judged against.' }).count()) === 1, 'Understudy says it is read only');
+    check((await sec.locator('.set-why', { hasText: "It takes one of the city's Claude slots and waits while you are using Claude." }).count()) === 1, 'and say they take a Claude slot and wait for him');
+    check((await sec.locator('.set-why', { hasText: 'Commits that touched source, lasted 30 days with no revert or fix, and pass their tests. This goes beyond changes the guild inspected.' }).count()) === 1, 'his commits say what counts');
+    check((await sec.locator('.set-why', { hasText: 'Read only, on this Mac. Your taste statements are also added to the bar every UI change in the market is judged against.' }).count()) === 1, 'Understudy says it is read only');
+    {
+      // Behind Why until asked: closed, the sentences take no room; the key opens them.
+      const why = sec.locator('.set-why-key');
+      const shut = !(await sec.locator('.set-why').first().isVisible());
+      await why.click();
+      const open = await within(page, 2000, async () => (await sec.locator('.set-why').first().isVisible()) && (await why.getAttribute('aria-expanded')) === 'true');
+      await why.click();
+      check(shut && open && (await why.getAttribute('data-weight')) === 'look', 'the school\'s sentences wait behind its Why, a look key');
+      const weights = await sec.locator('[data-setting]').evaluateAll((cs) => cs.map((c) => `${(c as HTMLElement).dataset.setting}=${(c as HTMLElement).dataset.weight}`));
+      const want: Record<string, string> = { schoolEnabled: 'spend', schoolOther: 'decide', schoolCredits: 'spend', trainNow: 'spend', stopTraining: 'decide', downloadBase: 'decide' };
+      check(weights.length >= 10 && weights.every((w) => want[w.split('=')[0]] === w.split('=')[1]), `each school control at its weight (${weights.join(', ')})`);
+    }
     check(/^Training (waits|may run): /.test(((await sec.locator('.school-gate').textContent()) ?? '').trim()), `the heavy gate's line (${((await sec.locator('.school-gate').textContent()) ?? '').trim()})`);
     check(((await sec.locator('.school-trainer').textContent()) ?? '').trim().length > 0, `the trainer's line (${((await sec.locator('.school-trainer').textContent()) ?? '').trim()})`);
     const privacy = ((await page.locator('.sheet.settings .settings-privacy .set-row[data-privacy="Training"] .set-text').textContent()) ?? '').trim();
@@ -632,40 +920,46 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
 
     // ------------------------------------------------------------ each switch patches its own field, and back
     for (const [cls, key] of [['school-on', 'enabled'], ['school-lowpower', 'allowLowPower'], ['school-commits', 'commitsAsWork'], ['school-understudy', 'understudy']] as const) {
-      const sw = sec.locator(`.slide.${cls}`);
+      const sw = sec.locator(`[role="switch"].${cls}`);
       const was = getSettings().school[key];
-      await sw.click();
+      await answered(page, 'PATCH', settingsPath, () => sw.click());
+      mean('PATCH', '/api/settings', { school: { [key]: !was } });
       const flipped = await within(page, 6000, async () => getSettings().school[key] === !was && (await sw.getAttribute('aria-checked')) === String(!was));
-      await sw.click();
+      await answered(page, 'PATCH', settingsPath, () => sw.click());
+      mean('PATCH', '/api/settings', { school: { [key]: was } });
       const back = await within(page, 6000, async () => getSettings().school[key] === was && (await sw.getAttribute('aria-checked')) === String(was));
       check(flipped && back, `${key} patches its own field, and back (${was} to ${!was} to ${was})`);
     }
     // The fields: the window, the idle wait, the credits and the designer, each sent and read back.
-    const typeIn = async (sel: string, value: string) => {
+    // Each typed value waits for the engine's answer (or its refusal), and a beat for the field to settle, before the next.
+    const typeIn = async (sel: string, value: string, part: Record<string, unknown>) => {
       const f = sec.locator(sel);
       await f.fill(value);
-      await f.press('Enter');
+      await answered(page, 'PATCH', settingsPath, () => f.press('Enter'));
+      mean('PATCH', '/api/settings', { school: part });
+      await page.waitForTimeout(150);
     };
-    await typeIn('.school-from', '0:30');
+    const windowTo = getSettings().school.window.to;
+    await typeIn('.school-from', '0:30', { window: { from: '00:30', to: windowTo } });
     check(await within(page, 6000, async () => getSettings().school.window.from === '00:30'), `the window's start patches window.from (${getSettings().school.window.from})`);
-    await typeIn('.school-idle', '20');
+    await typeIn('.school-idle', '20', { idleMinutes: 20 });
     check(await within(page, 6000, async () => getSettings().school.idleMinutes === 20), 'the idle wait patches idleMinutes');
-    await typeIn('.school-credits', '25');
+    await typeIn('.school-credits', '25', { claudeCreditsPerDay: 25 });
     check(await within(page, 6000, async () => getSettings().school.claudeCreditsPerDay === 25 && ((await sec.locator('.school-credits-of').textContent()) ?? '').trim() === '25 credits, 2.5% of a window'), `the daily credits patch claudeCreditsPerDay (${await sec.locator('.school-credits-of').textContent()})`);
-    await typeIn('.school-designer', 'ollama:qwen2.5-coder:14b');
+    await typeIn('.school-designer', 'ollama:qwen2.5-coder:14b', { designer: 'ollama:qwen2.5-coder:14b' });
     check(await within(page, 6000, async () => getSettings().school.designer === 'ollama:qwen2.5-coder:14b'), 'the designer patches designer');
 
     // ------------------------------------------------------------ 25:00 refused in place, in the engine's words
-    await typeIn('.school-to', '25:00');
+    await typeIn('.school-to', '25:00', { window: { from: '00:30', to: '25:00' } });
     refusals++;
     const winWhy = sec.locator('#school-window-why');
     check(await within(page, 6000, async () => ((await winWhy.textContent()) ?? '').trim() === '25:00 is not a time of day: say it as hours and minutes, 00:00 to 23:59.' && (await winWhy.isVisible())), `25:00 is refused under the window in the engine's words (${((await winWhy.textContent()) ?? '').trim()})`);
     check((await sec.locator('.school-to').getAttribute('aria-invalid')) === 'true' && (await sec.locator('.school-to').getAttribute('aria-describedby')) === 'school-window-why', 'the field is marked and names the refusal');
     check(getSettings().school.window.to === wasSchool.window.to, `nothing refused is kept (${getSettings().school.window.to})`);
-    await typeIn('.school-idle', '2');
+    await typeIn('.school-idle', '2', { idleMinutes: 2 });
     refusals++;
     check(await within(page, 6000, async () => ((await sec.locator('#school-idle-why').textContent()) ?? '').trim() === 'The idle wait is a whole number of minutes, 5 to 120.'), `an idle wait of 2 is refused in place (${((await sec.locator('#school-idle-why').textContent()) ?? '').trim()})`);
-    await typeIn('.school-designer', 'gpt-4');
+    await typeIn('.school-designer', 'gpt-4', { designer: 'gpt-4' });
     refusals++;
     check(await within(page, 6000, async () => ((await sec.locator('#school-designer-why').textContent()) ?? '').trim() === 'Name a model as ollama:<name> or claude:<name>.'), 'a malformed designer is refused in place');
     await sec.locator('.school-to').scrollIntoViewIfNeeded();
@@ -701,7 +995,8 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     await page.waitForTimeout(300);
     await go(page, '#/settings');
     check(await within(page, 8000, async () => (await now.getAttribute('aria-disabled')) === null && (await now.isVisible())), 'on power Train now is offered');
-    await now.click();
+    await answered(page, 'POST', /^\/api\/school\/train-now$/, () => now.click());
+    mean('POST', '/api/school/train-now');
     const until = sec.locator('.school-until');
     check(await within(page, 8000, async () => /^until \d{1,2}:\d\d$/.test(((await until.textContent()) ?? '').trim()) && (await until.isVisible())), `Train now opens the window, until h:mm (${((await until.textContent()) ?? '').trim()})`);
     {
@@ -713,7 +1008,8 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
       const g = (await api<SchoolView>(page, '/api/school')).gate.heavy;
       check(g.trainNowUntil === getSettings().school.trainNowUntil, `the gate reads Train now as live (${g.trainNowUntil}; the line: ${((await sec.locator('.school-gate').textContent()) ?? '').trim()})`);
     }
-    await sec.locator('.school-stop').click();
+    await answered(page, 'DELETE', /^\/api\/school\/train-now$/, () => sec.locator('.school-stop').click());
+    mean('DELETE', '/api/school/train-now');
     check(await within(page, 8000, async () => getSettings().school.trainNowUntil === null && (await now.isVisible()) && !(await until.isVisible())), 'Stop ends it, and Train now is offered again');
 
     // ------------------------------------------------------------ the base model: Download answers 202, then Ready
@@ -730,39 +1026,46 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     await go(page, '#/settings');
     const dl = sec.locator('.school-download');
     check(await within(page, 8000, async () => ((await dl.textContent()) ?? '').trim() === 'Download, about 4.3 GB' && (await dl.isVisible())), `with the base model not there, Download says its size (${((await dl.textContent()) ?? '').trim()})`);
-    check(((await sec.locator('.school-base-state').textContent()) ?? '').includes('is not downloaded') && (await sec.locator('.set-note', { hasText: 'Your Hugging Face login is not sent.' }).count()) === 1, 'it says the base is not downloaded, and that his login is not sent');
+    check(((await sec.locator('.school-base-state').textContent()) ?? '').includes('is not downloaded') && (await sec.locator('.set-why', { hasText: 'Your Hugging Face login is not sent.' }).count()) === 1, 'it says the base is not downloaded, and that his login is not sent');
     await sec.locator('.school-base-row').scrollIntoViewIfNeeded();
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(shots, 'settings-school-base.png') });
     const answer = page.waitForResponse((r) => r.url().endsWith('/api/school/download-base') && r.request().method() === 'POST', { timeout: 6000 });
     await dl.click();
     const r = await answer.catch(() => null);
+    mean('POST', '/api/school/download-base');
     check(r?.status() === 202, `Download answers 202 (${r?.status() ?? 'no answer'})`);
     check(await within(page, 4000, async () => ((await dl.textContent()) ?? '').trim() === 'Downloading' && (await dl.getAttribute('aria-disabled')) === 'true'), 'it reads Downloading while it comes down');
     check(await within(page, 10_000, async () => landed && (await sec.locator('.school-ready').isVisible()) && !(await dl.isVisible())), 'and then Ready, without a reload');
     check(((await sec.locator('.school-base-state').textContent()) ?? '').includes('is downloaded'), 'the line says it is downloaded');
+    await page.waitForTimeout(300);
+    recorder.stop();
+    holdSettingsContract('school', recorder.calls, meant, check, shots);
 
     // ------------------------------------------------------------ the treasury: the school's calls, its training, its week
     await go(page, '#/treasury');
     const t = await api<{ spend: { week: { city: Array<{ kind: string; credits: number; entries: number }> } }; school: { enabled: boolean; trainedSeconds: number } }>(page, '/api/treasury');
     const tsheet = page.locator('.sheet.treasury');
+    // The week's payers: the school's rows stand among them (screens redesign stage 5, Task 5).
+    await tsheet.locator('.treasury-period .os-radio[data-value="week"]').click({ timeout: 8000 }).catch(() => undefined);
     for (const kind of ['school', 'train']) {
       const k = t.spend.week.city.find((x) => x.kind === kind);
-      const row = tsheet.locator(`.spend-firms .spend-row[data-kind="${kind}"]`);
+      const row = tsheet.locator(`.treasury-row[data-payer="kind:${kind}"]`);
       check(!!k && k.entries > 0 && (await within(page, 8000, async () => (await row.count()) === 1)), `the treasury lists the ${kind} spend from its credits rows (${k ? `${k.credits} credits, ${k.entries} entries` : 'none'})`);
-      if (k) check(((await row.locator('.c-n').textContent()) ?? '').trim() === String(k.entries), `with its entries (${await row.locator('.c-n').textContent()})`);
+      if (k) check(new RegExp(`(^|\\D)${k.entries}\\s*entr`).test((await row.locator('.treasury-reads').textContent()) ?? ''), `with its entries (${await row.locator('.treasury-reads').textContent()})`);
+      if (k) check((await row.getAttribute('data-target')) === `kind:${kind}`, 'and pins the campus clock');
     }
     {
-      const row = tsheet.locator('.spend-firms .spend-row[data-kind="school"]');
-      await row.locator('.spend-open').click();
-      const entries = row.locator('xpath=following-sibling::*[1]').locator('.entry');
+      const row = tsheet.locator('.treasury-row[data-payer="kind:school"]');
+      await row.locator('.treasury-open').click();
+      const entries = row.locator('.treasury-entries .entry');
       check(await within(page, 6000, async () => (await entries.count()) > 0 && /School call/.test((await entries.first().textContent()) ?? '')), `the school's row opens to its own entries (${await entries.count()})`);
-      await row.locator('.spend-open').click();
+      await row.locator('.treasury-open').click();
     }
-    const line = ((await tsheet.locator('.now-row[data-now="school"] .now-val').textContent()) ?? '').trim();
+    const line = ((await tsheet.locator('.treasury-now .os-readout[data-now="school"]').textContent()) ?? '').trim();
     const h = Math.floor(t.school.trainedSeconds / 3600);
     const m = Math.floor((t.school.trainedSeconds % 3600) / 60);
-    check(t.school.trainedSeconds > 0 && line === `Trained ${h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`} on power this week.`, `the treasury says how long the school trained (${line})`);
+    check(t.school.trainedSeconds > 0 && line.startsWith(h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`), `the treasury says how long the school trained (${line})`);
     await tsheet.locator('.treasury-now').evaluate((s) => {
       const body = s.closest('.sheet-body') as HTMLElement;
       body.scrollTop += s.getBoundingClientRect().top - body.getBoundingClientRect().top - 24;
@@ -770,6 +1073,7 @@ export async function schoolSettingsChecks(page: Page, check: Check, shots: stri
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'treasury-school.png') });
   } finally {
+    recorder.stop();
     setRunner(runner);
     resetGateCache();
     setBaseDownloader(null);
@@ -811,6 +1115,7 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
   const onError = (e: Error) => errors.push(String(e));
   page.on('console', onConsole);
   page.on('pageerror', onError);
+  const stopWatch = onlyGets(page);
   const bredVoyage = 'v-ui-bred-1';
   let bredAgent: string | null = null;
   try {
@@ -843,6 +1148,13 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
     }
     await toTop(page, '.sheet.agentpage .agent-lineage');
     await page.screenshot({ path: join(shots, 'agent-graduate.png') });
+    // Its record in the school, and back: the graduate's page names its lineage, the agent a link (stage 5 Task 8).
+    await sheet.locator('a.agent-school-link').click();
+    const school = page.locator('.sheet.school');
+    const lineage = school.locator('.school-page.graduate-page .school-part[data-sec="lineage"]');
+    check(await within(page, 8000, async () => (await school.getAttribute('data-page')) === 'graduate' && (await lineage.count()) === 1), 'the way to its record opens the graduate’s page');
+    check((await lineage.locator('.lineage-row[data-kind="agent"] a[href="#/agents/grad-qwen25c7-1"]').count()) === 1, 'whose lineage links back to the agent');
+    if (g) check(((await lineage.locator('.lineage-row[data-kind="lora"] .sch-title').textContent()) ?? '').trim() === g.loraId && (await lineage.locator('.lineage-row[data-kind="arena"]').count()) === g.arenas.length, `and names its adapter and the arenas it raced on (${g.loraId})`);
 
     // ------------------------------------------------------------ a seeded agent's page is unchanged
     const seeded = firms.flatMap((f) => f.agents).find((a) => a.lineage.origin === 'seeded');
@@ -906,9 +1218,19 @@ export async function lineageChecks(page: Page, check: Check, shots: string): Pr
       check((await api<{ school: { voyage: VoyageView | null } }>(page, `/api/agents/${bredAgent}`)).school.voyage?.champion?.body === undefined, 'its voyage is served without the genome’s body');
       await toTop(page, '.sheet.agentpage .agent-lineage');
       await page.screenshot({ path: join(shots, 'agent-bred.png') });
+      // Its voyage in the school: the champion named, each parent's line, the margin on each seeded local agent (stage 5 Task 8).
+      await bred.locator('a.agent-school-link').click();
+      const vp = page.locator('.sheet.school .school-page.voyage-page');
+      check(await within(page, 8000, async () => ((await vp.locator('.champion-row .sch-title').textContent()) ?? '').trim() === 'Harbor 2.1'), 'the way to its voyage opens the voyage’s page, its champion named');
+      check((await vp.locator('.champion-row .vslocal-row').count()) === 2, 'with its margin on each seeded local agent');
+      const bredLine = ((await vp.locator(`.genome-row[data-genome="${genome}"] .genome-parents`).textContent()) ?? '').trim();
+      check(bredLine === `from ${locals[0].name} and ${locals[1].name}`, `and the champion's line names its two parents (${bredLine})`);
     }
     check(errors.length === 0, `the agent pages have no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
+    const written = stopWatch();
+    check(written.length === 0, `the school's agent pages send only GETs (${written.join(', ') || 'none other'})`);
   } finally {
+    stopWatch();
     page.off('console', onConsole);
     page.off('pageerror', onError);
     // The fixture goes: the bred agent and its voyage, so nothing later sees a tower or a voyage the economy never made.

@@ -73,6 +73,11 @@ export interface CliProfileInput extends ProfileInput {
    * `<runRoot>/work` (Task 9).
    */
   workDir?: string;
+  /**
+   * Directories the CLI may read and never write: a review call's head
+   * checkout (`<runs>/<runId>/ship`), read with Read, Glob and Grep alone.
+   */
+  readDirs?: string[];
 }
 
 /**
@@ -531,6 +536,11 @@ export function cliProfile(o: CliProfileInput): string {
   lines.push(`(allow file-read* ${lit(SH_SELECT)})`);
   if (!isRepo) lines.push(`(allow file-read* ${sub(work)})`);
   lines.push(`(allow file-read* ${sub(join(r.runRoot, CLAUDE_TMP))})`);
+  const readOnly = (o.readDirs ?? []).map(realish);
+  if (readOnly.length) {
+    lines.push('; the checkout a review reads: read only, after the home deny');
+    lines.push(`(allow file-read* ${readOnly.map(sub).join(' ')})`);
+  }
   lines.push('');
   lines.push('; his login: claude runs `security find-generic-password`, which reads the login keychain and its search list (Task 11)');
   lines.push(`(allow file-read* ${sub(join(r.home, KEYCHAINS))} ${sub(MDS_DIR)} ${lit(join(r.home, SECURITY_PREFS))})`);
@@ -544,6 +554,7 @@ export function cliProfile(o: CliProfileInput): string {
   lines.push(...devWrites());
   lines.push(isRepo ? cloneGitDenies(r, ['repo']) : `(deny file-write* ${lit(work)} ${sub(join(work, '.git'))})`);
   lines.push(`(deny file-write* ${sub(join(r.runRoot, 'ctl'))})`);
+  if (readOnly.length) lines.push(`(deny file-write* ${readOnly.map(sub).join(' ')})`);
   lines.push('; his claude settings, memory, skills, plugins, agents, commands, hooks and transcripts');
   lines.push(`(deny file-write* ${rx('^' + reEscape(claudeDir) + '/settings[^/]*\\.json$')} ${rx('^' + reEscape(claudeJson) + '[^/]*$')} ${CLAUDE_WRITE_DENIED.map((n) => sub(join(claudeDir, n))).join(' ')})`);
   lines.push(`(deny file-read* ${sub(join(claudeDir, 'projects'))} ${lit(join(claudeDir, 'history.jsonl'))})`);

@@ -557,6 +557,23 @@ export function attachRun(jobId: string, runId: string | null): Job | null {
   return next;
 }
 
+/**
+ * Takes back a failure the city charged a firm on a job by mistake (the
+ * repair of Dec 1): the firm may bid on the job again and the attempt its
+ * failure spent is given back. The job does not move; `job.changed` is
+ * recorded and emitted with the status unchanged, as setTier does. Null,
+ * and nothing written, when the firm is not excluded from the job.
+ */
+export function pardonFirm(jobId: string, firmId: string): Job | null {
+  const cur = job(jobId);
+  if (!cur || !cur.excludedFirms.includes(firmId)) return null;
+  const next: Job = { ...cur, excludedFirms: cur.excludedFirms.filter((f) => f !== firmId), attempts: Math.max(0, cur.attempts - 1) };
+  save(next);
+  record('job.changed', { id: next.id, from: cur.status, to: cur.status, job: next });
+  emit('job.changed', { job: next, from: cur.status });
+  return next;
+}
+
 /** Writes a job's inconclusive-inspection count without moving it. */
 export function setInconclusive(jobId: string, n: number): Job | null {
   const cur = job(jobId);

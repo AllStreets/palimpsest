@@ -40,11 +40,11 @@
  * back into prompts only as quoted data (quote.ts).
  */
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { localDay } from '../../shared/day.js';
-import { LIVE_JOB_STATUSES, MAX_ATTEMPTS } from '../../shared/market-rules.js';
+import { AWAITING_REVIEWER, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS } from '../../shared/market-rules.js';
 import type {
   Agent,
   Bid,
@@ -57,6 +57,7 @@ import type {
   RunOutcome,
   RunProgress,
   RunStage,
+  ReviewWait,
   SiteStage,
   SiteState,
   Tier,
@@ -66,7 +67,8 @@ import { emit } from '../events.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { onRealDataHome, paths } from '../home.js';
 import { record } from '../ledger.js';
-import { detectChecks, unanswered } from '../guild/checks.js';
+import { cachedBaseline, latestBaseline } from '../guild/baseline.js';
+import { CHECK_MS, CHECK_ORDER, checkCapMs, detectChecks, unanswered } from '../guild/checks.js';
 import { SYNC_FAILED, syncMirror } from '../mirror.js';
 import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, listRepos, updateRepoMarket } from '../repos.js';
 import { getSettings } from '../settings.js';
@@ -77,11 +79,13 @@ import {
   abortAllLeases,
   abortLease,
   acquire,
+  callPaused,
   charge,
   creditsFor,
   liveLeaseCount,
   onHardStop,
   registerKeepAwake,
+  REVIEW_ESTIMATE,
   treasury,
   unattended,
   type Lease,
@@ -89,7 +93,8 @@ import {
 import { hostsFor, startEgress, type Egress } from './egress.js';
 import { agent as storedAgent } from './firms.js';
 import { sendHome } from './trips.js';
-import { inspect as guildInspect, inspectionSummary, type InspectContext } from '../guild/inspect.js';
+import { inspect as guildInspect, inspectionSummary, recordWaitedOut, waitedOutDetail, type InspectContext } from '../guild/inspect.js';
+import { reviewOrder } from '../guild/review.js';
 import { installDeps as defaultInstallDeps, type InstallDeps, type RunContext } from './install.js';
 import { attachRun, setInconclusive, job as storedJob, listJobs, pollJobs as defaultPollJobs, transition, type PollDeps } from './jobs.js';
 import type { Provider, RunLogLine, Usage, WorkInput } from './provider.js';
@@ -161,6 +166,7 @@ const SITE_OF: Record<RunStage, SiteStage> = {
   working: 'framing',
   inspecting: 'inspecting',
   shipping: 'curing',
+  'awaiting-reviewer': 'inspecting',
   waiting: 'waiting',
   done: 'teardown',
 };
@@ -337,7 +343,11 @@ interface LiveRun {
   summary: string | null;
   /** Wall-clock ms past which the watcher ends the run. */
   deadlineAt: number;
+  /** The run's whole wall time, in ms, for the words when it passes it. */
+  wallMs: number;
   deadlineHit: boolean;
+  /** Its agent already went home (it parked for a reviewer before this review was taken up): no second trip at the end. */
+  agentHome?: boolean;
 }
 
 /** An error in the city's own work (git, disk, the reaper), never blamed on the agent. */
@@ -440,6 +450,7 @@ function progressOf(st: LiveRun): number {
     case 'working':
       return workProgress(st.run.progress, st.agent.maxTurns);
     case 'inspecting':
+    case 'awaiting-reviewer':
       return 0.8;
     case 'shipping':
       return 0.95;
@@ -455,24 +466,25 @@ function updateSite(st: LiveRun, stage: SiteStage = SITE_OF[st.run.stage]): void
   emit('site.changed', { site: st.site });
 }
 
-/** The job sites of the city: every live run, and every run waiting on its PR. */
+/** The job sites of the city: every live run, every run waiting on its PR, and every change waiting for a reviewer (still under inspection). */
 export function sites(): SiteState[] {
   const out = [...live.values()].map((st) => st.site);
-  const rows = openDb().prepare("SELECT json FROM runs WHERE stage = 'waiting'").all() as Array<{ json: string }>;
+  const rows = openDb().prepare("SELECT json FROM runs WHERE stage IN ('waiting', ?)").all(AWAITING_REVIEWER) as Array<{ json: string }>;
   for (const row of rows) {
     const r = JSON.parse(row.json) as Run;
     if (r.outcome !== null || live.has(r.id)) continue;
     const j = storedJob(r.jobId);
+    const parked = r.stage === AWAITING_REVIEWER;
     out.push({
       repo: r.repo,
       runId: r.id,
       jobId: r.jobId,
       agentId: r.agentId,
       firmId: r.firmId,
-      stage: 'waiting',
-      progress: 1,
+      stage: parked ? 'inspecting' : 'waiting',
+      progress: parked ? 0.8 : 1,
       size: TIER_SIZE[j?.tier ?? 'normal'],
-      since: r.endedAt ?? r.startedAt,
+      since: parked ? (r.reviewWait?.since ?? r.startedAt) : (r.endedAt ?? r.startedAt),
     });
   }
   return out;
@@ -520,7 +532,7 @@ export function watchOnce(): void {
     // A run already being stopped (the stop file, him, a halt) ends as that, never as a deadline.
     if (st.deadlineHit || st.lease.signal.aborted || t < st.deadlineAt) continue;
     st.deadlineHit = true;
-    kill(st.run.id, `The run passed its wall deadline of ${Math.round(wallMsOf(st.agent) / MIN_MS)} minutes.`);
+    kill(st.run.id, `The run passed its wall deadline of ${Math.round(st.wallMs / MIN_MS)} minutes.`);
   }
   try {
     treasury(config.now());
@@ -587,10 +599,10 @@ function settleJob(st: LiveRun | { run: Run }, how: 'reopen' | 'engine' | 'fail'
 
 // ---------------------------------------------------------------- one run
 
-function setStage(st: LiveRun, stage: RunStage): void {
+function setStage(st: LiveRun, stage: RunStage, extra: Record<string, unknown> = {}): void {
   st.run = { ...st.run, stage };
   saveRun(st.run);
-  record('run.stage', { runId: st.run.id, jobId: st.run.jobId, stage, at: iso() });
+  record('run.stage', { runId: st.run.id, jobId: st.run.jobId, stage, at: iso(), ...extra });
   emit('run.stage', { runId: st.run.id, stage });
   updateSite(st);
 }
@@ -611,7 +623,7 @@ function end(st: LiveRun, outcome: RunOutcome, reason: string | null, o: { job: 
   saveRun(st.run);
   record('run.ended', { runId: st.run.id, jobId: st.run.jobId, outcome, reason, summary: st.summary, run: st.run });
   emit('run.ended', { runId: st.run.id, outcome, reason });
-  sendHome(st.run);
+  if (!st.agentHome) sendHome(st.run);
   updateSite(st, o.scar ? 'scar' : outcome === 'merged' ? 'curing' : 'teardown');
   if (o.job !== 'none') settleJob(st, o.job, !!o.exclude, o.summary);
   engineLog(st, `run ended ${outcome}${reason ? `: ${reason}` : ''}`);
@@ -766,6 +778,37 @@ function wallMsOf(a: Agent): number {
   return config.runWallMs ?? (maxMinutesOf(a) + RUN_EXTRA_MINUTES) * MIN_MS;
 }
 
+/**
+ * The extra wall time a run needs for its checks' caps past CHECK_MS
+ * (checks.ts checkCapMs), sized from the baselines each step really uses: the
+ * baseline step from the repo's newest baseline, the inspection from the
+ * baseline at `baseSha`, else the newest (inspect.ts). So a hung check ends as
+ * out of its own limit, never cut off first by the run's wall deadline.
+ */
+export function checkSlackMs(repo: Pick<Repo, 'fullName' | 'checks'>, baseSha: string | null): number {
+  const newest = latestBaseline(repo.fullName);
+  const atBase = (baseSha ? cachedBaseline(repo.fullName, baseSha) : null) ?? newest;
+  let extra = 0;
+  for (const name of CHECK_ORDER) {
+    if (!repo.checks?.[name]) continue;
+    extra += checkCapMs(name, newest) - CHECK_MS + (checkCapMs(name, atBase) - CHECK_MS);
+  }
+  return extra;
+}
+
+/** The run's wall time with room for its checks (checkSlackMs). */
+function wallMsFor(a: Agent, repo: Repo, baseSha: string | null): number {
+  if (config.runWallMs !== undefined) return config.runWallMs;
+  return wallMsOf(a) + checkSlackMs(repo, baseSha);
+}
+
+/** Sizes the run's wall time again once its base commit and that commit's baseline are known. */
+function resizeWall(st: LiveRun): void {
+  const wall = wallMsFor(st.agent, st.repo, st.run.baseSha);
+  st.deadlineAt += wall - st.wallMs;
+  st.wallMs = wall;
+}
+
 /** The whole life of one run, from preparing to its end or to waiting on its PR. */
 async function lifecycle(st: LiveRun): Promise<Run> {
   const log = logTo(st);
@@ -801,6 +844,7 @@ async function lifecycle(st: LiveRun): Promise<Run> {
       st.broker = await guarded(st, startBroker(st.run.id, { runRoot: st.runRoot, dir, log, signal: st.lease.signal, stage: () => st.toolStage }));
     }
     if (config.baseline) await guarded(st, config.baseline(st.repo, baseSha, { signal: st.lease.signal, log }));
+    resizeWall(st);
 
     boundary(st, 'installing');
     st.toolStage = 'install';
@@ -850,105 +894,290 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     st.toolStage = 'checks';
     st.egress.setStage('checks', hostsFor('checks', ecosystems, null));
     const inspection = await guarded(st, config.inspect(st.run, st.job, st.repo, diff, st.lease, { log, egress: st.egress }));
-    // The job's tests start their own sandbox-exec (or /bin/ps), which the inspection's sandbox refuses: the city
-    // cannot check this work, and no other firm's run would fare better. Not the firm's failure (no scar, no
-    // attempt, no exclusion, refunded as an engine fault), and the job is held for him at once, not reposted.
-    if (!inspection.passed && inspection.inconclusive && inspection.checks.some((c) => unanswered(c) && c.inconclusive === 'nested sandbox') && !st.lease.signal.aborted) {
-      st.run = { ...st.run, inspectionId: inspection.id };
-      saveRun(st.run);
-      const ended = end(st, 'crashed', `The inspection could not reach a verdict: ${inspection.inconclusive}`, { job: 'none' });
-      try {
-        const cur = storedJob(st.job.id);
-        if (cur && cur.runId === st.run.id && LIVE_JOB.includes(cur.status)) {
-          transition(cur, 'halted', { runId: null, awardedBid: null, bidsCloseAt: null, haltNote: NEEDS_UNSANDBOXED });
-          record('run.note', { runId: st.run.id, jobId: st.job.id, repo: st.run.repo, note: NEEDS_UNSANDBOXED, at: iso() });
-        }
-      } catch (err) {
-        engineLog(st, `[palimpsest] the job could not be held: ${errText(err)}`);
-      }
-      return ended;
+    return await settleInspection(st, inspection, diff, log);
+  } catch (err) {
+    return endOnError(st, err, phase);
+  } finally {
+    await closeRun(st);
+  }
+}
+
+/** How a run ends when a stage throws, by the phase it was in. */
+function endOnError(st: LiveRun, err: unknown, phase: 'before' | 'work' | 'after'): Run {
+  // Past its wall deadline the run is capped. While the agent worked it is the firm's (an attempt spent, the firm
+  // excluded); a stage of the city's that hung past it is the engine's (no attempt spent).
+  if (st.deadlineHit) return end(st, 'capped', reasonOf(st), phase === 'work' ? { job: 'fail', exclude: true } : { job: 'engine' });
+  if (st.lease.signal.aborted || err instanceof Killed) return end(st, 'killed', reasonOf(st), { job: 'reopen' });
+  const msg = err instanceof Error ? err.message : String(err);
+  // A crash while the agent worked is the agent's; one before or after it, or in the city's own step, is the
+  // engine's, and the job goes back on the board with no attempt spent.
+  if (phase === 'work' && !(err instanceof CityError)) return end(st, 'crashed', msg, { job: 'fail', exclude: true });
+  return end(st, 'crashed', msg, { job: 'engine' });
+}
+
+/**
+ * A run's close, however it ended: the proxy and the broker, its processes,
+ * its run dir (kept while it waits for a reviewer), then its slot and lease.
+ */
+async function closeRun(st: LiveRun): Promise<void> {
+  for (const close of [() => st.broker?.close(), () => st.egress?.close()]) {
+    try {
+      await close();
+    } catch {
+      // Closing is best effort; the registry entry goes with the run.
     }
-    // A check that never answered (out of its time cap, or refused) is the engine's own failure, like a failed
-    // install: no scar, no attempt, the firm not excluded, and the job held once the engine has failed it
-    // MAX_ENGINE_FAILURES times in a row.
-    if (!inspection.passed && inspection.inconclusive && inspection.checks.some(unanswered) && !st.lease.signal.aborted) {
-      st.run = { ...st.run, inspectionId: inspection.id };
-      saveRun(st.run);
-      return end(st, 'crashed', `The inspection could not reach a verdict: ${inspection.inconclusive}`, { job: 'engine' });
-    }
-    // No reviewer could read the change: not the agent's failure. No scar, no attempt, the firm not excluded.
-    // The third time in a row the job leaves the board, halted with a note for his daily brief.
-    if (!inspection.passed && inspection.inconclusive && !st.lease.signal.aborted) {
-      st.run = { ...st.run, inspectionId: inspection.id };
-      saveRun(st.run);
-      const reason = `The inspection could not reach a verdict: ${inspection.inconclusive}`;
-      const count = (storedJob(st.job.id)?.inconclusive ?? 0) + 1;
-      setInconclusive(st.job.id, count);
-      if (count <= MAX_INCONCLUSIVE) return end(st, 'crashed', reason, { job: 'reopen' });
-      const ended = end(st, 'crashed', reason, { job: 'none' });
-      try {
-        const cur = storedJob(st.job.id);
-        if (cur && cur.runId === st.run.id && LIVE_JOB.includes(cur.status)) {
-          transition(cur, 'halted', { runId: null, awardedBid: null, bidsCloseAt: null, haltNote: NEEDS_REVIEWER });
-          record('run.note', { runId: st.run.id, jobId: st.job.id, repo: st.run.repo, note: NEEDS_REVIEWER, inconclusive: count, at: iso() });
-        }
-      } catch (err) {
-        engineLog(st, `[palimpsest] the job could not be halted: ${errText(err)}`);
-      }
-      return ended;
-    }
-    // A failed inspection that halts the repo does not kill this run: it still ends failed, with its scar.
-    if (!inspection.passed && !st.lease.signal.aborted) {
-      st.run = { ...st.run, inspectionId: inspection.id };
-      saveRun(st.run);
-      try {
-        layScar(st.run, st.job, diff.lines);
-      } catch (err) {
-        engineLog(st, `[palimpsest] the scar floor could not be laid: ${errText(err)}`);
-      }
-      return end(st, 'failed', 'The change failed inspection.', { job: 'fail', exclude: true, scar: true, summary: inspectionSummary(inspection) });
-    }
-    checkpoint(st);
+  }
+  try {
+    if (existsSync(st.runRoot)) await config.reap(st.runRoot);
+  } catch (err) {
+    console.warn(`palimpsest: reaping run ${st.run.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  forgetRun(st.run.id);
+  // A run parked for a reviewer keeps its clone and its change: the review is taken up from them.
+  if (st.run.stage !== AWAITING_REVIEWER) removeRunDir(st.run.id);
+  // The slot and the lease go only once the proxy, the broker and the run's processes are gone.
+  live.delete(st.run.id);
+  st.lease.release();
+  syncWatcher();
+  updateKeepAwake();
+}
+
+/**
+ * What a run does with its inspection's answer: park for a reviewer, end
+ * without a verdict (the engine's limit, or no reviewer), end failed with its
+ * scar, or ship. The tail of a run, and of a review taken up after a wait.
+ */
+async function settleInspection(st: LiveRun, inspection: Inspection, diff: RunDiff, log: (line: RunLogLine) => void): Promise<Run> {
+  // Every reviewer who could read the change was busy or paused for now: the run parks, keeping its change and
+  // its checks, and gives its slot back. The scheduler takes the review up once a reviewer is free.
+  if (inspection.awaitingReviewer && !inspection.passed && !st.lease.signal.aborted) return park(st, inspection, diff);
+  // The job's tests start their own sandbox-exec (or /bin/ps), which the inspection's sandbox refuses: the city
+  // cannot check this work, and no other firm's run would fare better. Not the firm's failure (no scar, no
+  // attempt, no exclusion, refunded as an engine fault), and the job is held for him at once, not reposted.
+  if (!inspection.passed && inspection.inconclusive && inspection.checks.some((c) => unanswered(c) && c.inconclusive === 'nested sandbox') && !st.lease.signal.aborted) {
     st.run = { ...st.run, inspectionId: inspection.id };
     saveRun(st.run);
-
-    st.job = transition(storedJob(st.job.id) ?? st.job, 'shipping');
-    setStage(st, 'shipping');
-    const shipped = await guarded(st, config.ship(st.run, st.job, st.repo, inspection, st.lease.signal, { log, egress: st.egress }));
-    st.run = { ...st.run, ...shipped, id: st.run.id, jobId: st.run.jobId, summary: st.summary };
-    if (st.run.outcome) return end(st, st.run.outcome, st.run.endedReason, { job: 'none' });
-    setStage(st, st.run.stage === 'done' ? 'done' : 'waiting');
-    return st.run;
-  } catch (err) {
-    // Past its wall deadline the run is capped. While the agent worked it is the firm's (an attempt spent, the firm
-    // excluded); a stage of the city's that hung past it is the engine's (no attempt spent).
-    if (st.deadlineHit) return end(st, 'capped', reasonOf(st), phase === 'work' ? { job: 'fail', exclude: true } : { job: 'engine' });
-    if (st.lease.signal.aborted || err instanceof Killed) return end(st, 'killed', reasonOf(st), { job: 'reopen' });
-    const msg = err instanceof Error ? err.message : String(err);
-    // A crash while the agent worked is the agent's; one before or after it, or in the city's own step, is the
-    // engine's, and the job goes back on the board with no attempt spent.
-    if (phase === 'work' && !(err instanceof CityError)) return end(st, 'crashed', msg, { job: 'fail', exclude: true });
-    return end(st, 'crashed', msg, { job: 'engine' });
-  } finally {
-    for (const close of [() => st.broker?.close(), () => st.egress?.close()]) {
-      try {
-        await close();
-      } catch {
-        // Closing is best effort; the registry entry goes with the run.
-      }
-    }
+    const ended = end(st, 'crashed', `The inspection could not reach a verdict: ${inspection.inconclusive}`, { job: 'none' });
     try {
-      if (existsSync(st.runRoot)) await config.reap(st.runRoot);
+      const cur = storedJob(st.job.id);
+      if (cur && cur.runId === st.run.id && LIVE_JOB.includes(cur.status)) {
+        transition(cur, 'halted', { runId: null, awardedBid: null, bidsCloseAt: null, haltNote: NEEDS_UNSANDBOXED });
+        record('run.note', { runId: st.run.id, jobId: st.job.id, repo: st.run.repo, note: NEEDS_UNSANDBOXED, at: iso() });
+      }
     } catch (err) {
-      console.warn(`palimpsest: reaping run ${st.run.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+      engineLog(st, `[palimpsest] the job could not be held: ${errText(err)}`);
     }
-    forgetRun(st.run.id);
-    removeRunDir(st.run.id);
-    // The slot and the lease go only once the proxy, the broker and the run's processes are gone.
-    live.delete(st.run.id);
-    st.lease.release();
-    syncWatcher();
-    updateKeepAwake();
+    return ended;
+  }
+  // A check that never answered (out of its time cap, or refused) is the engine's own failure, like a failed
+  // install: no scar, no attempt, the firm not excluded, and the job held once the engine has failed it
+  // MAX_ENGINE_FAILURES times in a row.
+  if (!inspection.passed && inspection.inconclusive && inspection.checks.some(unanswered) && !st.lease.signal.aborted) {
+    st.run = { ...st.run, inspectionId: inspection.id };
+    saveRun(st.run);
+    return end(st, 'crashed', `The inspection could not reach a verdict: ${inspection.inconclusive}`, { job: 'engine' });
+  }
+  // No reviewer could read the change: not the agent's failure. No scar, no attempt, the firm not excluded.
+  // The third time in a row the job leaves the board, halted with a note for his daily brief.
+  if (!inspection.passed && inspection.inconclusive && !st.lease.signal.aborted) {
+    st.run = { ...st.run, inspectionId: inspection.id };
+    saveRun(st.run);
+    const reason = `The inspection could not reach a verdict: ${inspection.inconclusive}`;
+    return settleNoReviewer(st.run, (job) => end(st, 'crashed', reason, { job }), (text) => engineLog(st, text));
+  }
+  // A failed inspection that halts the repo does not kill this run: it still ends failed, with its scar.
+  if (!inspection.passed && !st.lease.signal.aborted) {
+    st.run = { ...st.run, inspectionId: inspection.id };
+    saveRun(st.run);
+    try {
+      layScar(st.run, st.job, diff.lines);
+    } catch (err) {
+      engineLog(st, `[palimpsest] the scar floor could not be laid: ${errText(err)}`);
+    }
+    return end(st, 'failed', 'The change failed inspection.', { job: 'fail', exclude: true, scar: true, summary: inspectionSummary(inspection) });
+  }
+  checkpoint(st);
+  st.run = { ...st.run, inspectionId: inspection.id };
+  saveRun(st.run);
+
+  st.job = transition(storedJob(st.job.id) ?? st.job, 'shipping');
+  setStage(st, 'shipping');
+  const shipped = await guarded(st, config.ship(st.run, st.job, st.repo, inspection, st.lease.signal, { log, egress: st.egress }));
+  st.run = { ...st.run, ...shipped, id: st.run.id, jobId: st.run.jobId, summary: st.summary };
+  if (st.run.outcome) return end(st, st.run.outcome, st.run.endedReason, { job: 'none' });
+  setStage(st, st.run.stage === 'done' ? 'done' : 'waiting');
+  return st.run;
+}
+
+/**
+ * No reviewer read the change: not the agent's failure. No scar, no attempt,
+ * the firm not excluded; the job goes back on the board. The third time in a
+ * row the job leaves the board, halted with a note for his daily brief.
+ * `endWith` ends the run, settling its job as told.
+ */
+function settleNoReviewer(r: Run, endWith: (job: 'reopen' | 'none') => Run, note: (text: string) => void): Run {
+  const count = (storedJob(r.jobId)?.inconclusive ?? 0) + 1;
+  setInconclusive(r.jobId, count);
+  if (count <= MAX_INCONCLUSIVE) return endWith('reopen');
+  const ended = endWith('none');
+  try {
+    const cur = storedJob(r.jobId);
+    if (cur && cur.runId === r.id && LIVE_JOB.includes(cur.status)) {
+      transition(cur, 'halted', { runId: null, awardedBid: null, bidsCloseAt: null, haltNote: NEEDS_REVIEWER });
+      record('run.note', { runId: r.id, jobId: r.jobId, repo: r.repo, note: NEEDS_REVIEWER, inconclusive: count, at: iso() });
+    }
+  } catch (err) {
+    note(`[palimpsest] the job could not be halted: ${errText(err)}`);
+  }
+  return ended;
+}
+
+// ---------------------------------------------------------------- waiting for a reviewer
+
+/** Words for how long a change may wait for a reviewer. */
+const WAIT_HOURS = Math.round(MAX_REVIEW_WAIT_MS / (60 * MIN_MS));
+export const PARKED_JOB_MOVED = 'The job moved on while the change waited for a reviewer.';
+export const PARKED_LOST = 'The change waited for a reviewer, but what it needs to be reviewed is gone.';
+
+/**
+ * Parks a run whose checks passed and whose review no reviewer could take
+ * for now (stage `awaiting-reviewer`): its run dir and change are kept, the
+ * checks done are kept on the run (`reviewWait`), its job stays inspecting
+ * and its agent goes home. The lease, the slot, the proxy and the broker go
+ * as at any end. The first park starts the wait; a review taken up again
+ * keeps its start, so the wait never runs past MAX_REVIEW_WAIT_MS.
+ */
+function park(st: LiveRun, inspection: Inspection, diff: RunDiff): Run {
+  const wait = inspection.awaitingReviewer!;
+  const since = st.run.reviewWait?.since ?? iso();
+  const reviewWait: ReviewWait = {
+    since,
+    reason: wait.reason,
+    checks: inspection.checks,
+    diff: { files: diff.files, lines: diff.lines, sha256: diff.sha256, patchPath: diff.patchPath },
+    reviewChars: wait.reviewChars,
+    // A review taken up and turned away again: the next try waits REVIEW_RETRY_MS.
+    ...(st.run.reviewWait ? { lastTriedAt: iso() } : {}),
+  };
+  st.run = { ...st.run, reviewWait };
+  const until = iso(Date.parse(since) + MAX_REVIEW_WAIT_MS);
+  setStage(st, AWAITING_REVIEWER, { reason: wait.reason, since, until });
+  // A review taken up again started with its agent at home: no second trip.
+  if (!st.agentHome) sendHome(st.run);
+  engineLog(st, `[palimpsest] the checks passed and no reviewer is free yet, so the change waits for one, for up to ${WAIT_HOURS} hours. ${wait.reason}`);
+  return st.run;
+}
+
+/** Runs parked for a reviewer, oldest wait first. */
+export function parkedRuns(): Run[] {
+  const rows = openDb().prepare('SELECT json FROM runs WHERE stage = ?').all(AWAITING_REVIEWER) as Array<{ json: string }>;
+  return rows
+    .map((row) => JSON.parse(row.json) as Run)
+    .filter((r) => r.outcome === null)
+    .sort((a, b) => (a.reviewWait?.since ?? a.startedAt).localeCompare(b.reviewWait?.since ?? b.startedAt) || a.id.localeCompare(b.id));
+}
+
+/**
+ * Ends a parked run that is not live, as a live run's end() would: the run
+ * ended, its job settled as `how` says (the firm never blamed), its site torn
+ * down and its run dir removed (its log, diff and inspection kept).
+ */
+function endParked(r: Run, outcome: Exclude<RunOutcome, null>, reason: string, how: 'reopen' | 'engine' | 'none'): Run {
+  const ended: Run = { ...r, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: false };
+  saveRun(ended);
+  record('run.ended', { runId: r.id, jobId: r.jobId, outcome, reason, summary: ended.summary ?? null, run: ended });
+  emit('run.ended', { runId: r.id, outcome, reason });
+  const j = storedJob(r.jobId);
+  emit('site.changed', { site: { repo: r.repo, runId: r.id, jobId: r.jobId, agentId: r.agentId, firmId: r.firmId, stage: 'teardown', progress: 1, size: TIER_SIZE[j?.tier ?? 'normal'], since: iso() } satisfies SiteState });
+  if (how !== 'none') settleJob({ run: ended }, how, false);
+  try {
+    appendFileSync(join(paths().runs, r.id, 'log.jsonl'), JSON.stringify({ at: iso(), kind: 'engine', text: `run ended ${outcome}: ${reason}` }) + '\n');
+  } catch {
+    // The log is best effort.
+  }
+  removeRunDir(r.id);
+  return ended;
+}
+
+/** A parked run whose wait ran out: an inconclusive verdict on the checks it had, ended as a review nobody gave always was. */
+function waitedOut(r: Run, j: Job, wait: ReviewWait): Run {
+  const insp = recordWaitedOut(r, j, wait.checks, waitedOutDetail(WAIT_HOURS, wait.reason));
+  const withVerdict: Run = { ...r, inspectionId: insp.id };
+  saveRun(withVerdict);
+  const reason = `The inspection could not reach a verdict: ${insp.inconclusive}`;
+  return settleNoReviewer(withVerdict, (how) => endParked(withVerdict, 'crashed', reason, how), (text) => console.warn(`palimpsest: ${text}`));
+}
+
+/**
+ * A lease a parked review can start under now: a work lease in the pool of
+ * the first reviewer, in the order the review tries them, whose call the
+ * treasury would let start and whose pool has a slot (the school's hold on
+ * the local slot refuses it). It reserves nothing; the review's own sub-lease
+ * reserves its estimate. Null when no reviewer could start.
+ */
+async function reviewLease(r: Run, repo: Repo, wait: ReviewWait, now: number): Promise<Lease | null> {
+  const tried = new Set<string>();
+  for (const a of reviewOrder(r, wait.reviewChars, repo.pushMode)) {
+    if (tried.has(a.model)) continue;
+    tried.add(a.model);
+    if (callPaused(a.model, REVIEW_ESTIMATE, now)) continue;
+    const got = await acquire(a.model, 'work', 0, { now });
+    if (got.ok) return got.lease;
+  }
+  return null;
+}
+
+/** Makes a parked run live again to take up its review: its site, its deadline, stage inspecting. */
+function beginResumed(r: Run, j: Job, bid: Bid, a: Agent, repo: Repo, lease: Lease): LiveRun {
+  const wall = wallMsFor(a, repo, r.baseSha);
+  const st: LiveRun = {
+    run: r,
+    job: j,
+    bid,
+    agent: a,
+    repo,
+    lease,
+    runRoot: join(paths().runs, r.id),
+    egress: null,
+    broker: null,
+    toolStage: 'checks',
+    killReason: null,
+    logWindow: { start: 0, count: 0 },
+    site: { repo: repo.fullName, runId: r.id, jobId: j.id, agentId: a.id, firmId: a.firmId, stage: 'inspecting', progress: 0.8, size: TIER_SIZE[j.tier], since: iso() },
+    summary: r.summary ?? null,
+    deadlineAt: Date.now() + wall,
+    wallMs: wall,
+    deadlineHit: false,
+    agentHome: true,
+  };
+  live.set(r.id, st);
+  setStage(st, 'inspecting', { resumed: true });
+  syncWatcher();
+  updateKeepAwake();
+  return st;
+}
+
+/** A parked run's review, taken up: a fresh clone at the engine's commit, the review on the checks it had, then as any run. */
+async function resumeLifecycle(st: LiveRun, wait: ReviewWait): Promise<Run> {
+  const log = logTo(st);
+  try {
+    engineLog(st, '[palimpsest] a reviewer is free: the inspection takes up the review where it stopped');
+    st.egress = await guarded(st, startEgress(st.run.id, log));
+    st.egress.setStage('checks', hostsFor('checks', st.repo.checks?.ecosystems ?? [], null));
+    let patch = '';
+    try {
+      patch = readFileSync(wait.diff.patchPath, 'utf8');
+    } catch {
+      // The inspection reads the change from the engine's commit; the kept patch is only compared with it.
+    }
+    const diff: RunDiff = { ...wait.diff, patch };
+    const mayWait = config.now() - Date.parse(wait.since) < MAX_REVIEW_WAIT_MS;
+    const inspection = await guarded(st, config.inspect(st.run, st.job, st.repo, diff, st.lease, { log, egress: st.egress, resume: { checks: wait.checks }, mayWait }));
+    return await settleInspection(st, inspection, diff, log);
+  } catch (err) {
+    return endOnError(st, err, 'after');
+  } finally {
+    await closeRun(st);
   }
 }
 
@@ -1009,6 +1238,7 @@ function begin(bid: Bid, j: Job, a: Agent, repo: Repo, lease: Lease): LiveRun {
   const id = `run-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
   const runRoot = join(paths().runs, id);
   mkdirSync(runRoot, { recursive: true });
+  const wall = wallMsFor(a, repo, null);
   const r: Run = {
     id,
     jobId: j.id,
@@ -1051,7 +1281,8 @@ function begin(bid: Bid, j: Job, a: Agent, repo: Repo, lease: Lease): LiveRun {
     logWindow: { start: 0, count: 0 },
     site: { repo: repo.fullName, runId: id, jobId: j.id, agentId: a.id, firmId: a.firmId, stage: 'crane', progress: 0, size: TIER_SIZE[j.tier], since: iso(now) },
     summary: null,
-    deadlineAt: Date.now() + wallMsOf(a),
+    deadlineAt: Date.now() + wall,
+    wallMs: wall,
     deadlineHit: false,
   };
   live.set(id, st);
@@ -1247,6 +1478,58 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
   let timer: NodeJS.Timeout | null = null;
   let current: Promise<void> | null = null;
 
+  /**
+   * Every run parked for a reviewer, each tick: one whose job moved on (withdrawn,
+   * halted, closed) ends killed; one whose wait passed MAX_REVIEW_WAIT_MS ends
+   * inconclusive as it would have without the wait; one on a market-on repo with
+   * no live run, whose reviewer can start now (the budget open, a slot free, the
+   * school not holding the local slot), is made live and takes its review up.
+   */
+  async function resumeParked(now: number, eligible: Set<string>): Promise<void> {
+    for (const r of parkedRuns()) {
+      if (live.has(r.id)) continue;
+      try {
+        const wait = r.reviewWait;
+        const j = storedJob(r.jobId);
+        if (!j || j.runId !== r.id || j.status !== 'inspecting') {
+          endParked(r, 'killed', PARKED_JOB_MOVED, 'none');
+          continue;
+        }
+        if (!wait || !existsSync(join(paths().runs, r.id, 'repo'))) {
+          endParked(r, 'crashed', PARKED_LOST, 'engine');
+          continue;
+        }
+        if (now - Date.parse(wait.since) >= MAX_REVIEW_WAIT_MS) {
+          waitedOut(r, j, wait);
+          continue;
+        }
+        if (wait.lastTriedAt && now - Date.parse(wait.lastTriedAt) < REVIEW_RETRY_MS) continue;
+        if (!eligible.has(r.repo) || repoBusy(r.repo)) continue;
+        const repo = getRepo(r.repo);
+        const a = storedAgent(r.agentId);
+        const bid = bidById(r.bidId);
+        if (!repo || !a || !bid) {
+          endParked(r, 'crashed', PARKED_LOST, 'engine');
+          continue;
+        }
+        const lease = await reviewLease(r, repo, wait, now);
+        if (!lease) continue;
+        const problem = await config.preflight();
+        // Nothing may have moved while we waited: the run, its job and its repo are read again.
+        const cur = run(r.id);
+        const curJob = storedJob(r.jobId);
+        if (problem || repoBusy(r.repo) || live.has(r.id) || cur?.stage !== AWAITING_REVIEWER || cur.outcome !== null || curJob?.runId !== r.id || curJob.status !== 'inspecting') {
+          lease.release();
+          continue;
+        }
+        const st = beginResumed(cur, curJob, bid, a, repo, lease);
+        track(resumeLifecycle(st, wait)).catch((err) => console.error(`palimpsest: the review of run ${r.id} did not resume: ${errText(err)}`));
+      } catch (err) {
+        console.error(`palimpsest: the parked review of run ${r.id} could not be handled: ${errText(err)}`);
+      }
+    }
+  }
+
   async function startRuns(now: number, eligible: Set<string>): Promise<void> {
     const due = listJobs({ status: 'awarded' }).filter((j) => eligible.has(j.repo) && !(j.runId && live.has(j.runId)));
     if (due.length === 0) return;
@@ -1350,6 +1633,8 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     const biddingNow = new Set(listJobs({ status: 'bidding' }).map((j) => `${j.id} ${j.bidsCloseAt}`));
     for (const key of [...collecting]) if (!biddingNow.has(key)) collecting.delete(key);
 
+    // A change waiting for a reviewer is taken up before new runs take the slots; one whose wait ran out ends.
+    await resumeParked(now, eligible);
     await startRuns(now, eligible);
     // The README audits (Phase 3) start outside the market-on filter, so an on-demand audit on a market-off repo runs.
     track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));

@@ -24,7 +24,13 @@ const REPOS_CSS = join(UI, 'repos.css');
 const FIRMS_CSS = join(UI, 'firms.css');
 /** The Cmd+K palette's sheet (stage 4 Task 10), on the same layer and held to the same rules. */
 const PALETTE_CSS = join(UI, 'palette.css');
-const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS];
+/** The Treasury screen's sheet (stage 5 Task 5, preflight F16), on the same layer and held to the same rules. */
+const TREASURY_CSS = join(UI, 'treasury.css');
+/** The School screen's sheet (stage 5 Task 7, preflight F16). */
+const SCHOOL_CSS = join(UI, 'school.css');
+/** The Settings screen's sheet (stage 5 Task 11, preflight F16). */
+const SETTINGS_CSS = join(UI, 'settings.css');
+const files = [...walk(OS).filter((f) => f.endsWith('.css') || f.endsWith('.ts')), BRIEF_CSS, JOBS_CSS, REPOS_CSS, FIRMS_CSS, PALETTE_CSS, TREASURY_CSS, SCHOOL_CSS, SETTINGS_CSS];
 const read = (f: string): string => readFileSync(f, 'utf8');
 const name = (f: string): string => relative(UI, f);
 const css = files.filter((f) => f.endsWith('.css'));
@@ -262,6 +268,34 @@ test('only the grant weight is red', () => {
     for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) {
       assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `control.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
     }
+  }
+});
+
+test('Settings: red is the grant\'s alone: the Grant and Grant it again keys at rest, the API switch while on, a pair\'s designator while its grant stands', async () => {
+  // The grant action, the Grant and Grant it again keys, is red at rest as the Brief's grant key is; the API switch
+  // turns red only while on. control.css draws both by weight (above), so they are red only because their weight is
+  // grant. Settings' own sheet may name red only for a granted pair's designator, nothing in it coloured by hand.
+  const { SETTINGS_WEIGHT } = await import('../app/src/ui/settings-words.js');
+  assert.deepEqual(
+    Object.entries(SETTINGS_WEIGHT).filter(([, w]) => w === 'grant').map(([k]) => k).sort(),
+    ['apiEnabled', 'grant', 'regrant'],
+    'only Grant, Grant it again and the API switch weigh grant',
+  );
+  assert.match(read(join(OS, 'control.css')), /\.os-switch\[data-weight='grant'\]\[aria-checked='true'\]/, 'a grant switch is red only while on');
+  const all = rules(uncomment(read(SETTINGS_CSS))).filter(([sel]) => !/^\s*(from|to|\d+%)/.test(sel));
+  const granted = "[data-state='granted']";
+  let reds = 0;
+  for (const [sel, body] of all) {
+    if (!RED.test(body)) continue;
+    reds++;
+    for (const s of selectors(sel)) assert.ok(s.includes(granted) && /grant-entry-des/.test(s), `settings.css ${s} is red but not a standing grant's designator`);
+  }
+  assert.ok(reds > 0, 'the standing grant\'s designator is not drawn in var(--os-red)');
+  for (const [sel, body] of all) {
+    assert.ok(!/#[0-9a-f]{3,8}\b/i.test(body), `settings.css ${sel} sets a colour by hex`);
+    for (const m of body.matchAll(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/g)) assert.deepEqual([m[1], m[2], m[3]], ['0', '0', '0'], `settings.css ${sel} sets rgb(${m[1]}, ${m[2]}, ${m[3]}) by hand`);
+    // The old faces leave this screen.
+    assert.ok(!/var\(--(?:serif|sans|mono)\)|Plex|Newsreader/.test(body), `settings.css ${sel} names an old face`);
   }
 });
 

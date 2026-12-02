@@ -7,7 +7,8 @@
  *
  * The rows that pin carry data-target=<PinTarget.id>. The lock follows the
  * row under the pointer, then the row holding focus, then the screen's own
- * fallback (the first target when it names none). The shell tracks rows by
+ * fallback (pickActive): the first target when it names none or names one
+ * not among the targets, and no lock when it is null. The shell tracks rows by
  * that id, not by element, so a row redrawn with the same id keeps the lock
  * through a re-render (Review Focus 2).
  *
@@ -38,7 +39,11 @@ export interface OsScreen {
   panel: OsPanel;
   head: HTMLElement;
   list: HTMLElement;
-  /** Rows that pin: each row element carries data-target=<PinTarget.id>. Hover, then focus, then `fallback` picks the lock. */
+  /**
+   * Rows that pin: each row element carries data-target=<PinTarget.id>. Hover, then focus, then `fallback` picks the
+   * lock (pickActive). `fallback` left out, or an id not among the targets, is the first target; an explicit null is
+   * no lock. A hovered or focused row no longer among the targets lets go of the lock.
+   */
   setTargets(t: PinTarget[], fallback?: string | null): void;
   setStream(words: string[]): void;
   show(): void;
@@ -46,16 +51,40 @@ export interface OsScreen {
   readonly shown: boolean;
 }
 
-/** The row element of a target, by its data-target id. */
-function rowOf(list: HTMLElement, id: string): HTMLElement | null {
-  for (const r of list.querySelectorAll<HTMLElement>('[data-target]')) if (r.dataset.target === id) return r;
-  return null;
+/**
+ * The row element of a target, by its data-target id. An element marked data-alias (Treasury's beam segments,
+ * stage 5 Task 5) aims at its target as a row does, but the row itself takes the lock's mark and the leader: the
+ * first element of the id that is no alias, else the first alias.
+ */
+export function rowOf(list: HTMLElement, id: string): HTMLElement | null {
+  let alias: HTMLElement | null = null;
+  for (const r of list.querySelectorAll<HTMLElement>('[data-target]')) {
+    if (r.dataset.target !== id) continue;
+    if (!r.hasAttribute('data-alias')) return r;
+    alias ??= r;
+  }
+  return alias;
 }
 
 /** The row an event happened in: the nearest element up from it that carries data-target, inside the list. */
 function rowAt(list: HTMLElement, node: EventTarget | null): HTMLElement | null {
   const r = node instanceof Element ? node.closest<HTMLElement>('[data-target]') : null;
   return r && list.contains(r) ? r : null;
+}
+
+/**
+ * Which row holds the lock, kept apart from the DOM so it can be tested (preflight F1): the hovered row, then the
+ * focused row, then the fallback, each only while it is among the targets. A fallback left out (undefined) or not
+ * among the targets is the first target; an explicit null fallback is no lock (preflight F2: a page's own subject is a
+ * target of its own, so null keeps meaning none). No targets, no lock.
+ */
+export function pickActive(o: { hoverId: string | null; focusId: string | null; fallbackId: string | null | undefined; targets: ReadonlyArray<{ id: string }> }): string | null {
+  const has = (id: string | null | undefined): id is string => !!id && o.targets.some((t) => t.id === id);
+  if (has(o.hoverId)) return o.hoverId;
+  if (has(o.focusId)) return o.focusId;
+  if (o.fallbackId === null) return null;
+  if (has(o.fallbackId)) return o.fallbackId;
+  return o.targets[0]?.id ?? null;
 }
 
 export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions): OsScreen {
@@ -122,18 +151,9 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
           frame: (fn) => requestAnimationFrame(fn),
         });
 
-  const has = (id: string | null | undefined): id is string => !!id && targets.some((t) => t.id === id);
-
-  function activeId(): string | null {
-    if (has(hoverId)) return hoverId;
-    if (has(focusId)) return focusId;
-    if (fallbackId === undefined) return targets[0]?.id ?? null;
-    return has(fallbackId) ? fallbackId : null;
-  }
-
   /** Puts the lock on the active row and marks it; nothing is written when neither moved. */
   function aim(): void {
-    const id = activeId();
+    const id = pickActive({ hoverId, focusId, fallbackId, targets });
     const r = id ? rowOf(list, id) : null;
     if (id === activeWas.id && r === activeWas.row) return;
     activeWas.row?.classList.remove('is-active');
@@ -180,8 +200,10 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
   });
   list.addEventListener('pointerout', (e) => {
     if (e.clientX === pointerAt.x && e.clientY === pointerAt.y && hoverId !== null && list.contains(e.relatedTarget as Node | null)) return;
+    // Only leaving a row re-aims: a move between a row's own children, or out of something that is no row, does not.
     const r = rowAt(list, e.target);
-    if (r && hoverId === r.dataset.target && !r.contains(e.relatedTarget as Node | null)) hoverId = null;
+    if (!r || r.contains(e.relatedTarget as Node | null)) return;
+    if (hoverId === r.dataset.target) hoverId = null;
     aim();
   });
   list.addEventListener('focusin', (e) => {
@@ -202,6 +224,11 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
     list,
     setTargets(t, fallback) {
       fallbackId = fallback;
+      // A hovered or focused row gone from the list (removed with no pointerout or focusout) lets go of the lock, so
+      // it goes to focus or the fallback, and does not come back to the row should it return. The full list is the
+      // judge, not the capped one: a row pinned or not is still a row.
+      if (hoverId !== null && !t.some((x) => x.id === hoverId)) hoverId = null;
+      if (focusId !== null && !t.some((x) => x.id === focusId)) focusId = null;
       if (capper) capper.set(t);
       else pinThese(t);
       aim();

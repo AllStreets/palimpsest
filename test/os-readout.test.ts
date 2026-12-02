@@ -11,7 +11,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { contrast, hex, over } from '../app/src/ui/contrast.js';
-import { rangeModel, segmentModel, tickModel } from '../app/src/ui/os/readout-model.js';
+import { marksModel, rangeModel, segmentModel, tickModel } from '../app/src/ui/os/readout-model.js';
 import { agreementScales, figure, rangefinder, readoutRow, segmentBar, tickStrip } from '../app/src/ui/os/readout.js';
 import { cssTokens, GROUND } from '../app/src/ui/os/tokens.js';
 
@@ -227,6 +227,49 @@ test('rangefinder: one image with the whole reading, a run, a head and the cap',
   assert.equal(none.find('os-range-fig')[0].textContent, 'Not read');
   assert.equal(none.find('os-range-over').length, 0);
   assert.ok(!/undefined|NaN|null/.test(none.textContent));
+});
+
+test('marksModel: unset marks drop, the rest are held to the scale and set in order', () => {
+  assert.deepEqual(
+    marksModel([
+      { at: 85, label: 'hard stop 85%', kind: 'stop' },
+      { at: null, label: 'cap', kind: 'cap' },
+      { at: Number.NaN, label: 'limit', kind: 'limit' },
+      { at: 60, label: 'cap 60%', kind: 'cap' },
+      { at: 140, label: 'far', kind: 'limit' },
+    ]),
+    [
+      { at: 60, label: 'cap 60%', kind: 'cap' },
+      { at: 85, label: 'hard stop 85%', kind: 'stop' },
+      { at: 100, label: 'far', kind: 'limit' },
+    ],
+  );
+  assert.deepEqual(marksModel([]), []);
+});
+
+test('rangefinder with marks: each mark stands on the scale with its label, and the stop is said', () => {
+  const marks = marksModel([{ at: 85, label: 'hard stop 85%', kind: 'stop' }]);
+  const r = asFake(rangefinder('five-hour', 72, 60, marks));
+  assert.equal(r.getAttribute('aria-label'), 'five-hour window 72%, limit 60%, over the limit, hard stop 85%');
+  assert.ok(r.classes.has('has-marks') && r.classes.has('is-over') && !r.classes.has('is-stopped'));
+  const m = r.find('os-range-mark');
+  assert.equal(m.length, 1);
+  assert.equal(m[0].dataset.kind, 'stop');
+  assert.equal(m[0].props.get('--os-mark'), '85%');
+  assert.ok(m[0].classes.has('is-left'), 'past the middle its label reads to the left');
+  assert.equal(r.find('os-range-mark-label')[0].textContent, 'hard stop 85%');
+  assert.equal(r.find('os-range-cap').length, 1, 'the cap is still the bracket');
+
+  const at = asFake(rangefinder('five-hour', 86, 60, marks));
+  assert.ok(at.classes.has('is-stopped'));
+  assert.ok(at.getAttribute('aria-label')!.endsWith('hard stop 85%, at the stop'));
+  assert.deepEqual(
+    at.find('os-range-over').map((w) => w.textContent),
+    ['stopped'],
+  );
+  const unread = asFake(rangefinder('seven-day', null, null, marks));
+  assert.equal(unread.classes.has('is-stopped'), false, 'a window not read is never at the stop');
+  assert.equal(asFake(rangefinder('five-hour', 44, 50)).classes.has('has-marks'), false, 'no marks, no room kept for them');
 });
 
 test('tickStrip: one rect a decision, the misses last, sized by its count', () => {

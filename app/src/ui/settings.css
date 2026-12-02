@@ -1,0 +1,832 @@
+/*
+ * Settings on the screens' layer (screens redesign stage 5, Task 11). The
+ * panel, the keys, the switches, the fields, the radios, the readouts, the
+ * rangefinder and the pins are the os layer's (os/index.css). The head, its
+ * fold, a section's head and a row's rhythm are Treasury's and School's,
+ * value for value. What is the screen's own is its signature, the governor:
+ * one usage scale across the list, its marks standing on it and each field
+ * standing under its mark.
+ *
+ * Every colour comes from the --os-* tokens and black for shadows; only the
+ * two faces. Red is the grant's alone: the grant keys and the API switch
+ * while on take theirs from control.css, and this sheet names red once, for
+ * a pair's designator while its grant stands (test/os-css.test.ts). The city
+ * stopped is the fail tone. Motion is transform and opacity only.
+ */
+
+.sheet.settings [hidden] {
+  display: none !important;
+}
+
+/* ---------------------------------------------------------------- the head: the near plate (Treasury's) */
+
+.sheet.settings .sheet-title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 22px rgba(var(--os-amber-rgb), 0.18);
+}
+.settings-figs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 10px clamp(14px, 1.8vw, 30px);
+  margin-top: 16px;
+}
+.settings-figs .os-figure-v {
+  font-size: clamp(22px, 1.8vw, 28px);
+}
+.settings-figs .os-label {
+  font-size: clamp(12px, 0.9vw, 14px);
+}
+.settings-trouble {
+  margin: 14px 0 0;
+}
+
+/* The fold: scrolled, the full head fades and lifts away and the slim bar fades in. */
+.sheet.settings.os-panel .sheet-head {
+  position: absolute;
+  top: 14px;
+  left: -14px;
+  right: 22px;
+  margin: 0;
+}
+.sheet.settings.os-panel .sheet-head::after {
+  transform-origin: top;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.settings .sheet-head > :is(.sheet-title, .settings-figs) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.settings-slim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 0 26px 0 40px;
+  background:
+    linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
+    linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
+    rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.4),
+    0 14px 22px -12px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.settings-slim-title {
+  flex: none;
+  font-family: var(--os-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.settings-slim-figs {
+  display: flex;
+  gap: 18px;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.settings-slim-fig b {
+  font-weight: 500;
+  color: var(--os-ink);
+}
+.settings-slim-fig.tone-fail,
+.settings-slim-fig.tone-fail b {
+  color: var(--os-fail);
+}
+.sheet.settings[data-scrolled='true'] .sheet-head {
+  pointer-events: none;
+}
+.sheet.settings[data-scrolled='true'] .sheet-head::after {
+  opacity: 0;
+  transform: scaleY(0.6);
+}
+.sheet.settings[data-scrolled='true'] .sheet-head > :is(.sheet-title, .settings-figs) {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+.sheet.settings[data-scrolled='true'] .sheet-head > .settings-slim {
+  opacity: 1;
+  transform: none;
+}
+.sheet.settings.os-panel .sheet-body {
+  margin-top: 62px;
+  padding-top: calc(var(--os-head, 160px) - 62px + 18px);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
+}
+.sheet.settings .os-key[data-weight] {
+  font-size: 14px;
+}
+
+/* ---------------------------------------------------------------- a section: its name, a rule, its count, its Why */
+
+.set-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 26px 0 6px;
+}
+.set-sec.caps .set-sec-head {
+  padding-top: 8px;
+}
+.set-sec-name {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.set-sec-count {
+  font-size: 11px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+}
+.set-sec-count:empty {
+  display: none;
+}
+.set-sec-head::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.4), rgba(var(--os-amber-rgb), 0.06));
+}
+.set-sec-head > .set-why-key {
+  order: 2;
+}
+
+/* Every sentence that is no privacy promise waits behind its section's Why. */
+.set-why {
+  max-width: 74ch;
+  margin: 2px 0 4px;
+  padding-left: 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+  box-shadow: inset 1px 0 0 rgba(var(--os-amber-rgb), 0.35);
+}
+.set-sec[data-open='false'] .set-why {
+  display: none;
+}
+.set-why.set-foot {
+  margin-top: 10px;
+}
+/* A state said where it holds: the gate, the base model, a share of a window. In the open. */
+.set-state {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink2);
+}
+.set-error {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-fail);
+}
+.set-unit {
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  transform: translateY(-50%);
+  font-size: 12px;
+  color: var(--os-dim);
+  pointer-events: none;
+}
+.set-unit:first-child,
+.os-field-well > .set-unit:first-of-type:not(:last-child) {
+  right: auto;
+  left: 10px;
+}
+
+/* ---------------------------------------------------------------- a row: its name, what it reads, its control */
+
+.set-row {
+  display: grid;
+  grid-template-columns: minmax(130px, 180px) minmax(0, 1fr) auto;
+  grid-template-areas: 'name main side';
+  align-items: center;
+  column-gap: 18px;
+  padding: 11px 6px 11px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.set-label-name {
+  grid-area: name;
+  font-family: var(--os-display);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.set-main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.set-main:empty {
+  display: none;
+}
+.set-side {
+  grid-area: side;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+}
+.set-side:empty {
+  display: none;
+}
+/* A well as wide as what it holds, never as wide as its label. */
+.sheet.settings .os-field-well {
+  justify-self: start;
+}
+/* A number in a well a few figures wide, its unit inside. */
+.sheet.settings .os-field-control[style*='--chars'] {
+  width: calc(var(--chars) * 1ch + 4.4ch);
+}
+.sheet.settings .os-field-control[style*='--chars']:not(.apikey-daily) {
+  padding-right: 26px;
+}
+
+/* ---------------------------------------------------------------- providers: a row each, its readouts, its keys */
+
+.prov {
+  display: grid;
+  grid-template-columns: minmax(130px, 180px) minmax(0, 1fr) auto;
+  grid-template-areas:
+    'label reads keys'
+    '. state state'
+    '. more more';
+  align-items: center;
+  column-gap: 18px;
+  padding: 11px 6px 11px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.prov-label {
+  grid-area: label;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.prov-name {
+  font-family: var(--os-display);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.prov[data-status='not-found'] .prov-name,
+.prov[data-status='off'] .prov-name {
+  color: var(--os-ink2);
+}
+.prov-reads {
+  grid-area: reads;
+  min-width: 0;
+}
+.prov-keys {
+  grid-area: keys;
+  display: flex;
+  gap: 12px;
+  justify-content: flex-end;
+}
+.prov-keys:empty {
+  display: none;
+}
+.prov-state-line {
+  grid-area: state;
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink2);
+}
+.prov-state:empty {
+  display: none;
+}
+.prov-more {
+  grid-area: more;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.prov-more:empty {
+  display: none;
+}
+.prov-more > :first-child:not(.set-why) {
+  margin-top: 6px;
+}
+.prov-trouble {
+  max-width: 74ch;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-warn);
+  overflow-wrap: anywhere;
+}
+.hook-state,
+.apikey-state {
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.hook-state[data-on='true'],
+.apikey-state[data-set='true'] {
+  color: var(--os-ok);
+}
+.usage-reset {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--os-ink2);
+}
+.prov-models {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.prov-model,
+.prov-none {
+  padding: 2px 7px;
+  font-size: 11px;
+  color: var(--os-ink2);
+  box-shadow: inset 0 0 0 1px rgba(var(--os-amber-rgb), 0.18);
+}
+
+/* The API, on his own key: whether one is stored and the form, then the switch and its daily limit, a line each. */
+.apikey-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.apikey-form {
+  flex: 1 1 280px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: 460px;
+}
+.apikey-form > .os-field {
+  flex: 1;
+}
+/* The key's field and the limit's are named by their rows' words and their own aria-labels: their labels are for the reader alone. */
+.apikey-form .os-field-label,
+.apikey-controls .os-field-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.apikey-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 22px;
+}
+.apikey-controls .os-field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.apikey-enable-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 4px;
+}
+.apikey-enable-text {
+  font-size: 12px;
+  color: var(--os-ink2);
+  cursor: pointer;
+}
+.sheet.settings .apikey-daily {
+  width: 14ch;
+  padding-left: 24px;
+  padding-right: 52px;
+}
+.apikey-needs-key {
+  font-size: 11px;
+}
+/* No key stored: the os layer holds the switch and dims its slot. Its words and the field go quiet but never faint. */
+.apikey-controls.needs-key .apikey-enable-text,
+.apikey-controls.needs-key .apikey-daily {
+  cursor: not-allowed;
+  color: var(--os-dim);
+}
+.apikey-controls.needs-key .apikey-daily {
+  box-shadow: inset 0 0 0 1px rgba(var(--os-amber-rgb), 0.08);
+  border-bottom: 1px dashed rgba(var(--os-amber-rgb), 0.35);
+}
+
+/* ---------------------------------------------------------------- the signature: the governor */
+
+.settings-governor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
+  align-items: start;
+  margin: 12px 0 6px;
+  padding: 18px 20px 16px 18px;
+  background: linear-gradient(to bottom, rgba(var(--os-amber-rgb), 0.06), rgba(var(--os-amber-rgb), 0.015));
+  box-shadow:
+    inset 0 1px 0 rgba(var(--os-amber-rgb), 0.3),
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.12);
+}
+.gov-main {
+  min-width: 0;
+  padding: 0 10px;
+}
+.settings-governor .os-range {
+  min-width: 0;
+}
+.settings-governor .os-range-fig {
+  font-size: 22px;
+}
+.settings-governor .os-range-top .os-label {
+  font-size: 15px;
+}
+/* A taller scale for the one instrument the screen is built round. */
+.settings-governor .os-range-scale {
+  height: 18px;
+}
+.settings-governor .os-range-run {
+  height: 7px;
+}
+.settings-governor .os-range-head {
+  bottom: 8px;
+}
+/* By day and By night: a struck line through the scale, named by the field under it. */
+.settings-governor .os-range-mark {
+  bottom: -6px;
+  height: 30px;
+  border-left-color: var(--os-amber);
+}
+.settings-governor .os-range-mark:not([data-kind='limit']) .os-range-mark-label {
+  display: none;
+}
+/* Today's limit, his own for the day: a dashed line, its label under the scale. */
+.settings-governor .os-range-mark[data-kind='limit'] {
+  border-left: 1.5px dashed var(--os-amber-hi);
+}
+.settings-governor .os-range-mark[data-kind='limit'] .os-range-mark-label {
+  top: 31px;
+  color: var(--os-amber-hi);
+}
+/* The hard stop: a hard bracket the run cannot pass, opening back toward it. */
+.settings-governor .os-range-mark[data-kind='stop'] {
+  width: 8px;
+  height: 34px;
+  bottom: -8px;
+  margin-left: -8px;
+  box-sizing: border-box;
+  border: 2.5px solid var(--os-ink);
+  border-left: 0;
+}
+.settings-governor .os-range.is-stopped .os-range-mark[data-kind='stop'],
+.settings-governor .os-range.is-held .os-range-mark[data-kind='stop'] {
+  border-color: var(--os-warn);
+}
+.settings-governor .os-range.has-marks {
+  padding-bottom: 6px;
+}
+.settings-governor .os-range:has(.os-range-mark[data-kind='limit']) {
+  padding-bottom: 22px;
+}
+
+/* The fields under their marks: each stands at its mark, on one of two lanes, read inward at the scale's ends. */
+.gov-fields {
+  position: relative;
+  height: 76px;
+  margin-top: 4px;
+}
+.gov-fields:has(.gov-field[data-lane='1']:not([hidden])) {
+  height: 148px;
+}
+.gov-field {
+  position: absolute;
+  top: 14px;
+  left: var(--at, 0%);
+  transform: translateX(-50%);
+}
+.gov-field[data-lane='1'] {
+  top: 86px;
+}
+.gov-field[data-anchor='start'] {
+  transform: none;
+}
+.gov-field[data-anchor='end'] {
+  transform: translateX(-100%);
+}
+/* A hairline from each field up to its mark. */
+.gov-field::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 100%;
+  height: 14px;
+  border-left: 1px solid rgba(var(--os-amber-rgb), 0.45);
+}
+.gov-field[data-lane='1']::before {
+  height: 86px;
+  border-left-style: dashed;
+}
+.gov-field[data-anchor='start']::before {
+  left: 0;
+}
+.gov-field[data-anchor='end']::before {
+  left: auto;
+  right: 0;
+}
+.gov-field .os-field-label {
+  color: var(--os-amber);
+  white-space: nowrap;
+}
+
+/* At the governor's end, under the scale's full stop: Claude at once and Local at once, each a field and a strip of four. */
+.gov-end {
+  display: flex;
+  justify-content: flex-end;
+  gap: 28px;
+  padding: 12px 10px 0 0;
+  box-shadow: inset 0 1px 0 rgba(var(--os-amber-rgb), 0.16);
+}
+.gov-conc {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.gov-ticks-host {
+  padding-bottom: 9px;
+}
+.settings-governor .os-ticks.gov-ticks {
+  width: 40px;
+  height: 18px;
+}
+/* A slot not in use is not a miss: hollow in the quiet ink, never the miss's. */
+.settings-governor .os-ticks.gov-ticks rect.off {
+  stroke: var(--os-dim);
+}
+
+/* ---------------------------------------------------------------- the authority column: the pairs */
+
+.sheet.settings .grant-book {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sheet.settings .grant-entry {
+  --ink: var(--os-dim);
+  display: grid;
+  grid-template-columns: 44px minmax(140px, 1.1fr) minmax(0, 1.4fr) 84px 148px;
+  grid-template-areas: 'des name state fig acts';
+  align-items: center;
+  column-gap: 16px;
+  padding: 10px 6px 10px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.sheet.settings .grant-entry.is-active {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.07), transparent 70%);
+}
+.sheet.settings .grant-entry-des {
+  grid-area: des;
+  justify-self: start;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 20px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 1px 5px no-repeat;
+}
+/* The one red this sheet names: the designator of a pair whose grant stands. */
+.sheet.settings .grant-entry[data-state='granted'] .grant-entry-des {
+  --ink: var(--os-red);
+  box-shadow: 0 0 10px rgba(var(--os-red-rgb), 0.35);
+}
+.sheet.settings .grant-entry-name {
+  grid-area: name;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sheet.settings .grant-entry-kind {
+  font-family: var(--os-display);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.sheet.settings .grant-entry-repo {
+  font-family: var(--os-mono);
+  font-size: 11px;
+  color: var(--os-ice);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.sheet.settings .grant-entry-repo:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.sheet.settings .grant-entry-repo:focus-visible,
+.sheet.settings .grant-entry-state:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.settings .grant-entry-state {
+  grid-area: state;
+  font-family: var(--os-mono);
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-ink2);
+}
+.sheet.settings .grant-entry-state::before {
+  display: none;
+}
+.sheet.settings .grant-entry-state.g-granted,
+.sheet.settings .grant-entry-state.g-asked {
+  color: var(--os-ink);
+}
+.sheet.settings .grant-entry-state.g-suspended {
+  color: var(--os-warn);
+}
+.sheet.settings .grant-entry-fig {
+  grid-area: fig;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-family: var(--os-mono);
+}
+.sheet.settings .grant-entry-rate {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--os-ink);
+}
+.sheet.settings :is(.grant-entry-of, .grant-entry-where) {
+  font-family: var(--os-mono);
+  font-size: 11px;
+  color: var(--os-ink2);
+}
+.sheet.settings .grant-entry-acts {
+  grid-area: acts;
+  display: flex;
+  gap: 10px;
+  justify-content: flex-end;
+}
+.sheet.settings .grant-entry-error {
+  grid-column: 2 / -1;
+  font-family: var(--os-mono);
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--os-fail);
+}
+.sheet.settings .grants-empty {
+  margin: 10px 0 4px;
+  max-width: 74ch;
+  font-family: var(--os-mono);
+  font-style: normal;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+.autonomy-off {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 8px 0 4px;
+}
+
+/* ---------------------------------------------------------------- the school, quality, the kill switch */
+
+.school-window {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+.sheet.settings .school-cap {
+  width: 9ch;
+}
+.sheet.settings .school-cap.is-left,
+.sheet.settings .audit-model {
+  width: 32ch;
+  text-align: left;
+}
+.school-until,
+.school-ready {
+  font-size: 12px;
+  color: var(--os-ok);
+}
+.school-held,
+.school-lowpower-now {
+  color: var(--os-warn);
+}
+/* A model's long name breaks where it must rather than run under its key. */
+.school-base-state,
+.school-trainer {
+  overflow-wrap: anywhere;
+}
+/* The radios' group is named by its row. */
+.quality-row .os-radios-label {
+  display: none;
+}
+.sheet.settings .audit-credits {
+  width: 9ch;
+}
+.audit-model-field,
+.audit-credits-field {
+  align-self: flex-start;
+}
+.audit-credits-line {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+}
+.audit-credits-line .audit-credits-of {
+  padding-bottom: 10px;
+}
+.quality-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+}
+.quality-keeps {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--os-ink2);
+}
+.stop-state {
+  display: flex;
+  gap: 14px;
+}
+.stop-row.stopped {
+  box-shadow: inset 2px 0 0 var(--os-fail);
+  padding-left: 10px;
+}
+
+/* ---------------------------------------------------------------- privacy: his promises, in the mono at the reading size */
+
+.settings-privacy .set-row {
+  grid-template-columns: minmax(130px, 180px) minmax(0, 1fr);
+  grid-template-areas: 'name main';
+  align-items: baseline;
+}
+.settings-privacy .set-row:last-child {
+  border-bottom: none;
+}
+.settings-privacy .set-text {
+  max-width: 82ch;
+  margin: 0;
+  font-family: var(--os-mono);
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--os-ink);
+}
+.set-path {
+  white-space: nowrap;
+}
+.school-now-side {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+

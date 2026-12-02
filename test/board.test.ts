@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { BOARD_SOURCES, bidOrder, boardSections, cleanText, closesIn, eligible, excerpt, githubUrl, HIDDEN, money, pct, progressWords, sectionCount, stageOf } from '../app/src/ui/board.js';
+import { BOARD_SOURCES, bidOrder, boardSections, cleanText, closesIn, eligible, excerpt, githubUrl, HIDDEN, LIVE_STAGES, money, pct, progressWords, sectionCount, stageOf, stripStage } from '../app/src/ui/board.js';
 import type { Bid, Job, Repo, RunProgress } from '../shared/types.js';
 
 const NOW = Date.parse('2026-11-10T15:00:00');
@@ -120,6 +120,16 @@ test('stage words follow the run, not the job alone', () => {
   assert.equal(stageOf(job('r', 'running'), 'working'), 'Working');
   assert.equal(stageOf(job('i', 'inspecting'), 'inspecting'), 'With the inspectors');
   assert.equal(stageOf(job('s', 'shipping'), 'shipping'), 'Opening the pull request');
+});
+
+test('a change waiting for a reviewer says so in plain words, and lights the inspection tick', () => {
+  const words = stageOf(job('i', 'inspecting'), 'awaiting-reviewer');
+  assert.equal(words, 'Checks passed, waiting for a reviewer');
+  assert.doesNotMatch(words, /\u2014|--|[\u{1F300}-\u{1FAFF}\u2600-\u27BF]/u);
+  assert.equal(stripStage('awaiting-reviewer'), 'inspecting');
+  assert.equal(LIVE_STAGES.indexOf(stripStage('awaiting-reviewer')!), LIVE_STAGES.indexOf('inspecting'));
+  assert.equal(stripStage('working'), 'working');
+  assert.equal(stripStage(null), null);
 });
 
 test('text from GitHub is cleaned before it is shown', () => {

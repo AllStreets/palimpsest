@@ -27,6 +27,7 @@ import { record } from '../ledger.js';
 import { getRepo, isValidFullName, BAD_NAME } from '../repos.js';
 import { getSettings } from '../settings.js';
 import { redact } from '../market/jobs.js';
+import { periodBounds } from '../market/spend.js';
 import { buildPast, buildPlanted, listArenas, refusal } from './arenas.js';
 import { decline, grant, grants, revoke } from './autonomy.js';
 import { campusView } from './campus.js';
@@ -166,6 +167,34 @@ function recentTrains(): TrainState[] {
   return [...byId.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt) || b.id.localeCompare(a.id)).slice(0, TRAINS_SHOWN);
 }
 
+/**
+ * Seconds the school trained between `fromMs` and `now`, every kind of train
+ * counted (the nets, a LoRA, an arena build, a voyage's races, a sealed race):
+ * each train's stretch clipped to the period, a running one up to now.
+ */
+export function trainedSince(fromMs: number, now: number): number {
+  const rows = openDb().prepare('SELECT json FROM trains').all() as Array<{ json: string }>;
+  let total = 0;
+  for (const r of rows) {
+    let t: TrainState;
+    try {
+      t = JSON.parse(r.json) as TrainState;
+    } catch {
+      continue;
+    }
+    const start = Date.parse(t.startedAt);
+    if (!Number.isFinite(start)) continue;
+    const end = t.endedAt ? Date.parse(t.endedAt) : t.status === 'running' ? now : start + t.seconds * 1000;
+    // A train's own count of seconds is what it ran; its wall time may hold a pause.
+    const ran = t.endedAt || t.status !== 'running' ? t.seconds : (now - start) / 1000;
+    if (end <= fromMs || start >= now) continue;
+    const span = Math.max(1, end - start);
+    const inside = Math.min(end, now) - Math.max(start, fromMs);
+    total += ran * Math.max(0, Math.min(1, inside / span));
+  }
+  return Math.round(total);
+}
+
 /** What `GET /api/school` answers. */
 export interface SchoolView {
   settings: SchoolSettings;
@@ -182,6 +211,8 @@ export interface SchoolView {
   voyages: VoyageView[];
   graduates: Graduate[];
   trains: TrainState[];
+  /** Seconds trained over the last seven days, every train counted (trainedSince), the treasury's own figure. */
+  trainedSeconds: number;
   lora: {
     /** The examples trainLora would use, from the last dataset build (0 before any). It is checked against `needs`. */
     examples: number;
@@ -223,6 +254,7 @@ export async function schoolView(now: number = Date.now()): Promise<SchoolView> 
     voyages: voyages().map(voyageOut),
     graduates: graduates(),
     trains: recentTrains(),
+    trainedSeconds: trainedSince(periodBounds('week', now).from, now),
     lora: {
       examples: built?.usable ?? 0,
       needs: LORA.min,

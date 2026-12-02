@@ -5,7 +5,8 @@
  * `node --test` suite (rule 5), every model the fake provider (rule 6).
  */
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -14,8 +15,8 @@ import { realSpawner, setSpawner } from '../engine/exec.js';
 import { entries } from '../engine/ledger.js';
 import { paths } from '../engine/home.js';
 import { baseline } from '../engine/guild/baseline.js';
-import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, scopeCheck } from '../engine/guild/inspect.js';
-import { abortLease } from '../engine/market/budget.js';
+import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, touchedTestFiles } from '../engine/guild/inspect.js';
+import { abortLease, claimLocalForSchool } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
 import { getRepo } from '../engine/repos.js';
@@ -23,7 +24,7 @@ import { resolvedBids } from '../engine/market/reputation.js';
 import { record } from '../engine/ledger.js';
 import type { ReviewInput } from '../engine/market/provider.js';
 import type { CheckResult } from '../shared/types.js';
-import { addAgent, checks, FULL, git, makeRepo, makeRun, postJob, setUp, suite, tearDown, workLease, write } from './guild-fixtures.js';
+import { addAgent, checks, FULL, git, makeRepo, makeRun, noReading, postJob, reading, setUp, suite, tearDown, workLease, write } from './guild-fixtures.js';
 
 let reviewed: ReviewInput[] = [];
 
@@ -67,6 +68,33 @@ test('a missing test command is skipped, never passed', { timeout: 60_000 }, asy
   } finally {
     lease.release();
   }
+});
+
+test('the reviewer is handed the head checkout the checks ran in, holding the change', { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ test: null, build: null }), { 'src/header.ts': 'export const header = 1;\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/header.ts', 'export const header = 2;\n'));
+  let seen: string | null = null;
+  setProvider(
+    'claude',
+    fakeProvider({
+      review: (i) => {
+        reviewed.push(i);
+        seen = i.dir && existsSync(join(i.dir, 'src', 'header.ts')) ? readFileSync(join(i.dir, 'src', 'header.ts'), 'utf8') : null;
+        return { approve: true, notes: 'Fine.', concerns: [], usage: { weightedTokens: 400, seconds: 1, usd: 0, credits: 1 } };
+      },
+    }),
+  );
+  const lease = await workLease();
+  try {
+    await inspect(run, job, repo, diff, lease);
+  } finally {
+    lease.release();
+  }
+  assert.equal(reviewed.length, 1);
+  assert.equal(reviewed[0].dir, join(paths().runs, run.id, 'ship'));
+  assert.equal(seen, 'export const header = 2;\n');
 });
 
 test('a test failing before and after is preexisting: PR allowed, push refused', { timeout: 120_000 }, async () => {
@@ -459,6 +487,78 @@ test('no reviewer available is inconclusive: no strike, nothing against the firm
   }
 });
 
+test('every reviewer busy or paused for now: the inspection stops before the review with no verdict, and the review is taken up later on the same checks', { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ test: 'node --test', build: 'node -e 0' }), { 'test/a.test.mjs': suite(), 'src/a.ts': 'export const a = 1;\n' });
+  const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+  addAgent('oskar', 'kiln', 'ollama:coder:7b');
+  addAgent('anselm', 'rook', 'claude:sonnet');
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/a.ts', 'export const a = 2;\n'));
+  const lease = await workLease();
+  const letGo = claimLocalForSchool();
+  noReading();
+  let parked;
+  try {
+    parked = await inspect(run, job, repo, diff, lease);
+  } finally {
+    letGo();
+    lease.release();
+  }
+  assert.equal(parked.passed, false);
+  assert.equal(parked.inconclusive, null, 'no verdict: nothing is inconclusive yet');
+  assert.ok(parked.awaitingReviewer, 'the inspection waits for a reviewer');
+  assert.match(parked.awaitingReviewer!.reason, /school holds the local slot/);
+  assert.ok(parked.awaitingReviewer!.reviewChars > 0);
+  assert.deepEqual(parked.checks.map((c) => c.name), ['test', 'typecheck', 'lint', 'build', 'scope']);
+  assert.equal(statusOf(parked.checks, 'test'), 'pass');
+  assert.equal(reviewed.length, 0);
+  assert.equal(entries().filter((e) => e.kind === 'inspection.done').length, 0, 'no verdict recorded');
+  assert.equal((openDb().prepare('SELECT COUNT(*) AS n FROM inspections').get() as { n: number }).n, 0, 'nothing stored');
+  assert.equal(getRepo(FULL)!.strikes, 0);
+  const testRuns = entries().filter((e) => e.kind === 'check.done' && (e.data as { check: CheckResult }).check.name === 'test').length;
+
+  // The reviewers are free again: the review is taken up on the checks already done, which never run again.
+  reading();
+  const again = await workLease();
+  let insp;
+  try {
+    insp = await inspect(run, job, repo, diff, again, { resume: { checks: parked.checks } });
+  } finally {
+    again.release();
+  }
+  assert.equal(insp.passed, true);
+  assert.equal(insp.awaitingReviewer ?? null, null);
+  assert.ok(insp.reviewerFirmId && insp.reviewerFirmId !== 'alpha', 'read by another firm');
+  assert.deepEqual(insp.checks.map((c) => c.name), ['test', 'typecheck', 'lint', 'build', 'scope', 'review']);
+  assert.equal(reviewed.length, 1);
+  assert.equal(entries().filter((e) => e.kind === 'check.done' && (e.data as { check: CheckResult }).check.name === 'test').length, testRuns, 'the tests did not run again');
+  assert.equal(entries().filter((e) => e.kind === 'inspection.done').length, 1);
+});
+
+test('a review that may no longer wait ends inconclusive as before, and a failed check never waits', { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ build: 'node -e "process.exit(1)"' }), { 'src/a.ts': 'export const a = 1;\n' });
+  const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+  addAgent('anselm', 'rook', 'claude:sonnet');
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/a.ts', 'export const a = 2;\n'));
+  const lease = await workLease();
+  noReading();
+  try {
+    const failed = await inspect(run, job, repo, diff, lease);
+    assert.equal(failed.awaitingReviewer ?? null, null, 'the build failed: a verdict, no wait');
+    assert.equal(failed.passed, false);
+
+    const fine = makeRepo(checks(), { 'src/b.ts': 'export const b = 1;\n' }, 'acme/gadgets');
+    const job2 = postJob(['src/**'], 'acme/gadgets');
+    const r2 = await makeRun(fine, job2, worker, (dir) => write(dir, 'src/b.ts', 'export const b = 2;\n'));
+    const spent = await inspect(r2.run, job2, fine, r2.diff, lease, { mayWait: false });
+    assert.equal(spent.awaitingReviewer ?? null, null);
+    assert.match(spent.inconclusive ?? '', /No reviewer from another firm could review the change/);
+  } finally {
+    lease.release();
+  }
+});
+
 /** Cuts the time cap of the check `command` to `ms`, so the check runs out of time as a slow suite would at CHECK_MS. */
 function capCheck(command: string, ms: number): void {
   setSpawner((cmd, args, opts) => realSpawner(cmd, args, args.at(-1) === command ? { ...opts, maxMs: ms } : opts));
@@ -485,6 +585,28 @@ test("a test check that runs out of time is inconclusive, the engine's limit: no
   } finally {
     lease.release();
   }
+});
+
+test("the test check's time cap is sized from the repo's baseline: 2.5 times its run there, within 15 and 40 minutes", { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ test: 'node -e 0' }), { 'src/a.ts': 'export const a = 1;\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/a.ts', 'export const a = 2;\n'));
+  const slow: CheckResult = { name: 'test', status: 'pass', detail: 'node -e 0', durationMs: 10 * 60_000, logPath: null, testsRun: 2 };
+  openDb().prepare('INSERT OR REPLACE INTO baselines (repo, sha, json) VALUES (?, ?, ?)').run(FULL, run.baseSha, JSON.stringify([slow]));
+  const caps: number[] = [];
+  const lease = await workLease();
+  try {
+    await inspect(run, job, repo, diff, lease, {
+      log: (line) => {
+        const d = line.data as { timeoutMs?: number } | undefined;
+        if (line.kind === 'tool' && line.text === '$ node -e 0' && typeof d?.timeoutMs === 'number') caps.push(d.timeoutMs);
+      },
+    });
+  } finally {
+    lease.release();
+  }
+  assert.deepEqual(caps, [25 * 60_000], 'the suite took 10 minutes at the base, so it may take 25 now');
 });
 
 test('a timed-out test check beside a check that really failed is a failed inspection', { timeout: 60_000 }, async () => {
@@ -733,4 +855,294 @@ test('a new failing test among old failures fails the inspection', { timeout: 12
   } finally {
     lease.release();
   }
+});
+
+// Dec 1: three firms failed inspection on one wall-clock test of the repo's own suite that their change never touched.
+// A new failure of a test that passed at the baseline makes the whole suite run once more; one that passes then is flaky.
+
+/** A marker the flaky tests read: a test whose marker exists removes it and fails, so it fails once. */
+const flakeMark = () => {
+  mkdirSync(paths().runs, { recursive: true });
+  return join(paths().runs, `flake-${Math.random().toString(36).slice(2)}`);
+};
+const failOnce = (mark: string, name: string) => `test(${JSON.stringify(name)}, () => { const m = ${JSON.stringify(`${mark}-${name}`)}; if (existsSync(m)) { rmSync(m); throw new Error('once'); } });`;
+const armFlake = (mark: string, names: string[]) => names.forEach((n) => writeFileSync(`${mark}-${n}`, ''));
+const SIX = ['f1', 'f2', 'f3', 'f4', 'f5', 'f6'];
+
+/**
+ * A repo whose suite passes at the base. Test `two` fails when its marker is armed, and after `one`
+ * has seen v = 2 (an order-dependent failure). test/crash.test.mjs exits the process when v = 3.
+ */
+function flakyRepo(mark: string) {
+  return makeRepo(checks({ test: 'node --test' }), {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+    'src/v.mjs': 'export const v = 1;\n',
+    'test/a.test.mjs': [
+      "import { test } from 'node:test';",
+      "import { existsSync, rmSync, writeFileSync } from 'node:fs';",
+      "import { v } from '../src/v.mjs';",
+      "test('one', () => { globalThis.leak = v; });",
+      failOnce(mark, 'two').replace(
+        'if (existsSync(m))',
+        "if (globalThis.leak === 2) throw new Error('leaked'); if (v === 4 && !existsSync('left.txt')) { writeFileSync('left.txt', ''); throw new Error('no state yet'); } if (existsSync(m))",
+      ),
+      ...SIX.map((n) => failOnce(mark, n)),
+      '',
+    ].join('\n'),
+    'test/crash.test.mjs': "import { test } from 'node:test';\nimport { v } from '../src/v.mjs';\ntest('b', () => {});\nif (v === 3) setTimeout(() => process.exit(1), 10);\n",
+  });
+}
+const rerunLog = (runId: string) => join(paths().runs, runId, 'inspection', 'test-rerun.log');
+
+async function inspectChange(mark: string, edit: (dir: string) => void, armed: string[]) {
+  const repo = flakyRepo(mark);
+  const { worker } = team();
+  const job = postJob(['**']);
+  const { run, diff } = await makeRun(repo, job, worker, edit);
+  const base = await baseline(repo, run.baseSha as string);
+  armFlake(mark, armed);
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    return { insp, t: insp.checks.find((c) => c.name === 'test')!, run, base };
+  } finally {
+    lease.release();
+  }
+}
+const touchSrc = (v: number) => (dir: string) => write(dir, 'src/v.mjs', `export const v = ${v};\n// touched\n`);
+
+test('the baseline keeps the names of the tests that passed, off the ledger', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  const { base, run } = await inspectChange(mark, touchSrc(1), []);
+  const bt = base.find((c) => c.name === 'test')!;
+  assert.ok(bt.passingTests?.includes('two'), JSON.stringify(bt.passingTests));
+  assert.ok(bt.passingTests?.includes('b'));
+  const logged = entries().filter((e) => e.kind === 'check.done' && (e.data as { baseline?: boolean }).baseline && (e.data as { check: CheckResult }).check.name === 'test');
+  assert.ok(logged.length > 0);
+  assert.ok(logged.every((e) => (e.data as { check: CheckResult }).check.passingTests === undefined));
+  assert.ok(!existsSync(rerunLog(run.id)), 'a passing suite is never run again');
+});
+
+test('a test that passed at the baseline, fails once and passes when the whole suite runs again is flaky: the check passes and names it', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  const { insp, t, run } = await inspectChange(mark, touchSrc(1), ['two']);
+  assert.equal(t.status, 'pass', t.detail);
+  assert.deepEqual(t.flakyTests, ['two']);
+  assert.ok(t.detail.startsWith('1 test failed once and passed when run again (flaky: passed on a second run): two. The first run: node --test exited 1'), t.detail);
+  assert.doesNotMatch(t.detail.split(' The first run: ')[0], /—|--/);
+  assert.equal(insp.passed, true);
+  // The whole command ran again, not the one test.
+  assert.ok(readFileSync(rerunLog(run.id), 'utf8').startsWith('$ node --test\n'), 'the whole suite ran again');
+  // The ledger's check carries the flaky names, for the school to read.
+  const done = entries().filter((e) => e.kind === 'check.done' && (e.data as { runId: string }).runId === run.id);
+  assert.deepEqual(done.map((e) => (e.data as { check: CheckResult }).check).find((c) => c.name === 'test')?.flakyTests, ['two']);
+});
+
+test('an order-dependent failure fails again when the whole suite runs again: a real failure', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  // v = 2 makes test one leave state that breaks test two; alone, two would pass.
+  const { insp, t, run } = await inspectChange(mark, touchSrc(2), []);
+  assert.equal(t.status, 'fail');
+  assert.equal(t.flakyTests, undefined);
+  assert.doesNotMatch(t.detail, /flaky/);
+  assert.match(t.detail, /^1 test fails after the change that passed before: two\./);
+  assert.ok(existsSync(rerunLog(run.id)), 'it was run again, and failed again');
+  assert.equal(insp.passed, false);
+});
+
+test('a test file that crashes is never called flaky and never run again', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  const { insp, t, run } = await inspectChange(mark, touchSrc(3), []);
+  assert.equal(t.status, 'fail');
+  assert.deepEqual(t.failingTests, ['test/crash.test.mjs']);
+  assert.equal(t.flakyTests, undefined);
+  assert.ok(!existsSync(rerunLog(run.id)), 'no re-run was made');
+  assert.equal(insp.passed, false);
+});
+
+test('a flaky test the change adds is never excused', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  const added = `import { test } from 'node:test';\nimport { existsSync, rmSync } from 'node:fs';\n${failOnce(mark, 'added')}\n`;
+  const { insp, t, run } = await inspectChange(mark, (dir) => write(dir, 'test/added.test.mjs', added), ['added']);
+  assert.equal(t.status, 'fail');
+  assert.equal(t.flakyTests, undefined);
+  assert.match(t.detail, /\badded\b/);
+  assert.ok(!existsSync(rerunLog(run.id)), 'no re-run was made');
+  assert.equal(insp.passed, false);
+});
+
+test('a change that touches the test file is not run again, and the check says why', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  const { insp, t, run } = await inspectChange(mark, (dir) => write(dir, 'test/a.test.mjs', `${readFileSync(join(dir, 'test/a.test.mjs'), 'utf8')}// a comment\n`), ['two']);
+  assert.equal(t.status, 'fail');
+  assert.equal(t.flakyTests, undefined);
+  assert.match(t.detail, /^Not run again to check for a flaky test: the change touches the tests or how they run \(test\/a\.test\.mjs\)\. 1 test fails after the change that passed before: two\./);
+  assert.ok(!existsSync(rerunLog(run.id)), 'no re-run was made');
+  assert.equal(insp.passed, false);
+});
+
+test('more than 5 new failures are not run again: the check fails as it was', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  const { t, run } = await inspectChange(mark, touchSrc(1), SIX);
+  assert.equal(t.status, 'fail');
+  assert.equal(t.flakyTests, undefined);
+  assert.ok(!existsSync(rerunLog(run.id)), 'no re-run was made');
+});
+
+test('new failures are only those not failing at the baseline, and none when the comparison cannot be made', () => {
+  assert.deepEqual(newFailures(testCheck('fail', [...OLD, 'shade']), testCheck('fail', OLD)), ['shade']);
+  assert.deepEqual(newFailures(testCheck('fail', ['shade']), testCheck('pass', [])), ['shade']);
+  assert.deepEqual(newFailures(testCheck('fail', OLD), testCheck('fail', OLD)), []);
+  // No baseline, a baseline without names, a head that names nothing, or tests that disappeared: nothing to run again.
+  assert.deepEqual(newFailures(testCheck('fail', ['shade']), undefined), []);
+  assert.deepEqual(newFailures(testCheck('fail', ['shade']), testCheck('fail', undefined)), []);
+  assert.deepEqual(newFailures(testCheck('fail', []), testCheck('pass', [])), []);
+  assert.deepEqual(newFailures(testCheck('fail', ['shade'], 700), testCheck('pass', [], 900)), []);
+  assert.deepEqual(newFailures(testCheck('pass', []), testCheck('pass', [])), []);
+});
+
+test('only a test that passed at the baseline by name, never a file, may be called flaky', () => {
+  const was = { ...testCheck('pass', []), passingTests: ['shade', 'tree'] };
+  assert.equal(notClearable(['shade'], was), null);
+  assert.equal(notClearable(['shade', 'tree'], was), null);
+  assert.equal(notClearable(['new test'], was), 'a failing test did not pass before the change');
+  assert.equal(notClearable(['shade', 'new test'], was), 'a failing test did not pass before the change');
+  assert.equal(notClearable(['test/crash.test.mjs'], { ...was, passingTests: ['test/crash.test.mjs'] }), 'a test file failed as a whole');
+  assert.equal(notClearable(['tests\\crash.py'], was), 'a test file failed as a whole');
+  // A baseline cached before passing names were kept clears nothing.
+  assert.equal(notClearable(['shade'], testCheck('pass', [])), 'the baseline does not name the tests that passed');
+});
+
+test('a change to tests, test helpers, test config or package.json is named as touching the tests', () => {
+  const touched = touchedTestFiles([
+    'src/a.ts',
+    'test/helpers.ts',
+    'tests/conftest.py',
+    'src/__tests__/x.ts',
+    'src/a.test.ts',
+    'lib/b.spec.js',
+    'package.json',
+    'packages/x/package.json',
+    'vitest.config.ts',
+    'jest.config.js',
+    'pytest.ini',
+    'tsconfig.json',
+    'README.md',
+    'src/testing.ts',
+  ]);
+  assert.deepEqual(touched, ['test/helpers.ts', 'tests/conftest.py', 'src/__tests__/x.ts', 'src/a.test.ts', 'lib/b.spec.js', 'package.json', 'packages/x/package.json', 'vitest.config.ts', 'jest.config.js', 'pytest.ini', 'tsconfig.json']);
+});
+
+test('test helpers by other names, in any case, and the files the test script preloads count as touching the tests', () => {
+  const touched = touchedTestFiles([
+    'src/foo-test.js',
+    'pkg/foo_test.go',
+    'Src/Foo.Test.ts',
+    'Test/x.ts',
+    'test-utils.js',
+    'lib/test-helpers.ts',
+    'test.mjs',
+    'lib/test.cjs',
+    'e2e/login.ts',
+    'app/integration/db.ts',
+    'fixtures/data.json',
+    'src/__mocks__/fs.ts',
+    'src/testing/clock.ts',
+    'setup/register.mjs',
+    'hooks/r.cjs',
+    'lib/x.js',
+    'src/contest.ts',
+    'src/attest.ts',
+    'src/testing.ts',
+    'src/latest-news.ts',
+  ], "node --import ./setup/register.mjs --require=./hooks/r.cjs -r lib/x.js --import tsx --test 'test/**/*.test.ts'");
+  assert.deepEqual(touched, [
+    'src/foo-test.js',
+    'pkg/foo_test.go',
+    'Src/Foo.Test.ts',
+    'Test/x.ts',
+    'test-utils.js',
+    'lib/test-helpers.ts',
+    'test.mjs',
+    'lib/test.cjs',
+    'e2e/login.ts',
+    'app/integration/db.ts',
+    'fixtures/data.json',
+    'src/__mocks__/fs.ts',
+    'src/testing/clock.ts',
+    'setup/register.mjs',
+    'hooks/r.cjs',
+    'lib/x.js',
+  ]);
+  // Without the script, a preloaded file elsewhere is not known to be one.
+  assert.deepEqual(touchedTestFiles(['setup/register.mjs'], null), []);
+});
+
+test('before the re-run, files the first run left that git does not ignore are removed; ignored ones and installed dependencies stay', async () => {
+  const dir = join(paths().runs, `clean-${Math.random().toString(36).slice(2)}`);
+  mkdirSync(dir, { recursive: true });
+  git(dir, 'init', '-q');
+  writeFileSync(join(dir, '.gitignore'), 'build/\n');
+  writeFileSync(join(dir, 'kept.txt'), 'tracked\n');
+  git(dir, 'add', '.');
+  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base');
+  for (const p of ['left.txt', 'state/one.json', 'build/out.js', 'node_modules/x/index.js', '.venv/bin/python', 'sub/node_modules/y/i.js']) {
+    mkdirSync(join(dir, p, '..'), { recursive: true });
+    writeFileSync(join(dir, p), 'x');
+  }
+  // The engine's own git checks a run clone's layout; this plain repo is cleaned with git as it is.
+  const plainGit = async (d: string, args: string[]) => {
+    const r = spawnSync('git', args, { cwd: d, encoding: 'utf8' });
+    return { code: r.status ?? 1, stderr: r.stderr };
+  };
+  assert.equal(await cleanForRerun(dir, plainGit), true);
+  assert.equal(existsSync(join(dir, 'left.txt')), false);
+  assert.equal(existsSync(join(dir, 'state')), false);
+  for (const p of ['kept.txt', 'build/out.js', 'node_modules/x/index.js', '.venv/bin/python', 'sub/node_modules/y/i.js']) assert.ok(existsSync(join(dir, p)), p);
+});
+
+test('state the first run leaves behind cannot make the re-run pass', { timeout: 120_000 }, async () => {
+  const mark = flakeMark();
+  // At v = 4, test two fails unless a file it wrote on an earlier run is there: it passes only on a dirty second run.
+  const { insp, t, run } = await inspectChange(mark, touchSrc(4), []);
+  assert.equal(t.status, 'fail', t.detail);
+  assert.equal(t.flakyTests, undefined);
+  assert.ok(existsSync(rerunLog(run.id)), 'it was run again, from a clean tree, and failed again');
+  assert.equal(insp.passed, false);
+});
+
+test('a whole-suite re-run clears new failures only when each is seen passing and nothing new fails', () => {
+  const was = { ...testCheck('fail', ['old one']), passingTests: ['shade', 'tree'] };
+  const head = (failing: string[]) => testCheck('fail', failing, 900);
+  const ran = (failing: string[], passing: string[], testsRun = 900) => ({ ...testCheck(failing.length ? 'fail' : 'pass', failing, testsRun), passingTests: passing });
+  assert.equal(rerunClears(['shade'], was, head(['shade']), ran([], ['shade', 'one'])), true);
+  // An old failure in both runs is still old.
+  assert.equal(rerunClears(['shade'], was, head(['old one', 'shade']), ran(['old one'], ['shade'])), true);
+  // Failing twice is a failure.
+  assert.equal(rerunClears(['shade'], was, head(['shade']), ran(['shade'], [])), false);
+  assert.equal(rerunClears(['shade', 'tree'], was, head(['shade', 'tree']), ran(['tree'], ['shade'])), false);
+  // Not seen passing by name: not cleared.
+  assert.equal(rerunClears(['shade'], was, head(['shade']), ran([], [])), false);
+  // Fewer tests ran the second time: not cleared.
+  assert.equal(rerunClears(['shade'], was, head(['shade']), ran([], ['shade'], 10)), false);
+  // Something else fails in the re-run that did not fail at the baseline: a file that would not load, say.
+  assert.equal(rerunClears(['shade'], was, head(['shade']), ran(['test/a.test.mjs'], ['shade'])), false);
+  // When the new failures were all the first run had, the re-run must pass outright: an exit no test was named for is never excused.
+  assert.equal(rerunClears(['shade'], was, head(['shade']), ran(['old one'], ['shade'])), false);
+  // A re-run that failed without naming why, or never answered, clears nothing.
+  assert.equal(rerunClears(['shade'], was, head(['shade']), { ...ran([], ['shade']), status: 'fail' }), false);
+  assert.equal(rerunClears(['shade'], was, head(['shade']), { ...ran([], ['shade']), status: 'fail', inconclusive: 'timed out' }), false);
+});
+
+test('flaky tests leave a pass when nothing else failed, and a preexisting reading when old failures remain', () => {
+  const p = markFlaky(testCheck('fail', ['shade']), testCheck('pass', []), ['shade']);
+  assert.equal(p.status, 'pass');
+  assert.deepEqual(p.flakyTests, ['shade']);
+  assert.deepEqual(p.failingTests, []);
+  assert.match(p.detail, /^1 test failed once and passed when run again \(flaky: passed on a second run\): shade\./);
+  const q = markFlaky(testCheck('fail', [...OLD, 'shade', 'tree']), testCheck('fail', OLD), ['shade', 'tree']);
+  assert.equal(q.status, 'preexisting');
+  assert.deepEqual(q.flakyTests, ['shade', 'tree']);
+  assert.equal(q.failingTests?.length, 128);
+  assert.match(q.detail, /^2 tests failed once and passed when run again \(flaky: passed on a second run\): shade; tree\. No new failures/);
 });

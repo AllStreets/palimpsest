@@ -55,6 +55,7 @@ const STAGE_WORD: Record<RunStage, string> = {
   working: 'working',
   inspecting: 'inspecting',
   shipping: 'shipping',
+  'awaiting-reviewer': 'awaiting reviewer',
   waiting: 'review',
   done: 'done',
 };

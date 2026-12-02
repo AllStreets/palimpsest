@@ -13,6 +13,9 @@ test('each kind round-trips through its key', () => {
     [{ kind: 'floor', repo: 'a/b', floorId: 'f-12' }, 'floor:a/b#f-12'],
     [{ kind: 'firm', firmId: 'quickset' }, 'firm:quickset'],
     [{ kind: 'agent', agentId: 'ola-bergstrom' }, 'agent:ola-bergstrom'],
+    [{ kind: 'campus', part: 'library' }, 'campus:library'],
+    [{ kind: 'campus', part: 'dome' }, 'campus:dome'],
+    [{ kind: 'campus', part: 'clock' }, 'campus:clock'],
   ];
   for (const [s, key] of cases) {
     assert.equal(subjectKey(s), key);
@@ -36,4 +39,8 @@ test("a floor's id is everything after the repo's first #, so the city's own flo
 test('a repo name with a # is kept whole in a repo key (GitHub names never hold one, so a floor key splits at the first)', () => {
   assert.deepEqual(parseSubject('repo:a/b#c'), { kind: 'repo', repo: 'a/b#c' });
   assert.equal(subjectKey({ kind: 'repo', repo: 'a/b#c' }), 'repo:a/b#c');
+});
+
+test('a campus key names one of its three buildings, and nothing else (stage 5 Task 1)', () => {
+  for (const bad of ['campus:', 'campus:gate', 'campus:tower', 'campus:dome#x', 'campus:Dome', 'campus']) assert.equal(parseSubject(bad), null, JSON.stringify(bad));
 });

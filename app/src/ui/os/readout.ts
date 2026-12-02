@@ -10,10 +10,10 @@
  * set with textContent. No CSS import, so this runs in node; readout.css
  * draws it.
  */
-import { rangeModel, segmentModel, tickModel, type Readout } from './readout-model.js';
+import { rangeModel, segmentModel, tickModel, type Mark, type Readout } from './readout-model.js';
 import { TONE_INK, type Tone } from './tokens.js';
 
-export type { Readout } from './readout-model.js';
+export type { Mark, Readout } from './readout-model.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -80,12 +80,20 @@ export function figure(value: string, label: string, tone?: Tone | 'hot'): HTMLE
  * A rangefinder: a window's use as a lit run along a ruled scale, a head at
  * its end, and the cap standing on the scale as a bracket. At or past its cap
  * it is .is-over. `label` names the window: 'five-hour'.
+ *
+ * `marks` (marksModel) stand on the scale beside the cap, each a struck line
+ * with its label under the scale: the hard stop, a limit he set. At or past a
+ * stop the reading is .is-stopped, and a word says so. The reading in words
+ * names every mark.
  */
-export function rangefinder(label: string, pct: number | null, cap: number | null): HTMLElement {
+export function rangefinder(label: string, pct: number | null, cap: number | null, marks: Mark[] = []): HTMLElement {
   const m = rangeModel(label, pct, cap);
   const box = el('div', 'os-range');
-  img(box, m.label);
+  const stopped = m.head !== null && marks.some((k) => k.kind === 'stop' && (pct ?? 0) >= k.at);
+  img(box, [m.label, ...marks.map((k) => k.label), ...(stopped ? ['at the stop'] : [])].join(', '));
   if (m.over) box.classList.add('is-over');
+  if (stopped) box.classList.add('is-stopped');
+  if (marks.length) box.classList.add('has-marks');
   box.style.setProperty('--os-run', String(m.run / 100));
 
   const top = el('div', 'os-range-top');
@@ -93,7 +101,8 @@ export function rangefinder(label: string, pct: number | null, cap: number | nul
   const read = el('span', 'os-range-read');
   read.append(el('span', 'os-range-fig os-figs', m.head === null ? 'Not read' : `${Math.round(pct ?? 0)}%`));
   // Over is said in a word as well as in warn, never by colour alone.
-  if (m.over) read.append(el('span', 'os-range-over', 'over'));
+  if (stopped) read.append(el('span', 'os-range-over', 'stopped'));
+  else if (m.over) read.append(el('span', 'os-range-over', 'over'));
   if (m.cap !== null) read.append(el('span', 'os-range-limit os-figs', `limit ${Math.round(cap ?? 0)}%`));
   top.append(read);
 
@@ -106,6 +115,15 @@ export function rangefinder(label: string, pct: number | null, cap: number | nul
   if (m.cap !== null) {
     box.style.setProperty('--os-cap', `${m.cap}%`);
     scale.append(el('span', 'os-range-cap'));
+  }
+  for (const k of marks) {
+    const mark = el('span', 'os-range-mark');
+    mark.dataset.kind = k.kind;
+    mark.style.setProperty('--os-mark', `${k.at}%`);
+    // Past the middle a label reads to the left of its mark, so it never runs off the scale's end.
+    if (k.at > 50) mark.classList.add('is-left');
+    mark.append(el('span', 'os-range-mark-label', k.label));
+    scale.append(mark);
   }
   box.append(top, scale);
   return box;

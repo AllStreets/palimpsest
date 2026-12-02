@@ -1,7 +1,7 @@
 import type { Bid, JobDetail, RunDetail, RunStage } from '../../../shared/types';
 import { api, ApiError, type EngineEvent } from '../api';
 import { placeHref } from '../router';
-import { cleanText, githubUrl, LIVE_STAGES, money } from './board';
+import { cleanText, githubUrl, LIVE_STAGES, money, stripStage } from './board';
 import { ago, button, el, plural, textButton } from './controls';
 import { blockRanges, blockText, clock, creditsNote, type DiffFile, type Entry, parseDiff, Transcript, verdict } from './detail';
 import { coalesce, detailSheet, keyedSlot, namesOf, outLink, pageLink, refusal, secHead, setTrail } from './pages';
@@ -22,6 +22,8 @@ const STAGE_HELP: Record<string, string> = {
   inspecting: 'the guild runs the checks and another firm reviews the change',
   shipping: 'opening the pull request from the city’s own clean clone',
 };
+/** What a change waiting for a reviewer is doing, in his words. */
+const PARKED_HELP = 'the checks passed and every reviewer from another firm is busy or paused for now, so the change waits, holding no slot; the review starts when one is free, or the job goes back on the board after a day';
 const ENDED: Record<string, string> = { merged: 'merged', failed: 'failed', killed: 'was stopped', capped: 'hit its credit cap', crashed: 'crashed', closed: 'its pull request was closed' };
 /** How many entries one block of the transcript holds; blocks far from view are emptied and keep their height. */
 const CHUNK = 150;
@@ -558,8 +560,9 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
     const sec = el('section', 'detail-sec run-gauge');
     // The stages as a ruled line: where the run has been, where it is, what is left.
     const stages = el('ol', 'run-stages');
-    const at = LIVE_STAGES.indexOf(r.stage as (typeof LIVE_STAGES)[number]);
+    const at = LIVE_STAGES.indexOf(stripStage(r.stage) as (typeof LIVE_STAGES)[number]);
     const past = r.outcome !== null || r.stage === 'waiting' || r.stage === 'done';
+    const parked = r.outcome === null && r.stage === 'awaiting-reviewer';
     LIVE_STAGES.forEach((s, i) => {
       const li = el('li', `run-stage-step${past || i < at ? ' done' : i === at ? ' now' : ''}`);
       li.append(el('i', 'run-stage-tick'), el('span', 'run-stage-name', STAGE_NAMES[s]));
@@ -568,6 +571,7 @@ export function createRunPage(parent: HTMLElement, opts: { listen(fn: (e: Engine
     });
     sec.append(stages);
     if (live() && at >= 0) sec.append(el('p', 'run-stage-help', `${STAGE_NAMES[r.stage]}: ${STAGE_HELP[r.stage]}.`));
+    if (parked) sec.append(el('p', 'run-stage-help', `Inspection: ${PARKED_HELP}.`));
 
     // The real counts, as figures over their words.
     const p = r.progress;

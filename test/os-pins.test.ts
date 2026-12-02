@@ -272,7 +272,7 @@ test('the tag offsets reach pins.css as custom properties on the root', () => {
 });
 
 test('one pin per standing district: numbered where items wait, quiet elsewhere, none where nothing stands', () => {
-  const { pins, root, pinOf } = setup();
+  const { city, pins, root, pinOf } = setup();
   pins.setTargets([T('i5', 5, 'a/one'), T('i3', 3, 'a/one'), T('i4', 4, 'a/two', 'grant'), T('i9', 9, 'x/unbuilt')]);
   const all = root.find('os-pin');
   assert.deepEqual(all.map((p) => p.dataset.at).sort(), ['repo:a/one', 'repo:a/rebuilding', 'repo:a/three', 'repo:a/two']);
@@ -290,7 +290,9 @@ test('one pin per standing district: numbered where items wait, quiet elsewhere,
   assert.ok(pinOf('a/two')!.classList.contains('grant'));
   assert.ok(!pinOf('a/one')!.classList.contains('grant'));
   assert.ok(!quiet.classList.contains('grant'));
-  // The telemetry counts the items it tracks.
+  // The telemetry counts the items it tracks, once their towers are framed (stage 5 Task 1).
+  pins.show();
+  city.frame(3);
   assert.equal(root.find('os-pins-tele')[0].textContent, 'track 03');
 });
 
@@ -487,6 +489,44 @@ test('a firm and an agent pin on their towers; a subject that cannot be placed g
   city.frame(3);
   assert.ok(lock.classList.contains('on'), 'a placed firm takes the lock');
   assert.equal(lock.find('os-lock-name')[0].textContent, 'Quickset');
+});
+
+test('the campus: a framed dome takes its pin and the lock; an unframed one gets no pin, lock or leader (stage 5 Task 1, Review Focus 3)', () => {
+  // No campus plot yet: the dome has no frame.
+  const bare = setup(TOWERS, { extra: { 'campus:dome': null } });
+  bare.pins.setTargets([S('n1', 1, 'campus:dome', 'nets')]);
+  bare.pins.show();
+  bare.city.frame(3);
+  const lock = bare.root.find('os-lock')[0];
+  const lines = bare.root.find('os-pins-lines')[0];
+  bare.pins.setActive('n1', row(300, bare.host.scroller) as unknown as HTMLElement);
+  bare.city.frame(3);
+  const p = bare.pinAt('campus:dome');
+  assert.ok(!p || !p.classList.contains('on'), 'no pin shows');
+  assert.ok(!lock.classList.contains('on'), 'no lock');
+  assert.ok(!lines.classList.contains('on'), 'no leader');
+  assert.equal(bare.city.hooks.size, 1, 'nothing threw');
+  assert.equal(bare.root.find('os-pins-tele')[0].textContent, 'track 00');
+  // The campus stands: the dome takes its pin and the lock.
+  const built = setup(TOWERS, { extra: { 'campus:dome': 200 } });
+  built.pins.setTargets([S('n1', 1, 'campus:dome', 'nets')]);
+  built.pins.show();
+  built.pins.setActive('n1', row(300, built.host.scroller) as unknown as HTMLElement);
+  built.city.frame(3);
+  assert.ok(built.pinAt('campus:dome')!.classList.contains('on'));
+  const lockOn = built.root.find('os-lock')[0];
+  assert.ok(lockOn.classList.contains('on'), 'the dome takes the lock');
+  assert.equal(lockOn.find('os-lock-name')[0].textContent, 'nets');
+});
+
+test('the telemetry counts placed pins only: one of three targets that cannot be framed is not tracked (stage 5 Task 1)', () => {
+  const { city, pins, root } = setup(TOWERS, { extra: { 'campus:clock': 180, 'firm:bankrupt': null } });
+  pins.setTargets([T('i1', 1, 'a/one'), S('c1', 2, 'campus:clock', 'training'), S('f1', 3, 'firm:bankrupt', 'Broke')]);
+  pins.show();
+  city.frame(3);
+  const placed = root.find('os-pin').filter((p) => p.classList.contains('on') && !p.classList.contains('quiet'));
+  assert.equal(placed.length, 2);
+  assert.equal(root.find('os-pins-tele')[0].textContent, `track 0${placed.length}`);
 });
 
 test('quiet: false draws no quiet pin for a standing district without a target', () => {

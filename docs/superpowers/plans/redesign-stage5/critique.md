@@ -1,0 +1,185 @@
+# Screens redesign, stage 5: critique
+
+One section per visual task. Stills are under `stills/<task>/`.
+
+## Task 1
+
+Stills: `stills/task-1/pins.webp`, `pins-1280.webp` and `pins-reduced-motion.webp`, from `tools/os-stills.ts pins` on the redesign harness (port 4789, a scratch home, which takes the campus plot). The GPU lock was held for the shoot.
+
+The gallery's `pins` kind now leads with a campus row, "the nets train under the dome", on `campus:dome`. Being the first target, it takes the lock.
+
+What works:
+- **The lock stands on the observatory.** The brackets and the ring close on the small copper dome at the campus's back corner, beside the halls and the lawns, at both window sizes. The leader leaves the row's rail and comes down to the ring in right angles, clear of the other pins.
+- **The telemetry counts what is placed.** It reads "track 04": the dome and the three district items whose towers stand. The not-built-yet row, which has no frame, is not counted (before this task it would have been).
+- The district pins, the grant's red on fieldnotes and the quiet pins are as they were.
+
+Weaknesses:
+1. The dome is small beside the towers, so its brackets are small and its tag reads larger than the building it names. That is honest about the building's size. If School finds it too faint, a minimum bracket size for campus subjects is a School (Task 7) question, not a pins one.
+2. The lock's tag stands over the campus's front lawn and hides part of it at this framing. The tag placement is the shared one, so this is not changed here.
+
+## Task 5
+
+Stills: `stills/task-5/`, from `tools/redesign-screens.ts stills treasury` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are `treasury.webp`, `-scrolled`, `-overview`, `-1280`, `-reduced-motion`, `-hover`, `-closed`, `treasury-open.webp`, `treasury-hover-firm.webp` and `treasury-stale.webp`. Rounds 1 and 2 of the main, scrolled and 1280 stills are kept as `-round1` and `-round2`. The old screen is in `stills/before/`.
+
+Set beside Jobs, Repos and Firms (stage 4 `task-9/firms.webp`): it is now one of the family. It has the same near plate and head (an `h1`, then figures in the mono over display labels), the same section heads (a name, a rule, then what the section is read by), and the same row rhythm (designator in corner ticks, meta line in amber, a 22 px headline, readouts, then Firms' own balance instrument in the shared column). The pins sit on the firms' towers. Newsreader and Plex are gone, and the only colour on it is the tokens'. What is its own is the beam.
+
+### Round 1
+
+- **The beam did not read.** Today's beam was drawn at its share of the week's length, which came to 19%: about 120 px with four empty cells. That was the signature, and it was unreadable. Fix: every period's beam runs the full width, with its total in credits at its end. Recorded in rulings.md.
+- **The narrow segments named nothing.** Fix: a pinned payer's segment carries its pin's number, the same number as its row's designator and its tower's tag. A segment over 7% also shows its credits, and one over 14% shows its name as well.
+- **The head did not fold when scrolled.** A `:focus-within` rule kept the head open because the sheet's own close key in the head holds focus. Fix: only a keyboard-focused key in the pause keeps the head open, as the Brief does for its ranges.
+- **Smaller issues.** The slim bar ran its fourth figure off the plate, so it now carries three. A filler word "balance" sat under every positive balance, which Firms does not do, so it was removed. Hovering a row now lights its own segment of the beam, the mirror of a segment lighting its row.
+
+### Round 2
+
+- **At 1280 x 800 the five figures wrapped to two lines,** which pushed the head toward 300 px. Fix: one line at every width, the numerals clamped from 22 to 28 px. The head is now about 227 of 800 px at 1280, under Repos' 243.
+- **A mid-sized segment truncated its figure** ("02 55.…") because the number and the figure shared one line. Fix: in a figure-only segment the number stands over the figure. A segment too narrow for its words now drops them from layout, so its number centres.
+
+### Round 3 (final)
+
+What works:
+- **The beam.** The models' band in ice sits above, the amber line in the middle, and the payers below, both bands the same length to the pixel (the ui-test measures them). Kiln Brothers' 503.99 on the 30b local model is plainly most of today, and Meridian's 55.50 is the same cell on both sides. Aiming at a segment lights its row and locks its tower, and aiming at a row lights its segment.
+- **The head** holds the five figures and the two windows on the shared rangefinder: the cap bracket on the five-hour window, the hard stop struck on both, and the reset under each. Paused, a coral readout and Resume, a spend key, take one line under them (`treasury-stale.webp`).
+- **The rows** read as Firms' rows do, so a firm's balance reads the same on both screens. Kiln Brothers on the bench reads −175.40, "clock held, 72 h", in its tone.
+- **Now** is one readout row on a set-back plate, and the daily report keeps its text, headings and tables in the screen's two faces.
+
+Weaknesses left:
+1. Payers under about 2% of the period (Quickset's 7.20 and Sparrow's 2.40 today) are slivers with no number. Their rows below name them, and hovering a sliver still locks its tower. A minimum width would break the beam's one promise, that both bands are the same length in the same units.
+2. The model band names only the models over 14% of the period. The rest say themselves through their tooltips and the band's reading in words. A legend would add a second list of models, which is what the old screen's model table was.
+3. The rows are as tall as Firms' (about 170 px), so only four payers show under the beam at 1600 x 1000. That is the uniform rhythm, and it is kept.
+
+## Task 7
+
+Stills: `stills/task-7/`, from `tools/redesign-screens.ts stills school` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are `school.webp`, `-scrolled`, `-overview`, `-1280`, `-reduced-motion`, `-hover`, `-closed`, `school-hover-dome.webp` (the pointer on the master's row), `school-net.webp` and `school-voyage.webp`. Rounds 1 and 2 are kept in `round1/` and `round2/`.
+
+Set beside Treasury (`task-5/treasury.webp`), Firms and Jobs: it is one of the family. It has the same near plate and head (an `h1`, then five figures on one line), the same folded slim bar, the same section heads (a name, its count, a rule, then a look key), the same row rhythm (designator in corner ticks, a meta line, a display headline, mono readouts), and pins on its subjects. Newsreader and Plex are gone from the whole sheet, pages included. What is its own is the net map: the six nets in two columns of three round the master, each net's labels as an arc on its ring, trusted nets lit amber with lit feeds, a trained net in the bench's ink, thin ones quiet, the master's 0.92 at the centre.
+
+### Round 1
+
+- **At 1280 the master's figure sat over its key.** The circle shrinks with the region, but the 22 px figure did not, so "0.92" overlapped "agreement". Fix: the figure is sized to the circle (0.42 of its radius, 12 to 24 px), and the name, figure and key are spaced by the radius.
+- **The kinds of work were noisy.** Each kind's run repeated the label "Last 50, every repo" under a 20 px count, four times over, and the master's section ran past two screens. Fix: a kind's one run sits on one line with its count small. The grants keep both scales at full size, because there the two runs are the evidence.
+
+### Round 2
+
+- **The training's log was twenty full rows.** Each train took about 92 px, with a date, a headline and readouts on three lines, so the gate scrolled away from its trains. Fix: a train is one line: when, what, then its state, how long it ran and its credits. Twenty now fit under the gate in one screen (`school-scrolled.webp`).
+
+### Round 3 (final)
+
+What works:
+- **The map** reads at a glance: three trusted, one benched (Router), two thin, each net's labels on its ring, and the master's agreement at the centre. Its box is the 3D view's and does not move: the ui-test measures it the same before and after a school event at 1600 and at 1280. Hovering a net lights its row and locks the dome through the shell. Hovering a row lights its net.
+- **The pins** stand on the campus: the observatory carries the six nets and the master ("01 +6"), the library the voyages and the graduate's fallback, the clock tower the training, plus the arenas' districts and Ada Quarry's tower. Hovering the master's row locks the observatory with the row's own number, 07 (`school-hover-dome.webp`).
+- **The rows** are headlines and figures. Every sentence (a thin net's cause, the suspended grant's reason, the voyage's last run) is behind its section's Why, and the first sentence is also the headline's hover.
+
+Weaknesses left:
+1. The gate's rangefinder reads 102% on the sample economy, which trains more than its five-hour window holds in a week (the sample's trains run outside the window). With no cap it shows no "over" word. That is what the data says.
+2. The net, voyage and graduate pages are the old ledger in the new faces (`school-net.webp`). Their section heads still slant and their tables are the old grid. Task 8 rebuilds them.
+3. The net readouts say "78/40 labels" for a net with more labels than it needs. That is the contract's reading (Task 6), and the arc is full.
+
+## Task 8
+
+Stills: `stills/task-8/`, from `tools/redesign-screens.ts stills school` on the redesign harness (port 4789, a scratch home), under the GPU lock. The finals are the School screen's set again plus `school-net.webp` (the master's page), `school-voyage.webp` (the sailing voyage) and `school-graduate.webp` (Ada Quarry), a still the tool now takes too. Rounds 1 and 2 are kept in `round1/` and `round2/`.
+
+Set beside the School screen (`task-7/school.webp`) the pages are the same screen: the same head (the trail, an `h1`, then the subject's readouts as figures on one line), the same section heads (a name, its count, a rule, Why), the same rows (a designator in corner ticks, a meta line, a display headline, mono readouts) and the same lock. Task 7's `school-net.webp` and `school-voyage.webp` were the old ledger in the new faces: slanted italic section heads, a four-column grid, the sentence under the title. All of that is gone. The sentence is now the title's hover and the first section's Why. The plate of a net's versions stays as the page's instrument, redrawn in the os inks.
+
+### Round 1
+
+- **Every version row carried its own small plate** under its readouts: its interval against its baseline on a 0 to 0.3 scale, 260 px wide. That is the plate above, drawn five times smaller. Fix: the rows are headline and figures only, and the versions' plate above draws the intervals once.
+- **The graduate's agent row read backwards:** "mlx:grad-qwen25c7-1 served as", a model id set as a figure with its key after it. Fix: "served as mlx:grad-qwen25c7-1" moves to the meta line, and the row's headline is the agent's name as a link.
+- **Generations not yet reached, and genomes not yet raced, were stroked in the miss's ink** (the tick strip's `off`), a warm red on a voyage that is simply still sailing. Fix: on School a generation's hollow ticks are dim. They are what is still to come, not a miss. This also fixes the ledger's voyage rows.
+
+### Round 2
+
+- **The gate said its hours twice:** "35 h window a week" as a readout, and "of 35 h" on the rangefinder's reading (Task 7's minor, taken here). Fix: the readout goes, and the rangefinder reads "102% of 35 h over".
+- **A sailing voyage opened on "One generation scored so far; a plate needs two."** That is a sentence about a missing chart, in the first place he reads. Each generation's ticks already say how far it has raced. Fix: before two generations are scored, there is no plate and no sentence. A net with one version keeps its line, because its single row cannot show a trend.
+- Considered and declined: putting the master's Agreement section above its Versions. The agreement is already the master page's third figure, and every net page leads with its versions, so the pages stay uniform.
+
+### Round 3 (final)
+
+What works:
+- **The head carries the claim:** each page's figures are its readouts. A net shows its labels, its score held out (lit when trusted), the master's agreement, its baseline, and its version trusted or not. A voyage shows its generation, runs, champion, credits and state. A graduate shows its sealed score, its base's, the margin and the changes it was taught on.
+- **The pins:** each page pins its subject and locks it while no row is aimed at, as the page shell will (Task 14). A net locks the observatory with the current version's row as its leader. A voyage locks the library from the generation racing now, and its arena's row pins harbor-ledger's district. Ada Quarry locks her own tower. Nothing else is pinned.
+- **The trail** is the os mono, the page itself in amber, and is hidden on School itself. The `[hidden]` rule holds, and the ui-test checks it.
+- **The gate** reads "102% of 35 h over", and a school switched off shows "Turn it on in Settings" on the gate's row, not behind Why.
+
+Weaknesses left:
+1. A voyage's generation 2 lists eight "racing now" lines. Until they race, the list is long and says little. It is the data, and a sailing voyage finishes them within the night.
+2. The graduate's plate is drawn on a 0 to 1 scale, so two intervals 0.14 apart sit close together. The figures beside it carry the reading.
+3. The trail is still School's own (F14). Task 14 moves it into the shell; `pageTrail` in school.ts is the one call to repoint.
+
+## Task 11
+
+Stills: `stills/task-11/`, from `tools/redesign-screens.ts stills settings` on the redesign harness (port 4789, a scratch home, the sample keychain in front of its spawner), under the GPU lock. The finals are `settings.webp`, `-scrolled`, `-overview`, `-1280`, `-reduced-motion`, `-hover`, `-closed`, plus `settings-caps.webp` (scrolled to the governor), `settings-grant-on.webp` (a pair granted: its red designator and the red lock on its tower), `settings-api-on.webp` (the API switch on, red, with that grant still standing) and `settings-stopped.webp` (the kill switch on). Rounds 1 and 2 are kept in `round1/` and `round2/`.
+
+Set beside Treasury (`task-5/treasury.webp`) and School (`task-7/school.webp`): it is one of the family. It has the same near plate and head (the `h1`, then four figures on one line), the same folded slim bar, the same section heads (a name, its count, a rule, Why), the same row rhythm (display name, mono readouts, the control at the right), and pins only on its subjects, the autonomy pairs. Newsreader and Plex are gone from the sheet (the ui-tests check every element's face). What is its own is the governor: one usage scale across the panel, the live run on it, By day and By night struck through it, the hard stop a hard bracket the run cannot pass, and under each mark its field. Directly under it stands the authority column, one row per pair, quiet except a standing grant's designator, which is the screen's one red besides the grant keys and the API switch while on.
+
+Honestly against them: Treasury opens on its beam and School on its map, while Settings opens on the providers (the brief keeps their order), so its signature is the second thing seen. At 1600 by 1000 the governor stands on the first screen; at 1280 by 800 it does not (weakness 1).
+
+### Round 1
+
+- **The providers filled the first screen and the governor stood below the fold** (round 0 `settings.webp`). Every provider carried its "how" line, its detail sentence, its agents and (Ollama) five model chips in the open. Fix: those sentences go behind Why; a provider is a name, its readouts and its key. The six rows now take about 330 px, and the governor stands on the first screen at 1600.
+- **The governor's end stole the scale's width.** With Claude at once and Local at once in a column at its right, the scale was about 420 px across a 700 px panel. Fix: the scale runs the panel's full width, and the two strips stand at its end under it, behind a hairline.
+- **The Grant key's words were faint on its red.** market.css still set `.grant-move` (once a text button) in the light ink. Fix: its two rules go. The district page uses the same keys now (preflight F15), so it is fixed there too.
+- **Audit with and An audit may spend stood at different lefts.** Fix: both fields stand in the row's middle column, one over the other.
+
+### Round 2
+
+- **The concurrency wells stretched to their labels' width**, leaving the tick strip far from its number. Fix: a well is as wide as what it holds.
+- **A long repo name was cut beside the Grant key** ("tidewater/harbor-led…"). Fix: the repo wraps under its kind instead.
+- **The API row ran five lines with no key stored** (the switch, its words, the limit and its words on lines of their own). Fix: "a day" sits inside the limit's well, opposite the dollar sign. The switch's sentence waits behind Why, so the switch and its limit share one line.
+
+### Round 3 (final)
+
+- **The agreement figures did not line up down the authority column.** Each pair's key column took its own key's width, so 0.96 and 0.98 stood 50 px apart. Fix: the figure and key columns are fixed widths (84 px and 148 px).
+
+What works:
+- **The governor** reads at a glance: the run at 45% has passed By night (20) and stops short of By day (50), and the hard stop's bracket at 90 is the scale's one heavy mark. The fields stand under their marks, so the number and the place it sets are one thing. Typing a value moves its mark when the engine answers, and the ui-test checks the field and the mark move together. A drag across a mark sends nothing; the ui-test drags one to prove it. Claude at once and Local at once are a number and a strip of four, the slots not in use hollow in the quiet ink, not the miss's.
+- **Red means authority.** The API switch is amber off and red on (`settings-api-on.webp`); the Grant and Grant it again keys are red; a pair's designator is red only while its grant stands (`settings-grant-on.webp`: 01, with the red lock and leader on harbor-ledger's tower). Nothing else on the sheet is red: a source check holds settings.css to it, and a computed-colour scan in three ui-tests holds the page to it.
+- **Stopped is a fail readout**, in the head and on the switch's row, with a fail rule at the row's edge (`settings-stopped.webp`), never red.
+- **The privacy promises** stand in the open, word for word, in the mono at reading size, the screen's one block of prose.
+
+Weaknesses left:
+1. At 1280 by 800 the six providers fill the first screen and the governor is below the fold. Putting the governor first would cure it, but the brief keeps providers first. The rulings name the cost.
+2. Two "Grant it again" keys for the sample's two revoked pairs are the loudest things on the screen. That is the grant weight doing its job, but with more pairs taken back the authority column would read as a wall of red keys. If that happens, a revoked pair's Grant it again could wait behind the row's own hover.
+3. The API row's Replace key wraps under the key's field at 1600 when a key is stored (`settings-api-on.webp`). It still reads, but it is not aligned.
+4. The suspended pair's state is the engine's whole sentence, four lines in the warn ink. That is the contract's word; Why cannot shorten it.
+
+### Fix round 1 (after review)
+
+- **The governor now stands first**, by ruling: the governor, the authority column, then the providers. Weakness 1 above is gone: at 1280 by 800 the scale, its fields and the start of the authority column are on the first screen (`settings-1280.webp`, re-shot; the whole set is re-shot from this build).
+- **The grant keys' red is ruled the grant action's**, red at rest as the Brief's grant key is. The red scan and the CSS test now name them, apart from the two red states (the API switch while on, a standing grant's designator).
+- **Quality:** a pick on its way is no longer overwritten by a re-read. A refused pick puts the radio back to what the engine holds, so a second click retries.
+- **The engine-down check asserts the open trouble line** is visible, not just text behind Why.
+
+## Task 12: the perf gate
+
+Verdict: **pass, provisional.** With the screen open every screen is within 10% of main at both tiers (worst +3.9%, Treasury on high). City alone is within 3% (worst +1.1%). The home guard holds, and no hidden screen keeps an animation. Every screen has at least two interleaved pairs. They are provisional because Spotlight never let up. The quiet gate (no test run, no foreign headless Chrome, nothing above 50% for 10 s) never opened in 45 minutes (08:36 to 09:18), with `mds_stores` at a flat ~100% of one core the whole time. From 09:18 the gate let `mds_stores` alone through, and held every other rule. The city's own agent runs (`npm test` from `runs/*/repo`) and a `llama-server` burst still held runs back, from 09:34 to 10:13.
+
+Method: `REDESIGN_UNCAPPED=1 tools/redesign-screens.ts frames <s>` on a detached worktree of origin/main (9cbf354, which holds Stage 4) and on this branch (d4bcb12). The runs went BASE, NEW, BASE, NEW, on port 4789 with a scratch `REDESIGN_HOME`, under the GPU lock, and both trees were built first. Main's harness has only jobs, repos, firms and the palette, so BASE ran this branch's `tools/redesign-screens.ts` with School, Treasury and Settings opening on main's rows (`.net-row`, `.spend-row`, `.set-row`). Each run is 3 × 5 s per mode per tier. A cell is the median over the pairs of each run's median frame time in ms (BASE / NEW).
+
+| screen | pairs | high city | high open | medium city | medium open |
+|---|---|---|---|---|---|
+| School | 2 | 8.70 / 8.65, -0.6% | 7.75 / 7.80, +0.6% | 4.75 / 4.75, 0.0% | 4.55 / 4.55, 0.0% |
+| Treasury | 3 | 8.80 / 8.80, 0.0% | 7.70 / 8.00, +3.9% | 4.70 / 4.70, 0.0% | 4.50 / 4.50, 0.0% |
+| Settings | 3 | 8.90 / 8.90, 0.0% | 7.90 / 7.90, 0.0% | 4.70 / 4.70, 0.0% | 4.60 / 4.70, +2.2% |
+| Jobs (re-measure) | 2 | 9.05 / 9.10, +0.6% | 8.00 / 7.95, -0.6% | 4.70 / 4.65, -1.1% | 4.60 / 4.55, -1.1% |
+| Repos (re-measure) | 3 | 9.00 / 9.00, 0.0% | 8.00 / 7.90, -1.2% | 4.70 / 4.70, 0.0% | 4.60 / 4.60, 0.0% |
+| Firms (re-measure) | 2 | 8.95 / 8.95, 0.0% | 7.95 / 8.05, +1.3% | 4.70 / 4.75, +1.1% | 4.50 / 4.55, +1.1% |
+
+Pairs, NEW against BASE, city alone and open, on high and on medium:
+
+- School: 1 (-2.3, +1.3, +2.1, +2.2), 2 (+1.2, 0.0, -2.1, -2.2).
+- Treasury: 1 (0, 0, 0, 0); 2 (+4.5, +3.9, -2.1, -4.3), taken across a `llama-server` burst; 3 (-1.1, +2.6, 0, 0).
+- Settings: 1 (+3.5, -1.3, 0, +2.2), 2 (-2.2, -1.2, +2.2, +2.2), 3 (0, 0, 0, 0).
+- Jobs: 1 (+1.1, -1.2, 0, 0), 2 (0, 0, -2.1, -2.2).
+- Repos: 1 (-1.1, 0, +2.2, 0), 2 (0, -1.2, +4.3, 0), 3 (0, -1.2, 0, 0).
+- Firms: 1 (-1.1, +1.3, +2.1, +2.2), 2 (+1.1, +1.3, 0, 0).
+
+Three single pairs read city alone over 3%: Treasury 2 on high, Settings 1 on high and Repos 2 on medium. A third pair was taken for each, and each third pair came back at 0.0% city alone. The frame log reads to 0.1 ms, so one step is 1.1% on high's ~9 ms and 2.1% on medium's ~4.7 ms. A 3% gate on medium is about one step. City alone is also the same code on both trees. The branch's only city change is `campusFrame`, which runs only when a pin asks for it, and the frames tool measures city alone before any screen opens. The pins hook `city.onFrame` only while shown (`pins.ts` doHide unhooks). Settings' BASE high city alone moved 9% between its pairs (8.5 to 9.3 ms), which is load between pairs, not inside them.
+
+Load-independent checks:
+
+- With the screen hidden (back to the city, the sheet at `display: none`), `document.getAnimations()` holds 0 for the sheet's elements and 0 for the whole document, for School, Treasury, Settings, Jobs, Repos and Firms. Open, Settings runs 17 (`os-fall`, `os-breathe`, `os-turn`), Jobs 8 (with `jobs-rail-flow`), and the rest 2 (`os-fall`).
+- `PERF_TIERS=high,medium npm run perf` (PERF_PORT=4789) exits 0 and holds the home guard. High home draws 630 calls and 8.79M triangles, and medium home 514 calls and 5.45M, both with the shadow map redrawn (under 850 and 12M). Every named view holds 58 fps on both tiers (62 views).
+- **The tram LOD read fails on main too.** `UI_ONLY=close` on the origin/main worktree (9cbf354) gives "lod-400 frames differ by under 2% in mean luminance (2.65% …)". Stage 4 Task 1's 2.26% is not this branch's. It is a check that misses on main.
+
+Re-measure list for the first quiet window after merge (Spotlight idle, no agent runs): all six screens, two pairs each, under the strict gate.

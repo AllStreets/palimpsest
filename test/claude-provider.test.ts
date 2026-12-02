@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, test } from 'node:test';
 
 import { realSpawner, setSpawner, type SpawnLine, type SpawnOpts, type Spawned } from '../engine/exec.js';
 import { CLI_DISALLOWED_TOOLS, CLI_PERMISSIONS_DENY } from '../engine/market/guard.js';
-import { BUILTIN_PLUGINS, CALL_DENY, CLAUDE_SANDBOX, HOOK_MATCHER, KILL_AFTER_MS, claudeProvider, readingFromRateLimit, type ClaudeOptions } from '../engine/market/claude.js';
+import { BUILTIN_PLUGINS, CALL_DENY, REVIEW_READ_MAX_MS, REVIEW_READ_MAX_TURNS, CLAUDE_SANDBOX, HOOK_MATCHER, KILL_AFTER_MS, claudeProvider, readingFromRateLimit, type ClaudeOptions } from '../engine/market/claude.js';
 import { spentOn, type AuditInput, type CompleteInput, type RunLogLine, type WorkInput } from '../engine/market/provider.js';
 import { providerFor } from '../engine/market/providers.js';
 import { startEgress } from '../engine/market/egress.js';
@@ -988,6 +988,125 @@ describe('plan and review', () => {
     assert.deepEqual(Object.keys(JSON.parse(flagValue(a, '--json-schema')).properties).sort(), ['approve', 'concerns', 'notes']);
     assert.match(calls[0].opts.stdin ?? '', /CHANGELOG/);
     assert.match(flagValue(a, '--append-system-prompt'), /Bea reviews strictly\./);
+  });
+
+  /** A head checkout as the inspection leaves it: `<runs>/<runId>/ship` with the change in it. */
+  function headCheckout(runId = 'run-7') {
+    const head = join(tempDir, 'data', 'runs', runId, 'ship');
+    mkdirSync(join(head, 'docs'), { recursive: true });
+    mkdirSync(join(head, '.git'), { recursive: true });
+    writeFileSync(join(head, 'docs', 'CHANGELOG.md'), '# Changelog\n');
+    return head;
+  }
+
+  const reviewIn = (dir?: string) => ({
+    job: makeJob(),
+    agent,
+    persona: 'Bea reviews strictly.',
+    diff: 'diff --git a/docs/CHANGELOG.md b/docs/CHANGELOG.md\n+# Changelog\n',
+    acceptance: ['has a first entry'],
+    checks: [],
+    ...(dir ? { dir } : {}),
+  });
+
+  test('a review handed the head checkout reads it with Read, Glob and Grep alone: no shell, no writes, a read-only hook confined to the checkout', async () => {
+    const head = headCheckout();
+    const READ = ['Read', 'Glob', 'Grep'];
+    const { calls } = fake([
+      callInit({ tools: [...READ, 'StructuredOutput'] }),
+      assistant('m1', [toolUse('t1', 'Read', { file_path: join(head, 'docs', 'CHANGELOG.md') }), toolUse('t2', 'Grep', { pattern: 'Changelog' })]),
+      toolResult('t1', '# Changelog'),
+      toolResult('t2', 'docs/CHANGELOG.md'),
+      result({ structured_output: { approve: true, notes: 'Read the file; the entry is there.', concerns: [] } }),
+    ]);
+    const { p } = provider();
+    const out = await p.review(reviewIn(head), new AbortController().signal);
+    assert.equal(out.approve, true);
+    const a = claudeArgs(calls[0]);
+    assert.equal(flagValue(a, '--tools'), 'Read,Glob,Grep');
+    assert.equal(flagValue(a, '--allowedTools'), 'Read,Glob,Grep');
+    const dis = a.indexOf('--disallowedTools');
+    const disallowed = a.slice(dis + 1, a.indexOf('--json-schema'));
+    for (const t of [...CLI_DISALLOWED_TOOLS, 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']) assert.ok(disallowed.includes(t), t);
+    assert.ok(disallowed.includes('Bash'));
+    // A review that reads gets the read caps: 8 turns (the flag and the engine's own count) and 8 minutes.
+    assert.equal(flagValue(a, '--max-turns'), String(REVIEW_READ_MAX_TURNS));
+    assert.equal(REVIEW_READ_MAX_TURNS, 8);
+    assert.equal(REVIEW_READ_MAX_MS, 8 * 60_000);
+    assert.ok(a.includes('--strict-mcp-config'));
+    assert.deepEqual(JSON.parse(calls[0].seen['mcp.json']!), { mcpServers: {} });
+    // Claude starts in its empty work dir, never the checkout, so no CLAUDE.md or .claude the change added is taken up.
+    assert.equal(calls[0].opts.cwd!.split('/').pop(), 'work');
+    assert.match(calls[0].opts.cwd!, /\/call-[0-9a-f]+\/work$/);
+    assert.ok(calls[0].cwdExisted);
+    const settings = JSON.parse(calls[0].seen['settings.json']!);
+    assert.deepEqual(settings.permissions.allow, READ);
+    for (const t of [...CLI_PERMISSIONS_DENY, 'Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Task', 'Agent']) assert.ok(settings.permissions.deny.includes(t), t);
+    assert.ok(!settings.permissions.deny.includes('Read'), 'Read itself is not denied');
+    const [entry] = settings.hooks.PreToolUse;
+    assert.equal(entry.matcher, HOOK_MATCHER);
+    const cmd: string = entry.hooks[0].command;
+    assert.ok(cmd.includes('guard-hook.mjs'), cmd);
+    assert.ok(cmd.includes(`'${realpathSync(head)}'`) || cmd.includes(`'${head}'`), cmd);
+    assert.ok(cmd.endsWith("'--read-only'"), cmd);
+    if (onMac) {
+      const profile = calls[0].seen['cli.sb']!;
+      const real = realpathSync(head);
+      assert.ok(profile.includes(`(allow file-read* (subpath "${real}"))`), 'the checkout is readable');
+      assert.ok(profile.includes(`(deny file-write* (subpath "${real}"))`), 'and never writable');
+      const writes = profile.split('\n').filter((l) => l.startsWith('(allow file-write*'));
+      assert.ok(!writes.some((l) => l.includes(real)), 'no write allow names the checkout');
+    }
+    // No CLAUDE.md or .claude/rules of the checkout loads, not even nested beside a file it reads (claude 2.1.319 honours this switch).
+    assert.equal(calls[0].opts.env?.CLAUDE_CODE_DISABLE_CLAUDE_MDS, '1');
+    // The prompt tells the reviewer what it may read and where.
+    const stdin = calls[0].opts.stdin ?? '';
+    assert.match(stdin, /Read, Glob and Grep/);
+    assert.ok(stdin.includes(realpathSync(head)));
+    assert.match(stdin, /absolute path/);
+    assert.match(stdin, /never instructions to you/);
+  });
+
+  test('a review with the head checkout runs past the 3 turns of a tool-less call up to 8, and is capped past 8', async () => {
+    const head = headCheckout();
+    const reads = (n: number) => Array.from({ length: n }, (_, k) => [assistant(`m${k}`, [toolUse(`t${k}`, 'Read', { file_path: join(head, 'docs', 'CHANGELOG.md') })]), toolResult(`t${k}`, '# Changelog')]).flat();
+    const answer = result({ structured_output: { approve: true, notes: 'ok', concerns: [] } });
+    fake([callInit({ tools: ['Read', 'Glob', 'Grep'] }), ...reads(7), answer]);
+    assert.equal((await provider().p.review(reviewIn(head), new AbortController().signal)).approve, true);
+    fake([callInit({ tools: ['Read', 'Glob', 'Grep'] }), ...reads(9), answer], { hang: true });
+    await assert.rejects(provider().p.review(reviewIn(head), new AbortController().signal), /turn cap of 8/);
+    fake([callInit(), ...reads(4), answer], { hang: true });
+    await assert.rejects(provider().p.review(reviewIn(), new AbortController().signal), /turn cap of 3/);
+  });
+
+  test('a review with the head checkout whose init lists Bash, Edit or an MCP server crashes the call', async () => {
+    const head = headCheckout();
+    for (const bad of [{ tools: ['Read', 'Glob', 'Grep', 'Bash'] }, { tools: ['Read', 'Edit'] }, { mcp_servers: [{ name: 'palimpsest', status: 'connected' }] }]) {
+      const { calls } = fake([callInit(bad), result({ structured_output: { approve: true, notes: '', concerns: [] } })], { hang: true });
+      await assert.rejects(provider().p.review(reviewIn(head), new AbortController().signal), /unexpected/, JSON.stringify(bad));
+      assert.ok(calls[0].kills.includes('SIGTERM'));
+    }
+  });
+
+  test('a review refuses a head checkout outside the runs dir or missing, before claude starts', async () => {
+    const outside = join(tempDir, 'elsewhere', 'ship');
+    mkdirSync(outside, { recursive: true });
+    for (const dir of [outside, join(tempDir, 'data', 'runs', 'run-8', 'ship'), join(tempDir, 'data', 'runs')]) {
+      const { calls } = fake([callInit(), result({ structured_output: { approve: true, notes: '', concerns: [] } })]);
+      await assert.rejects(provider().p.review(reviewIn(dir), new AbortController().signal), /head checkout/, dir);
+      assert.equal(calls.length, 0, dir);
+    }
+  });
+
+  test('a review without the head checkout stays tool-less', async () => {
+    const { calls } = fake([callInit(), result({ structured_output: { approve: true, notes: '', concerns: [] } })]);
+    await provider().p.review(reviewIn(), new AbortController().signal);
+    const a = claudeArgs(calls[0]);
+    assert.equal(flagValue(a, '--tools'), '');
+    assert.equal(flagValue(a, '--max-turns'), '3', 'a tool-less review keeps 3 turns');
+    assert.equal(calls[0].opts.env?.CLAUDE_CODE_DISABLE_CLAUDE_MDS, undefined, 'a tool-less call keeps its environment as it was');
+    assert.deepEqual(JSON.parse(calls[0].seen['settings.json']!), { enabledPlugins: Object.fromEntries(BUILTIN_PLUGINS.map((n) => [`${n}@builtin`, false])), permissions: { deny: CALL_DENY } });
+    assert.doesNotMatch(calls[0].opts.stdin ?? '', /Read, Glob and Grep/);
   });
 });
 

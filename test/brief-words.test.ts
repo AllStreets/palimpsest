@@ -7,6 +7,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/brief-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import { actedLine, actionLabel, briefMeta, briefTitle, capBounds, emptyMorning, grantMoves, grantState, headFigures, itemReadouts, itemSentence, keyAria, keySum, kindWords, MOVE_LABEL, pinToneOf, sinceLine, streamWords, toneOf, usageLine, weightOf } from '../app/src/ui/brief-words.js';
 import { ACTIONS } from '../app/src/ui/brief-actions.js';
 import { LOOKS } from '../shared/brief-actions.js';
@@ -351,13 +354,11 @@ test("streamWords: the brief's own repos, figures, PR numbers and states", () =>
 });
 
 test('the words keep his voice', () => {
-  const bad = /\u2014|--|\p{Extended_Pictographic}/u;
   const at = new Date(2026, 10, 12, 9, 14).toISOString();
-  for (const a of ALL) {
-    assert.doesNotMatch(actionLabel(a), bad, a);
-    assert.doesNotMatch(actedLine(item({ tier: 'low', acted: { action: a, at } }), 60), bad, a);
-  }
-  for (const d of [21, 20, 12]) for (const first of [true, false]) assert.doesNotMatch(sinceLine(new Date(2026, 10, d, 6, 40).toISOString(), '2026-11-21', first), bad);
+  const said: string[] = [];
+  for (const a of ALL) said.push(actionLabel(a), actedLine(item({ tier: 'low', acted: { action: a, at } }), 60));
+  for (const d of [21, 20, 12]) for (const first of [true, false]) said.push(sinceLine(new Date(2026, 10, d, 6, 40).toISOString(), '2026-11-21', first));
+  assertVoice(said, 'brief-words');
 });
 
 test('a pin is red for an open autonomy ask and quiet once it is settled', () => {
@@ -370,4 +371,9 @@ test('a merged row with nothing paid shows merged and no sum', () => {
   const r = itemReadouts(item({ kind: 'merged', figures: { kind: 'merged', paid: 0 } as BriefFigures }), names);
   assert.equal(r[0].v, 'merged');
   assert.ok(!r.some((x) => x.k === 'cr'));
+});
+
+test('every string brief-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  assertVoice(words, 'brief-words');
 });

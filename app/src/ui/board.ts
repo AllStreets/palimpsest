@@ -154,6 +154,7 @@ const STAGE_WORDS: Record<RunStage, string> = {
   working: 'Working',
   inspecting: 'With the inspectors',
   shipping: 'Opening the pull request',
+  'awaiting-reviewer': 'Checks passed, waiting for a reviewer',
   waiting: 'Waiting on you',
   done: 'Done',
 };
@@ -166,6 +167,11 @@ export function stageOf(j: Job, stage: RunStage | null): string {
 
 /** The live stages in order, for the small ticks beside a running job. */
 export const LIVE_STAGES: RunStage[] = ['preparing', 'installing', 'working', 'inspecting', 'shipping'];
+
+/** The tick a stage lights on the live strip: a change waiting for a reviewer is still at inspection. */
+export function stripStage(stage: RunStage | null): RunStage | null {
+  return stage === 'awaiting-reviewer' ? 'inspecting' : stage;
+}
 
 /** Highest expected value first; ties to the lower price, then the higher calibrated chance, then the earlier bid (the award's own rule). */
 export function bidOrder(bids: Bid[]): Bid[] {

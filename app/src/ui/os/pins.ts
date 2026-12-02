@@ -1,6 +1,6 @@
 /**
  * The city pins and the lock-on (Task 10): while a screen is open over the city, one set of labels names the
- * towers. Each subject with items waiting (a district, a floor, a firm's tower or an agent's: subject.ts) gets a
+ * towers. Each subject with items waiting (a district, a floor, a firm's tower, an agent's or a campus building: subject.ts) gets a
  * numbered amber pin over it; every other standing district gets a quiet one, a small tick and its name, dim, never
  * numbered and never lifted (unless the screen asks for none: `quiet: false`). The active item (the hovered
  * or focused row, or else the first target, which the caller decides) gets a lock round its tower and a leader
@@ -170,7 +170,7 @@ const quietName = (at: string): string => {
   const repo = s?.kind === 'repo' ? s.repo : at;
   return repo.split('/').pop() || repo;
 };
-/** Whether a target's key can stand without being a standing district: a floor, a firm or an agent (framed or not). */
+/** Whether a target's key can stand without being a standing district: a floor, a firm, an agent or a campus building (framed or not). */
 const placeable = (at: string): boolean => {
   const s = parseSubject(at);
   return !!s && s.kind !== 'repo';
@@ -257,6 +257,8 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
   let panelLeft = 0;
   let paneTop = 0;
   let paneLeftWritten = -1;
+  /** The count the telemetry shows now (it opens on "track 00"). */
+  let trackWritten = 0;
   let teleBox: Box | null = null;
   let rowY: number | null = null;
 
@@ -363,11 +365,21 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     set.replaceChildren(...next.map((p) => p.el));
     pins = next;
     cands = next.map((p) => p.cand);
-    let tracked = 0;
-    for (const [, ts] of waiting) tracked += ts.length;
-    tele.textContent = `track ${pad2(tracked)}`;
+    writeTrack();
     framesDirty = true;
     drawActive();
+  }
+
+  /**
+   * The telemetry: the items on pins placed on a tower, never one whose subject has no frame (stage 5 Task 1). A
+   * pin is framed once its frame is read, after a build; written only when the count changes.
+   */
+  function writeTrack(): void {
+    let n = 0;
+    for (const pin of pins) if (!pin.quiet && pin.frame) n += pin.targets.length;
+    if (n === trackWritten) return;
+    trackWritten = n;
+    tele.textContent = `track ${pad2(n)}`;
   }
 
   /** The lock's words and colour, and its brackets closing in, when the active item changes. */
@@ -554,6 +566,7 @@ export function createPins(parent: HTMLElement, panel: HTMLElement, scroller: HT
     }
 
     // Writes.
+    writeTrack();
     if (paneLeftWritten !== view.left) {
       paneLeftWritten = view.left;
       root.style.setProperty('--os-pane-left', `${view.left}px`);

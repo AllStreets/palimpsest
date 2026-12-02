@@ -2,6 +2,9 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+
+import * as voiceOf from '../app/src/ui/time-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
 import { windowNowPct } from '../shared/market-rules.js';
 import { clock, resetWords } from '../app/src/ui/time-words.js';
 import * as treasuryWords from '../app/src/ui/treasury-words.js';
@@ -54,4 +57,12 @@ test('no screen keeps a clock of its own: no 12 hour format, no locale time stri
     assert.doesNotMatch(src, /hour:\s*'numeric'|hour12|toLocaleTimeString|getHours\(\)\)?\.padStart|\$\{d\.getHours\(\)\}:/, `${f} formats a time itself`);
     assert.doesNotMatch(src, /new Date\([^)]*\)\.toLocaleString\(/, `${f} prints a raw locale date and time`);
   }
+});
+
+test('every string time-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  // Its sentences: a reset today, tomorrow, later in the week, past, and none on record.
+  for (const h of [-1, 2, 26, 75]) words.push(voiceOf.resetWords(sec(NOW + h * 3_600_000), NOW));
+  words.push(voiceOf.resetWords(null, NOW), voiceOf.clock(NOW));
+  assertVoice(words, 'time-words');
 });

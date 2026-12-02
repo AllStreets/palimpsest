@@ -48,6 +48,16 @@ export function reviewWindow(model: string): number {
 
 export const TOO_LARGE = 'too large to review';
 
+/**
+ * Refusals that clear only when he acts, never with time: no usage reading
+ * at all (he has not opened Claude Code since the city started) and the
+ * Anthropic API backend switched off. A review turned away only for these
+ * is not worth waiting for.
+ */
+export function lastingRefusal(r: { reason: string; detail: string }): boolean {
+  return (r.reason === 'stale' && r.detail === 'No usage reading yet.') || (r.reason === 'cap' && r.detail === 'The Anthropic API backend is off.');
+}
+
 /** A model call that may not have read the whole prompt (ollama.ts `TooLargeError`): never a verdict. */
 export function isTooLarge(err: unknown): boolean {
   return !!err && typeof err === 'object' && (err as { tooLarge?: unknown }).tooLarge === true;
@@ -186,6 +196,16 @@ export function reviewerCandidates(run: Pick<Run, 'firmId'>): Agent[] {
 }
 
 /**
+ * The reviewers who could read a diff of `chars` characters, in the order a
+ * review tries them: the candidates whose window holds it whole, Claude
+ * reviewers first when `preferClaude` (a push-mode repo).
+ */
+export function reviewOrder(run: Pick<Run, 'firmId'>, chars: number, preferClaude = false): Agent[] {
+  const fitting = reviewerCandidates(run).filter((a) => chars <= reviewWindow(a.model));
+  return preferClaude ? [...fitting.filter((a) => claudeReviewed(a.model)), ...fitting.filter((a) => !claudeReviewed(a.model))] : fitting;
+}
+
+/**
  * The reviewer for `run`: the best candidate whose model can take a review
  * call now. With the run's `lease`, "can" means a review sub-lease is
  * granted (it is released at once); without one, that the treasury would
@@ -228,6 +248,15 @@ export interface ReviewOutcome {
   usage: Usage;
   /** Credits the city was charged for the review calls. */
   credits: number;
+  /**
+   * Set when nobody read the change only because every reviewer who could was
+   * turned away for now (a budget pause, the school's hold on the local slot,
+   * no slot free) and no call went out: why, in words. The inspection may wait
+   * for a reviewer instead of ending inconclusive. Absent when the review
+   * cannot be had by waiting (no other firm, a diff too large for every
+   * window, a call that failed).
+   */
+  waitFor?: string;
 }
 
 /** What the reviewer is told of a preexisting check that shows no new failures (inspect.ts compareTestCheck). */
@@ -255,8 +284,10 @@ export function checksForReviewer(checks: CheckResult[]): CheckResult[] {
  * `preferClaude` (a push-mode repo, where only a Claude review lets a change
  * merge itself) tries the Claude reviewers first, in rank order; one whose
  * sub-lease is refused (the pool paused or full) gives way to the rest.
+ * `dir` is the head checkout the checks ran in, handed on for a reviewer
+ * whose backend can read it (claude.ts).
  */
-export async function review(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: { unfound?: Unfound[]; preferClaude?: boolean } = {}): Promise<ReviewOutcome> {
+export async function review(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: { unfound?: Unfound[]; preferClaude?: boolean; dir?: string } = {}): Promise<ReviewOutcome> {
   const started = Date.now();
   const unfound = (pre.unfound ?? []).slice(0, MAX_UNFOUND);
   // The engine's own findings stand in the verdict whatever the reviewer answers.
@@ -268,8 +299,11 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   let tooLarge = false;
   const shown = checksForReviewer(checks);
   const candidates = reviewerCandidates(run);
-  const fitting = candidates.filter((a) => diff.length <= reviewWindow(a.model));
-  const fits = pre.preferClaude ? [...fitting.filter((a) => claudeReviewed(a.model)), ...fitting.filter((a) => !claudeReviewed(a.model))] : fitting;
+  const fits = reviewOrder(run, diff.length, pre.preferClaude);
+  // Reviewers turned away for now, each with why: a budget pause, the school's hold, no slot free.
+  const refused: string[] = [];
+  // Whether any of them was turned away for a reason that passes on its own.
+  let passing = false;
   if (candidates.length && fits.length === 0) {
     const widest = Math.max(...candidates.map((a) => reviewWindow(a.model)));
     return {
@@ -294,6 +328,8 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
     const sub = lease.sub('review', a.model, REVIEW_ESTIMATE);
     if (!('signal' in sub)) {
       problems.push(`${a.id}: ${sub.reason.detail}`);
+      refused.push(`${a.name} (${a.firmId}): ${sub.reason.detail}`);
+      if (!lastingRefusal(sub.reason)) passing = true;
       continue;
     }
     tries++;
@@ -306,7 +342,7 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
     // The reviewer goes to the site, and home once it has read the change.
     startTrip(a, 'inspect', job.id, whereIs(a), siteOf(run.repo));
     try {
-      const out = await provider.review({ job, agent: a, persona: a.persona, diff, acceptance: job.acceptance, checks: shown, ...(unfound.length ? { unfound } : {}) }, sub.signal);
+      const out = await provider.review({ job, agent: a, persona: a.persona, diff, acceptance: job.acceptance, checks: shown, ...(unfound.length ? { unfound } : {}), ...(pre.dir ? { dir: pre.dir } : {}) }, sub.signal);
       const u = cleanUsage(out.usage);
       usage = add(usage, u);
       bill(u, 0);
@@ -335,7 +371,11 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   }
   const why = problems.length ? ` (${problems.join('; ')})` : '';
   const lead = tooLarge ? `The change is ${TOO_LARGE}: a reviewer's prompt filled its context, so it may not have read the change. ` : '';
+  // Only refusals, and no call out: each of those reasons passes (the window resets, the school's hours end, a slot frees).
+  // A refusal that only he can clear (lastingRefusal) is not one to wait for; one that passes beside it is.
+  const waitFor = tries === 0 && passing ? `Every reviewer who could read the change was busy or paused. ${refused.join(' ')}`.slice(0, 2000) : undefined;
   return {
+    ...(waitFor ? { waitFor } : {}),
     result: { name: 'review', status: 'fail', detail: [`${lead}No reviewer from another firm could review the change${why}.`, ...found].join('\n').slice(0, 4000), durationMs: Date.now() - started, logPath: null, testsRun: null },
     reviewerAgentId: null,
     reviewerFirmId: null,

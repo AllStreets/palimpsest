@@ -1,3 +1,4 @@
+import { NEW_AGENT_OVERCLAIM, OVERCLAIM_WINDOW, OWN_RECORD_WEIGHT } from '../../../shared/market-rules';
 import type { Agent, AgentDetail, FirmView, Job, RunView } from '../../../shared/types';
 import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
@@ -42,8 +43,8 @@ const RUNS_SHOWN = 12;
  * it; its design as the genome fields read (model, tools, workflow shape,
  * memory); its lineage (where it came from, its parents and children as
  * links); its tower floor by floor, listed as the inspector lists a tower;
- * its runs; and the calibration of its firm, which every bid it makes is
- * trimmed by. Follow and Ride up open the city on it.
+ * its runs; and its own calibration, which every bid it makes is trimmed
+ * by, with its firm's books. Follow and Ride up open the city on it.
  */
 export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): AgentPage {
   const sheet = detailSheet(parent, 'agentpage', opts.onDismiss);
@@ -324,22 +325,23 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
 
   function calibrationSection(d: AgentDetail): HTMLElement {
     const sec = el('section', 'detail-sec agent-calibration');
-    const r = d.reputation;
+    const c = d.calibration ?? null;
     const firm = d.firm ? cleanText(d.firm.name, 80) : d.agent.firmId;
-    sec.append(secHead('Its firm’s calibration', d.firm ? pageLink('cal-firm', firm, 'firm', d.firm.id) : firm));
-    if (!r) {
-      sec.append(el('p', 'detail-quiet', 'Its firm has no record.'));
+    const first = d.agent.name.split(' ')[0];
+    sec.append(secHead('Its calibration', d.firm ? pageLink('cal-firm', firm, 'firm', d.firm.id) : firm));
+    if (!c) {
+      sec.append(el('p', 'detail-quiet', `${first} has no record.`));
       return sec;
     }
     const said = 0.8;
-    const trimmed = Math.round(said * (1 - r.overclaim) * 100);
+    const trimmed = Math.round(said * (1 - c.overclaim) * 100);
     sec.append(
       el(
         'p',
         'cal-said',
-        r.samples
-          ? `${firm} has had ${plural(r.samples, 'bid')} resolved. When ${d.agent.name.split(' ')[0]} says it is 80% sure, the city reckons ${trimmed}%${r.overclaim > 0 ? `: the firm has claimed ${Math.round(r.overclaim * 100)} points more than its record shows` : ', since the firm’s record bears out what it claims'}.`
-          : `${firm} has no resolved bids yet, so every claim it makes is trimmed by ${Math.round(r.overclaim * 100)}% until its record says otherwise.`,
+        c.samples === 0
+          ? `${first} has no bids resolved yet, so every claim is trimmed by ${Math.round(NEW_AGENT_OVERCLAIM * 100)}% until the record says otherwise. ${firm}’s record is not charged to ${first}.`
+          : `${first} has had ${plural(c.samples, 'bid')} resolved. When ${first} says 80% sure, the city reckons ${trimmed}%${c.overclaim > 0 ? `, a trim of ${Math.round(c.overclaim * 100)} points` : `, since ${first}’s record bears out what is claimed`}.${c.samples < OVERCLAIM_WINDOW ? ` Until there are ${OVERCLAIM_WINDOW}, the record is weighed with a new agent’s ${Math.round(NEW_AGENT_OVERCLAIM * 100)}% trim, counted as ${OWN_RECORD_WEIGHT} more bids.` : ''}`,
       ),
     );
     if (d.firm) {
@@ -348,6 +350,9 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
       bal.append(`${firm} holds `, el('span', 'agent-firm-bal-num', money(d.firm.balance)), ' credits.');
       sec.append(bal);
     }
+    const r = d.reputation;
+    if (!r) return sec;
+    // The firm's own record, as its page reads it.
     const ms = el('dl', 'standing-measures cal-measures');
     for (const m of measures(r)) {
       const row = el('div', `measure m-${m.key}`);
@@ -457,7 +462,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     slots.design(JSON.stringify([d.genome, a.bidsOn, a.maxTurns, a.capability]), () => designSection(d));
     slots.lineage(JSON.stringify([a.lineage, d.lineage.parents.map((x) => x.id), d.lineage.children.map((x) => x.id)]), () => lineageSection(d));
     slots.school(JSON.stringify([d.school, firms.map((f) => [f.id, f.name, f.agents.map((x) => [x.id, x.name])])]), () => schoolSection(d));
-    slots.calibration(JSON.stringify([d.reputation, d.firm?.name, d.firm?.balance]), () => calibrationSection(d));
+    slots.calibration(JSON.stringify([d.calibration, d.reputation, d.firm?.name, d.firm?.balance]), () => calibrationSection(d));
     slots.tower(JSON.stringify([d.tower, d.towerFirmId, firms.length, d.runs.map((r) => r.inspectionId)]), () => towerSection(d));
     slots.runs(JSON.stringify([d.runs.map((r) => [r.id, r.outcome, r.stage, r.progress.credits]), jobs.size, allRuns]), () => runsSection(d));
   }

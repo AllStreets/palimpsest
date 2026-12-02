@@ -6,8 +6,14 @@
  */
 import { pctFor } from '../../../shared/credits.js';
 import { AGREE, LORA, NET_MIN, SEALED_USES, SURVIVE_DAYS } from '../../../shared/school-rules.js';
-import type { Agreement, GateState, Grant, Interval, JobSchool, NetCard, NetName, Prediction, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
+import type { Agreement, ArenaInfo, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, NetVersion, Prediction, SchoolSettings, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
+import type { SchoolView } from '../api.js';
+import type { SCHOOL_SECTIONS } from '../router.js';
+import { cleanText } from './board.js';
 import { ago, plural } from './controls.js';
+import type { Readout } from './os/readout-model.js';
+import type { CampusPart } from './os/subject.js';
+import type { Tone } from './os/tokens.js';
 import { shortDate } from './story.js';
 import { clock } from './time-words.js';
 
@@ -271,8 +277,16 @@ function sailingPulse(v: VoyageView, ctx?: { now: number; gateOpen: boolean }): 
   const sailed = last - Date.parse(v.startedAt);
   const rate = v.runs.done > 0 && sailed >= 10 * 60_000 ? `, about ${Math.max(1, Math.round((v.runs.done / sailed) * 3_600_000))} runs an hour` : '';
   const ran = ` Last run ${ago(last, ctx.now)}${rate}.`;
-  const stuck = ctx.gateOpen && ctx.now - last > STUCK_MINUTES * 60_000;
-  return stuck ? `${ran} It looks stuck: nothing has finished in over ${STUCK_MINUTES} minutes and the gate is open.` : ran;
+  return looksStuck(v, ctx.now, ctx.gateOpen) ? `${ran} It looks stuck: nothing has finished in over ${STUCK_MINUTES} minutes and the gate is open.` : ran;
+}
+
+/**
+ * The one stuck rule, for the line and the readouts alike: a voyage whose last run finished over STUCK_MINUTES ago
+ * while the gate is open. Without a timestamp nothing says it is stuck.
+ */
+function looksStuck(v: VoyageView, now: number, gateOpen: boolean): boolean {
+  const last = v.lastRunAt ? Date.parse(v.lastRunAt) : NaN;
+  return !Number.isNaN(last) && gateOpen && now - last > STUCK_MINUTES * 60_000;
 }
 
 /** A voyage in one line: how far it has sailed, or why it waits, or what its champion claims. */
@@ -431,4 +445,348 @@ export function graduatedLine(g: { examples: number; arenas: string[] }, arenas:
   });
   const where = raced.length ? `, and raced sealed on ${raced.length === 1 ? raced[0] : `${raced.slice(0, -1).join(', ')} and ${raced.at(-1)}`}` : '';
   return `Taught on ${plural(g.examples, 'verified change')}${where}.`;
+}
+
+// ---------------------------------------------------------------- the rebuilt screen (screens redesign stage 5, Task 6)
+
+/** The school's sections as the screen heads them, one or two words each (moved here from school.ts). */
+export const SECTION_TITLE: Record<(typeof SCHOOL_SECTIONS)[number], string> = {
+  nets: 'The nets',
+  master: 'The master',
+  arenas: 'Arenas',
+  voyages: 'Voyages',
+  graduates: 'Graduates',
+  training: 'Training',
+};
+
+const finiteOr0 = (n: number): number => (Number.isFinite(n) ? n : 0);
+const trustedOf = (v: SchoolView): number => v.nets.filter((n) => n.status === 'trusted').length;
+const sailingOf = (v: SchoolView): number => v.voyages.filter((x) => x.status === 'sailing' && !x.queued).length;
+/** The master's agreement with him, as its current version reports it beside its Brier; null before one does. */
+const agreementOf = (v: SchoolView): number | null => {
+  const a = v.nets.find((n) => n.net === 'master')?.current?.agreement?.value;
+  return typeof a === 'number' && Number.isFinite(a) ? a : null;
+};
+
+/**
+ * Seconds trained over the last seven days: the engine's own figure (trainedSince, every train counted), the one the
+ * treasury reads, never a sum of the trains the school lists (Task 6 review). Seconds it could not count are none.
+ */
+const weekSeconds = (v: SchoolView): number => Math.max(0, finiteOr0(v.trainedSeconds ?? 0));
+
+/** The head's figures: nets trusted of seven, the master's agreement, voyages sailing, graduates, hours trained this week. */
+export function schoolFigures(v: SchoolView, now = Date.now()): Array<{ value: string; label: string; tone?: Tone | 'hot' }> {
+  const trusted = trustedOf(v);
+  const agreement = agreementOf(v);
+  const sailing = sailingOf(v);
+  const grads = v.graduates.length;
+  return [
+    { value: `${trusted} of ${v.nets.length}`, label: 'nets trusted', ...(trusted ? {} : { tone: 'quiet' as const }) },
+    agreement === null ? { value: 'none', label: "master's agreement", tone: 'quiet' } : { value: fixed(agreement), label: "master's agreement" },
+    { value: String(sailing), label: sailing === 1 ? 'voyage sailing' : 'voyages sailing', ...(sailing ? {} : { tone: 'quiet' as const }) },
+    { value: String(grads), label: grads === 1 ? 'graduate' : 'graduates', ...(grads ? {} : { tone: 'quiet' as const }) },
+    v.settings.enabled ? { value: hoursText(weekSeconds(v)), label: 'trained this week' } : { value: 'off', label: 'school', tone: 'quiet' },
+  ];
+}
+
+const NODE_TONE: Record<NetCard['status'], Tone> = { trusted: 'ok', trained: 'benched', untrained: 'quiet', thin: 'quiet' };
+
+/**
+ * A net as the map draws it: its label, how full its labels are (`labels / needs`, held to 0..1; a net that needs
+ * none has no fill to show), its tone (trusted lit, a trained net that does not yet beat its baseline benched, the
+ * rest quiet) and whether it is trusted.
+ */
+export function netNode(card: NetCard): { net: NetName; label: string; fill: number; tone: Tone; trusted: boolean } {
+  const fill = card.needs > 0 ? Math.max(0, Math.min(1, finiteOr0(card.labels) / card.needs)) : 0;
+  return { net: card.net, label: NET_LABEL[card.net] ?? cleanText(card.net, 40), fill, tone: NODE_TONE[card.status] ?? 'quiet', trusted: card.status === 'trusted' };
+}
+
+/**
+ * A net's row as figures: its labels of what it needs, its score with the interval once it has a version, and that
+ * version. Its reason and cause never stand here: they wait behind Why (netLine says them).
+ */
+export function netReadouts(card: NetCard): Readout[] {
+  const out: Readout[] = [{ v: `${finiteOr0(card.labels)}/${card.needs || NEEDS}`, k: 'labels', ...(card.status === 'thin' ? { tone: 'quiet' as const } : {}) }];
+  const cur = card.current;
+  if (cur) {
+    out.push({ v: fixed(cur.score.value), k: `${METRIC_WORD[cur.metric]} ${fixed(cur.score.lo)} to ${fixed(cur.score.hi)}`, ...(card.status === 'trusted' ? { tone: 'ok' as const } : {}) });
+    out.push({ v: `v${cur.version}`, k: 'version' });
+  }
+  return out;
+}
+
+/** A voyage's state, the stuck rule voyageLine uses included (preflight F4). */
+function voyageState(v: VoyageView, now: number, gateOpen: boolean): Readout {
+  if (v.queued) return { v: 'queued', tone: 'quiet' };
+  switch (v.status) {
+    case 'sailing':
+      return looksStuck(v, now, gateOpen) ? { v: 'stuck', tone: 'warn' } : { v: 'sailing', tone: 'ok' };
+    case 'paused':
+      return { v: 'paused', tone: 'benched' };
+    case 'capped':
+      return { v: 'capped', tone: 'warn' };
+    case 'failed':
+      return { v: 'failed', tone: 'fail' };
+    case 'done':
+      return { v: 'done', tone: v.claim ? 'ok' : 'quiet' };
+  }
+}
+
+/**
+ * A voyage's row as figures: its generation of generations, its champion's score once it has one (sealed when it
+ * raced sealed, else its own mean), and its state.
+ */
+export function voyageReadouts(v: VoyageView, now: number, gateOpen: boolean): Readout[] {
+  const out: Readout[] = [{ v: `${v.generation}/${v.of}`, k: 'generation' }];
+  if (v.champion) {
+    if (v.sealed) out.push({ v: fixed(v.sealed.value), k: 'champion, sealed' });
+    else {
+      const own = v.scores.find((s) => s.genome === v.champion?.genome && s.scored !== false);
+      if (own) out.push({ v: fixed(own.mean), k: 'champion' });
+    }
+  }
+  out.push(voyageState(v, now, gateOpen));
+  return out;
+}
+
+/** A graduate's row as figures: its sealed score, and what it beat its base by with the interval. */
+export function graduateReadouts(g: Graduate): Readout[] {
+  return [
+    { v: fixed(g.sealed.value), k: 'sealed' },
+    { v: diffText(g.vsBase), k: 'against its base', ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) },
+  ];
+}
+
+/** A campus pin's figure: the dome its nets trusted, the library its voyages and graduates, the clock its hours this week. */
+export function schoolPinFigure(part: CampusPart, v: SchoolView, now = Date.now()): string {
+  switch (part) {
+    case 'dome':
+      return `${trustedOf(v)} of ${v.nets.length} trusted`;
+    case 'library': {
+      const sailing = sailingOf(v);
+      const grads = v.graduates.length;
+      if (!sailing && !grads) return 'none sailing';
+      return [sailing && `${sailing} sailing`, grads && plural(grads, 'graduate')].filter(Boolean).join(', ');
+    }
+    case 'clock':
+      return v.settings.enabled ? `${hoursText(weekSeconds(v))} this week` : 'school off';
+  }
+}
+
+/** The most words the stream carries. */
+const STREAM_MAX = 24;
+
+/** The stream under the screen: the nets trusted, the master's agreement, each voyage sailing and its generation, the graduates, the hours. */
+export function streamWords(v: SchoolView, now = Date.now()): string[] {
+  const agreement = agreementOf(v);
+  const voyages = v.voyages.filter((x) => x.status === 'sailing' && !x.queued).flatMap((x) => {
+    const full = cleanText(x.repo ?? x.arena, 120);
+    return [cleanText(full.split('/')[1] ?? full, 60), `gen ${x.generation}/${x.of}`];
+  });
+  const hours = v.settings.enabled ? ['Trained', hoursText(weekSeconds(v))] : ['School', 'off'];
+  return ['Nets', `${trustedOf(v)} of ${v.nets.length} trusted`, 'Master', agreement === null ? 'none' : fixed(agreement), ...voyages, 'Graduates', String(v.graduates.length), ...hours].filter((w) => /\w/.test(w)).slice(0, STREAM_MAX);
+}
+
+// ---------------------------------------------------------------- the rows on the shell (screens redesign stage 5, Task 7)
+
+/** The campus's buildings as their pins name them. */
+export const CAMPUS_NAME: Record<CampusPart, string> = { dome: 'Observatory', library: 'Library', clock: 'Clock tower' };
+
+/** A kind of his work as figures: the master's rate with its interval and whether it is enough; or plainly why none. */
+export function kindReadouts(a: Agreement): Readout[] {
+  if (a.skewed) return [{ v: 'not offerable', tone: 'quiet' }];
+  if (a.rows === 0) return [{ v: 'none yet', k: 'decisions', tone: 'quiet' }];
+  const out: Readout[] = [];
+  if (a.rate) out.push({ v: fixed(a.rate.value), k: `agreed, ${fixed(a.rate.lo)} to ${fixed(a.rate.hi)}` });
+  out.push(a.eligible ? { v: 'enough', k: 'for autonomy', tone: 'ok' } : { v: 'short', k: 'for autonomy', tone: 'quiet' });
+  return out;
+}
+
+const GRANT_WORD: Record<Grant['state'], Readout> = {
+  asked: { v: 'asked' },
+  granted: { v: 'granted', tone: 'ok' },
+  suspended: { v: 'suspended', tone: 'warn' },
+  revoked: { v: 'taken back', tone: 'quiet' },
+  declined: { v: 'declined', tone: 'quiet' },
+};
+
+/** A grant as figures: its state in a word (never red: School only reads it) and how often the city acted on it. */
+export function grantReadouts(g: Grant): Readout[] {
+  const acted = Math.max(0, finiteOr0(g.acted));
+  return [{ ...GRANT_WORD[g.state] }, { v: String(acted), k: acted === 1 ? 'act' : 'acts' }];
+}
+
+const ARENA_TONE: Record<ArenaInfo['status'], Tone | undefined> = { building: undefined, paused: 'benched', ready: 'ok', failed: 'fail', spent: 'quiet' };
+
+/** An arena as figures: its race and sealed tasks, its sealed set's uses of what it is allowed, its state. */
+export function arenaReadouts(a: ArenaInfo): Readout[] {
+  const tone = ARENA_TONE[a.status];
+  return [
+    { v: String(finiteOr0(a.tasks.race)), k: 'race tasks' },
+    { v: String(finiteOr0(a.tasks.sealed)), k: 'sealed tasks' },
+    { v: `${finiteOr0(a.sealedUses)}/${SEALED_USES}`, k: 'sealed uses' },
+    { v: a.status, ...(tone ? { tone } : {}) },
+  ];
+}
+
+/** Seconds as a clerk would note them: "41 s", "12 min", "3 h 10 min". */
+function duration(seconds: number): string {
+  const s = Math.max(0, finiteOr0(seconds));
+  if (s < 90) return `${Math.round(s)} s`;
+  return hoursText(s);
+}
+
+const TRAIN_TONE: Record<TrainState['status'], Tone> = { waiting: 'quiet', running: 'ok', done: 'quiet', paused: 'benched', failed: 'fail' };
+
+/** A train as figures: its state, how long it ran (so far, while it runs) and the credits it cost. */
+export function trainReadouts(t: TrainState): Readout[] {
+  const running = t.status === 'running' && !t.endedAt;
+  const credits = finiteOr0(t.credits);
+  return [{ v: t.status, tone: TRAIN_TONE[t.status] ?? 'quiet' }, { v: duration(t.seconds), k: running ? 'so far' : 'ran' }, ...(credits > 0 ? [{ v: credits.toFixed(2), k: 'credits' }] : [])];
+}
+
+const minutesOf = (hm: string): number | null => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(hm);
+  return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+/**
+ * The gate's hours as a rangefinder reads them: the scale named by the window ("01:00 to 06:00"), the hours it
+ * opens a week, and the share of them the school trained this week (the engine's own seconds). A window it cannot
+ * read has no reading.
+ */
+export function gateHours(s: Pick<SchoolSettings, 'window'>, trainedSeconds: number): { label: string; pct: number | null; hours: number; of: string; over: boolean } {
+  const label = `${s.window.from} to ${s.window.to}`;
+  const from = minutesOf(s.window.from);
+  const to = minutesOf(s.window.to);
+  if (from === null || to === null) return { label, pct: null, hours: 0, of: '', over: false };
+  const nightly = (to - from + 1440) % 1440 || 1440;
+  const hours = Math.round((nightly * 7) / 60);
+  const pct = Math.round((Math.max(0, finiteOr0(trainedSeconds)) / (nightly * 7 * 60)) * 1000) / 10;
+  // Past the window's hours (the gate's Train now, or trains that ran on): said in a word, never by colour alone.
+  return { label, pct, hours, of: `of ${hours} h`, over: pct > 100 };
+}
+
+/** The LoRA as figures: the usable changes it has of what it needs (none counted yet, it says so), and its base model. */
+export function loraReadouts(l: SchoolView['lora']): Readout[] {
+  const counted = l.readAt !== null;
+  const enough = counted && l.examples >= l.needs;
+  return [
+    { v: counted ? `${finiteOr0(l.examples)}/${l.needs}` : 'not counted', k: 'usable changes', tone: enough ? 'ok' : 'quiet' },
+    l.baseReady ? { v: 'ready', k: 'base model' } : { v: 'not downloaded', k: 'base model', tone: 'quiet' },
+  ];
+}
+
+// ---------------------------------------------------------------- the pages under the school (screens redesign stage 5, Task 8)
+
+/** A figure in a page's head: its value, its label, its tone. */
+export interface HeadFigure {
+  value: string;
+  label: string;
+  tone?: Tone | 'hot';
+}
+
+/**
+ * A net's page head as figures: its labels of what it needs; once it has a version, its score held out (lit when
+ * trusted), the master's agreement with him, the baseline, and the version, trusted or not. Before any, "none".
+ */
+export function netPageFigures(card: NetCard): HeadFigure[] {
+  const out: HeadFigure[] = [{ value: `${finiteOr0(card.labels)}/${card.needs || NEEDS}`, label: 'labels', ...(card.status === 'thin' ? { tone: 'quiet' as const } : {}) }];
+  const cur = card.current;
+  if (!cur) return [...out, { value: 'none', label: 'version', tone: 'quiet' }];
+  out.push({ value: fixed(cur.score.value), label: `${METRIC_WORD[cur.metric]}, held out`, ...(cur.trusted ? { tone: 'ok' as const } : {}) });
+  if (cur.agreement) out.push({ value: fixed(cur.agreement.value), label: 'agreement' });
+  out.push({ value: fixed(cur.baseline.value), label: 'baseline' });
+  out.push({ value: `v${cur.version}`, label: cur.trusted ? 'trusted' : 'not trusted', ...(cur.trusted ? {} : { tone: 'quiet' as const }) });
+  return out;
+}
+
+/** A version's row as figures: its score with the interval, trusted or not, its margin on its baseline, its held-out rows. */
+export function versionReadouts(v: Pick<NetVersion, 'metric' | 'score' | 'baseline' | 'vsBaseline' | 'trusted' | 'rows'>): Readout[] {
+  return [
+    { v: fixed(v.score.value), k: `${METRIC_WORD[v.metric]} ${fixed(v.score.lo)} to ${fixed(v.score.hi)}`, ...(v.trusted ? { tone: 'ok' as const } : {}) },
+    v.trusted ? { v: 'trusted', tone: 'ok' } : { v: 'not trusted', tone: 'quiet' },
+    { v: signed(finiteOr0(v.vsBaseline.diff)), k: `on baseline ${fixed(v.baseline.value)}` },
+    { v: String(finiteOr0(v.rows.heldOut)), k: 'held out' },
+  ];
+}
+
+/** The champion's score: its sealed score when it raced sealed, else its own mean; null before a champion. */
+function championScore(v: VoyageView): { value: string; sealed: Interval | null } | null {
+  if (!v.champion) return null;
+  if (v.sealed) return { value: fixed(v.sealed.value), sealed: v.sealed };
+  const own = v.scores.find((s) => s.genome === v.champion?.genome && s.scored !== false);
+  return own ? { value: fixed(own.mean), sealed: null } : null;
+}
+
+/** A voyage's page head as figures: its generation of generations, its runs once it sails, its champion, its credits and its state. */
+export function voyagePageFigures(v: VoyageView, now: number, gateOpen: boolean): HeadFigure[] {
+  const champ = championScore(v);
+  const state = voyageState(v, now, gateOpen);
+  return [
+    { value: `${v.generation}/${v.of}`, label: 'generation' },
+    ...(v.queued ? [] : [{ value: `${finiteOr0(v.runs.done)}/${finiteOr0(v.runs.of)}`, label: 'runs' }]),
+    champ ? { value: champ.value, label: champ.sealed ? 'champion, sealed' : 'champion' } : { value: 'none', label: 'champion', tone: 'quiet' },
+    { value: finiteOr0(v.credits).toFixed(2), label: 'credits' },
+    { value: state.v, label: 'state', ...(state.tone ? { tone: state.tone } : {}) },
+  ];
+}
+
+type Genome = VoyageView['scores'][number];
+
+/** A generation's row as figures: how many of its genomes have raced, and its best so far. */
+export function generationReadouts(rows: Genome[]): Readout[] {
+  const scored = rows.filter((s) => s.scored !== false);
+  const out: Readout[] = [{ v: `${scored.length}/${rows.length}`, k: 'raced', ...(scored.length ? {} : { tone: 'quiet' as const }) }];
+  if (scored.length) {
+    const best = scored.reduce((a, b) => (b.mean > a.mean ? b : a));
+    out.push({ v: fixed(best.mean), k: `best, ${cleanText(best.name, 40)}` });
+  }
+  return out;
+}
+
+/** What a generation is: the first the seeded local agents, the rest the children bred. */
+export function generationMeta(g: number, n: number): string {
+  return g === 1 ? 'the seeded local agents' : `${n} ${n === 1 ? 'child' : 'children'} bred`;
+}
+
+/** A genome's line as figures: its mean with the interval, or racing now; kept when it beat its parent. */
+export function genomeReadouts(s: Genome, promoted: { diff: number; lo?: number; hi?: number } | null): Readout[] {
+  if (s.scored === false) return [{ v: 'racing now', tone: 'quiet' }];
+  const out: Readout[] = [{ v: fixed(s.mean), k: `${fixed(s.lo)} to ${fixed(s.hi)}` }];
+  if (promoted) out.push({ v: 'kept', k: `beat its parent by ${signed(promoted.diff)}`, tone: 'ok' });
+  return out;
+}
+
+/** The champion as figures: its sealed score with the interval (else its own mean), and whether its claim stands. */
+export function championReadouts(v: VoyageView): Readout[] {
+  const champ = championScore(v);
+  const out: Readout[] = [];
+  if (champ?.sealed) out.push({ v: champ.value, k: `sealed, ${fixed(champ.sealed.lo)} to ${fixed(champ.sealed.hi)}` });
+  else if (champ) out.push({ v: champ.value, k: 'its own mean' });
+  out.push(v.claim ? { v: 'claim stands', tone: 'ok' } : { v: 'no claim', tone: 'quiet' });
+  return out;
+}
+
+/** The champion against one seeded local agent: the difference with its interval, lit when the whole of it lies above zero. */
+export function vsLocalReadouts(x: { diff: number; lo: number; hi: number }): Readout[] {
+  return [{ v: signed(x.diff), k: `${signed(x.lo)} to ${signed(x.hi)}`, ...(x.lo > 0 ? { tone: 'ok' as const } : {}) }];
+}
+
+/** A graduate's page head as figures: its sealed score, its base's, the margin, and the verified changes it was taught on. */
+export function graduatePageFigures(g: Graduate): HeadFigure[] {
+  return [
+    { value: fixed(g.sealed.value), label: 'sealed' },
+    { value: fixed(g.baseSealed.value), label: 'its base' },
+    { value: signed(g.vsBase.diff), label: 'against its base', ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) },
+    { value: String(finiteOr0(g.examples)), label: 'verified changes' },
+  ];
+}
+
+/** A sealed score as figures: the score with its interval, and the tasks it was raced on. */
+export function sealedReadouts(i: Interval): Readout[] {
+  return [
+    { v: fixed(i.value), k: `${fixed(i.lo)} to ${fixed(i.hi)}` },
+    { v: String(finiteOr0(i.n)), k: 'sealed tasks' },
+  ];
 }

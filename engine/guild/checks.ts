@@ -19,8 +19,27 @@ import { execTool } from '../market/broker.js';
 import type { RunContext } from '../market/install.js';
 import type { RunLogLine } from '../market/provider.js';
 
-/** Wall time one check may take (the broker's own cap). */
+/** Wall time one check may take when the repo has no baseline to size it from (the broker's own cap). */
 export const CHECK_MS = 15 * 60_000;
+/** A check may take this many times as long as the same check took at the repo's baseline. */
+export const CHECK_CAP_FACTOR = 2.5;
+/** The longest any one check may take, however slow its baseline was. */
+export const CHECK_MAX_MS = 40 * 60_000;
+
+/**
+ * The time cap of check `name`, sized from the repo's own baseline: CHECK_CAP_FACTOR
+ * times as long as the same check took there, at least CHECK_MS and at most
+ * CHECK_MAX_MS. A suite that has grown slow (Palimpsest's own took 13.5 to 15
+ * minutes in the tool sandbox on a loaded day) is given room in proportion, and
+ * a quick one keeps the 15 minutes. Without a baseline, or with one whose check
+ * never answered (out of time, refused), the cap is CHECK_MS. A check that
+ * failed at the baseline still ran to its end, so its time counts.
+ */
+export function checkCapMs(name: CheckName, baseline: CheckResult[] | null | undefined): number {
+  const was = baseline?.find((c) => c.name === name);
+  if (!was || was.inconclusive || !Number.isFinite(was.durationMs) || was.durationMs <= 0) return CHECK_MS;
+  return Math.min(CHECK_MAX_MS, Math.max(CHECK_MS, Math.round(was.durationMs * CHECK_CAP_FACTOR)));
+}
 
 /** Manifest text larger than this is not read (a manifest is never this big). */
 const MAX_MANIFEST_BYTES = 1024 * 1024;
@@ -308,6 +327,60 @@ export function parseFailingTests(output: string): string[] {
 }
 
 /**
+ * The names of the tests that passed, from the node test runner's TAP (`ok 1 -
+ * name`, leaving out a suite and a skipped or todo test) or spec (`✔ name
+ * (1ms)`) output. Each name once, in the order first seen. The baseline keeps
+ * them, so only a test known to pass before the change can be called flaky,
+ * and the re-run of a new failure reads them.
+ *
+ * A test can print a line of its own that looks like a spec reporter's pass
+ * (under TAP its output is prefixed `# ` and cannot). That cannot clear a
+ * real failure: the re-run is the whole suite, so the failing test runs and
+ * fails by name again; and only a name that passed at the baseline is ever
+ * cleared, so a test the change adds or renames never is.
+ */
+export function parsePassingTests(output: string): string[] {
+  const lines = output.replace(ANSI, '').split('\n');
+  const out = new Set<string>();
+  const add = (name: string) => {
+    const n = name.trim().slice(0, MAX_FAILING_NAME);
+    if (n && out.size < MAX_FAILING) out.add(n);
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const spec = /^\s*\u2714 (.*?) \([\d.]+m?s\)\s*$/.exec(lines[i]);
+    if (spec) {
+      add(spec[1]);
+      continue;
+    }
+    const m = /^(\s*)ok \d+ - (.*?)(\s+# (?:TODO|SKIP)\b.*)?$/.exec(lines[i]);
+    if (!m || m[3]) continue;
+    let suite = false;
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      if (l.trim() === '') continue;
+      if (l.length - l.trimStart().length <= m[1].length) break;
+      if (/^\s*type: '?suite'?\s*$/.test(l)) {
+        suite = true;
+        break;
+      }
+      if (/^\s*\.\.\.\s*$/.test(l)) break;
+    }
+    if (!suite) add(m[2]);
+  }
+  return [...out];
+}
+
+/** New failures the inspection runs the suite again for at most; more than this is not one flaky test, and the check fails as it was. */
+export const MAX_RERUN = 5;
+
+/** The `test` script of the package.json at the root of `dir`, or null. Never follows a link out of the dir. */
+export function testScriptIn(dir: string): string | null {
+  const pkg = parsePackage(readRootFile(dir, 'package.json'));
+  const t = pkg?.scripts?.test;
+  return typeof t === 'string' && t.trim() ? t : null;
+}
+
+/**
  * What a test prints when the tool sandbox refuses it what test/tool-sandbox.ts
  * NEEDS names: a nested sandbox-exec (`sandbox_apply: Operation not
  * permitted`) or the setuid /bin/ps (`spawn /bin/ps EPERM`).
@@ -415,9 +488,11 @@ const MAX_CHECK_LOG_BYTES = 4 * 1024 * 1024;
 
 /**
  * Runs one check through execTool() with stage `checks` (the runner or the
- * baseline has set the egress to allow nothing) and a 15 minute cap. The
+ * baseline has set the egress to allow nothing) and its time cap (`capMs`,
+ * default CHECK_MS; checkCapMs sizes it from the repo's baseline). The
  * check's output goes to the run log as it streams and to
- * `<runRoot>/inspection/<name>.log`; `testsRun` is parsed from it. A
+ * `<runRoot>/inspection/<name>.log` (or `<logName>.log`); `testsRun` is parsed from it,
+ * and with `keepPassing` the names of the tests that passed. A
  * refusal, a non-zero exit, a timeout or an abort is a `fail`; a refusal or
  * a timeout is also `inconclusive`, so no baseline keeps it.
  */
@@ -426,8 +501,10 @@ export async function runCheck(
   name: CheckName,
   command: string,
   log: (line: RunLogLine) => void = ctx.log,
+  opts: { capMs?: number; logName?: string; keepPassing?: boolean } = {},
 ): Promise<CheckResult> {
   const started = Date.now();
+  const capMs = opts.capMs ?? CHECK_MS;
   const kept: string[] = [];
   let bytes = 0;
   const tee = (line: RunLogLine) => {
@@ -438,14 +515,14 @@ export async function runCheck(
       while (bytes > MAX_CHECK_LOG_BYTES && kept.length > 1) bytes -= Buffer.byteLength(kept.shift()!) + 1;
     }
   };
-  const r = await execTool({ runId: ctx.runId, runRoot: ctx.runRoot, dir: ctx.dir, command, timeoutMs: CHECK_MS, stage: 'checks', signal: ctx.signal, log: tee, side: ctx.side });
+  const r = await execTool({ runId: ctx.runId, runRoot: ctx.runRoot, dir: ctx.dir, command, timeoutMs: capMs, capMs, stage: 'checks', signal: ctx.signal, log: tee, side: ctx.side });
   const durationMs = Date.now() - started;
   const output = kept.length ? kept.join('\n') : `${r.stdout}\n${r.stderr}`;
   let logPath: string | null = null;
   try {
     const dir = join(ctx.runRoot, 'inspection');
     mkdirSync(dir, { recursive: true });
-    logPath = join(dir, `${name}.log`);
+    logPath = join(dir, `${opts.logName ?? name}.log`);
     writeFileSync(logPath, `$ ${command}\n${output}\n`);
   } catch {
     logPath = null;
@@ -454,14 +531,14 @@ export async function runCheck(
   // Which tests failed, so the inspection can compare head's failures with the baseline's by name.
   // And which of them the tool sandbox refused a nested sandbox-exec or /bin/ps, so compareTestCheck can excuse those alone.
   const refused = name === 'test' ? parseSandboxRefused(output) : [];
-  const failing = name === 'test' ? { failingTests: parseFailingTests(output), ...(refused.length ? { sandboxRefused: refused } : {}) } : {};
+  const failing = name === 'test' ? { failingTests: parseFailingTests(output), ...(refused.length ? { sandboxRefused: refused } : {}), ...(opts.keepPassing ? { passingTests: parsePassingTests(output) } : {}) } : {};
   // What the suite did not exercise in the sandbox, bounded so the cut at 4000 characters never drops it.
   const skipped = name === 'test' ? sandboxSkipNote(parseSandboxSkips(output)) : '';
   if (r.refused) return { name, status: 'fail', detail: `Refused: ${r.refused}`, durationMs, logPath, testsRun: null, inconclusive: 'refused' };
   if (r.code !== 0 || ctx.signal.aborted) {
     const tail = output.trim().split('\n').slice(-5).join('\n');
     const how = ctx.signal.aborted ? 'was stopped' : `exited ${r.code ?? 'without a code'}`;
-    return { name, status: 'fail', detail: `${`${command} ${how}${tail ? `: ${tail}` : ''}`.slice(0, 4000 - MAX_SKIP_NOTE - 100)}${skipped}`, durationMs, logPath, testsRun, ...failing, ...(r.timedOut ? { inconclusive: 'timed out' as const } : {}) };
+    return { name, status: 'fail', detail: `${`${command} ${how}${tail ? `: ${tail}` : ''}`.slice(0, 4000 - MAX_SKIP_NOTE - 100)}${skipped}`, durationMs, logPath, testsRun, ...failing, ...(r.timedOut ? { inconclusive: 'timed out' as const, limitMs: capMs } : {}) };
   }
   return { name, status: 'pass', detail: `${command.slice(0, 2000)}${skipped}`, durationMs, logPath, testsRun, ...failing };
 }
@@ -471,7 +548,7 @@ export { unanswered };
 /** Why an unanswered check gave no answer, in words for the verdict and the hold note. */
 export function unansweredWhy(c: CheckResult): string {
   if (c.inconclusive === 'nested sandbox') return `The ${c.name} check could not run tests that start their own sandbox-exec, which the inspection's sandbox refuses`;
-  return c.inconclusive === 'timed out' ? `The ${c.name} check ran out of its ${CHECK_MS / 60_000} minute limit` : `The ${c.name} check was refused`;
+  return c.inconclusive === 'timed out' ? `The ${c.name} check ran out of its ${Math.round((c.limitMs ?? CHECK_MS) / 60_000)} minute limit` : `The ${c.name} check was refused`;
 }
 
 /** The configured checks of a repo, in the order they run. */

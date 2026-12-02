@@ -81,6 +81,12 @@ export interface ExecToolInput {
   allowedCommands?: readonly string[];
   /** Real paths the command may not write (the tool profile denies them after every allow). */
   readOnly?: string[];
+  /**
+   * The engine's own ceiling for this command, in place of MAX_TOOL_MS: a repo
+   * check sized from the repo's baseline (checks.ts checkCapMs). Set only by
+   * the city's own callers, never from an agent's request.
+   */
+  capMs?: number;
 }
 
 export type FileOp = 'read' | 'write' | 'edit' | 'list' | 'search';
@@ -232,14 +238,15 @@ function contextProblem(runRoot: string, dir: string, side: 'head' | 'base' = 'h
   return null;
 }
 
-function clampTimeout(requested: number, log: (l: RunLogLine) => void): number {
+function clampTimeout(requested: number, log: (l: RunLogLine) => void, cap: number = MAX_TOOL_MS): number {
+  const max = Number.isFinite(cap) && cap > 0 ? cap : MAX_TOOL_MS;
   if (!Number.isFinite(requested)) {
-    log({ at: now(), kind: 'engine', text: `timeoutMs ${String(requested)} is not a number; cut to ${MAX_TOOL_MS} ms` });
-    return MAX_TOOL_MS;
+    log({ at: now(), kind: 'engine', text: `timeoutMs ${String(requested)} is not a number; cut to ${max} ms` });
+    return max;
   }
-  if (requested > MAX_TOOL_MS) {
-    log({ at: now(), kind: 'engine', text: `timeoutMs ${requested} cut to ${MAX_TOOL_MS} ms (the cap)` });
-    return MAX_TOOL_MS;
+  if (requested > max) {
+    log({ at: now(), kind: 'engine', text: `timeoutMs ${requested} cut to ${max} ms (the cap)` });
+    return max;
   }
   return Math.max(MIN_TOOL_MS, Math.floor(requested));
 }
@@ -400,7 +407,7 @@ async function runSandboxed(
  * the tool profile in `dir` with an environment built from nothing.
  */
 export async function execTool(o: ExecToolInput): Promise<ToolResult> {
-  const timeoutMs = clampTimeout(o.timeoutMs, o.log);
+  const timeoutMs = clampTimeout(o.timeoutMs, o.log, o.capMs);
   if (typeof o.command !== 'string' || o.command.length > MAX_COMMAND_CHARS) return refuse(o, String(o.command).slice(0, 200), 'The command is too long or not text.');
   const ctx = contextProblem(o.runRoot, o.dir, o.side);
   if (ctx) return refuse(o, o.command, ctx);

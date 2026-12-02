@@ -79,3 +79,49 @@ test('a capped screen pins the rows nearest the window, again on scroll, once a 
   cap.set(rows(5));
   assert.deepEqual(applied.at(-1), ['r0', 'r1', 'r2', 'r3', 'r4']);
 });
+
+// ---------------------------------------------------------------- the lock's choice (Stage 5 Task 2, preflight F1, F2)
+
+test('the lock follows hover, then focus, then the fallback', async () => {
+  const { pickActive } = await import('../app/src/ui/os/screen.js');
+  const targets = rows(3);
+  assert.equal(pickActive({ hoverId: 'r1', focusId: 'r2', fallbackId: 'r0', targets }), 'r1');
+  assert.equal(pickActive({ hoverId: null, focusId: 'r2', fallbackId: 'r0', targets }), 'r2');
+  assert.equal(pickActive({ hoverId: null, focusId: null, fallbackId: 'r2', targets }), 'r2');
+});
+
+test('a hovered row gone from the targets gives the lock to focus, or to the fallback', async () => {
+  const { pickActive } = await import('../app/src/ui/os/screen.js');
+  // Three rows; row 2 (r1) is hovered, then it leaves the list with no pointerout and the targets are set again.
+  const after = rows(3).filter((t) => t.id !== 'r1');
+  assert.equal(pickActive({ hoverId: 'r1', focusId: null, fallbackId: undefined, targets: after }), 'r0');
+  assert.equal(pickActive({ hoverId: 'r1', focusId: 'r2', fallbackId: undefined, targets: after }), 'r2');
+});
+
+test('no fallback named is the first target; a fallback not among the targets is the first too', async () => {
+  const { pickActive } = await import('../app/src/ui/os/screen.js');
+  const targets = rows(3);
+  assert.equal(pickActive({ hoverId: null, focusId: null, fallbackId: undefined, targets }), 'r0');
+  assert.equal(pickActive({ hoverId: null, focusId: null, fallbackId: 'gone', targets }), 'r0');
+});
+
+test('an explicit null fallback is no lock at all, and no targets is no lock', async () => {
+  const { pickActive } = await import('../app/src/ui/os/screen.js');
+  assert.equal(pickActive({ hoverId: null, focusId: null, fallbackId: null, targets: rows(3) }), null);
+  assert.equal(pickActive({ hoverId: 'r0', focusId: null, fallbackId: undefined, targets: [] }), null);
+  assert.equal(pickActive({ hoverId: null, focusId: null, fallbackId: 'r0', targets: [] }), null);
+});
+
+test('rowOf: an alias carrying a target aims at the row of the same id, never at itself while the row stands', async () => {
+  const { rowOf } = await import('../app/src/ui/os/screen.js');
+  const el = (target: string, alias = false) => ({ dataset: { target }, hasAttribute: (a: string) => alias && a === 'data-alias' });
+  const seg = el('firm:kiln', true);
+  const row = el('firm:kiln');
+  const other = el('firm:quickset');
+  const list = { querySelectorAll: () => [seg, other, row] } as unknown as HTMLElement;
+  assert.equal(rowOf(list, 'firm:kiln'), row, 'the row, though the alias comes first');
+  assert.equal(rowOf(list, 'firm:quickset'), other, 'no alias: the first match, as before');
+  const onlyAlias = { querySelectorAll: () => [seg] } as unknown as HTMLElement;
+  assert.equal(rowOf(onlyAlias, 'firm:kiln'), seg, 'an id with only its alias falls back to the alias');
+  assert.equal(rowOf(list, 'firm:none'), null);
+});

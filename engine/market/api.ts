@@ -52,7 +52,7 @@ import { HttpError, readObjectBody, sendJson, sendText } from '../http.js';
 import { query } from '../ledger.js';
 import { paths } from '../home.js';
 import { getRepo, isValidFullName, BAD_NAME } from '../repos.js';
-import { handleSchoolApi, schoolScrub, voyageOut } from '../school/api.js';
+import { handleSchoolApi, schoolScrub, trainedSince, voyageOut } from '../school/api.js';
 import { jobSchool } from '../school/decisions.js';
 import { providerUsages } from '../providers-usage.js';
 import { apiKeyStored, setApiKey, removeApiKey } from './anthropic-api.js';
@@ -63,7 +63,7 @@ import { job, listJobs, postManualJob, redact, repost, setScope, setTier, transi
 import { listMilestones, weekTour } from './milestones.js';
 import { latestReport } from './report.js';
 import { firmBooks, firmDeals, firmRounds } from './firm-story.js';
-import { reputation, reputationLine, reputationLog } from './reputation.js';
+import { agentCalibration, reputation, reputationLine, reputationLog, resolvedBids } from './reputation.js';
 import { kill, killJob, listRuns, resumeJob, run, sites } from './runs.js';
 import { balances, negativeSinceOf } from './treasury.js';
 import { activeTrips } from './trips.js';
@@ -421,6 +421,10 @@ function agentDetail(a: Agent): AgentDetail {
   const parents = a.lineage.parents.map((p) => agent(p)).filter((x): x is Agent => x !== null);
   const children = listAgents().filter((x) => x.lineage.parents.includes(a.id));
   const tower = quarters().flatMap((q) => q.towers).find((t) => t.agentId === a.id) ?? null;
+  // The ledger, read and resolved once for the firm's reputation and the agent's own calibration.
+  const log = reputationLog();
+  const resolved = resolvedBids(log);
+  const { overclaim, samples } = agentCalibration(a.id, log, resolved);
   return {
     agent: a,
     firm: ((f) => (f ? liveFirm(f) : null))(firm(a.firmId)),
@@ -428,7 +432,8 @@ function agentDetail(a: Agent): AgentDetail {
     runs: listRuns().filter((r) => r.agentId === a.id).map(publicRun),
     genome: toGenome(a),
     lineage: { agent: a.lineage, parents, children },
-    reputation: firm(a.firmId) ? reputation(a.firmId) : null,
+    reputation: firm(a.firmId) ? reputation(a.firmId, log, resolved) : null,
+    calibration: { overclaim, samples },
     towerFirmId: tower?.firmId ?? null,
     school: schoolOf(a),
   };
@@ -534,34 +539,6 @@ function treasuryView(): TreasuryView {
     underWay: underWayNow(),
     school: { enabled: settings.school.enabled, trainedSeconds: trainedSince(week.from, now) },
   };
-}
-
-/**
- * Seconds the school trained between `fromMs` and `now`, every kind of train
- * counted (the nets, a LoRA, an arena build, a voyage's races, a sealed race):
- * each train's stretch clipped to the period, a running one up to now.
- */
-function trainedSince(fromMs: number, now: number): number {
-  const rows = openDb().prepare('SELECT json FROM trains').all() as Array<{ json: string }>;
-  let total = 0;
-  for (const r of rows) {
-    let t: TrainState;
-    try {
-      t = JSON.parse(r.json) as TrainState;
-    } catch {
-      continue;
-    }
-    const start = Date.parse(t.startedAt);
-    if (!Number.isFinite(start)) continue;
-    const end = t.endedAt ? Date.parse(t.endedAt) : t.status === 'running' ? now : start + t.seconds * 1000;
-    // A train's own count of seconds is what it ran; its wall time may hold a pause.
-    const ran = t.endedAt || t.status !== 'running' ? t.seconds : (now - start) / 1000;
-    if (end <= fromMs || start >= now) continue;
-    const span = Math.max(1, end - start);
-    const inside = Math.min(end, now) - Math.max(start, fromMs);
-    total += ran * Math.max(0, Math.min(1, inside / span));
-  }
-  return Math.round(total);
 }
 
 /** The credits entries behind a row of the treasury's spend tables. */

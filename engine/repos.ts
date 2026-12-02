@@ -477,10 +477,10 @@ export function getRepo(fullName: string): Repo | null {
 }
 
 /**
- * Writes the market state of a repo (its halt, its strikes and, Phase 3, when its README audit last ended). The caller
+ * Writes the market state of a repo (its halt, its strikes, Phase 3, when its README audit last ended, and whether push mode found its default branch protected). The caller
  * records and emits what it means (`repo.halted`, `repo.resumed`).
  */
-export function updateRepoMarket(fullName: string, p: Partial<Pick<Repo, 'halted' | 'strikes' | 'auditedAt'>>): Repo {
+export function updateRepoMarket(fullName: string, p: Partial<Pick<Repo, 'halted' | 'strikes' | 'auditedAt' | 'protectedBranch'>>): Repo {
   const repo = loadRepo(fullName);
   if (!repo) throw new Error(`updateRepoMarket: ${fullName} has not been connected`);
   return saveRepo({ ...repo, ...p });

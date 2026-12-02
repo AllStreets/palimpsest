@@ -408,6 +408,63 @@ export async function mergePR(fullName: string, number: number, headSha: string)
   throw await classifyGhFailure(result, `gh pr merge ${number}`);
 }
 
+/** GitHub refusing a merge style the repo does not allow (a squash, a merge commit or a rebase). */
+const STYLE_REFUSED = /(?:Squash merges|Merge commits|Rebase merges) are not allowed on this repository|merge method\b[^\n]{0,40}\bnot (?:allowed|enabled|available)|not an? (?:valid|supported|allowed) merge method/i;
+
+export type MergeStyle = 'squash' | 'merge';
+
+/** GitHub still working out whether a fresh PR can merge. */
+const MERGE_NOT_READY = /still being processed|mergeable state is unknown/i;
+const MERGE_RETRY_MS = 5_000;
+
+/**
+ * Merges the city's own PR when push mode found its default branch takes
+ * changes only through a pull request: `gh pr merge <n> --repo <full>
+ * --squash --match-head-commit <sha>` with the city's own subject and body
+ * (so the squash commit keeps the job's trailer), then `--merge` when the
+ * repo allows no squash. Answers how it merged, or why GitHub would not
+ * merge it (required reviews, required checks, anything else): never
+ * throws for a refusal, so the PR can wait for him instead.
+ */
+export async function mergeCityPR(
+  fullName: string,
+  number: number,
+  headSha: string,
+  msg: { subject: string; body: string },
+): Promise<{ merged: true; style: MergeStyle } | { merged: false; detail: string }> {
+  checkName(fullName);
+  checkIssue(number);
+  if (typeof headSha !== 'string' || !/^[0-9a-f]{40}$/.test(headSha)) throw new GhError('other', `Bad head sha ${JSON.stringify(headSha)}: expected 40 hex characters`);
+  const refused = githubWriteRefused();
+  if (refused) return { merged: false, detail: refused };
+  let detail = '';
+  let waited = false;
+  const attempt = async (style: MergeStyle): Promise<boolean> => {
+    const args = ['pr', 'merge', String(number), '--repo', fullName, `--${style}`, '--match-head-commit', headSha, `--subject=${msg.subject}`, `--body=${msg.body}`];
+    let result: { stdout: string; stderr: string; code: number };
+    try {
+      result = await getRunner()('gh', args, { timeoutMs: TIMEOUT_MS });
+    } catch (err) {
+      detail = classifySpawnError(err).message;
+      return false;
+    }
+    if (result.code === 0) return true;
+    detail = `${result.stderr}\n${result.stdout}`.trim().split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 3).join(' ').slice(0, 300);
+    return false;
+  };
+  for (const style of ['squash', 'merge'] as const) {
+    if (await attempt(style)) return { merged: true, style };
+    // A PR opened a moment ago may not have its mergeability worked out yet: the same style once more, a few seconds on.
+    if (!waited && MERGE_NOT_READY.test(detail)) {
+      waited = true;
+      await new Promise((ok) => setTimeout(ok, MERGE_RETRY_MS));
+      if (await attempt(style)) return { merged: true, style };
+    }
+    if (!STYLE_REFUSED.test(detail)) break;
+  }
+  return { merged: false, detail: detail || 'gh gave no reason' };
+}
+
 export interface PRState {
   state: 'OPEN' | 'MERGED' | 'CLOSED';
   mergedAt: string | null;

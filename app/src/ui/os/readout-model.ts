@@ -46,3 +46,26 @@ export function segmentModel(parts: Array<{ key: string; n: number }>): Array<{ 
   const total = kept.reduce((s, p) => s + p.n, 0);
   return total > 0 ? kept.map((p) => ({ key: p.key, n: p.n, share: p.n / total })) : [];
 }
+
+/** What a mark on a scale is: a cap the city keeps to, a hard stop, or a limit he set. */
+export type MarkKind = 'cap' | 'stop' | 'limit';
+
+/** One mark standing on a 0 to 100 scale, with its short label: { at: 85, label: 'hard stop 85%', kind: 'stop' }. */
+export interface Mark {
+  at: number;
+  label: string;
+  kind: MarkKind;
+}
+
+/**
+ * The marks standing on a scale (stage 5 preflight F5), shared by Treasury's
+ * windows and Settings' governor: an unset or unreadable mark is dropped (the
+ * seven-day window has no cap today, so its cap is null), the rest are held to
+ * 0..100 and set in order along the scale.
+ */
+export function marksModel(marks: Array<{ at: number | null | undefined; label: string; kind: MarkKind }>): Mark[] {
+  return marks
+    .filter((m): m is { at: number; label: string; kind: MarkKind } => typeof m.at === 'number' && Number.isFinite(m.at))
+    .map((m) => ({ at: clamp100(m.at), label: m.label, kind: m.kind }))
+    .sort((a, b) => a.at - b.at);
+}

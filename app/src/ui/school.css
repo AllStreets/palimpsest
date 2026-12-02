@@ -1,0 +1,804 @@
+/*
+ * The School screen on the screens' layer (screens redesign stage 5, Task 7).
+ * The panel, the keys, the readouts, the scales and the pins are the os
+ * layer's (os/index.css). The head, its fold and a row's rhythm are Firms'
+ * and Treasury's, value for value. What is the screen's own is its
+ * signature, the net map: the six nets round the master in the region kept
+ * for the 3D net view, a box of fixed size whose place never moves with the
+ * data (school-map.ts).
+ *
+ * The pages under it (a net, a voyage, a graduate; Task 8) are the same head
+ * and the same sections and rows, with the trail over the title and the
+ * page's plate (a net's versions, a voyage's generations) as its instrument.
+ *
+ * Every colour comes from the --os-* tokens and black for shadows. Only the
+ * two faces. No red: School only reads, and red is the lock's and the
+ * grant's. Motion is transform and opacity only, and still under reduced
+ * motion.
+ */
+
+.sheet.school [hidden] {
+  display: none !important;
+}
+
+/* ---------------------------------------------------------------- the head: the near plate (Firms') */
+
+.sheet.school .sheet-title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 22px rgba(var(--os-amber-rgb), 0.18);
+}
+.school-figs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 10px clamp(12px, 1.5vw, 24px);
+  margin-top: 16px;
+}
+/* Five figures on one line at every window width, so the head never grows a second row of them. */
+.school-figs .os-figure-v {
+  font-size: clamp(22px, 1.8vw, 28px);
+}
+.school-figs .os-label {
+  font-size: clamp(12px, 0.9vw, 14px);
+}
+
+/*
+ * A page's trail back to the school, over its title: the os mono, small, the steps in ink and the page itself lit.
+ * School's own until the page shell takes the trail into the head (Task 14).
+ */
+.sheet.school .detail-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 8px;
+  font-family: var(--os-mono);
+  font-size: 12px;
+  letter-spacing: -0.01em;
+  color: var(--os-dim);
+}
+.sheet.school .detail-trail-link {
+  color: var(--os-ink2);
+  text-decoration: none;
+}
+.sheet.school .detail-trail-link:hover {
+  color: var(--os-amber-hi);
+}
+.sheet.school .detail-trail-link:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.school .detail-trail-sep {
+  color: var(--os-dim);
+}
+.sheet.school .detail-trail-here {
+  color: var(--os-amber);
+}
+
+/* The fold, Firms': scrolled, the full head fades and lifts away and the slim bar fades in. */
+.sheet.school.os-panel .sheet-head {
+  position: absolute;
+  top: 14px;
+  left: -14px;
+  right: 22px;
+  margin: 0;
+}
+.sheet.school.os-panel .sheet-head::after {
+  transform-origin: top;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.school .sheet-head > :is(.detail-trail, .sheet-title, .school-figs) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.school-slim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 0 26px 0 40px;
+  background:
+    linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
+    linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
+    rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.4),
+    0 14px 22px -12px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.school-slim-title {
+  flex: none;
+  font-family: var(--os-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.school-slim-figs {
+  display: flex;
+  gap: 18px;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.school-slim-fig b {
+  font-weight: 500;
+  color: var(--os-ink);
+}
+.school-slim-fig.tone-quiet b {
+  color: var(--os-dim);
+}
+.sheet.school[data-scrolled='true'] .sheet-head {
+  pointer-events: none;
+}
+.sheet.school[data-scrolled='true'] .sheet-head::after {
+  opacity: 0;
+  transform: scaleY(0.6);
+}
+.sheet.school[data-scrolled='true'] .sheet-head > :is(.detail-trail, .sheet-title, .school-figs) {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+.sheet.school[data-scrolled='true'] .sheet-head > .school-slim {
+  opacity: 1;
+  transform: none;
+}
+.sheet.school.os-panel .sheet-body {
+  margin-top: 62px;
+  padding-top: calc(var(--os-head, 200px) - 62px + 18px);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
+}
+
+.school-trouble {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--os-fail);
+}
+
+/* ---------------------------------------------------------------- the signature: the net map in the 3D view's region */
+
+/*
+ * The region the 3D net view takes over whole: the list's width, 16:7, its box set by the panel alone and never by
+ * what it holds (contain keeps the map's own drawing from moving it).
+ */
+.school-netview {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 7;
+  margin: 4px 0 6px;
+  contain: strict;
+  background:
+    radial-gradient(42% 70% at 50% 50%, rgba(var(--os-amber-rgb), 0.07), transparent 72%),
+    linear-gradient(to bottom, rgba(var(--os-ground-rgb), 0.5), rgba(var(--os-ground-rgb), 0.2));
+  box-shadow:
+    inset 0 1px 0 rgba(var(--os-amber-rgb), 0.16),
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.1);
+}
+.netmap {
+  display: block;
+  overflow: visible;
+}
+.netmap-feed {
+  fill: none;
+  stroke: rgba(var(--os-amber-rgb), 0.22);
+  stroke-width: 1;
+}
+.netmap-feed.is-lit {
+  stroke: rgba(var(--os-amber-rgb), 0.75);
+  stroke-width: 1.5;
+}
+.netmap-feed[data-tone='benched'] {
+  stroke: color-mix(in srgb, var(--os-benched) 55%, transparent);
+}
+.netmap-track {
+  fill: none;
+  stroke: rgba(var(--os-amber-rgb), 0.14);
+  stroke-width: 3;
+}
+.netmap-arc {
+  fill: none;
+  stroke: var(--os-dim);
+  stroke-width: 3;
+}
+.netmap-node {
+  fill: var(--os-ground);
+  stroke: rgba(var(--os-amber-rgb), 0.3);
+  stroke-width: 1;
+}
+.netmap-mark {
+  font-family: var(--os-mono);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  fill: var(--os-dim);
+}
+.netmap-name {
+  font-family: var(--os-display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  fill: var(--os-ink2);
+}
+.netmap-state {
+  font-family: var(--os-mono);
+  font-size: 10.5px;
+  letter-spacing: -0.02em;
+  fill: var(--os-dim);
+}
+/* Trusted: lit. Trained, not trusted: the bench's ink. Thin: quiet. */
+.netmap-net[data-tone='ok'] :is(.netmap-arc) {
+  stroke: var(--os-amber);
+}
+.netmap-net[data-tone='ok'] .netmap-node {
+  fill: rgba(var(--os-amber-rgb), 0.16);
+  stroke: var(--os-amber);
+}
+.netmap-net[data-tone='ok'] .netmap-mark,
+.netmap-net[data-tone='ok'] .netmap-name {
+  fill: var(--os-amber-hi);
+}
+.netmap-net[data-tone='ok'] .netmap-state {
+  fill: var(--os-ok);
+}
+.netmap-net[data-tone='benched'] .netmap-arc {
+  stroke: var(--os-benched);
+}
+.netmap-net[data-tone='benched'] .netmap-node {
+  stroke: var(--os-benched);
+}
+.netmap-net[data-tone='benched'] .netmap-mark {
+  fill: var(--os-benched);
+}
+.netmap-net,
+.netmap-master {
+  cursor: pointer;
+  outline: none;
+}
+/* Aimed at, from the map or from its row: its ring brightens and its name comes up to full ink. */
+.netmap-net:is(:hover, :focus-visible, .is-lit) .netmap-node,
+.netmap-master:is(:hover, :focus-visible, .is-lit) .netmap-node {
+  stroke: var(--os-amber-hi);
+  stroke-width: 2;
+}
+.netmap-net:is(:hover, :focus-visible, .is-lit) .netmap-name {
+  fill: var(--os-ink);
+}
+.netmap-net:is(:hover, :focus-visible, .is-lit) .netmap-track,
+.netmap-master:is(:hover, :focus-visible, .is-lit) .netmap-track {
+  stroke: rgba(var(--os-amber-rgb), 0.32);
+}
+.netmap-master .netmap-node {
+  fill: rgba(var(--os-ground-rgb), 0.9);
+  stroke: rgba(var(--os-amber-rgb), 0.45);
+}
+.netmap-master[data-tone='ok'] .netmap-arc {
+  stroke: var(--os-amber);
+}
+.netmap-master[data-tone='ok'] .netmap-node {
+  stroke: var(--os-amber);
+  filter: drop-shadow(0 0 10px rgba(var(--os-amber-rgb), 0.35));
+}
+.netmap-master-name {
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  fill: var(--os-amber);
+}
+.netmap-agree {
+  font-family: var(--os-mono);
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  fill: var(--os-ink);
+  dominant-baseline: middle;
+}
+.netmap-master[data-tone='quiet'] .netmap-agree {
+  fill: var(--os-dim);
+}
+.netmap-agree-k {
+  font-family: var(--os-display);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  fill: var(--os-dim);
+}
+
+/* ---------------------------------------------------------------- the sections: a name, its count, a rule, then Why */
+
+.school-part {
+  margin: 0;
+}
+.school-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 24px 0 6px;
+}
+.school-sec-name {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.school-sec-count {
+  font-size: 11px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+}
+.school-sec-head::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.4), rgba(var(--os-amber-rgb), 0.06));
+}
+.school-sec-head > .school-why-key {
+  order: 2;
+}
+.sheet.school .os-key[data-weight] {
+  font-size: 14px;
+}
+/* What the section is read by, behind Why, and each row's sentences with it. */
+.school-key {
+  max-width: 76ch;
+  margin: 4px 0 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--os-ink2);
+}
+.school-key > p {
+  margin: 0 0 6px;
+}
+.school-part[data-open='false'] :is(.school-key, .sch-why) {
+  display: none;
+}
+.school-empty {
+  max-width: 70ch;
+  margin: 10px 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- a row: the designator, its headline and figures, an instrument, its sentences */
+
+.school-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sheet.school .sch-row {
+  --ink: var(--os-amber);
+  position: relative;
+  display: grid;
+  align-items: start;
+  grid-template-columns: 44px minmax(0, 1fr);
+  grid-template-areas:
+    'des main'
+    '. reads'
+    '. inst'
+    '. why';
+  column-gap: 12px;
+  padding: 11px 6px 11px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.sch-row[data-tone='quiet'] {
+  --ink: var(--os-dim);
+}
+.sch-row[data-tone='benched'] {
+  --ink: var(--os-benched);
+}
+.sch-main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sch-des {
+  grid-area: des;
+  align-self: start;
+  justify-self: start;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 1px 5px no-repeat;
+}
+.sch-des:empty {
+  width: 12px;
+  height: 1px;
+  margin: 10px 0 0 8px;
+  background: var(--os-dim);
+  opacity: 0.55;
+}
+/* The row the lock is on: its designator lit, a warm wash, and a lit bar at the rail where the leader leaves. */
+.sch-row.is-active {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.075), rgba(var(--os-amber-rgb), 0.02) 80%, rgba(var(--os-amber-rgb), 0.08));
+}
+.sch-row.is-active > .sch-des:not(:empty) {
+  color: var(--os-ground);
+  background-color: var(--os-amber);
+  box-shadow: 0 0 14px rgba(var(--os-amber-rgb), 0.5);
+}
+.sch-row.is-active::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -34px;
+  width: 24px;
+  background: linear-gradient(to right, transparent, rgba(var(--os-amber-rgb), 0.12));
+  border-right: 2px solid var(--os-amber);
+  pointer-events: none;
+}
+.sch-meta {
+  display: flex;
+  gap: 14px;
+  margin: 0 0 3px;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  color: var(--os-ink2);
+}
+.sch-meta-k {
+  color: var(--os-amber);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sch-meta-when {
+  color: var(--os-ink2);
+}
+.sch-state {
+  color: var(--os-ink2);
+}
+.sch-state.s-trusted {
+  color: var(--os-ok);
+}
+.sch-state.s-trained {
+  color: var(--os-benched);
+}
+.sch-title {
+  margin: 0;
+  font-family: var(--os-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.12;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet.school :is(.sch-name, .sch-repo) {
+  font: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+.sheet.school .sch-repo {
+  font-family: var(--os-mono);
+  font-size: 15px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  color: var(--os-ice);
+}
+.sch-on {
+  font-size: 16px;
+  color: var(--os-ink2);
+}
+.sheet.school a:is(.sch-name, .sch-repo):hover {
+  color: var(--os-amber-hi);
+}
+.sheet.school a:is(.sch-name, .sch-repo):focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sch-reads {
+  grid-area: reads;
+  margin-top: 5px;
+}
+.sch-inst {
+  grid-area: inst;
+  min-width: 0;
+  margin-top: 8px;
+}
+.sch-inst > .os-ticks.gens,
+.gen-inst > .os-ticks.gens {
+  height: 12px;
+}
+/* A generation not yet reached, a genome not yet raced: still to come, not a miss, so quiet rather than the miss's ink. */
+.sheet.school .os-ticks.gens rect.off {
+  stroke: var(--os-dim);
+}
+.sch-why {
+  grid-area: why;
+  max-width: 74ch;
+  margin-top: 8px;
+  padding-left: 12px;
+  box-shadow: inset 1px 0 0 rgba(var(--os-amber-rgb), 0.35);
+}
+.sch-why > p {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+.sheet.school .gate-settings {
+  color: var(--os-ice);
+  text-decoration: none;
+}
+.sheet.school .gate-settings:hover {
+  color: var(--os-ink);
+}
+.sheet.school .gate-settings:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+/* A line under the headline that stands without Why: the way back on for a school switched off. */
+.sch-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+/* A kind and a train are the master's and the training's own lines: a step quieter than the rows that pin. */
+.sheet.school .sch-row:is(.kind-row, .train-row) {
+  padding: 8px 6px 8px 0;
+}
+.sch-row:is(.kind-row, .train-row) .sch-title {
+  font-size: 16px;
+}
+.sch-row.kind-row:first-of-type,
+.master-row + .kind-row {
+  margin-top: 4px;
+}
+
+/* A train is one line of the training's log: when, what, then its figures, twenty of them read down one column. */
+.sheet.school .sch-row.train-row {
+  grid-template-columns: 44px 250px minmax(0, 1fr);
+  grid-template-areas:
+    'des main reads'
+    '. why why';
+  align-items: baseline;
+  padding: 6px 6px 6px 0;
+}
+.train-row .sch-main {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 12px;
+}
+.train-row .sch-meta {
+  flex: none;
+  width: 104px;
+  margin: 0;
+}
+.train-row .sch-title {
+  font-size: 15px;
+}
+.train-row .sch-reads {
+  margin-top: 0;
+}
+.train-row .sch-des:empty {
+  margin-top: 0;
+  align-self: center;
+}
+
+/* A kind's one run sits on one line, its count small: the grant's two scales below stay the instrument at full size. */
+.kind-row .os-agree-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.kind-row .os-agree-v {
+  font-size: 13px;
+  min-width: 44px;
+}
+
+/* A refused arena build: the engine's own sentence, in warn, where it happened. */
+.arena-refusals {
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.arena-refusal {
+  max-width: 74ch;
+  padding: 6px 0 6px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+  box-shadow: inset 2px 0 0 var(--os-warn);
+}
+.refusal-when {
+  color: var(--os-warn);
+}
+
+/* ---------------------------------------------------------------- the pages: a net, a voyage, a graduate (Task 8) */
+
+/* A page's plate stands under its section's head, before its rows: the instrument of the page, the full list width. */
+.school-lead {
+  margin: 6px 0 4px;
+  padding: 8px 0 4px;
+  box-shadow: inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.09);
+}
+.netplot {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.netplot-grid {
+  stroke: rgba(var(--os-amber-rgb), 0.1);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+.netplot-rule {
+  stroke: rgba(var(--os-amber-rgb), 0.35);
+  stroke-width: 1;
+}
+.netplot-axis,
+.netplot-tick-label {
+  font-family: var(--os-mono);
+  font-size: 11px;
+  letter-spacing: -0.02em;
+  fill: var(--os-dim);
+}
+.netplot-tick-label.current {
+  fill: var(--os-amber-hi);
+}
+.netplot-base {
+  fill: none;
+  stroke: color-mix(in srgb, var(--os-ink) 45%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+  stroke-linejoin: round;
+}
+.netplot-line {
+  fill: none;
+  stroke: var(--os-amber);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.netplot-whisker {
+  fill: none;
+  stroke: rgba(var(--os-amber-rgb), 0.6);
+  stroke-width: 1;
+}
+.netplot-point {
+  fill: var(--os-ground);
+  stroke: var(--os-amber);
+  stroke-width: 1.5;
+}
+.netplot-point.trusted {
+  fill: var(--os-amber);
+}
+.netplot-none {
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+
+/* An interval on a ruled scale: the score's interval in amber with its pointer, its baseline's beneath in faint ink. */
+.ciplate {
+  display: block;
+  overflow: visible;
+}
+.ciplate-rule,
+.ciplate-tick {
+  stroke: rgba(var(--os-amber-rgb), 0.3);
+  stroke-width: 1;
+}
+.ciplate-ref {
+  stroke: color-mix(in srgb, var(--os-ink2) 35%, transparent);
+  stroke-width: 3;
+}
+.ciplate-ref-mark {
+  stroke: var(--os-ink2);
+  stroke-width: 1;
+}
+.ciplate-ci {
+  stroke: var(--os-amber);
+  stroke-width: 2;
+}
+.ciplate-cap {
+  stroke: var(--os-amber);
+  stroke-width: 1;
+}
+.ciplate-pointer {
+  fill: var(--os-amber-hi);
+}
+.ciplate-mark {
+  stroke: var(--os-amber);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+.sch-row[data-tone='quiet'] :is(.ciplate-ci, .ciplate-cap) {
+  stroke: var(--os-dim);
+}
+.sch-row[data-tone='quiet'] .ciplate-pointer {
+  fill: var(--os-ink2);
+}
+
+/* A generation's genomes and a champion's margins: one line each, the name, its parents, its figures, read down one column. */
+.gen-inst {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.sch-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.sch-lines > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px;
+  align-items: baseline;
+  column-gap: 14px;
+  padding: 5px 0;
+  border-top: 1px solid rgba(var(--os-amber-rgb), 0.06);
+}
+.sch-lines > li:first-child {
+  border-top: 0;
+}
+.sch-lines .genome-name {
+  font-family: var(--os-display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.sch-lines .genome-parents {
+  grid-column: 1;
+  grid-row: 2;
+  font-size: 11px;
+  color: var(--os-ink2);
+}
+.sch-lines > li > .os-readouts {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+.vslocal-row .genome-parents {
+  grid-row: 1;
+  display: none;
+}
+.genome-row[data-scored='false'] .genome-name {
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- still */
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.school.os-panel .sheet-head::after,
+  .sheet.school .sheet-head > :is(.detail-trail, .sheet-title, .school-figs),
+  .school-slim {
+    transition: none;
+  }
+}

@@ -55,8 +55,8 @@ import type { RunLogLine } from '../market/provider.js';
 import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit } from '../market/worktree.js';
-import { cachedBaseline } from './baseline.js';
-import { CHECK_ORDER, runCheck, unanswered, unansweredWhy } from './checks.js';
+import { cachedBaseline, latestBaseline } from './baseline.js';
+import { CHECK_ORDER, checkCapMs, MAX_RERUN, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -181,6 +181,21 @@ export interface InspectContext {
   judgeModels?: ModelRef[];
   /** Kills whatever of the run is left before its scratch dirs are wiped (default reapRun). */
   reap?: (runRoot: string) => Promise<unknown>;
+  /**
+   * Whether the inspection may stop before the review to wait for a reviewer
+   * (default true): when every reviewer who could read the change is busy or
+   * paused for now and nothing else failed, it returns with `awaitingReviewer`
+   * set and records no verdict. False once the wait is spent: no reviewer is
+   * inconclusive, as before.
+   */
+  mayWait?: boolean;
+  /**
+   * The review taken up again after a wait: the checks done before it, kept
+   * as they were and never run or recorded again. The change is taken from a
+   * fresh clone at the engine's commit as always; the install runs again only
+   * when the design check needs the head built.
+   */
+  resume?: { checks: CheckResult[] };
 }
 
 class Stopped extends Error {
@@ -352,6 +367,175 @@ export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): 
 }
 
 /**
+ * The tests failing at head that did not fail at the baseline, by name: what
+ * compareTestCheck fails the check on. Empty when there is nothing to compare
+ * by name (no baseline, a baseline cached without names, a head that names
+ * no failure) or when tests disappeared, which no re-run can excuse.
+ */
+export function newFailures(r: CheckResult, was: CheckResult | undefined): string[] {
+  if (r.status !== 'fail' || !was?.failingTests || !r.failingTests?.length) return [];
+  if (r.testsRun !== null && typeof was.testsRun === 'number' && r.testsRun < was.testsRun) return [];
+  const old = new Set(was.failingTests);
+  return r.failingTests.filter((n) => !old.has(n));
+}
+
+/**
+ * A failure named by a file rather than a test: the runner reports a test file
+ * that crashed, exited or would not load by its path. It is never called flaky.
+ */
+const PATH_NAME = /[\\/]|\.(?:[cm]?[jt]sx?|py)$/;
+
+/**
+ * Why the new failures `fresh` cannot be called flaky, or null when each may
+ * be: a test that passed at the baseline by name (so a test the change adds
+ * or renames never is), and no file-level failure. A baseline cached before
+ * passing names were kept clears nothing.
+ */
+export function notClearable(fresh: string[], was: CheckResult): string | null {
+  if (!fresh.length) return 'no new failure is named';
+  if (fresh.some((n) => PATH_NAME.test(n))) return 'a test file failed as a whole';
+  if (!was.passingTests) return 'the baseline does not name the tests that passed';
+  const passed = new Set(was.passingTests);
+  if (!fresh.every((n) => passed.has(n))) return 'a failing test did not pass before the change';
+  return null;
+}
+
+/** Changed files that are tests, test helpers, mocks, fixtures or test config, or the package manifest that runs them. Any case. */
+const TEST_FILE = [
+  /(?:^|\/)(?:tests?|__tests__|__mocks__|spec|specs|e2e|integration|fixtures|testing)\//i,
+  /\.(?:test|spec)\.[^/]+$/i,
+  /[-_]test\.[^/]+$/i,
+  /(?:^|\/)test-[^/]*$/i,
+  /(?:^|\/)test\.[cm]?[jt]s$/i,
+  /(?:^|\/)package\.json$/i,
+  /(?:^|\/)(?:vitest|jest|vite|playwright|karma|ava)\.config\.[^/]+$/i,
+  /(?:^|\/)(?:jest\.setup\.[^/]+|\.mocharc[^/]*|\.taprc|pytest\.ini|conftest\.py|tox\.ini|tsconfig[^/]*\.json)$/i,
+];
+
+/**
+ * The files a test script loads before the tests with `--import`, `--require`
+ * or `-r`, as repo paths. A bare package name (`tsx`) is not a file of the repo.
+ */
+function preloads(script: string | null): Set<string> {
+  const out = new Set<string>();
+  if (!script) return out;
+  for (const m of script.matchAll(/(?:^|\s)(?:--import|--require|-r)(?:=|\s+)(['"]?)([^\s'"]+)\1/g)) {
+    const p = m[2];
+    if (!/^\.{0,2}\//.test(p) && !p.includes('/') && !/\.[a-z]+$/i.test(p)) continue;
+    out.add(posix.normalize(p).replace(/^\.\//, ''));
+  }
+  return out;
+}
+
+/**
+ * The changed files (`paths`) that touch the tests or how they run, including
+ * any file the head's test script (`testScript`) preloads; a failure then is
+ * never called flaky.
+ */
+export function touchedTestFiles(paths: string[], testScript: string | null = null): string[] {
+  const pre = preloads(testScript);
+  return paths.filter((p) => pre.has(p) || TEST_FILE.some((re) => re.test(p)));
+}
+
+type GitRun = (dir: string, args: string[]) => Promise<{ code: number; stderr: string }>;
+
+/**
+ * Removes from `dir` the files and directories the first test run left that
+ * git neither tracks nor ignores, so nothing it wrote can make the re-run
+ * pass. Ignored files stay (never `-x`), and so do installed dependencies
+ * (node_modules, .venv, venv, target) even where no .gitignore names them.
+ * False when git could not clean, and then there is no re-run.
+ */
+export async function cleanForRerun(dir: string, run: GitRun = engineGit): Promise<boolean> {
+  const keep = ['node_modules', '.venv', 'venv', 'target'].flatMap((p) => ['-e', p]);
+  try {
+    return (await run(dir, ['clean', '-fdq', ...keep])).code === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the whole suite run again (`rerun`) clears the new failures
+ * `fresh` of the head's first run (`r`) as flaky. The re-run must have
+ * answered and run at least as many tests as the first run; each new failure
+ * must be seen passing by name and none failing; anything else it names
+ * failing must have failed at the baseline (`was`) too. When the new
+ * failures were the first run's only ones, the re-run must have passed
+ * outright, so an exit no test was named for is never excused. A test that
+ * fails twice is a failure.
+ */
+export function rerunClears(fresh: string[], was: CheckResult, r: CheckResult, rerun: CheckResult): boolean {
+  if (!fresh.length || rerun.inconclusive) return false;
+  if (rerun.testsRun === null || r.testsRun === null || rerun.testsRun < r.testsRun) return false;
+  const failing = rerun.failingTests ?? [];
+  if (rerun.status !== 'pass' && !failing.length) return false;
+  const old = new Set(was.failingTests ?? []);
+  if (!failing.every((n) => old.has(n))) return false;
+  const out = new Set(fresh);
+  const othersFailed = (r.failingTests ?? []).some((n) => !out.has(n));
+  if (!othersFailed && rerun.status !== 'pass') return false;
+  const seen = new Set(rerun.passingTests ?? []);
+  return fresh.every((n) => seen.has(n));
+}
+
+/**
+ * The head's test check once its `flaky` tests, new failures that passed
+ * when the suite ran again, are taken out of its failures and named in its
+ * detail and its flakyTests. With no other failure it is a pass; with old
+ * failures left it is read against the baseline as before (preexisting).
+ */
+export function markFlaky(r: CheckResult, was: CheckResult | undefined, flaky: string[]): CheckResult {
+  const out = new Set(flaky);
+  const left = (r.failingTests ?? []).filter((n) => !out.has(n));
+  const lead = flaky.length === 1 ? '1 test failed once and passed when run again' : `${flaky.length} tests failed once and passed when run again`;
+  const note = `${lead} (flaky: passed on a second run): ${named(flaky)}.`;
+  if (!left.length) return { ...r, status: 'pass', failingTests: [], flakyTests: flaky, detail: `${note} The first run: ${r.detail}`.slice(0, 4000) };
+  const rest = compareTestCheck({ ...r, failingTests: left }, was);
+  return { ...rest, flakyTests: flaky, detail: `${note} ${rest.detail}`.slice(0, 4000) };
+}
+
+/**
+ * The head's test check read against the baseline. When it fails on at most
+ * MAX_RERUN new failures that each passed at the baseline, and the change
+ * touches no test file, test config or package.json, the whole test command
+ * runs once more under the same time cap, so a failure that depends on the
+ * order tests run in shows again. The baseline is never run again. When the
+ * re-run clears every new failure (rerunClears), the check is read without
+ * them (markFlaky); otherwise it stands as compareTestCheck read it.
+ */
+async function testCheckWithRerun(ctx: RunContext, command: string, r: CheckResult, was: CheckResult | undefined, capMs: number, changed: string[], log: (line: RunLogLine) => void, note: (text: string) => void): Promise<CheckResult> {
+  const c = compareTestCheck(r, was);
+  if (c.status !== 'fail' || c.inconclusive || !was) return c;
+  const fresh = newFailures(r, was);
+  if (!fresh.length || fresh.length > MAX_RERUN) return c;
+  const why = notClearable(fresh, was);
+  if (why) {
+    note(`the new test failures are not run again: ${why}`);
+    return c;
+  }
+  const touched = touchedTestFiles(changed, testScriptIn(ctx.dir));
+  if (touched.length) {
+    note(`the new test failures are not run again: the change touches ${named(touched)}`);
+    return { ...c, detail: `Not run again to check for a flaky test: the change touches the tests or how they run (${named(touched)}). ${c.detail}`.slice(0, 4000) };
+  }
+  if (!(await cleanForRerun(ctx.dir))) {
+    note('the new test failures are not run again: the files the first run left could not be cleared');
+    return c;
+  }
+  if (ctx.signal.aborted) return c;
+  note(`${fresh.length === 1 ? '1 new test failure' : `${fresh.length} new test failures`}, the whole suite run once more: ${named(fresh)}`);
+  const rerun = await runCheck(ctx, 'test', command, log, { capMs, logName: 'test-rerun', keepPassing: true });
+  if (ctx.signal.aborted) return c;
+  if (!rerunClears(fresh, was, r, rerun)) {
+    note('the new test failures were not cleared when the suite ran again');
+    return c;
+  }
+  note(`flaky: passed on a second run: ${named(fresh)}`);
+  return markFlaky(r, was, fresh);
+}
+
+/**
  * A failing test check whose `counted` failures (the ones that fail it) all
  * carry the tool sandbox's refusal of a nested sandbox-exec or /bin/ps
  * (checks.ts parseSandboxRefused): the city could not run them, so the check
@@ -393,6 +577,8 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   let reviewer: { agentId: string | null; firmId: string | null; model: ModelRef | null } = { agentId: null, firmId: null, model: null };
   let design: Inspection['design'] = null;
   let designTooLarge = false;
+  let designUnrun = false;
+  const resumed = ictx.resume ?? null;
   halt();
 
   // 0. Exactly the committed change, in a fresh engine clone at headSha (ruling 20). Nothing the
@@ -429,6 +615,10 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   if (moved) {
     // Nothing that does not match the commit is run or reviewed.
     done(check('scope', 'fail', moved));
+  } else if (resumed) {
+    // The checks ran before the wait for a reviewer: kept as they were, never run or recorded again.
+    checks.push(...resumed.checks);
+    note('the review is taken up again; the checks done before the wait stand');
   } else {
     // 1. A clean install in the fresh clone.
     let installFailed = false;
@@ -443,6 +633,8 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     // 2. The repo's checks after the change, against the baseline.
     const before = cachedBaseline(repo.fullName, base as string);
     if (!before) note('no baseline at the base commit: a failing check cannot be called preexisting');
+    // Each check's time cap is sized from the repo's own baseline (checks.ts checkCapMs): at the base, else the newest.
+    const sizer = before ?? latestBaseline(repo.fullName);
     for (const name of CHECK_ORDER) {
       const command = repo.checks?.[name] ?? null;
       if (!command) {
@@ -453,10 +645,15 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
         done(check(name, 'fail', 'Not run: the install failed.'));
         continue;
       }
-      const r = await runCheck(headCtx, name, command, log);
+      const capMs = checkCapMs(name, sizer);
+      const r = await runCheck(headCtx, name, command, log, { capMs });
       halt();
       const was = before?.find((b) => b.name === name);
-      if (name === 'test') done(compareTestCheck(r, was));
+      if (name === 'test') {
+        const t = await testCheckWithRerun(headCtx, command, r, was, capMs, files.filter((f) => !f.gitlink).map((f) => f.path), log, note);
+        halt();
+        done(t);
+      }
       else if (r.status === 'fail' && was?.status === 'fail') done({ ...r, status: 'preexisting', detail: `Failing before the change too. ${r.detail}`.slice(0, 4000) });
       else done(r);
     }
@@ -473,8 +670,31 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     const unfound = await namesPrecheck(ship, base as string, head as string, patch, note);
     halt();
     // A push-mode repo merges only past a Claude review, so it asks for one first (ship.ts).
-    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode });
+    // The reviewer may read the head checkout the checks ran in (a Claude reviewer does, read-only; claude.ts).
+    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode, dir: ship });
     halt();
+    // Every reviewer who could read it was busy or paused for now, and nothing else failed: no verdict yet.
+    // The runner parks the run with these checks and takes the review up once a reviewer is free.
+    if (rv.waitFor && ictx.mayWait !== false && !checks.some((c) => c.status === 'fail')) {
+      note(`no reviewer is free yet; the change waits for one. ${rv.waitFor}`);
+      return {
+        id: '',
+        runId: run.id,
+        jobId: job.id,
+        repo: repo.fullName,
+        reviewerAgentId: null,
+        reviewerFirmId: null,
+        reviewerModel: null,
+        checks,
+        passed: false,
+        pushable: false,
+        design: null,
+        cost: Math.round((cost + rv.credits) * 1e6) / 1e6,
+        at: new Date().toISOString(),
+        inconclusive: null,
+        awaitingReviewer: { reason: rv.waitFor, reviewChars: patch.length },
+      };
+    }
     cost += rv.credits;
     reviewer = { agentId: rv.reviewerAgentId, firmId: rv.reviewerFirmId, model: rv.reviewerModel };
     done(rv.result);
@@ -485,8 +705,15 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     if (statusOf(checks, 'build') === 'fail') {
       design = { before: null, after: 0, diffOnly: false, shots: [] };
       done(check('design', 'fail', 'Not judged: the change does not build, so it cannot be shown.'));
+    } else if (resumed && repo.checks?.install && !(await reinstalled(headCtx, repo, ictx, egress))) {
+      // The fresh clone has no dependencies; without them the head cannot be shown. The city's step, never the firm's.
+      halt();
+      design = { before: null, after: 0, diffOnly: false, shots: [] };
+      designUnrun = true;
+      done(check('design', 'fail', 'Not judged: the install before the design check failed when the review was taken up again.'));
     } else {
-      const d = await designCheck(headCtx, run, repo, files, patch.slice(0, MAX_JUDGE_DIFF), lease, ictx, statusOf(checks, 'build') === 'pass');
+      // A resumed review's fresh clone was never built: the design check builds it.
+      const d = await designCheck(headCtx, run, repo, files, patch.slice(0, MAX_JUDGE_DIFF), lease, ictx, !resumed && statusOf(checks, 'build') === 'pass');
       halt();
       cost += d.credits;
       design = d.design;
@@ -500,7 +727,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   // So is a design judge that may not have read the change (its prompt filled the context), and so is a
   // check that never answered (out of its time cap, or refused): a verdict needs a check that really failed.
   const failing = checks.filter((c) => c.status === 'fail');
-  const unread = (c: CheckResult) => (c.name === 'review' && reviewer.agentId === null) || (c.name === 'design' && designTooLarge);
+  const unread = (c: CheckResult) => (c.name === 'review' && reviewer.agentId === null) || (c.name === 'design' && (designTooLarge || designUnrun));
   const silent = (c: CheckResult) => unread(c) || unanswered(c);
   const inconclusive =
     !passed && failing.length > 0 && failing.every(silent)
@@ -522,25 +749,72 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     at: new Date().toISOString(),
     inconclusive,
   };
-  openDb().prepare('INSERT OR REPLACE INTO inspections (id, run_id, json) VALUES (?, ?, ?)').run(inspection.id, run.id, JSON.stringify(inspection));
+  recordVerdict(inspection, job);
+  note(inspectionSummary(inspection));
+  if (!inconclusive) strike(repo.fullName, passed, run.id);
+  return inspection;
+}
+
+/** Stores an inspection and records its verdict (`inspection.done`, which the treasury pays the reviewer from). */
+function recordVerdict(inspection: Inspection, job: Pick<Job, 'value'>): void {
+  openDb().prepare('INSERT OR REPLACE INTO inspections (id, run_id, json) VALUES (?, ?, ?)').run(inspection.id, inspection.runId, JSON.stringify(inspection));
   record('inspection.done', {
     inspectionId: inspection.id,
-    runId: run.id,
-    jobId: job.id,
-    repo: repo.fullName,
+    runId: inspection.runId,
+    jobId: inspection.jobId,
+    repo: inspection.repo,
     value: job.value,
-    reviewerAgentId: reviewer.agentId,
-    reviewerFirmId: reviewer.firmId,
+    reviewerAgentId: inspection.reviewerAgentId,
+    reviewerFirmId: inspection.reviewerFirmId,
     passed: inspection.passed,
     pushable: inspection.pushable,
-    inconclusive,
+    inconclusive: inspection.inconclusive ?? null,
     summary: inspectionSummary(inspection),
     inspection,
   });
   emit('inspection.done', { inspection });
-  note(inspectionSummary(inspection));
-  if (!inconclusive) strike(repo.fullName, passed, run.id);
+}
+
+/** Why a review that waited for a reviewer ends without one: the wait ran out. */
+export function waitedOutDetail(hours: number, reason: string): string {
+  return `No reviewer from another firm could review the change in ${hours} hours of waiting. The last reason: ${reason}`.slice(0, 4000);
+}
+
+/**
+ * The verdict on a change that waited MAX_REVIEW_WAIT_MS for a reviewer and
+ * got none: the checks done before the wait and a review nobody gave, stored
+ * and recorded as an inconclusive inspection (no strike, nothing against the
+ * firm), as it would have ended had it never waited.
+ */
+export function recordWaitedOut(run: Pick<Run, 'id' | 'jobId' | 'repo'>, job: Pick<Job, 'value'>, checks: CheckResult[], detail: string): Inspection {
+  const rv = check('review', 'fail', detail);
+  const all = [...checks, rv];
+  const inspection: Inspection = {
+    id: `insp-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+    runId: run.id,
+    jobId: run.jobId,
+    repo: run.repo,
+    reviewerAgentId: null,
+    reviewerFirmId: null,
+    reviewerModel: null,
+    checks: all,
+    passed: false,
+    pushable: false,
+    design: null,
+    cost: 0,
+    at: new Date().toISOString(),
+    inconclusive: rv.detail.slice(0, 600),
+  };
+  recordVerdict(inspection, job);
   return inspection;
+}
+
+/** The install again in a resumed review's fresh clone, for the design check: whether it passed. */
+async function reinstalled(ctx: RunContext, repo: Repo, ictx: InspectContext, egress: Pick<Egress, 'setStage'> | undefined): Promise<boolean> {
+  const r = await (ictx.installDeps ?? defaultInstallDeps)(ctx, repo);
+  egress?.setStage('checks', []);
+  ctx.log({ at: new Date().toISOString(), kind: 'engine', text: `[inspection] the install again before the design check: ${r.status}` });
+  return r.status !== 'fail';
 }
 
 /** Counts a failed inspection against the repo (three in a row halt it) or clears the count on a pass. */

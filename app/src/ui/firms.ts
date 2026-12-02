@@ -156,7 +156,7 @@ function draw(host: HTMLElement, key: string, build: () => Array<Node | null>): 
 }
 
 /** Whether any tower of the firm's quarter still stands in its name (not sold to another firm). */
-function towerStands(quarters: Quarter[], firmId: string): boolean {
+export function towerStands(quarters: Quarter[], firmId: string): boolean {
   return quarters.some((q) => q.firmId === firmId && q.towers.some((t) => (t.firmId ?? q.firmId) === firmId));
 }
 
@@ -165,7 +165,7 @@ function towerStands(quarters: Quarter[], firmId: string): boolean {
  * on screen, the bench line and zero marked, so the city's solvency reads down one column. The run is drawn from
  * zero to the balance. Bankrupt, it is hatched and dark. role=img, its reading in words.
  */
-function balanceRange(f: FirmView, best: number): HTMLElement {
+export function balanceRange(f: FirmView, best: number): HTMLElement {
   const m = balanceModel(f.balance, { best, bankrupt: f.status === 'bankrupt' });
   const box = el('div', 'firm-range');
   box.setAttribute('role', 'img');

@@ -50,6 +50,10 @@ let viewer = 'connorevans';
 let nextPr = 12;
 /** Runs before a git command reaches real git (to move the stand-in remote under a push). */
 let beforeGit: ((args: string[]) => void) | null = null;
+/** Answers a git call in place of real git when it returns a result (GitHub refusing a push). */
+let gitAnswer: ((args: string[]) => { stdout: string; stderr: string; code: number } | null) | null = null;
+/** How GitHub answers `gh pr merge` (default: merged). */
+let mergeAnswer: (args: string[]) => { stdout: string; stderr: string; code: number } = () => ({ stdout: '', stderr: '', code: 0 });
 
 const fakeGh: Runner = async (cmd, args, opts) => {
   if (cmd === 'gh') {
@@ -67,12 +71,20 @@ const fakeGh: Runner = async (cmd, args, opts) => {
       return { stdout: JSON.stringify(s), stderr: '', code: 0 };
     }
     if (args[0] === 'pr' && args[1] === 'list') return { stdout: '[]', stderr: '', code: 0 };
+    if (args[0] === 'pr' && args[1] === 'merge') {
+      const res = mergeAnswer(args);
+      const head = args[args.indexOf('--match-head-commit') + 1];
+      if (res.code === 0) prStates.set(Number(args[2]), { state: 'MERGED', mergedAt: new Date().toISOString(), mergeCommit: { oid: 'b'.repeat(40) }, closedAt: new Date().toISOString(), headRefOid: head, baseRefName: 'main' });
+      return res;
+    }
     if (args[0] === 'auth') return { stdout: '', stderr: '', code: 0 };
     return { stdout: '', stderr: `unexpected gh ${args.join(' ')}`, code: 1 };
   }
   if (cmd === 'git') {
     gitCalls.push(args);
     beforeGit?.(args);
+    const answer = gitAnswer?.(args);
+    if (answer) return answer;
   }
   return realRunner(cmd, args, opts);
 };
@@ -87,6 +99,8 @@ beforeEach(() => {
   viewer = 'connorevans';
   nextPr = 12;
   beforeGit = null;
+  gitAnswer = null;
+  mergeAnswer = () => ({ stdout: '', stderr: '', code: 0 });
   setRunner(fakeGh);
   events = [];
   unsubscribe = subscribe((e) => events.push(e));
@@ -561,7 +575,7 @@ test('push mode takes a review by Claude on the Anthropic API as a Claude review
   assert.equal(ghCalls.filter((a) => a[1] === 'create').length, 0, 'no PR');
 });
 
-test('a rejected push retries once then reopens without a scar', async () => {
+test('a push refused twice because main moved goes up as a PR, never lost', async () => {
   const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
   let mainPushes = 0;
   beforeGit = (args) => {
@@ -574,16 +588,209 @@ test('a rejected push retries once then reopens without a scar', async () => {
   const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
 
   assert.equal(mainPushes, 2, 'one try and one retry after a fetch');
-  assert.equal(out.outcome, 'crashed');
-  assert.match(out.endedReason ?? '', /rejected twice/);
+  assert.equal(out.outcome, null, 'the run does not end: its PR waits');
+  assert.equal(out.stage, 'waiting');
+  assert.equal(out.prNumber, 12);
   const j = storedJob(ready.job.id) as Job;
-  assert.equal(j.status, 'open');
+  assert.equal(j.status, 'waiting');
   assert.equal(j.attempts, attemptsBefore, 'no attempt spent');
   assert.equal(kinds('floor.scarred').length, 0);
-  assert.deepEqual(earnedFloors(TOWER), []);
+  assert.equal(earnedFloors(TOWER)[0]?.earned?.state, 'waiting');
   assert.equal(kinds('pushed').length, 0);
-  assert.equal(remoteRef(ready.remote, `refs/heads/palimpsest/${ready.job.id}`), '', "the city's own branch is removed for the next attempt");
+  assert.equal(remoteRef(ready.remote, `refs/heads/palimpsest/${ready.job.id}`), ready.run.headSha, "the city's branch stays for the PR");
+  assert.equal(ghCalls.filter((a) => a[1] === 'merge').length, 0, 'main moving is no reason to merge it by itself');
+  const body = (ghCalls.find((a) => a[1] === 'create') as string[]).find((a) => a.startsWith('--body=')) as string;
+  assert.match(body, /main moved twice/);
+  const notes = kinds('run.note').filter((e) => e.data.runId === ready.run.id && !e.data.internal);
+  assert.equal(notes.length, 1);
+  assert.match(String(notes[0].data.note), /main moved twice/);
+  for (const n of notes) assert.doesNotMatch(String(n.data.note), /—|--/);
+  assert.equal(getRepo(FULL)?.protectedBranch ?? null, null, 'a moved main is not a protected one');
   noForce();
+});
+
+/** GitHub refusing a push to a protected main, as it answered on Dec 1. */
+const GH006 = (args: string[]) =>
+  args.includes('push') && args.some((a) => a.endsWith(':refs/heads/main'))
+    ? {
+        stdout: `To https://github.com/${FULL}.git\n!\t${args.at(-1)}\t[remote rejected] (protected branch hook declined)\nDone\n`,
+        stderr: 'remote: error: GH006: Protected branch update failed for refs/heads/main.\nremote: \nremote: - Changes must be made through a pull request.\nerror: failed to push some refs\n',
+        code: 1,
+      }
+    : null;
+
+test('a push refused by a protected main opens the PR and merges it, and keeps the work', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  const oldMain = remoteRef(ready.remote, 'refs/heads/main');
+  let mainPushes = 0;
+  gitAnswer = (args) => {
+    const a = GH006(args);
+    if (a) mainPushes++;
+    return a;
+  };
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+
+  assert.equal(mainPushes, 1, 'a protected branch is not tried twice');
+  assert.equal(remoteRef(ready.remote, 'refs/heads/main'), oldMain, 'main never moved by a push');
+  assert.equal(remoteRef(ready.remote, `refs/heads/palimpsest/${ready.job.id}`), ready.run.headSha, "the city's branch is kept for the PR");
+  assert.equal(ghCalls.filter((a) => a[1] === 'create').length, 1, 'the PR is opened');
+  const merge = ghCalls.find((a) => a[1] === 'merge') as string[];
+  assert.ok(merge, 'and merged');
+  assert.deepEqual(merge.slice(0, 5), ['pr', 'merge', '12', '--repo', FULL]);
+  assert.ok(merge.includes('--squash'));
+  assert.equal(merge[merge.indexOf('--match-head-commit') + 1], ready.run.headSha, 'only the inspected head');
+  assert.match(merge.find((a) => a.startsWith('--body=')) as string, new RegExp(`^Palimpsest-Job: ${ready.job.id}$`, 'm'), 'the squash keeps the job trailer');
+  assert.match(merge.find((a) => a.startsWith('--subject=')) as string, /\(#12\)$/);
+
+  assert.equal(out.outcome, 'merged');
+  assert.equal(out.stage, 'done');
+  assert.equal(out.prNumber, 12);
+  assert.equal(out.mergeSha, 'b'.repeat(40));
+  const j = storedJob(ready.job.id) as Job;
+  assert.equal(j.status, 'merged');
+  assert.ok(!all().some((e) => e.kind === 'job.changed' && e.data.to === 'waiting'), 'it never waited: the city merged it, not him');
+  const [floor] = earnedFloors(TOWER);
+  assert.equal(floor.kind, 'pr');
+  assert.deepEqual(floor.refs, ['#12']);
+  assert.equal(floor.earned?.state, 'lit');
+  assert.equal(earnedFloors(agentTowerId('w1'))[0].earned?.state, 'lit');
+  assert.equal(kinds('merge.detected').length, 1);
+  assert.equal(kinds('pushed').length, 0);
+  assert.equal(kinds('master.predicted').length, 0, 'no guess at his decision: there is none to make');
+
+  const saved = getRepo(FULL)?.protectedBranch;
+  assert.equal(saved?.branch, 'main', 'the city remembers main is protected');
+  const notes = kinds('run.note').filter((e) => e.data.runId === ready.run.id && !e.data.internal);
+  assert.ok(notes.some((n) => /protected/.test(String(n.data.note))));
+  for (const n of notes) assert.doesNotMatch(String(n.data.note), /—|--/);
+  const body = (ghCalls.find((a) => a[1] === 'create') as string[]).find((a) => a.startsWith('--body=')) as string;
+  assert.doesNotMatch(body, /—| -- /);
+  noForce();
+});
+
+test('a repo known to protect main goes straight to the PR and its merge', async () => {
+  const at = new Date().toISOString();
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at, detail: 'GH006' } });
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.ok(!pushArgv().some((a) => a.some((w) => w.endsWith(':refs/heads/main'))), 'no push to main is tried');
+  assert.ok(!gitCalls.some((a) => a.includes('merge')), 'no local merge and recheck for a push that cannot land');
+  assert.equal(ghCalls.filter((a) => a[1] === 'merge').length, 1);
+  assert.equal(out.outcome, 'merged');
+  assert.equal(storedJob(ready.job.id)?.status, 'merged');
+});
+
+test('a protected main whose merge GitHub refuses leaves the PR waiting for him, with a plain note', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  gitAnswer = GH006;
+  mergeAnswer = () => ({ stdout: '', stderr: 'GraphQL: At least 1 approving review is required by reviewers with write access. (mergePullRequest)\n', code: 1 });
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+
+  assert.equal(out.outcome, null);
+  assert.equal(out.stage, 'waiting');
+  assert.equal(out.prNumber, 12);
+  assert.equal(storedJob(ready.job.id)?.status, 'waiting');
+  assert.equal(earnedFloors(TOWER)[0]?.earned?.state, 'waiting');
+  assert.equal(ghCalls.filter((a) => a[1] === 'merge').length, 1, 'a refusal that is not about the merge style is not retried');
+  const notes = kinds('run.note').filter((e) => e.data.runId === ready.run.id && !e.data.internal);
+  const why = notes.find((n) => /waits for you/.test(String(n.data.note)));
+  assert.ok(why, 'a note says why it did not merge by itself');
+  assert.match(String(why.data.note), /approving review/);
+  for (const n of notes) assert.doesNotMatch(String(n.data.note), /—|--/);
+  assert.equal(getRepo(FULL)?.protectedBranch?.branch, 'main');
+});
+
+test('a repo that allows no squash gets a merge commit instead', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  gitAnswer = GH006;
+  mergeAnswer = (args) => (args.includes('--squash') ? { stdout: '', stderr: 'GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)\n', code: 1 } : { stdout: '', stderr: '', code: 0 });
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  const merges = ghCalls.filter((a) => a[1] === 'merge');
+  assert.equal(merges.length, 2);
+  assert.ok(merges[1].includes('--merge'));
+  assert.equal(out.outcome, 'merged');
+});
+
+test('a direct push that goes through again forgets the protected main', async () => {
+  const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at: old, detail: 'GH006' } });
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.equal(out.outcome, 'merged');
+  assert.equal(kinds('pushed').length, 1, 'a week on, the push is tried again and lands');
+  assert.equal(getRepo(FULL)?.protectedBranch ?? null, null);
+});
+
+/** The run's PR waited for him because main moved since its checks ran: no merge, a plain note. */
+function assertWaitsForMovedMain(ready: { run: Run; job: Job }, out: Run): void {
+  assert.equal(ghCalls.filter((a) => a[1] === 'merge').length, 0, 'nobody checked the change on top of the new main, so the city does not merge it');
+  assert.equal(out.outcome, null);
+  assert.equal(out.stage, 'waiting');
+  assert.equal(out.prNumber, 12);
+  assert.equal(storedJob(ready.job.id)?.status, 'waiting');
+  assert.equal(earnedFloors(TOWER)[0]?.earned?.state, 'waiting');
+  const notes = kinds('run.note').filter((e) => e.data.runId === ready.run.id && !e.data.internal);
+  assert.ok(notes.some((n) => /main moved since the checks ran, so the change waits for you/.test(String(n.data.note))));
+  for (const n of notes) assert.doesNotMatch(String(n.data.note), /—|--/);
+}
+
+test('a repo known to protect main does not merge the PR when main moved past the inspected base', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at: new Date().toISOString(), detail: 'GH006' } });
+  pushElsewhere(ready.remote, 'later');
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assertWaitsForMovedMain(ready, out);
+});
+
+test('a first refusal by a protected main does not merge the PR when main moved after the recheck', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  let moved = false;
+  gitAnswer = (args) => {
+    const a = GH006(args);
+    if (a && !moved) {
+      moved = true;
+      pushElsewhere(ready.remote, 'after-recheck');
+    }
+    return a;
+  };
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.ok(moved);
+  assert.equal(getRepo(FULL)?.protectedBranch?.branch, 'main');
+  assertWaitsForMovedMain(ready, out);
+});
+
+test('a repository rule that is not branch protection is named and not remembered as protection', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  let mainPushes = 0;
+  gitAnswer = (args) =>
+    args.includes('push') && args.some((a) => a.endsWith(':refs/heads/main'))
+      ? (mainPushes++,
+        {
+          stdout: `!\t${args.at(-1)}\t[remote rejected] (push declined due to repository rule violations)\n`,
+          stderr: 'remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - Commits must have verified signatures.\nerror: failed to push some refs\n',
+          code: 1,
+        })
+      : null;
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.equal(mainPushes, 1, 'a rule refusal is not tried again');
+  assert.equal(getRepo(FULL)?.protectedBranch ?? null, null);
+  assert.equal(ghCalls.filter((a) => a[1] === 'merge').length, 0);
+  assert.equal(out.stage, 'waiting');
+  const notes = kinds('run.note').filter((e) => e.data.runId === ready.run.id && !e.data.internal);
+  assert.ok(notes.some((n) => /Commits must have verified signatures/.test(String(n.data.note))), 'the note names the rule');
+  for (const n of notes) assert.doesNotMatch(String(n.data.note), /—|--/);
+});
+
+test('a GH013 ruleset that requires a pull request counts as protection', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  gitAnswer = (args) =>
+    args.includes('push') && args.some((a) => a.endsWith(':refs/heads/main'))
+      ? {
+          stdout: `!\t${args.at(-1)}\t[remote rejected] (push declined due to repository rule violations)\n`,
+          stderr: 'remote: error: GH013: Repository rule violations found for refs/heads/main.\nremote: - Changes must be made through a pull request.\nerror: failed to push some refs\n',
+          code: 1,
+        }
+      : null;
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.equal(out.outcome, 'merged');
+  assert.equal(getRepo(FULL)?.protectedBranch?.branch, 'main');
 });
 
 test('a revert halts the repo and marks the floor', async () => {

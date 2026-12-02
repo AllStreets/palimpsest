@@ -6,6 +6,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import * as voiceOf from '../app/src/ui/repos-words.js';
+import { assertVoice, exportedStrings } from './voice.js';
+
 import { forgetPushWhy } from '../app/src/ui/repos-words.js';
 import type { Repo } from '../shared/types.js';
 
@@ -52,7 +55,6 @@ test('the Root control says in plain words what a root is and that choosing one 
 
 const NOW = Date.parse('2026-11-21T12:00:00Z');
 const DAY = 86_400_000;
-const EMOJI = /\p{Extended_Pictographic}/u;
 
 function aRepo(fullName: string, over: Partial<Repo> = {}): Repo {
   return {
@@ -195,7 +197,7 @@ test('no word on the Repos screen carries an em dash, a double hyphen or an emoj
   }
   for (const f of w.reposFigures(states.map((s, i) => aRepo(`a/r${i}`, s)), 20)) said.push(f.value, f.label);
   said.push(...w.streamWords(states.map((s, i) => aRepo(`a/r${i}`, { ...s, slot: i })), new Map(), NOW));
-  for (const x of said) assert.ok(!x.includes('—') && !x.includes('--') && !EMOJI.test(x), x);
+  assertVoice(said, 'repos-words');
 });
 
 // ---------------------------------------------------------------- screens redesign stage 4, Task 8
@@ -208,4 +210,9 @@ test('a ready repo with no floors yet reads root only, quietly, never a bare 0 f
   assert.equal(streamWords([r], new Map([['a/fresh', 0]]), NOW).includes('0'), false);
   // One floor is a floor, as before.
   assert.deepEqual(repoReadouts(r, 1, '', NOW)[0], { v: '1', k: 'floor' });
+});
+
+test('every string repos-words exports keeps his voice: no em dash, no "--", no emoji', () => {
+  const words = exportedStrings(voiceOf);
+  assertVoice(words, 'repos-words');
 });

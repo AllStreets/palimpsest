@@ -29,6 +29,12 @@ export interface Repo {
   joinedAt: string | null;
   /** When the README audit last ended on this repo (Phase 3); null until one has. */
   auditedAt: string | null;
+  /**
+   * Push mode found the default branch protected (it takes changes only
+   * through a pull request): the next push-mode ship opens the PR and merges
+   * it instead of pushing first. Cleared when a direct push goes through again.
+   */
+  protectedBranch?: { branch: string; at: string; detail: string } | null;
 }
 
 export interface RepoChecks {
@@ -278,9 +284,29 @@ export interface Bid {
   ev: number;
   cost: number;
   at: string;
+  /** What the plan call read, hashed (market-rules planInput); absent on bids placed before Dec 1. */
+  planKey?: string;
+  /** The bid whose plan, price and confidence this one bids again with no plan call (Dec 1); absent on a bid that made its own. */
+  reusedFrom?: string;
+  /**
+   * The price the agent asked, on a bid the award shaded (Dec 1): its EV was
+   * not above zero there, so the award took the largest whole price that
+   * keeps SHADE_MARGIN, no lower than `shadeCost`. `price` is then the
+   * shaded price, the one the firm is paid. Absent on a bid not shaded.
+   */
+  askedPrice?: number;
+  /** The firm's expected cost for the work that floored the shading. */
+  shadeCost?: number;
+  /** Where `shadeCost` came from: the trusted cost appraiser, the agent's own runs on the tier, or the tier's default. */
+  shadeCostSource?: 'appraiser' | 'record' | 'default';
 }
 
-export type RunStage = 'preparing' | 'installing' | 'working' | 'inspecting' | 'shipping' | 'waiting' | 'done';
+/**
+ * `awaiting-reviewer`: the checks passed and every reviewer who could read the change was busy
+ * or paused for now (market-rules AWAITING_REVIEWER). The run holds no slot and no lease; its
+ * change is kept and the scheduler takes the review up again once a reviewer is free.
+ */
+export type RunStage = 'preparing' | 'installing' | 'working' | 'inspecting' | 'shipping' | 'awaiting-reviewer' | 'waiting' | 'done';
 export type RunOutcome = 'merged' | 'failed' | 'closed' | 'killed' | 'capped' | 'crashed' | null;
 
 export interface RunProgress {
@@ -317,6 +343,12 @@ export interface Run {
   inspectionId: string | null;
   scar: boolean;
   unattended: boolean;
+  /**
+   * The inspection parked for a reviewer (stage `awaiting-reviewer`): since when, why, the
+   * checks already done (kept, never run again) and the change, so the review can be taken up
+   * where it stopped. Kept on the run once the review has been taken up, for the record.
+   */
+  reviewWait?: ReviewWait | null;
   /** The agent's own summary of its change (model output: shown as data, never run). */
   summary?: string | null;
   /**
@@ -346,6 +378,10 @@ export interface CheckResult {
   failingTests?: string[];
   /** Test: the failing tests whose output shows the tool sandbox refused them a nested sandbox-exec or the setuid /bin/ps (checks.ts parseSandboxRefused). */
   sandboxRefused?: string[];
+  /** Test, at a baseline: the names of the tests that passed, so only a test known to pass before a change can be called flaky after it. Kept off the ledger. */
+  passingTests?: string[];
+  /** Test: the tests that failed at head and had passed at the baseline, then passed when the whole suite ran again (inspect.ts markFlaky): flaky, never counted against the change. */
+  flakyTests?: string[];
   /** Scope: each changed file outside the job's scope and why, as the detail says it in prose. */
   offenders?: Array<{ path: string; why: string }>;
   /** Review: the reviewer's concerns, one each. */
@@ -358,6 +394,24 @@ export interface CheckResult {
    * (inspect.ts compareTestCheck), so the city cannot check the work at all.
    */
   inconclusive?: 'refused' | 'timed out' | 'nested sandbox';
+  /** A check out of time: the cap it ran out of, in ms (sized from the repo's baseline, checks.ts checkCapMs). Absent on older rows, which had 15 minutes. */
+  limitMs?: number;
+}
+
+/** An inspection waiting for a reviewer (Run.reviewWait). */
+export interface ReviewWait {
+  /** When it first parked; the wait ends inconclusive MAX_REVIEW_WAIT_MS after. */
+  since: string;
+  /** Why no reviewer could take it, the last time one was asked. */
+  reason: string;
+  /** The checks done before the review, in order. */
+  checks: CheckResult[];
+  /** The run's change as the runner kept it (its patch is at patchPath). */
+  diff: { files: string[]; lines: number; sha256: string; patchPath: string };
+  /** The length of the diff the reviewer reads, so a reviewer whose window holds it is the one waited for. */
+  reviewChars: number;
+  /** When the review was last taken up and turned away again; the next try waits REVIEW_RETRY_MS after it. Absent before the first try. */
+  lastTriedAt?: string;
 }
 
 export interface Inspection {
@@ -394,6 +448,13 @@ export interface Inspection {
    * the firm; the job returns to the board without spending an attempt.
    */
   inconclusive?: string | null;
+  /**
+   * Never stored: the inspection stopped before the review because every
+   * reviewer who could read the change was busy or paused for now (review.ts
+   * waitFor). Why, in words. The runner parks the run (`awaiting-reviewer`)
+   * with these checks and takes the review up later; there is no verdict yet.
+   */
+  awaitingReviewer?: { reason: string; reviewChars: number } | null;
 }
 
 export interface Reputation {
@@ -734,6 +795,8 @@ export interface BookRow {
   agentId: string | null;
   /** The job's title, when the movement was for a job. */
   title: string | null;
+  /** Why a correction was booked: `restatement` or `toolless-review`. */
+  reason?: string;
 }
 
 /** A round a firm bid in: its best bid of the round, and the bid that won it (null when nobody did). */
@@ -802,8 +865,14 @@ export interface AgentDetail {
   runs: RunView[];
   genome: Genome;
   lineage: { agent: Agent['lineage']; parents: Agent[]; children: Agent[] };
-  /** Its firm's reputation, the calibration its bids are trimmed by. */
+  /** Its firm's reputation, for the firm's record and books. */
   reputation: Reputation | null;
+  /**
+   * Its own calibration, which its bids are trimmed by (Dec 1): its
+   * overclaim over its own last resolved bids, and how many it has had. The
+   * new agent overclaim until it has three of its own.
+   */
+  calibration?: { overclaim: number; samples: number };
   /** The firm whose root its tower stands in now: its own, or the buyer of its dark tower. */
   towerFirmId: string | null;
   /**

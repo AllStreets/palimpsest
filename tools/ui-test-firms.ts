@@ -188,7 +188,7 @@ export async function firmChecks(page: Page, check: Check, shots: string): Promi
     check((await page.locator('.agentpage .agent-tower [role]').count()) === 0, 'as a plain list: no listbox or option roles where nothing can be picked');
     const refs = await page.locator('.agentpage .agent-tower .insp-ref a').evaluateAll((as) => as.map((a) => (a as HTMLAnchorElement).tabIndex));
     check(refs.length > 0 && refs.every((t) => t >= 0), `and its PR and report links can be reached with Tab (${refs.join(',')})`);
-    check(/Quickset/.test((await page.locator('.agentpage .agent-calibration').textContent()) ?? ''), 'and its firm’s calibration');
+    check(/Quickset/.test((await page.locator('.agentpage .agent-calibration').textContent()) ?? ''), 'and its own calibration, with its firm');
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'agent.png') });
     await page.locator('.agentpage .persona').scrollIntoViewIfNeeded();

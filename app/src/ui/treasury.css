@@ -1,0 +1,828 @@
+/*
+ * The Treasury screen on the screens' layer (screens redesign stage 5, Task 5).
+ * The panel, the keys, the readouts, the rangefinders and the pins are the os
+ * layer's (os/index.css). The head, its fold and a row's rhythm are Firms',
+ * value for value, and a firm's balance stands on Firms' own instrument
+ * (firms.css .firm-range). What is the screen's own is its signature, the
+ * spend beam: one beam for the period, the models' split above it and the
+ * payers' split below, both the same length.
+ *
+ * Every colour comes from the --os-* tokens and black for shadows. Only the
+ * two faces. No red: a pause is the fail tone (coral). Motion is transform and
+ * opacity only, and still under reduced motion.
+ */
+
+.sheet.treasury [hidden] {
+  display: none !important;
+}
+
+/* ---------------------------------------------------------------- the head: the near plate (Firms') */
+
+.sheet.treasury .sheet-title {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  text-shadow: 0 0 22px rgba(var(--os-amber-rgb), 0.18);
+}
+.treasury-figs {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 10px clamp(12px, 1.5vw, 24px);
+  margin-top: 16px;
+}
+/* Five figures on one line at every window width, so the head never grows a second row of them. */
+.treasury-figs .os-figure-v {
+  font-size: clamp(22px, 1.8vw, 28px);
+}
+.treasury-figs .os-label {
+  font-size: clamp(12px, 0.9vw, 14px);
+}
+.treasury-windows {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 28px;
+  margin-top: 14px;
+}
+.treasury-window .os-range {
+  min-width: 0;
+}
+.treasury-window-reset,
+.treasury-window-note {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--os-ink2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.treasury-window-note {
+  color: var(--os-amber);
+}
+
+/* The pause: a fail readout and the key that clears it; resumed, the until readout in the key's place. */
+.treasury-pause-host:empty {
+  display: none;
+}
+.treasury-pause {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  margin-top: 14px;
+  padding: 6px 12px 6px 10px;
+  box-shadow: inset 2px 0 0 var(--os-fail);
+  background: linear-gradient(to right, rgba(var(--os-ground-rgb), 0.7), transparent);
+}
+.treasury-pause .os-readouts {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.treasury-pause .os-readout {
+  white-space: normal;
+}
+.treasury-pause .os-readout-k {
+  color: var(--os-ink2);
+}
+.pause-error {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-fail);
+}
+.sheet.treasury .os-key[data-weight] {
+  font-size: 15px;
+}
+.treasury-resumed {
+  margin: 14px 0 0;
+  padding: 4px 12px 4px 10px;
+  box-shadow: inset 2px 0 0 var(--os-ok);
+}
+.treasury-resumed:focus {
+  outline: none;
+}
+.treasury-resumed:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+
+/* The fold, Firms': scrolled, the full head fades and lifts away and the slim bar fades in. */
+.sheet.treasury.os-panel .sheet-head {
+  position: absolute;
+  top: 14px;
+  left: -14px;
+  right: 22px;
+  margin: 0;
+}
+.sheet.treasury.os-panel .sheet-head::after {
+  transform-origin: top;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.treasury .sheet-head > :is(.sheet-title, .treasury-figs, .treasury-windows, .treasury-pause-host) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.treasury-slim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 48px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  padding: 0 26px 0 40px;
+  background:
+    linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
+    linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
+    rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.4),
+    0 14px 22px -12px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.treasury-slim-title {
+  flex: none;
+  font-family: var(--os-display);
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.treasury-slim-figs {
+  display: flex;
+  gap: 18px;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.treasury-slim-fig b {
+  font-weight: 500;
+  color: var(--os-ink);
+}
+.treasury-slim-fig.tone-hot b {
+  color: var(--os-amber-hi);
+}
+.treasury-slim-fig.tone-fail {
+  color: var(--os-fail);
+}
+.sheet.treasury[data-scrolled='true'] .sheet-head {
+  pointer-events: none;
+}
+.sheet.treasury[data-scrolled='true'] .sheet-head::after {
+  opacity: 0;
+  transform: scaleY(0.6);
+}
+.sheet.treasury[data-scrolled='true'] .sheet-head > :is(.sheet-title, .treasury-figs, .treasury-windows, .treasury-pause-host) {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+.sheet.treasury[data-scrolled='true'] .sheet-head > .treasury-slim {
+  opacity: 1;
+  transform: none;
+}
+/* The pause's key taking focus from the keyboard keeps the head open, so Resume is never folded away under it (the Brief's rule for its ranges). */
+.sheet.treasury[data-scrolled='true'] .sheet-head:has(.treasury-pause-host :focus-visible) {
+  pointer-events: auto;
+}
+.sheet.treasury[data-scrolled='true'] .sheet-head:has(.treasury-pause-host :focus-visible)::after,
+.sheet.treasury[data-scrolled='true'] .sheet-head:has(.treasury-pause-host :focus-visible) > :is(.sheet-title, .treasury-figs, .treasury-windows, .treasury-pause-host) {
+  opacity: 1;
+  transform: none;
+}
+.sheet.treasury[data-scrolled='true'] .sheet-head:has(.treasury-pause-host :focus-visible) > .treasury-slim {
+  opacity: 0;
+}
+.sheet.treasury.os-panel .sheet-body {
+  margin-top: 62px;
+  padding-top: calc(var(--os-head, 200px) - 62px + 18px);
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
+}
+
+.treasury-trouble {
+  margin: 14px 0 0;
+  font-size: 12px;
+  color: var(--os-fail);
+}
+
+/* The sections, Firms': a name, a rule, then what the section is read by. */
+.treasury-sec {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 26px 0 6px;
+}
+#treasury-sec-spend {
+  padding-top: 8px;
+}
+.treasury-sec-name {
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.treasury-sec::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.4), rgba(var(--os-amber-rgb), 0.06));
+}
+.treasury-sec > :not(.treasury-sec-name),
+.treasury-days-host {
+  order: 2;
+}
+.treasury-sec .os-radios {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.treasury-sec .os-radios-label {
+  display: none;
+}
+.treasury-sec-aside {
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- the signature: the spend beam */
+
+.treasury-beam {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 12px 0 10px;
+}
+.beam-track {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.beam-models,
+.beam-payers {
+  display: flex;
+  min-width: 0;
+}
+.beam-model,
+.beam-payer {
+  flex: 1 1 0;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+/* Above: what it ran on, a thin ice band, each model a cell set off by the ground. */
+.beam-model {
+  height: 20px;
+  align-items: center;
+  padding: 0 6px;
+  font-size: 10.5px;
+  color: var(--os-ice);
+  background: rgba(var(--os-ice-rgb), 0.08);
+  box-shadow: inset -2px 0 0 var(--os-ground), inset 0 1px 0 rgba(var(--os-ice-rgb), 0.35);
+}
+/* The beam itself: the period's whole spend, one lit line. */
+.beam-core {
+  height: 4px;
+  margin: 3px 0;
+  background: linear-gradient(to right, var(--os-amber-hi), var(--os-amber));
+  box-shadow: 0 0 12px rgba(var(--os-amber-rgb), 0.45);
+}
+/* Below: who paid, each payer a key-sized cell, its name and credits in the mono. */
+.beam-payer {
+  position: relative;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  height: 40px;
+  margin: 0;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 0;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.15;
+  text-align: left;
+  color: var(--os-ink);
+  background: rgba(var(--os-amber-rgb), 0.13);
+  box-shadow: inset -2px 0 0 var(--os-ground), inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.5);
+  cursor: pointer;
+}
+.beam-payer:nth-child(even) {
+  background: rgba(var(--os-amber-rgb), 0.2);
+}
+.beam-payer[data-kind='city'] {
+  background: color-mix(in srgb, var(--os-ink2) 10%, transparent);
+  box-shadow: inset -2px 0 0 var(--os-ground), inset 0 -1px 0 color-mix(in srgb, var(--os-ink2) 45%, transparent);
+}
+.beam-payer:is(:hover, :focus-visible, .is-lit) {
+  background: rgba(var(--os-amber-rgb), 0.3);
+  box-shadow: inset -2px 0 0 var(--os-ground), inset 0 -2px 0 var(--os-amber);
+}
+.beam-label,
+.beam-fig {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.beam-payer .beam-fig {
+  color: var(--os-amber-hi);
+}
+.beam-model .beam-fig {
+  color: var(--os-ink2);
+}
+.beam-model .beam-label {
+  flex: 0 1 auto;
+}
+.is-fig > .beam-label {
+  display: none;
+}
+.is-bare > :is(.beam-label, .beam-fig),
+.is-none > .beam-n {
+  display: none;
+}
+/* The pin's number, in the designator's ink, the segment's first word. */
+.beam-n {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--os-amber);
+}
+.beam-payer:not(.is-bare, .is-fig):has(.beam-n) {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: center;
+  column-gap: 6px;
+}
+.beam-payer:not(.is-bare, .is-fig) > .beam-n {
+  grid-row: 1 / 3;
+  align-self: start;
+  padding-top: 1px;
+}
+.beam-total {
+  flex: none;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--os-ink);
+  white-space: nowrap;
+}
+.beam-none {
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- a row: the designator, the payer, its keys; its readouts; its balance */
+
+.treasury-roster {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.treasury-row {
+  --ink: var(--os-amber);
+  --run: rgba(var(--os-amber-rgb), 0.5);
+  --head: var(--os-amber-hi);
+  position: relative;
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 132px;
+  grid-template-areas:
+    'des main keys'
+    '. reads reads'
+    '. range bal'
+    '. entries entries';
+  column-gap: 12px;
+  padding: 12px 6px 12px 0;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.09);
+}
+.treasury-row[data-tone='warn'] {
+  --ink: var(--os-warn);
+  --run: var(--os-warn);
+  --head: var(--os-warn);
+}
+.treasury-row[data-tone='benched'] {
+  --ink: var(--os-benched);
+  --run: var(--os-benched);
+  --head: var(--os-benched);
+}
+.treasury-row[data-tone='fail'] {
+  --ink: var(--os-fail);
+  --run: transparent;
+  --head: var(--os-fail);
+}
+.treasury-row.bankrupt {
+  background: repeating-linear-gradient(135deg, rgba(var(--os-amber-rgb), 0.05) 0 1px, transparent 1px 7px);
+}
+.treasury-main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.treasury-des {
+  grid-area: des;
+  align-self: start;
+  justify-self: start;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 20px;
+  margin-top: 1px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink);
+  background:
+    linear-gradient(var(--ink), var(--ink)) top left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) top right / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom left / 1px 5px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 5px 1px no-repeat,
+    linear-gradient(var(--ink), var(--ink)) bottom right / 1px 5px no-repeat;
+}
+.treasury-des:empty {
+  width: 12px;
+  height: 1px;
+  margin: 10px 0 0 8px;
+  background: var(--os-dim);
+  opacity: 0.55;
+}
+/* The row the lock is on: its designator lit, a warm wash, and a lit bar at the rail where the leader leaves. */
+.treasury-row.is-active {
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.075), rgba(var(--os-amber-rgb), 0.02) 80%, rgba(var(--os-amber-rgb), 0.08));
+}
+.treasury-row.is-active > .treasury-des:not(:empty) {
+  color: var(--os-ground);
+  background-color: var(--os-amber);
+  box-shadow: 0 0 14px rgba(var(--os-amber-rgb), 0.5);
+}
+.treasury-row.is-active::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: -34px;
+  width: 24px;
+  background: linear-gradient(to right, transparent, rgba(var(--os-amber-rgb), 0.12));
+  border-right: 2px solid var(--os-amber);
+  pointer-events: none;
+}
+.treasury-meta {
+  margin: 0 0 4px;
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.treasury-root {
+  color: var(--os-amber);
+}
+.treasury-city {
+  color: var(--os-ice);
+}
+.treasury-title {
+  margin: 0;
+  font-family: var(--os-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.1;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.treasury-row.bankrupt .treasury-title,
+.treasury-row.bankrupt .treasury-root {
+  color: var(--os-ink2);
+}
+.sheet.treasury .treasury-name {
+  font: inherit;
+  color: inherit;
+  text-decoration: none;
+}
+.sheet.treasury a.treasury-name:hover {
+  color: var(--os-amber-hi);
+}
+.sheet.treasury a.treasury-name:focus-visible,
+.sheet.treasury a.treasury-bal-num:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.treasury-reads {
+  grid-area: reads;
+  margin-top: 6px;
+}
+.treasury-keys {
+  grid-area: keys;
+  align-self: start;
+  justify-self: end;
+  display: inline-flex;
+  gap: 6px;
+  padding-top: 14px;
+}
+.treasury-row .treasury-fly {
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+.treasury-row:is(:hover, :focus-within, .is-active) .treasury-fly {
+  opacity: 1;
+}
+.treasury-row .treasury-fly:focus-visible {
+  opacity: 1;
+  transition: none;
+}
+.sheet.treasury .treasury-open:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* A firm's balance: Firms' instrument (firms.css .firm-range) and its figure in the column at the right. */
+.treasury-row .treasury-range {
+  height: 26px;
+  margin-top: 8px;
+}
+.treasury-row .treasury-range .firm-range-scale {
+  height: 26px;
+}
+.treasury-row:first-child .firm-range-label,
+.treasury-row:is(.is-active, :hover, :focus-within) .firm-range-label {
+  opacity: 1;
+}
+.treasury-row.bankrupt :is(.firm-range-run, .firm-range-head) {
+  opacity: 0.5;
+}
+.treasury-bal {
+  grid-area: bal;
+  align-self: end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin-top: 8px;
+}
+.sheet.treasury .treasury-bal-num {
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.1;
+  color: var(--os-ink);
+  text-decoration: none;
+}
+.sheet.treasury a.treasury-bal-num:hover {
+  color: var(--os-amber-hi);
+}
+.treasury-bal-note {
+  margin-top: 3px;
+  font-family: var(--os-display);
+  font-size: 13px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+}
+.treasury-row[data-tone='warn'] :is(.treasury-bal-num, .treasury-bal-note) {
+  color: var(--os-warn);
+}
+.treasury-row[data-tone='benched'] :is(.treasury-bal-num, .treasury-bal-note) {
+  color: var(--os-benched);
+}
+.treasury-row[data-tone='fail'] :is(.treasury-bal-num, .treasury-bal-note) {
+  color: var(--os-fail);
+}
+
+/* ---------------------------------------------------------------- a row's entries: a compact ledger */
+
+.treasury-entries {
+  grid-area: entries;
+  margin-top: 10px;
+  padding: 6px 0 2px 12px;
+  box-shadow: inset 1px 0 0 rgba(var(--os-amber-rgb), 0.35);
+}
+.treasury-entries .entries {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.treasury-entries .entry {
+  display: grid;
+  grid-template-columns: 78px 92px minmax(0, 1fr) 74px;
+  column-gap: 10px;
+  align-items: baseline;
+  padding: 3px 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.06);
+}
+.treasury-entries .entry-id,
+.treasury-entries .entry-when {
+  color: var(--os-ink2);
+}
+.treasury-entries .entry-what {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--os-ink);
+}
+.treasury-entries .entry-who {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--os-ice);
+}
+.treasury-entries .entry-night {
+  color: var(--os-warn);
+}
+.treasury-entries .entry-run {
+  color: var(--os-ink);
+  text-decoration: underline;
+  text-decoration-color: rgba(var(--os-amber-rgb), 0.5);
+  text-underline-offset: 2px;
+}
+.treasury-entries .entry-run:hover {
+  color: var(--os-amber-hi);
+}
+.treasury-entries .entry-run:focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 2px;
+}
+.treasury-entries .entry-amt {
+  text-align: right;
+  color: var(--os-ink);
+}
+.treasury-entries .entries-foot {
+  margin-top: 6px;
+}
+.sheet.treasury .entries-note {
+  margin: 6px 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- now: one readout row, set back like the back pane */
+
+.treasury-now {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 26px;
+  padding: 10px 14px 10px 12px;
+  background: rgba(var(--os-ground-rgb), 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(var(--os-amber-rgb), 0.18),
+    inset 1px 0 0 rgba(var(--os-amber-rgb), 0.18);
+}
+.treasury-now-name {
+  font-family: var(--os-display);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.treasury-now .os-readouts {
+  flex: 1;
+  column-gap: 16px;
+}
+
+/* ---------------------------------------------------------------- the daily report */
+
+.treasury-days-host .os-radios-label {
+  display: none;
+}
+.treasury-to-brief {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 8px 0 0;
+}
+.treasury-to-brief-k {
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-dim);
+}
+.sheet.treasury .report {
+  margin-top: 12px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--os-ink2);
+}
+.sheet.treasury .report-h1 {
+  margin: 0 0 6px;
+  font-family: var(--os-display);
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.sheet.treasury .report-sec {
+  margin-top: 18px;
+}
+.sheet.treasury .report-h2 {
+  margin: 0 0 6px;
+  font-family: var(--os-display);
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.sheet.treasury .report-sec[data-sec='waiting-on-you'] .report-h2 {
+  color: var(--os-amber-hi);
+}
+.sheet.treasury .report-p,
+.sheet.treasury .report-list {
+  margin: 6px 0;
+  max-width: 76ch;
+}
+.sheet.treasury .report strong {
+  font-weight: 600;
+  color: var(--os-ink);
+}
+.sheet.treasury .report-list {
+  padding-left: 0;
+  list-style: none;
+}
+.sheet.treasury .report-list li {
+  position: relative;
+  padding-left: 14px;
+}
+.sheet.treasury .report-list li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.7em;
+  width: 6px;
+  height: 1px;
+  background: var(--os-amber);
+}
+.sheet.treasury .report .md-code {
+  font-family: var(--os-mono);
+  font-size: 11.5px;
+  color: var(--os-ice);
+}
+.sheet.treasury .report .md-link {
+  color: var(--os-ice);
+}
+.sheet.treasury .report-table-wrap {
+  margin: 8px 0;
+  overflow-x: auto;
+}
+.sheet.treasury .report-table {
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.sheet.treasury .report-table th {
+  padding: 3px 14px 4px 0;
+  font-family: var(--os-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: left;
+  color: var(--os-dim);
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.3);
+}
+.sheet.treasury .report-table td {
+  padding: 3px 14px 3px 0;
+  color: var(--os-ink2);
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.06);
+}
+.sheet.treasury .report-table td:first-child {
+  color: var(--os-ink);
+}
+.sheet.treasury .report-table :is(td, th).num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.sheet.treasury .report-table td.repo {
+  color: var(--os-ice);
+}
+
+/* ---------------------------------------------------------------- still */
+
+@media (prefers-reduced-motion: reduce) {
+  .sheet.treasury.os-panel .sheet-head::after,
+  .sheet.treasury .sheet-head > :is(.sheet-title, .treasury-figs, .treasury-windows, .treasury-pause-host),
+  .treasury-slim,
+  .treasury-row .treasury-fly {
+    transition: none;
+  }
+}

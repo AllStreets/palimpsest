@@ -3,7 +3,7 @@
  * reputation score and era, firm money and the job transition table. Shared
  * by the engine and the UI; imports nothing from engine/.
  */
-import type { BudgetWindow, CheckResult, Era, Job, JobStatus, ModelRef, Repo, RepoChecks, Reputation, Run, Settings, Tier } from './types.js';
+import type { Agent, BudgetWindow, CheckResult, Era, Job, JobStatus, ModelRef, Repo, RepoChecks, Reputation, Run, Settings, Tier } from './types.js';
 
 /**
  * Credits as every screen and sentence sets them (Phase 5 audit): a
@@ -66,10 +66,16 @@ export function tierFromLabels(labels: string[], base = 'palimpsest'): Tier | nu
   return best < 0 ? null : TIER_ORDER[best];
 }
 
-/** The overclaim a firm with no resolved bids is charged (ruling 4). */
-export const NEW_FIRM_OVERCLAIM = 0.15;
-/** How many of a firm's most recent resolved bids its overclaim is measured over. */
+/** The overclaim an agent without a record of its own is charged (ruling 4); a firm with no resolved bids shows it too. */
+export const NEW_AGENT_OVERCLAIM = 0.15;
+/** How many of an agent's (or a firm's) most recent resolved bids its overclaim is measured over. */
 export const OVERCLAIM_WINDOW = 20;
+/**
+ * How many resolved bids' worth the new agent overclaim counts for in an
+ * agent's own overclaim, until it has OVERCLAIM_WINDOW of its own (Dec 1):
+ * the record moves the trim one bid at a time, never all at once.
+ */
+export const OWN_RECORD_WEIGHT = 3;
 
 export const START_BALANCE = 300;
 export const HIRE_FEE = 80;
@@ -117,7 +123,26 @@ function clamp01(x: number): number {
   return Math.min(1, Math.max(0, x));
 }
 
-/** The calibrated pass probability: stated confidence discounted by the firm's overclaim. */
+/**
+ * What a bid's plan call reads, as one string (Dec 1). An agent that bid on a
+ * job before, with this the same, bids that plan, price and confidence again
+ * with no plan call and pays nothing for it; its calibrated pass probability
+ * and EV are worked out fresh each round. It is the job's repo, title, body,
+ * scope, acceptance, tier and value, the repo summary, and the agent's model,
+ * persona, instructions, workflow and how many firm examples it reads. If the
+ * budget holds its model, a kept plan sits out as a fresh one would. His edit of the job or the school
+ * changing the agent buys a new plan. The firm's merged examples are left
+ * out, so one merge elsewhere does not buy every open job a new plan.
+ */
+export function planInput(
+  job: Pick<Job, 'repo' | 'title' | 'body' | 'scope' | 'acceptance' | 'tier' | 'value'>,
+  agent: Pick<Agent, 'model' | 'persona' | 'instructions' | 'workflow' | 'memory'>,
+  repoSummary: string,
+): string {
+  return JSON.stringify([job.repo, job.title, job.body, job.scope, job.acceptance, job.tier, job.value, repoSummary, agent.model, agent.persona, agent.instructions ?? null, agent.workflow, agent.memory?.examples ?? 0]);
+}
+
+/** The calibrated pass probability: stated confidence discounted by the bidding agent's overclaim. */
 export function calibrated(confidence: number, overclaim: number): number {
   return tidy(clamp01(confidence) * (1 - clamp01(overclaim)));
 }
@@ -128,14 +153,91 @@ export function expectedValue(calibratedP: number, value: number, price: number)
 }
 
 /**
+ * Price shading (Dec 1): the least expected value a bid shaded at the award
+ * must keep, in credits. A bid whose expected value is not above zero at
+ * its asked price is shaded down to the largest whole price that leaves at
+ * least this much.
+ */
+export const SHADE_MARGIN = 0.5;
+/** How many of an agent's latest finished runs on a tier its expected cost there is the mean of. */
+export const RUN_COST_WINDOW = 10;
+/**
+ * What the work is taken to cost a firm when neither a trusted appraiser
+ * nor the agent's own runs on the tier say: half the tier's value. The real
+ * runs have cost about 5 credits on low and normal jobs, so this is high on
+ * purpose, and a firm with no record is rarely shaded.
+ */
+export const DEFAULT_RUN_COST: Record<Tier, number> = { low: 10, normal: 30, high: 75 };
+
+/**
+ * The most of its asked price a shaded bid may lose: shading is for a bid
+ * just short of break-even. Over the week to Dec 1, shading with no cap
+ * would have cut a median of 14 credits and paid a local agent 1 credit for
+ * a low job; at 10% it takes only the near-misses.
+ */
+export const SHADE_MAX_CUT = 0.1;
+/** The least pass probability a bid may have to be shaded: an agent more likely to fail than pass is not bought cheap. */
+export const SHADE_MIN_P = 0.5;
+
+/** Why a bid is or is not shaded (Dec 1): `price` when it is; else what stopped it, with the price it would have needed (`reach`). */
+export type ShadeCheck =
+  | { kind: 'positive' }
+  | { kind: 'hopeless' }
+  | { kind: 'chance'; reach: number }
+  | { kind: 'cut'; reach: number }
+  | { kind: 'cost'; reach: number }
+  | { kind: 'shaded'; price: number };
+
+/**
+ * Whether a bid is shaded at the award (Dec 1), and to what. A bid whose
+ * expected value at `asked` is above zero is left alone (`positive`).
+ * Otherwise its reach is the largest whole price at which p x value -
+ * price is at least SHADE_MARGIN; under 1 or not below `asked` it is
+ * `hopeless`. It is then refused when p is under SHADE_MIN_P (`chance`),
+ * when the reach cuts more than SHADE_MAX_CUT of `asked` (`cut`), or when
+ * the reach is below `cost()`, the firm's expected cost for the work
+ * (`cost`; read last, and only then). Else it is shaded to the reach.
+ */
+export function shadeCheck(p: number, value: number, asked: number, cost: () => number): ShadeCheck {
+  if (expectedValue(p, value, asked) > 0) return { kind: 'positive' };
+  const reach = Math.floor(tidy(p * value - SHADE_MARGIN));
+  if (!Number.isFinite(reach) || reach < 1 || reach >= asked) return { kind: 'hopeless' };
+  if (p < SHADE_MIN_P) return { kind: 'chance', reach };
+  if (asked - reach > tidy(SHADE_MAX_CUT * asked)) return { kind: 'cut', reach };
+  if (reach < cost()) return { kind: 'cost', reach };
+  return { kind: 'shaded', price: reach };
+}
+
+/** The price a bid is shaded to at the award, or null when it is not shaded (shadeCheck). */
+export function shadedPrice(p: number, value: number, asked: number, cost: number): number | null {
+  const c = shadeCheck(p, value, asked, () => cost);
+  return c.kind === 'shaded' ? c.price : null;
+}
+
+/**
  * Mean of (confidence - outcome) over the last OVERCLAIM_WINDOW resolved bids
- * (oldest first, most recent last), clamped to [0, 1]. NEW_FIRM_OVERCLAIM when there are none.
+ * (oldest first, most recent last), clamped to [0, 1]. NEW_AGENT_OVERCLAIM
+ * when there are none. A firm's, for its page.
  */
 export function overclaimOf(resolved: Array<{ confidence: number; passed: boolean }>): number {
   const recent = resolved.slice(-OVERCLAIM_WINDOW);
-  if (recent.length === 0) return NEW_FIRM_OVERCLAIM;
+  if (recent.length === 0) return NEW_AGENT_OVERCLAIM;
   const sum = recent.reduce((s, r) => s + (r.confidence - (r.passed ? 1 : 0)), 0);
   return tidy(clamp01(sum / recent.length));
+}
+
+/**
+ * An agent's own overclaim, which the award trims its bids by (Dec 1): with
+ * n of its own resolved bids under OVERCLAIM_WINDOW, (n * mean + k *
+ * NEW_AGENT_OVERCLAIM) / (n + k) with k = OWN_RECORD_WEIGHT, so a new agent
+ * starts at NEW_AGENT_OVERCLAIM and its record takes over one bid at a time;
+ * with a full window, overclaimOf of its last OVERCLAIM_WINDOW.
+ */
+export function agentOverclaimOf(resolved: Array<{ confidence: number; passed: boolean }>): number {
+  const mean = overclaimOf(resolved);
+  const n = Math.min(resolved.length, OVERCLAIM_WINDOW);
+  if (n >= OVERCLAIM_WINDOW) return mean;
+  return tidy((n * mean + OWN_RECORD_WEIGHT * NEW_AGENT_OVERCLAIM) / (n + OWN_RECORD_WEIGHT));
 }
 
 /** score = 0.5 * passRate + 0.3 * (1 - brier) + 0.2 * durability, each unknown term at 0.5 (ruling 5). */
@@ -209,7 +311,7 @@ export const LEGAL_MOVES: Record<JobStatus, JobStatus[]> = {
   awarded: ['running', 'open', 'failed', 'withdrawn', 'halted'], // open: killed before it started; failed: crashed in preparing or installing
   running: ['inspecting', 'open', 'failed', 'withdrawn', 'halted'], // open: killed (no attempt); failed: crashed or capped
   inspecting: ['shipping', 'failed', 'open', 'withdrawn', 'halted'], // open: killed mid-inspection
-  shipping: ['waiting', 'merged', 'failed', 'open', 'halted'], // open: push rejected twice, no scar
+  shipping: ['waiting', 'merged', 'failed', 'open', 'halted'], // open: back on the board with no scar
   waiting: ['merged', 'closed', 'withdrawn', 'halted'],
   failed: ['open'], // only while attempts < MAX_ATTEMPTS
   halted: ['open', 'waiting', 'withdrawn'], // resume: back to waiting if halted from waiting (PR still open), else open (ruling 30)
@@ -441,6 +543,24 @@ export interface RunsUnderWay {
   api: number;
 }
 
+/**
+ * The run stage of an inspection parked for a reviewer: its checks passed and
+ * every reviewer who could read the change was turned away for now (a budget
+ * pause, the school's hold on the local slot, no slot free). It holds no slot
+ * and survives an engine restart; the scheduler takes the review up on the
+ * first tick a reviewer can start. Not a run under way: tools/restart-engine.sh
+ * does not wait for it.
+ */
+export const AWAITING_REVIEWER = 'awaiting-reviewer' as const;
+/** The longest an inspection waits for a reviewer before it ends inconclusive, as it did before it could wait. */
+export const MAX_REVIEW_WAIT_MS = 24 * 60 * 60_000;
+/**
+ * The least time between two tries at a parked review: a review taken up and
+ * turned away again (a reviewer's slot taken between the pick and the call)
+ * is not taken up again, re-cloned and re-parked on every tick.
+ */
+export const REVIEW_RETRY_MS = 10 * 60_000;
+
 /** The job statuses while a run is at work on it: the job board's running section. */
 export const LIVE_JOB_STATUSES: JobStatus[] = ['awarded', 'running', 'inspecting', 'shipping'];
 
@@ -452,11 +572,12 @@ export const LIVE_JOB_STATUSES: JobStatus[] = ['awarded', 'running', 'inspecting
  * three screens agree whether a run holds one of the runner's slots (a real
  * run) or not (the sample economy's).
  */
-export function runsUnderWay(runs: Array<Pick<Run, 'model' | 'endedAt' | 'jobId'>>, jobs: Array<Pick<Job, 'id' | 'status'>>): RunsUnderWay {
+export function runsUnderWay(runs: Array<Pick<Run, 'model' | 'endedAt' | 'jobId'> & Partial<Pick<Run, 'stage'>>>, jobs: Array<Pick<Job, 'id' | 'status'>>): RunsUnderWay {
   const live = new Set(jobs.filter((j) => LIVE_JOB_STATUSES.includes(j.status)).map((j) => j.id));
   const out: RunsUnderWay = { total: 0, claude: 0, local: 0, api: 0 };
   for (const r of runs) {
-    if (r.endedAt !== null || !live.has(r.jobId)) continue;
+    // A change parked for a reviewer holds no slot and nothing works on it until a reviewer is free.
+    if (r.endedAt !== null || !live.has(r.jobId) || r.stage === AWAITING_REVIEWER) continue;
     out.total++;
     out[poolOfModel(r.model)]++;
   }

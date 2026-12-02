@@ -14,6 +14,11 @@ import {
   CREDITS_PER_USD,
   eraForScore,
   expectedValue,
+  shadeCheck,
+  shadedPrice,
+  SHADE_MARGIN,
+  SHADE_MAX_CUT,
+  SHADE_MIN_P,
   HARNESS_KEY,
   HIRE_FEE,
   isBankrupt,
@@ -27,7 +32,9 @@ import {
   claudeReviewed,
   legalMove,
   MAX_ATTEMPTS,
-  NEW_FIRM_OVERCLAIM,
+  NEW_AGENT_OVERCLAIM,
+  OWN_RECORD_WEIGHT,
+  agentOverclaimOf,
   overclaimOf,
   proposalKey,
   QUIET_DAYS,
@@ -48,7 +55,8 @@ test('constants', () => {
   assert.deepEqual(TIER_VALUE, { low: 20, normal: 60, high: 150 });
   assert.deepEqual(TIER_LABELS(), ['palimpsest', 'palimpsest:low', 'palimpsest:high']);
   assert.deepEqual(TIER_LABELS('city'), ['city', 'city:low', 'city:high']);
-  assert.equal(NEW_FIRM_OVERCLAIM, 0.15);
+  assert.equal(NEW_AGENT_OVERCLAIM, 0.15);
+  assert.equal(OWN_RECORD_WEIGHT, 3);
   assert.equal(START_BALANCE, 300);
   assert.equal(HIRE_FEE, 80);
   assert.equal(REVIEWER_SHARE, 0.05);
@@ -78,7 +86,7 @@ test('expected value', () => {
 });
 
 test('overclaim of a perfect firm is 0 and of a boaster is positive', () => {
-  assert.equal(overclaimOf([]), NEW_FIRM_OVERCLAIM);
+  assert.equal(overclaimOf([]), NEW_AGENT_OVERCLAIM);
   assert.equal(
     overclaimOf([
       { confidence: 1, passed: true },
@@ -100,6 +108,32 @@ test('overclaim counts only the last 20 resolved bids', () => {
   const old = Array.from({ length: 30 }, () => ({ confidence: 1, passed: false }));
   const recent = Array.from({ length: 20 }, () => ({ confidence: 1, passed: true }));
   assert.equal(overclaimOf([...old, ...recent]), 0);
+});
+
+test('an agent’s own overclaim starts at the new agent overclaim and moves one bid at a time, with no cliff', () => {
+  const fail = { confidence: 0.9, passed: false };
+  assert.equal(agentOverclaimOf([]), NEW_AGENT_OVERCLAIM);
+  // n failures at 0.9: (n * 0.9 + 3 * 0.15) / (n + 3).
+  assert.equal(agentOverclaimOf([fail]), 0.3375);
+  assert.equal(agentOverclaimOf([fail, fail]), 0.45);
+  assert.equal(agentOverclaimOf([fail, fail, fail]), 0.525);
+  const steps = Array.from({ length: 25 }, (_, n) => agentOverclaimOf(Array.from({ length: n }, () => fail)));
+  for (let n = 1; n < 20; n++) assert.ok(steps[n] > steps[n - 1] && steps[n] - steps[n - 1] < 0.2, `step ${n} is small and upward`);
+  // With a full window of its own the prior is gone.
+  assert.equal(steps[20], 0.9);
+  assert.equal(steps[24], 0.9);
+  // A good record pulls the trim under 0.15 as gently: three merges at 0.8 give (3 * 0 + 0.45) / 6.
+  assert.equal(agentOverclaimOf(Array.from({ length: 3 }, () => ({ confidence: 0.8, passed: true }))), 0.075);
+  // The firm's own figure has no prior: one resolved bid is its record.
+  assert.equal(overclaimOf([fail]), 0.9);
+});
+
+test('the Sparrow round of Dec 1: a new agent at 0.15 bids 25 on a 60 credit job at 0.8 and is worth 15.8', () => {
+  const cal = calibrated(0.8, agentOverclaimOf([]));
+  assert.equal(cal, 0.68);
+  assert.equal(expectedValue(cal, TIER_VALUE.normal, 25), 15.8);
+  // Charged its firm's overclaim of 0.9 instead, as before, it was worth -20.2.
+  assert.equal(expectedValue(calibrated(0.8, 0.9), TIER_VALUE.normal, 25), -20.2);
 });
 
 test('reputation score weighs pass rate, calibration and durability, unknowns at half', () => {
@@ -298,6 +332,8 @@ test('runs under way are the runs with no end, counted by the pool their model d
     { model: 'claude:sonnet' as const, endedAt: '2026-11-10T14:00:00.000Z', jobId: 'j5' },
     // Its PR waits on him: no end yet, but nothing works on it.
     { model: 'claude:sonnet' as const, endedAt: null, jobId: 'j6' },
+    // Parked for a reviewer: its job is inspecting, but it holds no slot.
+    { model: 'claude:sonnet' as const, endedAt: null, jobId: 'j2', stage: 'awaiting-reviewer' as const },
   ];
   assert.deepEqual(runsUnderWay(runs, jobs), { total: 4, claude: 2, local: 1, api: 1 });
   assert.deepEqual(runsUnderWay([], []), { total: 0, claude: 0, local: 0, api: 0 });
@@ -403,4 +439,33 @@ test('a benched firm is never bankrupt, and its clock stands where the bench beg
   assert.equal(isBankrupt(since, now), true);
   assert.equal(isBankrupt(since, now, new Date(now - 50 * H).toISOString()), false, 'benched: the clock is paused');
   assert.equal(isBankrupt(since, now, null), true);
+});
+
+test('shadedPrice shades a bid just short of break-even to the largest whole price that keeps the margin, never below cost', () => {
+  assert.equal(SHADE_MARGIN, 0.5);
+  // The live case of Dec 1: 0.57642 x 20 = 11.53, so 11 leaves 0.53.
+  assert.equal(shadedPrice(0.57642, 20, 12, 6), 11);
+  assert.ok(expectedValue(0.57642, 20, 11) >= SHADE_MARGIN);
+  // Below the firm's expected cost: not shaded.
+  assert.equal(shadedPrice(0.57642, 20, 12, 11.5), null);
+  // A bid already above zero is left alone.
+  assert.equal(shadedPrice(0.57642, 20, 10, 0), null);
+  // Exactly at break-even it is shaded too, since the award takes only a value above zero.
+  assert.equal(shadedPrice(0.6, 20, 12, 0), 11);
+  // Only near-misses: a chance under one half is not shaded (Wren of Dec 1, 15 asked at about 0.08), nor is a cut of more than a tenth.
+  assert.equal(SHADE_MIN_P, 0.5);
+  assert.equal(SHADE_MAX_CUT, 0.1);
+  assert.equal(shadedPrice(0.0775, 20, 15, 0), null);
+  assert.deepEqual(shadeCheck(0.0775, 20, 15, () => 0), { kind: 'chance', reach: 1 });
+  // 0.6 x 20 - 0.5 reaches 11: from 13.75 that is a cut of 20%, refused; from 12.2 it is 9.8%, taken.
+  assert.equal(shadedPrice(0.6, 20, 13.75, 0), null);
+  assert.deepEqual(shadeCheck(0.6, 20, 13.75, () => 0), { kind: 'cut', reach: 11 });
+  assert.equal(shadedPrice(0.6, 20, 12.2, 0), 11);
+  // The cost is read last, and only when the chance and the cut allow it.
+  let read = 0;
+  assert.deepEqual(shadeCheck(0.6, 20, 13.75, () => ++read), { kind: 'cut', reach: 11 });
+  assert.equal(read, 0);
+  assert.deepEqual(shadeCheck(0.57642, 20, 12, () => 11.5), { kind: 'cost', reach: 11 });
+  // It never goes under 1.
+  assert.equal(shadedPrice(0.05, 20, 5, 0), null);
 });
