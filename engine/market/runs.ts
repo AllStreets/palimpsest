@@ -1062,6 +1062,8 @@ function park(st: LiveRun, inspection: Inspection, diff: RunDiff): Run {
     checks: inspection.checks,
     diff: { files: diff.files, lines: diff.lines, sha256: diff.sha256, patchPath: diff.patchPath },
     reviewChars: wait.reviewChars,
+    // Waiting for a Claude second opinion on a refusal: only a Claude reviewer is waited for.
+    ...(wait.secondOpinion ? { secondOpinion: wait.secondOpinion } : {}),
     // A review taken up and turned away again: the next try waits REVIEW_RETRY_MS.
     ...(st.run.reviewWait ? { lastTriedAt: iso() } : {}),
   };
@@ -1105,9 +1107,15 @@ function endParked(r: Run, outcome: Exclude<RunOutcome, null>, reason: string, h
   return ended;
 }
 
-/** A parked run whose wait ran out: an inconclusive verdict on the checks it had, ended as a review nobody gave always was. */
+/**
+ * A parked run whose wait ran out: an inconclusive verdict on the checks it had, ended as a review nobody gave
+ * always was. A wait for a Claude second opinion ends so too: the local refusal it was for is no verdict alone,
+ * and is kept on the review check for the school.
+ */
 function waitedOut(r: Run, j: Job, wait: ReviewWait): Run {
-  const insp = recordWaitedOut(r, j, wait.checks, waitedOutDetail(WAIT_HOURS, wait.reason));
+  const first = wait.secondOpinion ?? null;
+  const detail = waitedOutDetail(WAIT_HOURS, first ? `${wait.reason} The wait was for a Claude second opinion on ${first.name}'s (${first.model}) refusal.` : wait.reason);
+  const insp = recordWaitedOut(r, j, wait.checks, detail, first ? { first, claude: null, why: wait.reason } : undefined);
   const withVerdict: Run = { ...r, inspectionId: insp.id };
   saveRun(withVerdict);
   const reason = `The inspection could not reach a verdict: ${insp.inconclusive}`;
@@ -1123,7 +1131,7 @@ function waitedOut(r: Run, j: Job, wait: ReviewWait): Run {
  */
 async function reviewLease(r: Run, repo: Repo, wait: ReviewWait, now: number): Promise<Lease | null> {
   const tried = new Set<string>();
-  for (const a of reviewOrder(r, wait.reviewChars, repo.pushMode)) {
+  for (const a of reviewOrder(r, wait.reviewChars, repo.pushMode, wait.secondOpinion)) {
     if (tried.has(a.model)) continue;
     tried.add(a.model);
     if (callPaused(a.model, REVIEW_ESTIMATE, now)) continue;
@@ -1178,7 +1186,7 @@ async function resumeLifecycle(st: LiveRun, wait: ReviewWait): Promise<Run> {
     }
     const diff: RunDiff = { ...wait.diff, patch };
     const mayWait = config.now() - Date.parse(wait.since) < MAX_REVIEW_WAIT_MS;
-    const inspection = await guarded(st, config.inspect(st.run, st.job, st.repo, diff, st.lease, { log, egress: st.egress, resume: { checks: wait.checks }, mayWait }));
+    const inspection = await guarded(st, config.inspect(st.run, st.job, st.repo, diff, st.lease, { log, egress: st.egress, resume: { checks: wait.checks, secondOpinion: wait.secondOpinion ?? null }, mayWait }));
     return await settleInspection(st, inspection, diff, log);
   } catch (err) {
     return endOnError(st, err, 'after');

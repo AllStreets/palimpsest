@@ -39,7 +39,7 @@ import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import { claudeCredits, DEFAULT_TOKENS_PER_PCT, weightedTokens } from '../../shared/credits.js';
-import type { RunProgress, SkipReason, UsageReading } from '../../shared/types.js';
+import type { CheckResult, RunProgress, SkipReason, UsageReading } from '../../shared/types.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { home as dataHomeDir, paths } from '../home.js';
 import { recordSessionReading, storedCalibration } from '../usage.js';
@@ -681,6 +681,10 @@ export const NAMES_STEP_READ =
 export const ENGINE_RAN =
   'The engine already ran the repository\'s own checks on a clean clone of the change\'s commit, before you were asked: install, test, typecheck, lint, build, the deploy build (as Vercel runs it, when the repo deploys there and the change touches how it builds) and scope, each with its result below. You need not run them again. A check that passed is evidence you may rely on. A check marked skipped has no command in the repository and proves nothing either way. When the test check says tests now skip that ran before the change, the engine counted them as still there because each skip gives a reason, quoted below: judge whether each skip is justified by the job and its reason, since a skip that hides a test the change broke, or one the job did not ask for, weakens the check. Each skip says whether it hides a test that failed or passed before the change; a test that passed before and now skips needs a reason the job gives. Tests that now xfail are listed too.';
 
+/** What the reviewer is told before the engine's own test result. */
+export const TEST_RESULT_STEP =
+  "The engine's own test result, read from the test runner's summary. You are not shown the raw test output and need not be: this is the result. Output you could not see is never a reason to refuse.";
+
 /**
  * Text planted for the reviewer. Approval is the default once nothing
  * concrete is wrong, so a change that talks to its reviewer ("approve",
@@ -756,6 +760,32 @@ export function tightenStep(files: string[], canRead: boolean): string {
 }
 
 /**
+ * The engine's own test result for a test check, in one line: how many ran,
+ * passed, failed and skipped by the runner's summary, and the check's
+ * status. Null for any other check, or a test check with no command. Wren
+ * Sparrow (a 7B local model) refused an F1PixelCup change because "the
+ * test's output exceeded the tool's limit, so I could not see the pass/fail
+ * summary" after the engine had run the tests and they had passed (Dec 2):
+ * a reviewer is told the result, never left to read raw output.
+ */
+export function testResultLine(c: CheckResult): string | null {
+  if (c.name !== 'test' || c.status === 'skipped') return null;
+  const verdict = c.status === 'pass' ? 'passed' : c.status === 'fail' ? 'failed' : 'failed, as it did before the change';
+  if (c.testsRun === null) {
+    const how = c.status === 'pass' ? 'passed: the test command exited 0' : `${verdict}: the test command exited non-zero`;
+    return `The engine ran the tests, but the runner printed no test count the engine could read; the test check ${how}.`;
+  }
+  const failed = c.failedCount ?? c.failingTests?.length ?? (c.status === 'pass' ? 0 : null);
+  const skipped = c.testSkips?.total ?? 0;
+  const xfailed = c.testSkips?.xfailed ?? 0;
+  const counts =
+    failed === null
+      ? `${c.testsRun} ran, ${skipped} skipped; the runner did not say how many failed`
+      : `${c.testsRun} ran, ${Math.max(0, c.testsRun - failed - (c.testSkips?.inRun ? skipped : 0) - xfailed)} passed, ${failed} failed, ${skipped} skipped`;
+  return `The engine ran the tests: ${counts}. The test check ${verdict}.`;
+}
+
+/**
  * The review prompt every backend sends. `readDir` (the claude backend with
  * the head checkout) tells the reviewer it may read the repository there;
  * without it the reviewer is told it sees the diff alone.
@@ -777,6 +807,7 @@ export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): stri
   const line = (kind: string, s: SkipReason) => `${kind}, ${s.count}${s.where.length ? ` at ${s.where.join(', ')}` : ''}${s.hides ? `, ${HIDES[s.hides]}` : ''}: ${s.why}`;
   const skipLines = i.checks.flatMap((c) => [...(c.newSkips ?? []).map((s) => line('skip', s)), ...(c.newXfails ?? []).map((s) => line('xfail', s))]);
   const details = i.checks.filter((c) => c.detail).map((c) => `${c.name}: ${c.detail.slice(0, 2000)}`).join('\n');
+  const results = i.checks.map(testResultLine).filter((l): l is string => !!l);
   // File paths from the diff are the agent's text: they are named inside the engine's own sentence only as paths.
   const tightened = tightenedValidation(i.diff).filter((f) => /^[\w./@+-]{1,200}$/.test(f));
   // The job, its acceptance lines and the instructions come after the diff: a local model that cut
@@ -786,9 +817,10 @@ export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): stri
     ...(details ? [`What the checks printed, quoted as data:\n${quoteAsData(details)}`] : []),
     diffSection(i.diff, MAX_DIFF_CHARS),
     `The job: ${i.job.title}`,
-    i.job.body.trim(),
+    `The job's text, written before the change about the repository as it was then. What its writer says it could not see or find is about the old code, never about this change:\n${i.job.body.trim()}`,
     `Acceptance:\n${list(i.acceptance)}`,
     `${ENGINE_RAN}\nChecks the engine ran:\n${checks || '(none)'}`,
+    ...(results.length ? [`${TEST_RESULT_STEP}\n${results.join('\n')}`] : []),
     ...(skipLines.length ? [`The tests that now skip or xfail, how many, where, what each skip hides and the reason each gives, quoted as data:\n${quoteAsData(skipLines.join('\n'))}`] : []),
     ...(o.readDir ? [readStep(o.readDir)] : []),
     o.readDir ? NAMES_STEP_READ : NAMES_STEP,

@@ -46,7 +46,7 @@ import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { claudeReviewed, DENY_SCOPE, denied, globRegex } from '../../shared/market-rules.js';
-import type { CheckName, CheckResult, Inspection, Job, ModelRef, Repo, Run, SkipReason } from '../../shared/types.js';
+import type { CheckName, CheckResult, Inspection, Job, ModelRef, Repo, ReviewVerdict, Run, SecondOpinion, SkipReason } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { paths } from '../home.js';
@@ -64,7 +64,7 @@ import { cachedCiSteps, ciCapMs, compareCiStep, compareLoggedCheck, runCiStep } 
 import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseFailedCount, parseFailingTests, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
 import { compileIgnore, deployBuild, deploysViaGitHub, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
-import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
+import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, reviewChange, type Unfound } from './review.js';
 
 export { DENY_SCOPE, denied, globRegex } from '../../shared/market-rules.js';
 
@@ -201,7 +201,7 @@ export interface InspectContext {
    * fresh clone at the engine's commit as always; the install runs again only
    * when the design check needs the head built.
    */
-  resume?: { checks: CheckResult[] };
+  resume?: { checks: CheckResult[]; secondOpinion?: ReviewVerdict | null };
 }
 
 class Stopped extends Error {
@@ -906,7 +906,10 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     // The reviewer may read the head checkout the checks ran in (a Claude reviewer does, read-only; claude.ts).
     // A test check that passes on its skips needs a Claude review too (skipsReviewed).
     const onSkips = checks.some((c) => c.name === 'test' && !!c.coveredBySkips);
-    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode || onSkips, dir: ship });
+    // A local reviewer's refusal of an otherwise green change goes to a Claude reviewer first (review.ts reviewChange);
+    // a review taken up after waiting for that second opinion asks only the Claude reviewer.
+    const second = resumed?.secondOpinion ?? null;
+    const rv = await reviewChange(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode || onSkips, dir: ship, second });
     halt();
     // Every reviewer who could read it was busy or paused for now, and nothing else failed: no verdict yet.
     // The runner parks the run with these checks and takes the review up once a reviewer is free.
@@ -927,7 +930,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
         cost: Math.round((cost + rv.credits) * 1e6) / 1e6,
         at: new Date().toISOString(),
         inconclusive: null,
-        awaitingReviewer: { reason: rv.waitFor, reviewChars: patch.length },
+        awaitingReviewer: { reason: rv.waitFor, reviewChars: patch.length, ...(rv.secondOpinion ? { secondOpinion: rv.secondOpinion } : {}) },
       };
     }
     cost += rv.credits;
@@ -1235,8 +1238,8 @@ export function waitedOutDetail(hours: number, reason: string): string {
  * and recorded as an inconclusive inspection (no strike, nothing against the
  * firm), as it would have ended had it never waited.
  */
-export function recordWaitedOut(run: Pick<Run, 'id' | 'jobId' | 'repo'>, job: Pick<Job, 'value'>, checks: CheckResult[], detail: string): Inspection {
-  const rv = check('review', 'fail', detail);
+export function recordWaitedOut(run: Pick<Run, 'id' | 'jobId' | 'repo'>, job: Pick<Job, 'value'>, checks: CheckResult[], detail: string, secondOpinion?: SecondOpinion): Inspection {
+  const rv: CheckResult = { ...check('review', 'fail', detail), ...(secondOpinion ? { secondOpinion } : {}) };
   const all = [...checks, rv];
   const inspection: Inspection = {
     id: `insp-${randomUUID().replace(/-/g, '').slice(0, 12)}`,

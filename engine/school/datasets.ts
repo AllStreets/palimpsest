@@ -499,6 +499,47 @@ export function latestInspection(runId: string): Inspection | null {
   return i && i.runId === runId ? i : null;
 }
 
+/**
+ * A reviewer's refusal that a Claude reviewer was asked about (review.ts
+ * reviewChange): the first reviewer and its model, both verdicts, and
+ * whether the first was right (the Claude verdict agrees with it). A label
+ * for the local reviewer: the school reads how often its refusals stand.
+ */
+export interface ReviewerLabel {
+  runId: string;
+  at: string;
+  agentId: string;
+  firmId: string;
+  model: string;
+  localApprove: boolean;
+  claudeApprove: boolean;
+  /** The refusal said only that the reviewer could not see output. */
+  unseen: boolean;
+  right: boolean;
+}
+
+/** Every second opinion a Claude reviewer gave, oldest first, from `inspection.done`. One with no Claude verdict is no label. */
+export function reviewerLabels(): ReviewerLabel[] {
+  const out: ReviewerLabel[] = [];
+  for (const e of query({ kind: 'inspection.done' })) {
+    const i = (e.data as Data).inspection as Inspection | undefined;
+    const so = i?.checks?.find((c) => c.name === 'review')?.secondOpinion;
+    if (!i || !so?.claude) continue;
+    out.push({
+      runId: i.runId,
+      at: e.at,
+      agentId: so.first.agentId,
+      firmId: so.first.firmId,
+      model: so.first.model,
+      localApprove: so.first.approve,
+      claudeApprove: so.claude.approve,
+      unseen: !!so.first.unseen,
+      right: so.first.approve === so.claude.approve,
+    });
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- distillation
 
 /** A row waiting for the master's soft label: the work it is about, when the job is known. */

@@ -470,6 +470,36 @@ export interface CheckResult {
   inconclusive?: 'refused' | 'timed out' | 'nested sandbox';
   /** A check out of time: the cap it ran out of, in ms (sized from the repo's baseline, checks.ts checkCapMs). Absent on older rows, which had 15 minutes. */
   limitMs?: number;
+  /**
+   * Review: a refusal by a local model (or one that only could not see output) with every
+   * other check green went to a Claude reviewer for a second opinion (review.ts reviewChange).
+   * Both verdicts are kept, so the school can read the disagreement as a label for the local reviewer.
+   */
+  secondOpinion?: SecondOpinion;
+}
+
+/** One reviewer's verdict on a change, as a second opinion keeps it. */
+export interface ReviewVerdict {
+  agentId: string;
+  firmId: string;
+  /** The agent's name, for the words. */
+  name: string;
+  model: ModelRef;
+  approve: boolean;
+  notes: string;
+  concerns: string[];
+  /** The refusal says the reviewer could not see a check's output (review.ts unseenOutput): no verdict on the change. */
+  unseen?: boolean;
+}
+
+/** A refusal and the Claude review asked for after it (CheckResult.secondOpinion). */
+export interface SecondOpinion {
+  /** The first reviewer's refusal. */
+  first: ReviewVerdict;
+  /** The Claude reviewer's verdict, which decides; null when none could be had. */
+  claude: ReviewVerdict | null;
+  /** Why there is no Claude verdict, when there is none. */
+  why?: string;
 }
 
 /** An inspection waiting for a reviewer (Run.reviewWait). */
@@ -486,6 +516,8 @@ export interface ReviewWait {
   reviewChars: number;
   /** When the review was last taken up and turned away again; the next try waits REVIEW_RETRY_MS after it. Absent before the first try. */
   lastTriedAt?: string;
+  /** The wait is for a Claude second opinion on this refusal: only a Claude reviewer other than its author is waited for. */
+  secondOpinion?: ReviewVerdict | null;
 }
 
 export interface Inspection {
@@ -528,7 +560,7 @@ export interface Inspection {
    * waitFor). Why, in words. The runner parks the run (`awaiting-reviewer`)
    * with these checks and takes the review up later; there is no verdict yet.
    */
-  awaitingReviewer?: { reason: string; reviewChars: number } | null;
+  awaitingReviewer?: { reason: string; reviewChars: number; secondOpinion?: ReviewVerdict | null } | null;
 }
 
 export interface Reputation {
