@@ -16,6 +16,7 @@ import { setProvider } from '../engine/market/providers.js';
 import { F1_LESSON } from '../engine/repos.js';
 import type { ReviewInput } from '../engine/market/provider.js';
 import type { CheckResult } from '../shared/types.js';
+import { ignoredPaths, TOO_SLOW } from '../engine/guild/inspect.js';
 import { addAgent, checks, git, makeRepo, makeRun, postJob, setUp, tearDown, workLease, write } from './guild-fixtures.js';
 
 let reviewed: ReviewInput[] = [];
@@ -246,4 +247,35 @@ test('the deploy copy leaves a folder and a nested repo alone when .vercelignore
   const dir = await createShipDir(repo, run.id, run.dir as string, run.branch, run.headSha as string, 'deploy');
   const gone = await dropIgnored(dir);
   assert.deepEqual(gone, ['tools/a.js']);
+});
+
+test('100 heavy patterns against 5,000 deep paths finish or give up within about 3 s, and never hold the event loop past 100 ms', async () => {
+  assert.match(ignoreProblem(Array.from({ length: 101 }, (_, i) => `p${i}`)) ?? '', /101 patterns, more than the 100 the city reads/);
+  const patterns = Array.from({ length: 100 }, () => '**/*a*a*a*a*b');
+  const paths = Array.from({ length: 5000 }, (_, i) => Array.from({ length: 12 }, (_, j) => `a${i}a${j}aaaaaaaaaaaaaaaa`).join('/'));
+  let last = performance.now();
+  let worst = 0;
+  const beat = setInterval(() => {
+    const t = performance.now();
+    worst = Math.max(worst, t - last);
+    last = t;
+  }, 5);
+  const started = performance.now();
+  let outcome = 'finished';
+  try {
+    await ignoredPaths(paths, patterns);
+  } catch (err) {
+    outcome = (err as Error).message;
+  }
+  const took = performance.now() - started;
+  clearInterval(beat);
+  assert.ok(outcome === 'finished' || outcome === TOO_SLOW, outcome);
+  assert.ok(took < 3500, `took ${Math.round(took)} ms`);
+  assert.ok(worst < 100, `the event loop was held ${Math.round(worst)} ms`);
+});
+
+test('a match past its budget is refused as too long to read', async () => {
+  const paths = Array.from({ length: 3000 }, (_, i) => `d${i}/a/b/c/x${i}.js`);
+  await assert.rejects(ignoredPaths(paths, Array.from({ length: 100 }, () => '**/*a*b*c*d*e'), { budgetMs: 0 }), new RegExp(TOO_SLOW));
+  assert.deepEqual(await ignoredPaths(['tools/a.js', 'src/b.js'], ['tools/']), ['tools/a.js']);
 });

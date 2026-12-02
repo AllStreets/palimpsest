@@ -628,9 +628,12 @@ const SHA40 = /^[0-9a-f]{40}$/;
 /** The statuses a deployment ends in. */
 export const TERMINAL_STATES: ReadonlySet<string> = new Set(['success', 'failure', 'error']);
 
-/** A deployment Vercel's own GitHub app made (its creator is `vercel[bot]` or a login like it). */
+/** The logins Vercel's own GitHub app makes deployments as. A collaborator whose login merely holds "vercel" is not one. */
+export const VERCEL_LOGINS: ReadonlySet<string> = new Set(['vercel[bot]', 'vercel']);
+
+/** A deployment Vercel's own GitHub app made: its creator's login is exactly one of VERCEL_LOGINS. */
 export function isVercelDeployment(d: { creator?: string | null }): boolean {
-  return /vercel/i.test(d.creator ?? '');
+  return VERCEL_LOGINS.has((d.creator ?? '').toLowerCase());
 }
 
 /** A Production deployment, as Vercel names its environment (`Production`, or `Production, a dash, then the project`). */

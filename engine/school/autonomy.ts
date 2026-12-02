@@ -348,6 +348,8 @@ function standing(kind: WorkKind, repo: string, now: number): { refused: string 
 
 async function check(kind: WorkKind, repo: string, jobId: string, now: number): Promise<MayAct> {
   checkKind(kind);
+  // A deploy fix (Dec 1) is his alone to accept and to merge, whatever grant the repo holds.
+  if (storedJob(jobId)?.source === 'deploy-fix') return no(`${jobId} fixes a failed deploy: you accept and merge it yourself.`);
   const first = standing(kind, repo, now);
   if (first.refused || !first.repoRow || !first.master) return no(first.refused ?? `There is no grant for ${kind} on ${repo}.`);
   const repoRow = first.repoRow;
@@ -460,6 +462,8 @@ function candidates(kind: WorkKind, repo: string): Candidate[] {
     if (run.repo !== repo || run.stage !== 'waiting' || run.outcome !== null || run.prNumber === null || !run.headSha || seen.has(run.jobId)) continue;
     const job = storedJob(run.jobId);
     if (!job || job.status !== 'waiting' || job.repo !== repo) continue;
+    // A deploy fix's PR (Dec 1) is merged by him alone, whatever merge grant the repo holds.
+    if (job.source === 'deploy-fix') continue;
     if (prRun(job)?.id !== run.id) continue;
     if (workKind(job, latestInspection(run.id) ?? {}) !== kind || actedBefore(job.id) || decided(itemKey(kind, job.id))) continue;
     seen.add(job.id);

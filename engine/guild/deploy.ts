@@ -80,7 +80,7 @@ export function parseIgnore(text: string | null): string[] {
 export const MAX_PATTERN_CHARS = 200;
 export const MAX_PATTERN_STARS = 10;
 /** The most patterns a .vercelignore may hold. */
-export const MAX_PATTERNS = 500;
+export const MAX_PATTERNS = 100;
 /** The most alternatives `{a,b}` may make of one pattern. */
 const MAX_ALTERNATIVES = 32;
 
@@ -189,22 +189,42 @@ function ruleMatches(r: Rule, segs: string[], isDir: boolean): boolean {
  * bounds ignoreProblem names, so a hostile file cannot make it slow.
  */
 export function ignoredBy(path: string, patterns: readonly string[]): string | null {
+  return compileIgnore(patterns)(path);
+}
+
+/**
+ * The patterns read and checked once (ignoreProblem), as a function of a
+ * path that answers as ignoredBy does. What it learns of each folder is kept,
+ * so files in the same folder do not pay for it again. Throws when the
+ * patterns are past the bounds.
+ */
+export function compileIgnore(patterns: readonly string[]): (path: string) => string | null {
   const problem = ignoreProblem(patterns);
   if (problem) throw new Error(problem);
-  const p = posix.normalize(path).replace(/^\.\//, '').replace(/\/+$/, '');
-  if (!p || p === '.' || p.startsWith('../')) return null;
-  const segs = p.split('/');
   const rules = patterns.map(rule).filter((r): r is Rule => r !== null);
-  for (let k = 1; k <= segs.length; k++) {
-    const isDir = k < segs.length;
-    const here = segs.slice(0, k);
+  /** Each folder already read: the pattern that leaves it out, or null. */
+  const folders = new Map<string, string | null>();
+  const at = (segs: string[], isDir: boolean): string | null => {
     let hit: string | null = null;
-    for (const r of rules) if (ruleMatches(r, here, isDir)) hit = r.negate ? null : r.raw;
-    // A folder left out takes everything under it, whatever a later negation says.
-    if (isDir && hit) return hit;
-    if (!isDir) return hit;
-  }
-  return null;
+    for (const r of rules) if (ruleMatches(r, segs, isDir)) hit = r.negate ? null : r.raw;
+    return hit;
+  };
+  return (path: string) => {
+    const p = posix.normalize(path).replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!p || p === '.' || p.startsWith('../')) return null;
+    const segs = p.split('/');
+    for (let k = 1; k < segs.length; k++) {
+      const key = segs.slice(0, k).join('/');
+      let hit = folders.get(key);
+      if (hit === undefined) {
+        hit = at(segs.slice(0, k), true);
+        folders.set(key, hit);
+      }
+      // A folder left out takes everything under it, whatever a later negation says.
+      if (hit) return hit;
+    }
+    return at(segs, false);
+  };
 }
 
 // ---------------------------------------------------------------- the build Vercel runs

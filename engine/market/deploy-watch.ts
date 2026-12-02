@@ -65,6 +65,8 @@ interface WatchState {
   next: number;
   waits: number;
   failSeenAt: number | null;
+  /** The deployment whose failure `failSeenAt` dates: a different deployment's failure starts its own 3 minutes. */
+  failId?: number | null;
 }
 const states = new Map<string, WatchState>();
 /** Runs whose lesson step has run in this process (the lesson may already stand, so no new `repo.lesson` says so). */
@@ -180,6 +182,11 @@ export async function readDeploy(r: Run, now: number = Date.now()): Promise<Depl
     emit('deploy.ok', base);
     states.delete(r.id);
     return 'ok';
+  }
+  // A redeploy that fails is a new failure: it stands its own 3 minutes.
+  if (st.failId !== d.deploymentId) {
+    st.failSeenAt = null;
+    st.failId = d.deploymentId;
   }
   if (st.failSeenAt === null || now - st.failSeenAt < DEPLOY_CONFIRM_MS) {
     if (st.failSeenAt === null) st.failSeenAt = now;

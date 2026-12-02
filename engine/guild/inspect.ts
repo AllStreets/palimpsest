@@ -61,7 +61,7 @@ import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit, removeOwned } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
 import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
-import { deployBuild, deploysViaGitHub, ignoredBy, ignoreProblem, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
+import { compileIgnore, deployBuild, deploysViaGitHub, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -966,6 +966,42 @@ export async function deployPlan(dir: string, base: string, head: string, change
   return { build, why };
 }
 
+/** The most time matching a .vercelignore against a repo's files may take in all; past it the deploy check is not judged. */
+export const IGNORE_BUDGET_MS = 2000;
+/** The match hands the event loop back after this many files, or this long, whichever comes first. */
+const YIELD_FILES = 200;
+const YIELD_MS = 20;
+/** Why the deploy check was not judged when the match ran past its budget. */
+export const TOO_SLOW = '.vercelignore takes too long to read';
+
+/**
+ * The paths .vercelignore's `patterns` leave out, read once (compileIgnore)
+ * and matched in slices: the engine's event loop is handed back every
+ * YIELD_FILES files or YIELD_MS, so it is never held long, and the match
+ * time in all is held to `budgetMs`. Throws TOO_SLOW past the budget, or the
+ * bounds' reason for patterns past them.
+ */
+export async function ignoredPaths(paths: readonly string[], patterns: readonly string[], o: { budgetMs?: number } = {}): Promise<string[]> {
+  const ignored = compileIgnore(patterns);
+  const budget = o.budgetMs ?? IGNORE_BUDGET_MS;
+  const out: string[] = [];
+  let spent = 0;
+  let since = 0;
+  let sliceStart = performance.now();
+  for (const p of paths) {
+    if (++since >= YIELD_FILES || performance.now() - sliceStart >= YIELD_MS) {
+      spent += performance.now() - sliceStart;
+      if (spent > budget) throw new Error(TOO_SLOW);
+      await new Promise<void>((r) => setImmediate(r));
+      since = 0;
+      sliceStart = performance.now();
+    }
+    if (ignored(p)) out.push(p);
+  }
+  if (spent + performance.now() - sliceStart > budget) throw new Error(TOO_SLOW);
+  return out;
+}
+
 /**
  * Removes from the scratch copy at `dir` every tracked file the head's
  * .vercelignore leaves out of an upload, as Vercel never sees them. Returns
@@ -973,9 +1009,10 @@ export async function deployPlan(dir: string, base: string, head: string, change
  * A nested repo (a gitlink) and anything that is not a plain file or link
  * are left as they are, and a file that cannot be removed is passed over.
  * Throws when the patterns are past what the city reads (deploy.ts
- * ignoreProblem) or git cannot list the files; the check is then not judged.
+ * ignoreProblem), the match runs past its budget (ignoredPaths) or git
+ * cannot list the files; the check is then not judged.
  */
-export async function dropIgnored(dir: string): Promise<string[]> {
+export async function dropIgnored(dir: string, o: { budgetMs?: number } = {}): Promise<string[]> {
   let text: string | null = null;
   try {
     const st = lstatSync(join(dir, '.vercelignore'));
@@ -985,18 +1022,19 @@ export async function dropIgnored(dir: string): Promise<string[]> {
   }
   const patterns = parseIgnore(text);
   if (!patterns.length) return [];
-  const problem = ignoreProblem(patterns);
-  if (problem) throw new Error(problem);
+  // Checked before git is asked anything.
+  compileIgnore(patterns);
   // With its mode, so a gitlink (160000) is known and left alone.
   const ls = await engineGit(dir, ['ls-files', '-z', '-s']);
   if (ls.code !== 0) throw new Error(`git ls-files failed: ${ls.stderr.trim()}`);
-  const gone: string[] = [];
+  const files: string[] = [];
   for (const entry of ls.stdout.split('\0').filter(Boolean)) {
     const tab = entry.indexOf('\t');
-    if (tab < 0) continue;
-    const mode = entry.slice(0, entry.indexOf(' '));
-    const p = entry.slice(tab + 1);
-    if (mode === '160000' || !ignoredBy(p, patterns)) continue;
+    if (tab < 0 || entry.slice(0, entry.indexOf(' ')) === '160000') continue;
+    files.push(entry.slice(tab + 1));
+  }
+  const gone: string[] = [];
+  for (const p of await ignoredPaths(files, patterns, o)) {
     try {
       const st = lstatSync(join(dir, p));
       if (!st.isFile() && !st.isSymbolicLink()) continue;

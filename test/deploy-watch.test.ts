@@ -24,6 +24,7 @@ import { balances, installTreasury } from '../engine/market/treasury.js';
 import { earnedFloors, F1_LESSON, getRepo, repoLessons } from '../engine/repos.js';
 import { rowsFor } from '../engine/school/datasets.js';
 import { installDecisions } from '../engine/school/decisions.js';
+import { mayAct } from '../engine/school/autonomy.js';
 import { workKind } from '../shared/school-rules.js';
 import type { Bid, Job, Run } from '../shared/types.js';
 import { addAgent, checks, FULL, git, makeRepo, MIN, setUp, tearDown, tempDir, write } from './guild-fixtures.js';
@@ -303,6 +304,12 @@ test('the fix job has its own source: the school never decides on it, and no gra
   assert.equal(query({ kind: 'master.predicted', jobId: fix.id }).length, 0);
   acceptProposed(fix.id);
   assert.equal(query({ kind: 'decision.resolved', jobId: fix.id }).length, 0, 'his accept is no decision the school learns');
+  // Nor may any merge grant merge its PR: he merges it himself.
+  for (const kind of ['merge:high', 'propose:readme-gap'] as const) {
+    const said = await mayAct(kind, FULL, fix.id);
+    assert.equal(said.ok, false);
+    assert.match(said.reason ?? '', /fixes a failed deploy: you accept and merge it yourself/);
+  }
 });
 
 test('in push mode the fix job opens at once', async () => {
@@ -355,4 +362,28 @@ test('the scheduler reads the deploys on its tick', async () => {
 test('the inspect command is read out of what Vercel said', () => {
   assert.equal(inspectCommand(FAILED_SAYS), INSPECT);
   assert.equal(inspectCommand('Deployment has failed'), null);
+});
+
+test('a redeploy that fails stands its own 3 minutes before the city acts', async () => {
+  uninstall.push(installTreasury());
+  const { base, sha } = f1();
+  const { run } = mergedCityJob(sha);
+  deploy(base, 'success', { ago: 30 * MIN });
+  deploy(sha, 'failure', { ago: MIN });
+  assert.equal(await readDeploy(run, T0), 'failing');
+  // Vercel redeploys the same sha, and that fails too.
+  deploy(sha, 'failure');
+  await watchDeploys(T0 + DEPLOY_CONFIRM_MS);
+  assert.equal(kinds('deploy.failed').length, 0, 'the redeploy was first seen just now');
+  await watchDeploys(T0 + 2 * DEPLOY_CONFIRM_MS);
+  assert.equal(kinds('deploy.failed').length, 1);
+});
+
+test("a deployment counts as Vercel's only when its creator is exactly Vercel's app", async () => {
+  const { isVercelDeployment } = await import('../engine/github.js');
+  assert.equal(isVercelDeployment({ creator: 'vercel[bot]' }), true);
+  assert.equal(isVercelDeployment({ creator: 'vercel' }), true);
+  assert.equal(isVercelDeployment({ creator: 'vercel-x' }), false);
+  assert.equal(isVercelDeployment({ creator: 'not-vercel[bot]' }), false);
+  assert.equal(isVercelDeployment({ creator: null }), false);
 });
