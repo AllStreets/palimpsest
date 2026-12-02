@@ -651,10 +651,16 @@ export function rideTrack(city: Pick<RideHost, 'scene' | 'camera' | 'rideTower' 
       const now = city.rideTower(key);
       // The tower is gone for a moment (mid-swap): the track stands as it was until it is back.
       if (!now || now.length === 0) return false;
-      const next = hoistRepo ? (city.siteHoist(hoistRepo) ?? hoist) : null;
+      const next = hoist ? city.siteHoist(hoistRepo ?? '') : null;
       const nextShape = floorsKey(now);
+      // The site's hoist taken down under the ride (the crane struck): the ride goes on in a glass car on the tower.
+      const gone = !!hoist && !next;
       const moved = !!next && !!hoist && (next.object !== hoist.object || next.height !== hoist.height);
-      if (nextShape === shape && !moved) return false;
+      if (nextShape === shape && !moved && !gone) return false;
+      if (gone) {
+        hoist = null;
+        hoistTop = Infinity;
+      }
       standing = now;
       shape = nextShape;
       if (next) {

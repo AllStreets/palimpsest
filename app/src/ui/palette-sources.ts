@@ -13,6 +13,7 @@ import { cleanText, money } from './board.js';
 import { subjectKey } from './os/subject.js';
 import { plural } from './controls.js';
 import type { PaletteEntry } from './palette-rank.js';
+import { briefHandled } from '../../../shared/brief-rules.js';
 import { fixed, KIND_LABEL, NET_LABEL, signed, STATUS_WORD } from './school-words.js';
 
 /** The reads the sources make: the client's, so a test can stand in for the engine. */
@@ -318,10 +319,11 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
     kind: 'brief',
     mark: 'BR',
     label: 'Brief',
-    stale: startsWithAny(['brief.', 'job.changed', 'inspection.done', 'engine.reconnected']),
+    stale: startsWithAny(['brief.', 'job.changed', 'inspection.done', 'merge.detected', 'engine.reconnected']),
     async read() {
       const b: Brief = await api.brief();
-      return b.sections.waiting.map((item): PaletteEntry => ({
+      // Only what still waits: a row he settled (posted, dismissed...) or a PR he merged is Handled today, not waiting.
+      return b.sections.waiting.filter((item) => !briefHandled(item)).map((item): PaletteEntry => ({
         key: `brief:${item.id}`,
         kind: 'brief',
         name: cleanText(item.title, 120) || 'An item of the brief',

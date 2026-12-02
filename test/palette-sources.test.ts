@@ -204,6 +204,20 @@ test('the brief lends what waits on him, each opening the brief', async () => {
   assert.equal(src.stale('brief.action'), true);
 });
 
+test('the brief lends only what still waits: a row he settled or a PR he merged is not offered', async () => {
+  const at = '2026-12-01T09:14:00Z';
+  const waiting = [
+    { id: 'pr:a', title: 'Open PR', kind: 'pr', acted: null },
+    { id: 'pr:b', title: 'Merged PR', kind: 'pr', acted: { action: 'open-pr', at }, merged: { pr: 39, at } },
+    { id: 'proposal:c', title: 'Dismissed proposal', kind: 'proposal', acted: { action: 'dismiss', at } },
+    { id: 'proposal:d', title: 'Looked at proposal', kind: 'proposal', acted: { action: 'why', at } },
+  ];
+  const { api, ways } = world({ brief: { sections: { waiting, overnight: [], recommendations: [], city: [] } } });
+  const src = paletteSources(api, ways).find((s) => s.kind === 'brief')!;
+  assert.deepEqual((await src.read()).map((e) => e.name), ['Open PR', 'Looked at proposal']);
+  assert.equal(src.stale('merge.detected'), true, 'a merge seen reads the brief again');
+});
+
 test('readAll reads every source at once and a source that fails leaves the others standing', async () => {
   const data = { repos: [repo('acme/harbor-ledger')], firms: [firm('f1', 'Lodestar')] };
   const { api, ways } = world(data);

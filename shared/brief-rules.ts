@@ -5,5 +5,5 @@ export const FINISHING: readonly BriefAction[] = ['accept', 'dismiss', 'retry', 
 
 /** Whether he has settled the item (posted, dismissed, retried, or merged its PR on GitHub): a tier changed or a limit set still waits. */
 export function briefHandled(item: Pick<BriefItem, 'acted' | 'merged'>): boolean {
-  return !!item.merged || (item.acted !== null && FINISHING.includes(item.acted.action));
+  return !!item.merged || (!!item.acted && FINISHING.includes(item.acted.action));
 }

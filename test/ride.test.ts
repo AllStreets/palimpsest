@@ -394,3 +394,22 @@ test("the hoist ride follows the site's new hoist when the site is built again o
   assert.equal(track.rail.top, 32);
   track.dispose();
 });
+
+test('a hoist taken down under the ride hands it to a glass car on the tower, never a dead mast', () => {
+  const floors = towerOf(4);
+  let hoist: SiteHoist | null = makeHoist(34);
+  let rev = 0;
+  const city = fakeCity(() => floors, () => hoist, () => rev);
+  const track = rideTrack(city, 'r', 'r');
+  assert.ok(track && track.hoist && !track.rig);
+  // The crane is struck: the site has no hoist any more.
+  hoist = null;
+  rev++;
+  assert.equal(track.sync(), true);
+  assert.equal(track.hoist, null, 'the old hoist is let go');
+  assert.ok(track.rig, 'a glass car stands on the tower instead');
+  assert.equal(track.hoistTop, Infinity);
+  assert.ok(railTopOf(city.scene) >= 28 + 2.75, 'its rail reaches the roof');
+  track.dispose();
+  assert.equal(city.scene.getObjectByName('ride'), undefined);
+});

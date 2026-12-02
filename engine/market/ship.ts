@@ -79,6 +79,32 @@ import { createShipDir, engineGit, ENGINE_GIT_FLAGS } from './worktree.js';
  * PR each time, and only for the few PRs waiting on him.
  */
 export const PR_POLL_MS = 45_000;
+/** At most this many PRs are asked about in one pass (one scheduler tick), the longest unasked first: 6 a tick is at most 1,440 calls an hour however many wait. */
+export const PR_POLL_PER_PASS = 6;
+/** A PR waiting longer than this (since its run started) is asked about only every PR_STALE_POLL_MS. */
+export const PR_STALE_AFTER_MS = 24 * 3_600_000;
+export const PR_STALE_POLL_MS = 5 * 60_000;
+
+/**
+ * The waiting PRs one pass asks about: those due (every PR_POLL_MS, or every PR_STALE_POLL_MS once a PR has waited
+ * more than a day), the longest unasked first, at most PR_POLL_PER_PASS of them. A merge is seen within about a
+ * minute while few PRs wait; sixty waiting PRs still share one pass in turn and none is starved.
+ */
+export function prsToPoll<T extends { id: string; startedAt: string }>(runs: ReadonlyArray<T>, last: ReadonlyMap<string, number>, now: number): T[] {
+  const asked = (r: T): number => last.get(r.id) ?? Number.NEGATIVE_INFINITY;
+  const due = runs.filter((r) => {
+    const since = Date.parse(r.startedAt);
+    const every = Number.isFinite(since) && now - since > PR_STALE_AFTER_MS ? PR_STALE_POLL_MS : PR_POLL_MS;
+    return now - asked(r) >= every;
+  });
+  // Never asked first, then by when each was last asked.
+  due.sort((a, b) => {
+    const x = asked(a);
+    const y = asked(b);
+    return x === y ? 0 : x < y ? -1 : 1;
+  });
+  return due.slice(0, PR_POLL_PER_PASS);
+}
 /** How often one repo with lit floors is read for reverts. */
 export const REVERT_WATCH_MS = 30 * 60_000;
 const PUSH_TIMEOUT_MS = 120_000;
@@ -951,10 +977,10 @@ function closed(r: Run): void {
  */
 export async function pollPRs(now: number = Date.now()): Promise<void> {
   const live = new Set(liveRunIds());
-  for (const r of listRuns()) {
-    if (r.stage !== 'waiting' || r.outcome !== null || !r.prNumber || live.has(r.id)) continue;
-    if (now - (lastPoll.get(r.id) ?? -Infinity) < PR_POLL_MS) continue;
+  const waiting = listRuns().filter((r) => r.stage === 'waiting' && r.outcome === null && !!r.prNumber && !live.has(r.id));
+  for (const r of prsToPoll(waiting, lastPoll, now)) {
     lastPoll.set(r.id, now);
+    if (!r.prNumber) continue;
     try {
       const s = await prState(r.repo, r.prNumber);
       if (s.state === 'MERGED') await merged(r, s);
