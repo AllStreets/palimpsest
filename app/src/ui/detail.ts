@@ -618,10 +618,11 @@ function sentence(row: LedgerRow, names: Names): string {
       const j = d.job ?? {};
       if (j.source === 'issue' && typeof j.issue === 'number') return `Posted from issue #${j.issue}.`;
       if (j.source === 'deploy-fix') return 'Proposed by the city after a failed deploy.';
+      if (j.source === 'dependency') return "Posted by the city from Dependabot's open PRs.";
       return j.source === 'harness' ? 'Proposed by the city.' : 'Posted by you.';
     }
     case 'job.proposed':
-      return 'Proposed by the city.';
+      return d.job?.source === 'dependency' ? "Proposed by the city from Dependabot's open PRs." : 'Proposed by the city.';
     case 'job.changed': {
       if (d.from === d.to) return d.job?.tier ? `Tier set to ${t(d.job.tier)}, worth ${money(Number(d.job.value) || 0)} credits.` : 'Changed.';
       if (d.to === 'open') return d.from === 'failed' ? 'Reposted.' : d.from === 'proposed' ? 'Accepted.' : d.from === 'halted' ? 'Resumed.' : 'Back on the board.';

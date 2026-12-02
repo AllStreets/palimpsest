@@ -264,7 +264,7 @@ function validateRepoPatch(body: unknown): RepoPatch | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
   const patch: RepoPatch = {};
-  if (Object.keys(b).some((k) => !['pushMode', 'root', 'market', 'label', 'checks'].includes(k))) return null;
+  if (Object.keys(b).some((k) => !['pushMode', 'root', 'market', 'label', 'checks', 'dependencyJobs'].includes(k))) return null;
 
   if ('pushMode' in b) {
     if (typeof b.pushMode !== 'boolean') return null;
@@ -277,6 +277,10 @@ function validateRepoPatch(body: unknown): RepoPatch | null {
   if ('market' in b) {
     if (typeof b.market !== 'boolean') return null;
     patch.market = b.market;
+  }
+  if ('dependencyJobs' in b) {
+    if (typeof b.dependencyJobs !== 'boolean') return null;
+    patch.dependencyJobs = b.dependencyJobs;
   }
   if ('label' in b) {
     if (typeof b.label !== 'string' || !LABEL.test(b.label)) return null;

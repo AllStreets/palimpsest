@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'n
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
+import { briefData } from '../engine/brief.js';
 import { openDb } from '../engine/db.js';
 import { subscribe, type Event } from '../engine/events.js';
 import { realRunner, setRunner, type Runner } from '../engine/exec.js';
@@ -585,6 +586,44 @@ test('push mode waits for a Claude review: an inspection with no reviewer model 
 test('push mode takes a review by Claude on the Anthropic API as a Claude review', async () => {
   const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
   const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run, { reviewerModel: 'anthropic:claude-sonnet-4-5' }), ctl(), { reap: async () => [] });
+  assert.equal(out.outcome, 'merged');
+  assert.equal(ghCalls.filter((a) => a[1] === 'create').length, 0, 'no PR');
+});
+
+/** Makes the ready job a dependency job (Dec 2) taking up Dependabot's #7, which supersedes #5. */
+function asDependency(j: Job, bump: 'patch' | 'minor' | 'major'): Job {
+  const cur = storedJob(j.id) ?? j;
+  const p = (number: number, to: string) => ({ number, url: `https://github.com/${FULL}/pull/${number}`, package: 'vitest', from: '2.1.9', to, directory: '/', bump });
+  const next: Job = { ...cur, source: 'dependency', dependency: { ecosystem: 'npm_and_yarn', family: 'vitest', bump, prs: [p(7, '4.1.10')], superseded: [p(5, '3.0.0')] } };
+  openDb().prepare('UPDATE jobs SET json = ? WHERE id = ?').run(JSON.stringify(next), j.id);
+  return next;
+}
+
+test('push mode never merges a major dependency update by itself: it goes up as a PR naming the Dependabot PRs it supersedes', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  const job = asDependency(ready.job, 'major');
+  const oldMain = remoteRef(ready.remote, 'refs/heads/main');
+  const out = await ship(ready.run, job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  saveRun(out);
+  assert.equal(out.stage, 'waiting');
+  assert.equal(out.outcome, null);
+  assert.equal(remoteRef(ready.remote, 'refs/heads/main'), oldMain, 'main never moved');
+  assert.equal(kinds('pushed').length, 0);
+  const body = (ghCalls.find((a) => a[1] === 'create') as string[]).find((a) => a.startsWith('--body=')) as string;
+  assert.match(body, /a major dependency update is never merged by the city itself/);
+  assert.match(body, /Supersedes Dependabot's #5 and #7 on this repo\. The city does not close them/);
+  // The city never closes, merges or comments on Dependabot's PRs.
+  assert.equal(ghCalls.filter((a) => a[0] === 'pr' && ['close', 'merge', 'comment', 'review', 'edit'].includes(a[1])).length, 0, JSON.stringify(ghCalls));
+  // The Brief's row says what merging it lets him close.
+  const row = briefData(Date.now()).sections.waiting.find((i) => i.id === `pr:${ready.run.id}`);
+  assert.ok(row, 'the PR waits on him');
+  assert.match(row.text, /Merging this lets you close #5 and #7\./);
+});
+
+test('push mode still merges a minor dependency update past every gate', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  const job = asDependency(ready.job, 'minor');
+  const out = await ship(ready.run, job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
   assert.equal(out.outcome, 'merged');
   assert.equal(ghCalls.filter((a) => a[1] === 'create').length, 0, 'no PR');
 });

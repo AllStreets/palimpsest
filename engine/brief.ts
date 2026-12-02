@@ -26,7 +26,7 @@ import { emit } from './events.js';
 import { query, record, type LedgerEntry } from './ledger.js';
 import { treasury } from './market/budget.js';
 import { listFirms } from './market/firms.js';
-import { acceptProposed, dismissProposed, job as storedJob, listJobs, plain, redact, repost, setTier } from './market/jobs.js';
+import { acceptProposed, dismissProposed, job as storedJob, listJobs, plain, redact, repost, setTier, supersededList } from './market/jobs.js';
 import { listMilestones, weekTour } from './market/milestones.js';
 import { claimOf, latestReport, num, reportData, type ReportData } from './market/report.js';
 import { listRuns, resumeRepo } from './market/runs.js';
@@ -319,6 +319,11 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
     });
   }
   // From the state now: what waits on him.
+  // A dependency job's PR (Dec 2) names the Dependabot PRs he may close once it merges; the city never closes them.
+  const closes = (j: Job | null): string => {
+    const list = j ? supersededList(j) : null;
+    return list ? ` Merging this lets you close ${list}.` : '';
+  };
   const prs = listRuns().filter((r: Run) => r.stage === 'waiting' && r.outcome === null && r.prNumber);
   for (const r of prs.sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
     const j = storedJob(r.jobId);
@@ -327,7 +332,7 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
       kind: 'pr',
       repo: r.repo,
       title: j?.title ?? r.jobId,
-      text: `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)} waits for your review.`,
+      text: `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)} waits for your review.${closes(j)}`,
       at: r.startedAt,
       refs: { jobId: r.jobId, runId: r.id, firmId: r.firmId, ...(r.prUrl ? { prUrl: redact(r.prUrl) } : {}), ...(r.inspectionId ? { inspectionId: r.inspectionId } : {}) },
       actions: ['open-pr', 'diff', 'why'],
@@ -361,7 +366,7 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
       kind: 'pr',
       repo,
       title: j?.title ?? jobId,
-      text: `You merged PR #${d.pr}${repo ? ` on ${repo}` : ''}${r?.firmId ? ` by ${firm(r.firmId)}` : ''}.`,
+      text: `You merged PR #${d.pr}${repo ? ` on ${repo}` : ''}${r?.firmId ? ` by ${firm(r.firmId)}` : ''}.${j && supersededList(j) ? ` You can close Dependabot's ${supersededList(j)} now.` : ''}`,
       at,
       refs: { jobId, runId: d.runId, ...(r?.firmId ? { firmId: r.firmId } : {}), ...(prUrl ? { prUrl: redact(prUrl) } : {}), ...(paid?.refs?.floorId ? { floorId: paid.refs.floorId } : j?.floorId ? { floorId: j.floorId } : {}) },
       actions: [...(prUrl ? (['open-pr'] as const) : []), 'diff', ...(paid?.refs?.floorId || j?.floorId ? (['fly'] as const) : [])],

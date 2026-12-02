@@ -51,7 +51,7 @@ import { emit, subscribe } from '../events.js';
 import { query, record } from '../ledger.js';
 import { agent, listAgents } from '../market/firms.js';
 import { reputation } from '../market/reputation.js';
-import { job as storedJob, listJobs } from '../market/jobs.js';
+import { isDependencyJob, job as storedJob, listJobs } from '../market/jobs.js';
 import { listRuns, run as storedRun } from '../market/runs.js';
 import { PR_CLOSED_REASON } from '../market/ship.js';
 import { getRepo } from '../repos.js';
@@ -354,10 +354,10 @@ export function catchUpPredictions(now: number = Date.now()): Prediction[] {
   };
   try {
     const jobs = new Map(listJobs().map((j) => [j.id, j]));
-    for (const j of jobs.values()) if (j.status === 'proposed' && j.source !== 'deploy-fix') tryOne(j, null);
+    for (const j of jobs.values()) if (j.status === 'proposed' && j.source !== 'deploy-fix' && !isDependencyJob(j)) tryOne(j, null);
     for (const r of listRuns()) {
       const j = jobs.get(r.jobId);
-      if (!j || j.status !== 'waiting' || r.stage !== 'waiting' || r.prNumber === null || r.outcome !== null || r.endedAt) continue;
+      if (!j || isDependencyJob(j) || j.status !== 'waiting' || r.stage !== 'waiting' || r.prNumber === null || r.outcome !== null || r.endedAt) continue;
       tryOne(j, r);
     }
   } catch (err) {
@@ -577,6 +577,8 @@ function hear(type: string, data: unknown, at: number, suspend: Suspend): void {
     if (!j || typeof j.id !== 'string' || from === j.status) return;
     // His accept or dismissal of a deploy fix (Dec 1) is not a README or harness decision: the school never learns it.
     if (from === 'proposed' && j.source === 'deploy-fix') return;
+    // A dependency update (Dec 2) is his alone at every step: no accept, dismissal or merge of one trains the school.
+    if (isDependencyJob(j)) return;
     if (from === 'proposed' && j.status === 'open') resolve(j, 'accept', at, { suspend });
     else if (j.status === 'withdrawn' && j.withdrawnBy === 'him') resolve(j, from === 'proposed' ? 'dismiss' : 'undo', at, { suspend });
     else if (j.status === 'merged' && from === 'waiting') {
@@ -592,7 +594,7 @@ function hear(type: string, data: unknown, at: number, suspend: Suspend): void {
     const r = typeof d.runId === 'string' ? storedRun(d.runId) : null;
     if (!r || r.outcome !== 'closed' || r.prNumber === null) return;
     const j = storedJob(r.jobId);
-    if (!j) return;
+    if (!j || isDependencyJob(j)) return;
     // Merged with changes still approves; closed by him declines; any other close (its issue closed) is no decision.
     if (r.mergedWithChanges) resolve(j, 'merge', at, { run: r, suspend });
     else if (r.endedReason === PR_CLOSED_REASON) resolve(j, 'close', at, { run: r, suspend });
@@ -602,7 +604,7 @@ function hear(type: string, data: unknown, at: number, suspend: Suspend): void {
     // Ruling 19: the pair that acted on the job is revoked first, before the window and before the repo halts.
     noteRevert(d);
     const j = typeof d.jobId === 'string' ? storedJob(d.jobId) : null;
-    if (j) resolve(j, 'revert', at, { suspend });
+    if (j && !isDependencyJob(j)) resolve(j, 'revert', at, { suspend });
   }
 }
 

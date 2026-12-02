@@ -188,6 +188,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
   const swConnect = createSwitch('connect', 'In the city', (on) => connectSync.set(on));
   const swMarket = createSwitch('market', 'Market', (on) => marketSync.set(on));
   const swPush = createSwitch('push', 'Push mode', (on) => pushSync.set(on));
+  const swDeps = createSwitch('deps', 'Dependabot', (on) => depsSync.set(on));
   const connectSync = latestWins<boolean>(
     async (on) => {
       if (!fullName) return;
@@ -202,6 +203,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
     },
     (busy) => markBusy(swConnect.el, busy),
   );
+  const depsSync = latestWins<boolean>((on) => ((repo?.dependencyJobs === true) === on ? Promise.resolve() : patch({ dependencyJobs: on }, 'deps')), (busy) => markBusy(swDeps.el, busy));
   const marketSync = latestWins<boolean>((on) => (repo?.market === on ? Promise.resolve() : patch({ market: on }, 'market')), (busy) => markBusy(swMarket.el, busy));
   const pushSync = latestWins<boolean>(
     async (on) => {
@@ -234,6 +236,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
   const connectRow = switchRow(swConnect, 'In the city', el('p', 'district-what'), 'connect');
   const marketRow = switchRow(swMarket, 'Market', el('p', 'district-what'), 'market');
   const pushRow = switchRow(swPush, 'Push mode', el('p', 'district-what', `It ${PUSH_NOTE.replace('; needs', '. It needs')}.`), 'push');
+  const depsRow = switchRow(swDeps, 'Dependabot', el('p', 'district-what'), 'deps');
 
   // The label: its three tiers, set as it will be typed on an issue.
   const labelRow = el('div', 'district-row district-label-row');
@@ -291,7 +294,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
   });
   labelInput.addEventListener('blur', commitLabel);
 
-  market.append(secHead('The market here'), connectRow.row, marketRow.row, pushRow.row, labelRow);
+  market.append(secHead('The market here'), connectRow.row, marketRow.row, pushRow.row, depsRow.row, labelRow);
 
   function fillSwitches(r: Repo): void {
     swConnect.set(connectSync.want ?? r.connected);
@@ -300,7 +303,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
       : 'Not in the city. On reads its history and raises its tower.';
     connectRow.why.textContent = why.get('connect') ?? '';
     const on = r.connected;
-    for (const row of [marketRow.row, pushRow.row, labelRow]) row.hidden = !on;
+    for (const row of [marketRow.row, pushRow.row, depsRow.row, labelRow]) row.hidden = !on;
     swMarket.set(marketSync.want ?? r.market);
     marketRow.what.textContent = r.market ? `On: ${marketNote(r.label)}, and the firms bid on them.` : `Off: issues labelled ${r.label} wait. On, they post jobs for the firms to bid on.`;
     marketRow.why.textContent = why.get('market') ?? '';
@@ -309,6 +312,11 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
     swPush.set(refusal ? false : (pushSync.want ?? r.pushMode));
     pushRow.why.textContent = refusal ?? why.get('push') ?? '';
     pushRow.row.classList.toggle('held', refusal !== null);
+    swDeps.set(depsSync.want ?? r.dependencyJobs === true);
+    depsRow.what.textContent = r.dependencyJobs
+      ? "On: Dependabot's open PRs here become jobs, one per package, at most two at a time. You merge them, and close Dependabot's."
+      : "Off: Dependabot's PRs here are left to you. On, the city takes them up as jobs.";
+    depsRow.why.textContent = why.get('deps') ?? '';
     if (document.activeElement !== labelInput) {
       labelInput.value = r.label;
       fillTiers(r.label);

@@ -640,8 +640,8 @@ function finishedDays(now: number) {
 
 /** The work kind a proposal job is decided as (ruling 14's `workKind`). */
 function proposalKind(j: Job | undefined): WorkKind | null {
-  // A deploy fix is no README or harness proposal: the master is never asked to teach on it.
-  if (!j || j.source === 'deploy-fix') return null;
+  // A deploy fix or a dependency update is no README or harness proposal: the master is never asked to teach on it.
+  if (!j || j.source === 'deploy-fix' || j.source === 'dependency') return null;
   return j.source === 'harness' ? 'propose:harness' : 'propose:readme-gap';
 }
 

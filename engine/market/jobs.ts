@@ -205,6 +205,7 @@ function makeJob(p: {
   acceptance?: string[];
   key?: string | null;
   proposal?: Job['proposal'];
+  dependency?: Job['dependency'];
 }): Job {
   return {
     id: newId(),
@@ -230,6 +231,7 @@ function makeJob(p: {
     haltedFrom: null,
     key: p.key ?? null,
     proposal: p.proposal ?? null,
+    ...(p.dependency ? { dependency: p.dependency } : {}),
   };
 }
 
@@ -238,14 +240,42 @@ export function isDeployFix(j: Pick<Job, 'source'>): boolean {
   return j.source === 'deploy-fix';
 }
 
+/** A job that takes up Dependabot's unmerged PRs (Dec 2, engine/dependencies.ts). */
+export function isDependencyJob(j: Pick<Job, 'source'>): boolean {
+  return j.source === 'dependency';
+}
+
+/**
+ * A job he alone accepts and merges, whatever grant the repo holds: a deploy
+ * fix or a dependency update. No school grant acts on it, the master is never
+ * asked to guess on it, and no decision on it trains the school.
+ */
+export function hisAlone(j: Pick<Job, 'source'>): boolean {
+  return isDeployFix(j) || isDependencyJob(j);
+}
+
+/**
+ * The Dependabot PRs a dependency job supersedes, as "#9 and #12", for the
+ * Brief's line and the city's PR body; null for any other job.
+ */
+export function supersededList(j: Pick<Job, 'source' | 'dependency'>): string | null {
+  if (j.source !== 'dependency' || !j.dependency) return null;
+  const ns = [...new Set([...(j.dependency.prs ?? []), ...(j.dependency.superseded ?? [])].map((p) => p.number))]
+    .filter((n) => Number.isInteger(n) && n > 0)
+    .sort((a, b) => a - b)
+    .map((n) => `#${n}`);
+  if (!ns.length) return null;
+  return ns.length === 1 ? ns[0] : `${ns.slice(0, -1).join(', ')} and ${ns[ns.length - 1]}`;
+}
+
 function post(j: Job): Job {
   save(j);
   const kind = j.status === 'proposed' ? 'job.proposed' : 'job.posted';
   record(kind, { job: j });
   emit(kind, { job: j });
   // A proposal waits on his click: the master's guess is written down first (Phase 4 ruling 15), and never stops the post.
-  // A deploy fix is never a decision the school learns from (isDeployFix).
-  if (j.status === 'proposed' && !isDeployFix(j)) notePending(j, null);
+  // A deploy fix or a dependency update is never a decision the school learns from (hisAlone).
+  if (j.status === 'proposed' && !hisAlone(j)) notePending(j, null);
   return j;
 }
 
@@ -520,6 +550,47 @@ export function postDeployFix(input: DeployFixInput): Job {
     scope: ['**'],
     acceptance: ['The production deploy on Vercel builds and succeeds again', 'The build Vercel runs passes without the files .vercelignore leaves out'],
     key,
+  }));
+}
+
+export interface DependencyJobInput {
+  repo: Repo;
+  title: string;
+  body: string;
+  acceptance: string[];
+  tier: Tier;
+  key: string;
+  dependency: NonNullable<Job['dependency']>;
+}
+
+/**
+ * A dependency job (Dec 2): the update of one package, or one GitHub Action
+ * family, that Dependabot's unmerged PRs ask for. Its text is built by
+ * engine/dependencies.ts from checked fields, never from Dependabot's own
+ * words except a quoted release-notes pointer. Proposed, waiting for his
+ * click, unless the repo has push mode on and the update is no major, when it
+ * opens at once. The whole repo is in scope (a major may force code changes);
+ * the acceptance holds it to the manifest, the lockfile and what the update
+ * forces. Once per key: a key already held returns its job.
+ */
+export function postDependencyJob(input: DependencyJobInput): Job {
+  const held = keyTaken(input.repo.fullName, input.key);
+  if (held) return held;
+  const title = plain(input.title, AUDIT_TEXT_CAPS.title);
+  if (!title) throw new Error('a dependency job needs a title');
+  return post(makeJob({
+    repo: input.repo.fullName,
+    source: 'dependency',
+    issue: null,
+    url: null,
+    title,
+    body: `${CITY_MARKER}\n${redact(input.body).slice(0, PROPOSAL_BODY_MAX - CITY_MARKER.length - 1).trim()}`,
+    tier: input.tier,
+    status: input.repo.pushMode && input.dependency.bump !== 'major' ? 'open' : 'proposed',
+    scope: ['**'],
+    acceptance: input.acceptance.map((a) => plain(a, AUDIT_TEXT_CAPS.claim)).filter(Boolean),
+    key: input.key,
+    dependency: input.dependency,
   }));
 }
 

@@ -41,6 +41,12 @@ export interface Repo {
    * failed production deploy after a city merge adds one by itself.
    */
   lessons?: RepoLesson[];
+  /**
+   * Dependency jobs (Dec 2): the city reads this repo's open Dependabot PRs
+   * and posts a job per package (engine/dependencies.ts). Off unless he turns
+   * it on; absent reads as off.
+   */
+  dependencyJobs?: boolean;
 }
 
 /** One lesson a repo taught the city, and what taught it. */
@@ -193,8 +199,41 @@ export type Tier = 'low' | 'normal' | 'high';
  * Where a job came from. `deploy-fix` is the fix a failed production deploy
  * proposes by itself (Dec 1): never a decision the school learns from or
  * acts on, and not among the nets' source values (it encodes as no source).
+ * `dependency` (Dec 2) takes up Dependabot's unmerged PRs on a repo he opted
+ * in: the same, never accepted or merged by a school grant, never a decision
+ * the school learns from, and it encodes as no source.
  */
-export type JobSource = 'issue' | 'manual' | 'harness' | 'proposal' | 'brief' | 'deploy-fix';
+export type JobSource = 'issue' | 'manual' | 'harness' | 'proposal' | 'brief' | 'deploy-fix' | 'dependency';
+
+/** How far a dependency update moves: a major may break code, so it is never merged by the city itself. */
+export type BumpClass = 'patch' | 'minor' | 'major';
+
+/** One Dependabot PR a dependency job takes up. */
+export interface DependencyPR {
+  number: number;
+  url: string;
+  /** The package as Dependabot named it (checked against a strict shape before it is stored). */
+  package: string;
+  from: string;
+  to: string;
+  /** The manifest's directory, `/` for the root. */
+  directory: string;
+  bump: BumpClass;
+}
+
+/** What a dependency job updates (source `dependency`). */
+export interface DependencyInfo {
+  /** Dependabot's ecosystem, from its branch (`npm_and_yarn`, `github_actions`, `pip`, ...). */
+  ecosystem: string;
+  /** The group: one package, or one GitHub Action family (`github/codeql-action` covers its init and analyze). */
+  family: string;
+  /** The largest move among its PRs. */
+  bump: BumpClass;
+  /** The PRs this job carries, the newest update of each package and directory. */
+  prs: DependencyPR[];
+  /** Older Dependabot PRs of the same packages that a newer one in `prs` supersedes. */
+  superseded: DependencyPR[];
+}
 export type JobStatus =
   | 'proposed'
   | 'open'
@@ -244,6 +283,8 @@ export interface Job {
   key?: string | null;
   /** Who withdrew a `withdrawn` job: `him` (a dismissal, a withdraw) holds its key; `city` (reserved: the city withdraws nothing today) frees it. */
   withdrawnBy?: 'him' | 'city' | null;
+  /** A dependency job's packages and the Dependabot PRs it supersedes (source `dependency`). */
+  dependency?: DependencyInfo | null;
 }
 
 export type ModelRef = `claude:${string}` | `ollama:${string}` | `anthropic:${string}` | `mlx:${string}`;

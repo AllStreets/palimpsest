@@ -223,7 +223,7 @@ export type SettingsPatch = Partial<
 };
 
 /** What a repo patch may carry (the engine checks every value again). */
-export type RepoPatchBody = Partial<Pick<Repo, 'pushMode' | 'root' | 'market' | 'label'>> & { checks?: Partial<RepoChecks> };
+export type RepoPatchBody = Partial<Pick<Repo, 'pushMode' | 'root' | 'market' | 'label' | 'dependencyJobs'>> & { checks?: Partial<RepoChecks> };
 
 async function request<T>(method: string, path: string, body?: unknown, as: 'json' | 'text' = 'json', signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {};

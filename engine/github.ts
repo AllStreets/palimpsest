@@ -630,6 +630,64 @@ export async function fixPRs(fullName: string): Promise<FixPR[]> {
   return out;
 }
 
+/** An open pull request Dependabot opened. Its title and body are untrusted: whoever wrote the package's release notes wrote part of them. */
+export interface DependabotPR {
+  number: number;
+  title: string;
+  url: string;
+  body: string;
+  headRefName: string;
+  createdAt: string;
+}
+
+/** Dependabot's branches start with this. */
+export const DEPENDABOT_HEAD_PREFIX = 'dependabot/';
+
+/** The logins gh reports for Dependabot (`app/dependabot` from `gh pr list`, `dependabot[bot]` from the REST API). */
+const DEPENDABOT_LOGINS = new Set(['app/dependabot', 'dependabot[bot]', 'dependabot']);
+
+/**
+ * The repo's open Dependabot PRs (author dependabot[bot]), oldest first: one
+ * `gh pr list`, read only. The author and the `dependabot/` head are checked
+ * here again, so a PR anyone else opened never slips in.
+ */
+export async function dependabotPRs(fullName: string): Promise<DependabotPR[]> {
+  checkName(fullName);
+  const result = await runGh([
+    'pr',
+    'list',
+    '-R',
+    fullName,
+    '--state',
+    'open',
+    '--author',
+    'app/dependabot',
+    '--limit',
+    '100',
+    '--json',
+    'number,title,url,body,headRefName,createdAt,author',
+  ]);
+  const rows = JSON.parse(result.stdout || '[]') as Array<Record<string, unknown>>;
+  const out: DependabotPR[] = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const login = (r.author as { login?: unknown } | undefined)?.login;
+    if (typeof login !== 'string' || !DEPENDABOT_LOGINS.has(login)) continue;
+    if (typeof r.headRefName !== 'string' || !r.headRefName.startsWith(DEPENDABOT_HEAD_PREFIX)) continue;
+    if (typeof r.number !== 'number' || !Number.isInteger(r.number) || r.number <= 0) continue;
+    const created = typeof r.createdAt === 'string' ? Date.parse(r.createdAt) : NaN;
+    if (!Number.isFinite(created)) continue;
+    out.push({
+      number: r.number,
+      title: typeof r.title === 'string' ? r.title : '',
+      url: typeof r.url === 'string' ? r.url : '',
+      body: typeof r.body === 'string' ? r.body : '',
+      headRefName: r.headRefName,
+      createdAt: new Date(created).toISOString(),
+    });
+  }
+  return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number);
+}
+
 /** The numbers of open pull requests whose head is the city's branch `head`. */
 export async function openPRsFrom(fullName: string, head: string): Promise<number[]> {
   checkName(fullName);

@@ -75,7 +75,7 @@ import { ciGate, expectsChecks } from './ci-gate.js';
 import type { Egress } from './egress.js';
 import { agent as storedAgent, agentTowerId } from './firms.js';
 import { installDeps as defaultInstallDeps, type InstallDeps, type RunContext } from './install.js';
-import { job as storedJob, publicSummary, transition } from './jobs.js';
+import { isDependencyJob, job as storedJob, publicSummary, supersededList, transition } from './jobs.js';
 import type { RunLogLine } from './provider.js';
 import { reapRun } from './reaper.js';
 import { eraFor } from './reputation.js';
@@ -515,6 +515,16 @@ function cell(s: string): string {
   return publicSummary(s).replace(/\|/g, '\\|').slice(0, 160);
 }
 
+/**
+ * What a dependency job's PR says of Dependabot's (Dec 2): the PRs it
+ * supersedes, which the city never closes itself. Null for any other job.
+ */
+export function dependencyNote(job: Job): string | null {
+  const list = supersededList(job);
+  if (!list) return null;
+  return `Supersedes Dependabot's ${list} on this repo. The city does not close them: once this merges, close them yourself.`;
+}
+
 /** The PR body: the job, the bid's plan (quoted as data), the inspection table and where the ledger is. */
 export function prBody(r: Run, job: Job, inspection: Inspection, note: string | null = null): string {
   const plan = bidById(r.bidId)?.plan ?? '';
@@ -527,6 +537,7 @@ export function prBody(r: Run, job: Job, inspection: Inspection, note: string | 
   const rows = inspection.checks.map((c: CheckResult) => `| ${c.name} | ${c.status} | ${cell(c.detail)} |`);
   return [
     `Palimpsest job ${job.id}${job.issue ? `\n\nCloses #${job.issue}` : ''}`,
+    dependencyNote(job),
     note ? `Note: ${publicSummary(note)}` : null,
     '## Plan',
     planLines.length ? `The winning bid's plan, quoted as written:\n\n${planLines.join('\n')}` : 'No plan was recorded with the bid.',
@@ -665,10 +676,15 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   const hasChecks = !!checks?.test && !!checks?.build;
   const clean = inspection.pushable && canPush(inspection.checks);
   const claudeReview = claudeReviewed(inspection.reviewerModel);
-  const pushGate = repo.pushMode && clean && hasChecks && claudeReview;
+  // A major dependency update (Dec 2) may break what no check covers: push mode never merges one by itself.
+  const dep = storedJob(job.id) ?? job;
+  const majorDependency = isDependencyJob(dep) && dep.dependency?.bump !== 'patch' && dep.dependency?.bump !== 'minor';
+  const pushGate = repo.pushMode && clean && hasChecks && claudeReview && !majorDependency;
   let note: string | null = null;
   if (repo.pushMode && !pushGate) {
-    note = !hasChecks
+    note = majorDependency
+      ? 'a major dependency update is never merged by the city itself; this change goes up as a PR and waits for you'
+      : !hasChecks
       ? 'push mode waits for a test and a build command; this change goes up as a PR'
       : !clean
         ? 'the inspection was not clean enough to push; this change goes up as a PR'
