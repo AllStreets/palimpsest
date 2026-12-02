@@ -84,13 +84,16 @@ export function noteLiveGroup(runRoot: string, pgid: number | null, live: boolea
 /** Thrown by processes() when the sandbox refuses to start ps (spawn EPERM: setuid /bin/ps under macOS sandbox). */
 class PsDenied extends Error {}
 
-type Runner = (cmd: string, args: string[]) => Promise<string>;
+/** `strict`: any failure (an exit code, a signal, a timeout) rejects, never resolving with partial output; the C locale. */
+type Runner = (cmd: string, args: string[], o?: { strict?: boolean }) => Promise<string>;
 
-function realRun(cmd: string, args: string[]): Promise<string> {
+function realRun(cmd: string, args: string[], o: { strict?: boolean } = {}): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 30_000 }, (err, stdout) => {
+    const env = o.strict ? { ...process.env, LC_ALL: 'C', LANG: 'C' } : process.env;
+    execFile(cmd, args, { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 30_000, env }, (err, stdout) => {
       const code = (err as NodeJS.ErrnoException | null)?.code;
-      if (cmd === '/bin/ps' && (code === 'EPERM' || code === 'EACCES')) reject(err);
+      if (err && o.strict) reject(err);
+      else if (cmd === '/bin/ps' && (code === 'EPERM' || code === 'EACCES')) reject(err);
       else resolve(stdout ?? '');
     });
   });
@@ -472,31 +475,94 @@ export interface EndedHit {
   cwd: string;
 }
 
+/** A process in the sweep's snapshot, with its start time (ps lstart) so a reused pid is never taken for it. */
+interface SweepProc extends Proc {
+  start: string;
+}
+
+/** Thrown when the sweep's listing cannot be trusted: it then kills nothing. */
+class Untrusted extends Error {}
+
+const SWEEP_LINE = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+([A-Z][a-z]{2} [A-Z][a-z]{2}\s+\d{1,2} \d\d:\d\d:\d\d \d{4})(?: (.*))?$/;
+
 /**
- * The processes to sweep in one ps snapshot: a node, npm, Python or pytest
- * process with no controlling terminal whose working directory is under
- * `<runsDir>/<runId>/` for a run `ended` says has ended. Never the engine,
- * its ancestors or its descendants (its own live commands), whatever their
- * working directory.
+ * Every process of his user, for the sweep alone, failing closed: ps that
+ * fails, times out or is refused throws, and so does a listing with a line
+ * that cannot be read or without the engine itself in it (a cut-off
+ * listing could hide a member of a group, which would then be signalled).
  */
-async function endedHits(runsDir: string, ended: (runId: string) => boolean): Promise<{ hits: EndedHit[]; all: Proc[]; enginePgids: Set<number> }> {
-  const all = await processes();
+async function sweepProcesses(): Promise<SweepProc[]> {
+  let out: string;
+  try {
+    out = await run('/bin/ps', ['-wwE', '-o', 'pid=,ppid=,pgid=,tty=,lstart=,command=', '-U', String(userInfo().uid)], { strict: true });
+  } catch (e) {
+    throw new Untrusted(`ps failed: ${(e as Error).message}`);
+  }
+  const procs: SweepProc[] = [];
+  for (const line of out.split('\n')) {
+    if (!line.trim()) continue;
+    const m = line.match(SWEEP_LINE);
+    if (!m) throw new Untrusted(`ps line not read: ${line.slice(0, 80)}`);
+    procs.push({ pid: Number(m[1]), ppid: Number(m[2]), pgid: Number(m[3]), tty: m[4], start: m[5], command: m[6] ?? '' });
+  }
+  if (!procs.some((p) => p.pid === process.pid)) throw new Untrusted('the engine is not in the listing');
+  return procs;
+}
+
+/**
+ * The processes to sweep in one ps snapshot. A root is an orphan (its parent
+ * is launchd: pid 1) with no controlling terminal, a node, npm, Python or
+ * pytest process, whose working directory is under `<runsDir>/<runId>/` for
+ * a run `ended` says has ended; a process with a live parent is never one, so
+ * a session's or an editor's node in a run dir is left alone. The roots'
+ * descendants with no terminal whose working directory is under an ended
+ * run's dir are hits too, whatever they run. Never the engine, its ancestors
+ * or its descendants (its own live commands).
+ */
+async function endedHits(runsDir: string, ended: (runId: string) => boolean): Promise<{ hits: EndedHit[]; all: SweepProc[]; enginePgids: Set<number> }> {
+  const all = await sweepProcesses();
   const anc = ancestors(all);
   const spare = new Set([...anc, ...engineDescendants(all)]);
   const enginePgids = new Set(all.filter((p) => anc.has(p.pid)).map((p) => p.pgid));
-  const cands = all.filter((p) => !spare.has(p.pid) && (p.tty === '??' || p.tty === '-') && SWEPT.test(exeBase(p.command)));
-  if (cands.length === 0) return { hits: [], all, enginePgids };
-  const dirs = await cwds(cands.map((p) => p.pid));
-  const roots = [...new Set([resolve(runsDir), realish(runsDir)])];
-  const hits: EndedHit[] = [];
-  for (const p of cands) {
-    const cwd = dirs.get(p.pid);
-    if (!cwd) continue;
-    const runId = runOfCwd(cwd, roots);
-    if (runId === null || !ended(runId)) continue;
-    hits.push({ pid: p.pid, pgid: p.pgid, runId, cwd });
+  const noTty = (p: Proc) => p.tty === '??' || p.tty === '-';
+  const roots = all.filter((p) => p.ppid === 1 && !spare.has(p.pid) && noTty(p) && SWEPT.test(exeBase(p.command)));
+  if (roots.length === 0) return { hits: [], all, enginePgids };
+  // The roots' descendants, to be checked as hits once their parent is one.
+  const kin = new Set(roots.map((p) => p.pid));
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of all) {
+      if (!kin.has(p.pid) && kin.has(p.ppid) && !spare.has(p.pid) && noTty(p)) {
+        kin.add(p.pid);
+        grew = true;
+      }
+    }
   }
-  return { hits, all, enginePgids };
+  const dirs = await cwds([...kin]);
+  const runsRoots = [...new Set([resolve(runsDir), realish(runsDir)])];
+  const hitOf = (p: Proc): EndedHit | null => {
+    const cwd = dirs.get(p.pid);
+    if (!cwd) return null;
+    const runId = runOfCwd(cwd, runsRoots);
+    return runId !== null && ended(runId) ? { pid: p.pid, pgid: p.pgid, runId, cwd } : null;
+  };
+  const hits = new Map<number, EndedHit>();
+  for (const p of roots) {
+    const h = hitOf(p);
+    if (h) hits.set(p.pid, h);
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const p of all) {
+      if (hits.has(p.pid) || !kin.has(p.pid) || !hits.has(p.ppid)) continue;
+      const h = hitOf(p);
+      if (h) {
+        hits.set(p.pid, h);
+        grew = true;
+      }
+    }
+  }
+  return { hits: [...hits.values()], all, enginePgids };
 }
 
 /** The groups that may be signalled whole: every member listed is a hit, and the group is not the engine's. */
@@ -516,24 +582,42 @@ function signalHits(hits: EndedHit[], all: Proc[], enginePgids: Set<number>, sig
 }
 
 /**
- * Kills what a run that has ended left running in its run dir: a process
+ * Kills what a run that has ended left running in its run dir: an orphan
  * whose working directory is under `<runsDir>/<runId>/` (at any depth: a
  * nested test's own data home sits in the run's tmp) for a run `ended` says
- * has ended. Unlike reapRun, this needs neither the run's environment
- * markers (a nested test sets its own HOME and TMPDIR) nor the run's sandbox
- * (a process the in-run reap missed, reparented to launchd once its parent
- * died). Its group is signalled first when every member of the group is
- * itself a hit, then the pid: TERM, a grace, then KILL to whatever a fresh
- * snapshot still finds in an ended run's dir. Returns what it signalled.
+ * has ended, with what it started there. Unlike reapRun, this needs neither
+ * the run's environment markers (a nested test sets its own HOME and TMPDIR)
+ * nor the run's sandbox (a process the in-run reap missed, reparented to
+ * launchd once its parent died). A group is signalled whole only when every
+ * member is a hit, then each pid: TERM, a grace, then KILL only to a pid a
+ * fresh snapshot still finds as a hit with the same command and start time.
+ * A listing it cannot trust kills nothing. Returns what it signalled.
  */
 export async function reapEndedRunDirs(o: { runsDir: string; ended: (runId: string) => boolean; graceMs?: number }): Promise<EndedHit[]> {
-  const first = await endedHits(o.runsDir, o.ended);
+  let first: Awaited<ReturnType<typeof endedHits>>;
+  try {
+    first = await endedHits(o.runsDir, o.ended);
+  } catch (e) {
+    if (e instanceof Untrusted) return [];
+    throw e;
+  }
   if (first.hits.length === 0) return [];
   signalHits(first.hits, first.all, first.enginePgids, 'SIGTERM');
   await sleep(o.graceMs ?? TERM_GRACE_MS);
-  const again = await endedHits(o.runsDir, o.ended);
-  const wanted = new Set(first.hits.map((h) => h.pid));
-  const still = again.hits.filter((h) => wanted.has(h.pid));
+  let again: Awaited<ReturnType<typeof endedHits>>;
+  try {
+    again = await endedHits(o.runsDir, o.ended);
+  } catch (e) {
+    if (e instanceof Untrusted) return first.hits;
+    throw e;
+  }
+  const seen = new Map(first.all.map((p) => [p.pid, p]));
+  const same = (h: EndedHit): boolean => {
+    const was = seen.get(h.pid);
+    const now = again.all.find((p) => p.pid === h.pid);
+    return !!was && !!now && was.start === now.start && was.command === now.command && first.hits.some((f) => f.pid === h.pid);
+  };
+  const still = again.hits.filter(same);
   if (still.length) signalHits(still, again.all, again.enginePgids, 'SIGKILL');
   return first.hits;
 }

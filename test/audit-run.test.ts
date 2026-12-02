@@ -27,7 +27,8 @@ import type { RunContext } from '../engine/market/install.js';
 import type { AuditInput, AuditResult } from '../engine/market/provider.js';
 import { resetProviders, setProvider } from '../engine/market/providers.js';
 import { verifyReplay } from '../engine/market/replay.js';
-import { createScheduler, failInterruptedRuns, INTERRUPTED_RUN, resetRuns, type SchedulerDeps } from '../engine/market/runs.js';
+import { failInterruptedRuns, INTERRUPTED_RUN, resetRuns, type SchedulerDeps } from '../engine/market/runs.js';
+import { createScheduler } from './quiet-scheduler.js';
 import { checkCommands } from '../engine/audit/schema.js';
 import {
   auditLogPath,

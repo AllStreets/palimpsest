@@ -23,7 +23,8 @@ import { openBidding } from '../engine/market/bids.js';
 import { job as storedJob, transition } from '../engine/market/jobs.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
-import { createScheduler, run as storedRun, startRun } from '../engine/market/runs.js';
+import { run as storedRun, startRun } from '../engine/market/runs.js';
+import { createScheduler } from './quiet-scheduler.js';
 import { followupOf, pollPRs, pushFlags, pushTarget, resetShipping, ship, shipClone, watchReverts, watchRevertsFor, PR_POLL_MS, REVERT_WATCH_MS } from '../engine/market/ship.js';
 import { replay } from '../engine/market/replay.js';
 // the school's hooks, as the engine installs them through tick.ts

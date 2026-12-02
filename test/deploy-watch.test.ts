@@ -18,7 +18,7 @@ import { DEPLOY_BACKOFF_MS, DEPLOY_CONFIRM_MS, DEPLOY_WATCH_MS, readDeploy, rese
 import { acceptProposed, inspectCommand, listJobs } from '../engine/market/jobs.js';
 import { replay } from '../engine/market/replay.js';
 import { reputation, resolvedBids } from '../engine/market/reputation.js';
-import { createScheduler } from '../engine/market/runs.js';
+import { createScheduler } from './quiet-scheduler.js';
 import { layJobFloors } from '../engine/market/ship.js';
 import { balances, installTreasury } from '../engine/market/treasury.js';
 import { earnedFloors, F1_LESSON, getRepo, repoLessons } from '../engine/repos.js';

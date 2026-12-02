@@ -31,7 +31,6 @@ import { resetProviders, setProvider } from '../engine/market/providers.js';
 import { loopWorkPrompt } from '../engine/market/toolloop.js';
 import {
   checkSlackMs,
-  createScheduler,
   failInterruptedRuns,
   liveRunIds,
   shutdownHandler,
@@ -52,6 +51,7 @@ import {
   WATCH_MS,
   type SchedulerDeps,
 } from '../engine/market/runs.js';
+import { createScheduler } from './quiet-scheduler.js';
 import { emptyChecks } from '../engine/guild/checks.js';
 import { engineFault } from '../engine/market/treasury.js';
 import { patchSettings } from '../engine/settings.js';
@@ -422,6 +422,28 @@ test('concurrency holds two claude and one local runs with a fourth waiting', as
   assert.equal(job(waiting[0])?.status, 'running');
   for (const i of held.started) held.release(i.runId);
   await s.idle();
+});
+
+test("a run's close sweeps ended runs' dirs once the run is no longer live", async () => {
+  const held = heldWork();
+  useScript({ work: held.work });
+  makeRepo();
+  const a = awarded(FULL, addAgent('c1', 'alpha', 'claude:sonnet'));
+  const seen: Array<{ live: string[]; outcome: Run['outcome'] | undefined }> = [];
+  const s = createScheduler(
+    deps({
+      sweep: async () => {
+        seen.push({ live: liveRunIds(), outcome: listRuns({ jobId: a.job.id })[0]?.outcome });
+      },
+    }).deps,
+  );
+  await s.tick();
+  await until(() => held.started.length === 1);
+  assert.equal(seen.length, 0, 'no sweep while the run works');
+  held.release(held.started[0].runId);
+  await s.idle();
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].live, [], 'the run is no longer live when the sweep runs');
 });
 
 test('a second awarded job on the same repo waits while the first runs', async () => {
