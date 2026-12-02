@@ -80,6 +80,10 @@ const MARKET_SCHEMA = `
     at INTEGER NOT NULL,
     PRIMARY KEY (repo, sha)
   );
+  CREATE TABLE IF NOT EXISTS dependency_polls (
+    repo TEXT PRIMARY KEY,
+    at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS ci_steps (
     repo TEXT NOT NULL,
     sha TEXT NOT NULL,

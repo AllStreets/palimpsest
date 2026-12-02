@@ -640,6 +640,9 @@ export interface DependabotPR {
   createdAt: string;
 }
 
+/** The most open Dependabot PRs one read takes (gh pages past GitHub's 100 a page). */
+export const DEPENDABOT_LIST_MAX = 1000;
+
 /** Dependabot's branches start with this. */
 export const DEPENDABOT_HEAD_PREFIX = 'dependabot/';
 
@@ -662,8 +665,9 @@ export async function dependabotPRs(fullName: string): Promise<DependabotPR[]> {
     'open',
     '--author',
     'app/dependabot',
+    // gh pages through GitHub's 100-a-page answers itself up to this limit, so a long pile is read whole.
     '--limit',
-    '100',
+    String(DEPENDABOT_LIST_MAX),
     '--json',
     'number,title,url,body,headRefName,createdAt,author',
   ]);

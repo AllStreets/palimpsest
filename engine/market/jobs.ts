@@ -559,21 +559,32 @@ export interface DependencyJobInput {
   body: string;
   acceptance: string[];
   tier: Tier;
+  /** The paths the update may change (engine/dependencies.ts `groupScope`); each is checked against DENY_SCOPE here again. */
+  scope: string[];
   key: string;
   dependency: NonNullable<Job['dependency']>;
+}
+
+/** Coranto gets no market jobs (his word, Nov 19): no dependency job is ever posted on it, whatever its settings say. */
+export function isCoranto(fullName: string): boolean {
+  return (fullName.split('/')[1] ?? '').toLowerCase() === 'coranto';
 }
 
 /**
  * A dependency job (Dec 2): the update of one package, or one GitHub Action
  * family, that Dependabot's unmerged PRs ask for. Its text is built by
  * engine/dependencies.ts from checked fields, never from Dependabot's own
- * words except a quoted release-notes pointer. Proposed, waiting for his
- * click, unless the repo has push mode on and the update is no major, when it
- * opens at once. The whole repo is in scope (a major may force code changes);
- * the acceptance holds it to the manifest, the lockfile and what the update
- * forces. Once per key: a key already held returns its job.
+ * words except a quoted release-notes link. Always proposed, waiting for his
+ * click, push mode or not. Its scope is the manifest and lockfiles for a
+ * patch or minor, the directory for a major. Refused on coranto and on a repo
+ * that has not opted in, whoever calls. Once per key: a key already held
+ * returns its job.
  */
 export function postDependencyJob(input: DependencyJobInput): Job {
+  if (isCoranto(input.repo.fullName)) throw new Error(`${input.repo.fullName} gets no dependency jobs`);
+  const stored = openDb().prepare('SELECT json FROM repos WHERE full_name = ?').get(input.repo.fullName) as { json: string } | undefined;
+  const now = stored ? (JSON.parse(stored.json) as Repo) : null;
+  if (!now?.connected || now.dependencyJobs !== true) throw new Error(`${input.repo.fullName} has not opted in to dependency jobs`);
   const held = keyTaken(input.repo.fullName, input.key);
   if (held) return held;
   const title = plain(input.title, AUDIT_TEXT_CAPS.title);
@@ -586,8 +597,10 @@ export function postDependencyJob(input: DependencyJobInput): Job {
     title,
     body: `${CITY_MARKER}\n${redact(input.body).slice(0, PROPOSAL_BODY_MAX - CITY_MARKER.length - 1).trim()}`,
     tier: input.tier,
-    status: input.repo.pushMode && input.dependency.bump !== 'major' ? 'open' : 'proposed',
-    scope: ['**'],
+    // Every dependency job waits for his click, push mode included (Dec 2 review). This may loosen later,
+    // for a patch or minor on a repo he trusts, now that its scope is held to the manifest and lockfiles.
+    status: 'proposed',
+    scope: allowedScope(input.scope),
     acceptance: input.acceptance.map((a) => plain(a, AUDIT_TEXT_CAPS.claim)).filter(Boolean),
     key: input.key,
     dependency: input.dependency,

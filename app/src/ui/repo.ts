@@ -314,7 +314,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
     pushRow.row.classList.toggle('held', refusal !== null);
     swDeps.set(depsSync.want ?? r.dependencyJobs === true);
     depsRow.what.textContent = r.dependencyJobs
-      ? "On: Dependabot's open PRs here become jobs, one per package, at most two at a time. You merge them, and close Dependabot's."
+      ? "On: Dependabot's open npm PRs here are proposed as jobs, one per package, at most two at a time. You accept and merge each, and close Dependabot's."
       : "Off: Dependabot's PRs here are left to you. On, the city takes them up as jobs.";
     depsRow.why.textContent = why.get('deps') ?? '';
     if (document.activeElement !== labelInput) {

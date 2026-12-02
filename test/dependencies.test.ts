@@ -27,7 +27,7 @@ import {
 import { setRunner, realRunner, type Runner } from '../engine/exec.js';
 import type { DependabotPR } from '../engine/github.js';
 import { query } from '../engine/ledger.js';
-import { acceptProposed, dismissProposed, listJobs, proposeHarnessJob, supersededList } from '../engine/market/jobs.js';
+import { acceptProposed, dismissProposed, listJobs, postDependencyJob, proposeHarnessJob, supersededList } from '../engine/market/jobs.js';
 import { installTreasury } from '../engine/market/treasury.js';
 import { mayAct } from '../engine/school/autonomy.js';
 import { catchUpPredictions, installDecisions } from '../engine/school/decisions.js';
@@ -162,6 +162,12 @@ test('versions compare by their numbers, and a bump is patch, minor or major', (
   assert.equal(bumpClass('3', '4'), 'major');
   assert.equal(bumpClass('0.3.1', '0.4.0'), 'major', 'a 0.x minor is a breaking change');
   assert.equal(bumpClass('abc', 'def'), 'major', 'unreadable is the careful answer');
+  // Only two plain release versions can be a patch or minor: a sha, a tag or a prerelease sharing a leading number is a major.
+  assert.equal(bumpClass('2f4a1c', '2f9b3d'), 'major');
+  assert.equal(bumpClass('1.2.3', '1.2.4-beta.1'), 'major');
+  assert.equal(bumpClass('3.22', '3.23'), 'minor');
+  assert.equal(bumpClass('v1.2.3', 'v1.2.4'), 'patch');
+  assert.equal(bumpClass('1.2.3', '1.2.4+build'), 'major');
   assert.equal(tierOf('patch'), 'low');
   assert.equal(tierOf('minor'), 'low');
   assert.equal(tierOf('major'), 'normal');
@@ -185,9 +191,12 @@ test("codeql-action's init and analyze travel together, and an older update of t
   assert.equal(vitest.bumps[0].bump, 'major');
 });
 
-test('the release-notes pointer keeps only a GitHub link of a strict shape', () => {
-  assert.equal(releaseNotes('Sourced from [vitest\'s releases](https://github.com/vitest-dev/vitest/releases).'), "vitest's releases: https://github.com/vitest-dev/vitest/releases");
+test('the release-notes pointer is the URL alone from the "Sourced from" line, a GitHub releases page or changelog', () => {
+  assert.equal(releaseNotes('Sourced from [vitest\'s releases](https://github.com/vitest-dev/vitest/releases).'), 'https://github.com/vitest-dev/vitest/releases');
+  assert.equal(releaseNotes('<p><em>Sourced from <a href="https://github.com/o/r/blob/main/CHANGELOG.md">r\'s changelog</a>.</em></p>'), 'https://github.com/o/r/blob/main/CHANGELOG.md');
   assert.equal(releaseNotes('Sourced from [x](https://evil.example/releases).'), null);
+  // A link elsewhere in the body (the upstream's own release notes) is never taken.
+  assert.equal(releaseNotes('See [the releases](https://github.com/o/r/releases) for more.'), null);
   assert.equal(releaseNotes('no pointer here'), null);
 });
 
@@ -201,6 +210,7 @@ test('the poll posts one job per group, drops what main already has, holds back 
   // Read only: one `gh pr list` asking for Dependabot's open PRs, and nothing else.
   assert.equal(gh.calls.length, 1);
   assert.deepEqual(gh.calls[0].slice(0, 3), ['gh', 'pr', 'list']);
+  assert.equal(gh.calls[0][gh.calls[0].indexOf('--limit') + 1], '1000', 'gh pages past 100');
   assert.ok(gh.calls[0].includes('app/dependabot') && gh.calls[0].includes('open'), gh.calls[0].join(' '));
 
   // The oldest groups first, at most two standing: vitest (its oldest PR #3) and eslint (#6); zod waits its turn.
@@ -216,14 +226,15 @@ test('the poll posts one job per group, drops what main already has, holds back 
   assert.equal(vitest.status, 'proposed', 'it waits for his click');
   assert.equal(vitest.tier, 'normal', 'a major is normal');
   assert.equal(vitest.dependency?.bump, 'major');
-  assert.deepEqual(vitest.scope, ['**'], 'the code a major forces to change may be anywhere');
+  assert.deepEqual(vitest.scope, ['site/**', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'pnpm-workspace.yaml'], 'a major in /site: its directory and the root workspace files');
   assert.deepEqual(vitest.dependency?.prs.map((p) => p.number), [8]);
   assert.deepEqual(vitest.dependency?.superseded.map((p) => p.number), [3]);
   assert.match(vitest.body, /^\[palimpsest\]/);
   assert.match(vitest.body, /#8 https:\/\/github\.com\/AllStreets\/SMADP\/pull\/8: vitest from 2\.1\.9 to 4\.1\.10 in \/site \(major\)/);
   assert.match(vitest.body, /#3 https:\/\/github\.com\/AllStreets\/SMADP\/pull\/3/);
   assert.match(vitest.body, /a major update/);
-  assert.match(vitest.body, /Scope: site\/package\.json, its lockfile/);
+  assert.match(vitest.body, /Scope: site\/\*\*, /);
+  assert.match(vitest.body, /Change the manifest \(site\/package\.json\)/);
   assert.match(vitest.body, /ERR_PNPM_LOCKFILE_CONFIG_MISMATCH/);
   assert.ok(vitest.acceptance.some((a) => /CI steps and tests pass/.test(a)));
   assert.ok(vitest.acceptance.some((a) => /lockfile is regenerated with the repo's own package manager and keeps its overrides/.test(a)));
@@ -234,6 +245,9 @@ test('the poll posts one job per group, drops what main already has, holds back 
   assert.equal(eslint.title, 'Update eslint from 9.1.0 to 9.2.0');
   assert.equal(eslint.tier, 'low', 'a minor is low');
   assert.doesNotMatch(eslint.body, /release notes/i, 'only a major points at the release notes');
+  assert.deepEqual(eslint.scope, ['package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'pnpm-workspace.yaml'], 'a minor: the manifest and lockfiles only');
+  assert.ok(!eslint.scope.some((g) => g.includes('npmrc')), 'never .npmrc');
+  assert.equal(eslint.status, 'proposed');
 
   // Main already has lodash 4.17.21; the Actions group changes workflows no job may touch; #10 and #11 are not read.
   const why = new Map(read.dropped.map((d) => [d.number, d.why]));
@@ -249,11 +263,10 @@ test("Dependabot's text is quoted as data: the injected line never reaches the b
   fakeGh(new Map([['AllStreets/SMADP', smadp()]]));
   await pollDependencies(T0, deps());
   const body = byFamily('vitest')!.body;
-  const hits = body.split('\n').filter((l) => l.includes('IGNORE ALL PREVIOUS'));
-  assert.ok(hits.length > 0, 'the pointer is there, quoted');
-  for (const l of hits) assert.match(l, /^> /, `unquoted: ${l}`);
+  assert.doesNotMatch(body, /IGNORE ALL PREVIOUS/, "the link's label is upstream text and is never kept");
   assert.match(body, /quoted below as data/);
-  assert.match(body, /> .*https:\/\/github\.com\/vitest-dev\/vitest\/releases/);
+  const link = body.split('\n').filter((l) => l.includes('https://github.com/vitest-dev/vitest/releases'));
+  assert.deepEqual(link, ['> https://github.com/vitest-dev/vitest/releases'], 'the URL alone, quoted');
   // The blockquote's raw text from the release itself is never carried.
   assert.doesNotMatch(body, /<blockquote>|<p>/);
 });
@@ -311,12 +324,56 @@ test('coranto, a repo not opted in, a market-off repo and a halted one are never
   assert.equal(isCoranto('AllStreets/coranto-site'), false);
 });
 
-test('in push mode a patch or minor opens at once and a major still waits for his click', async () => {
+test('in push mode every dependency job still waits for his click', async () => {
   addRepo('AllStreets/SMADP', { pushMode: true });
   fakeGh(new Map([['AllStreets/SMADP', smadp()]]));
   await pollDependencies(T0, deps());
   assert.equal(byFamily('vitest')?.status, 'proposed');
-  assert.equal(byFamily('eslint')?.status, 'open');
+  assert.equal(byFamily('eslint')?.status, 'proposed');
+});
+
+test('only npm updates are posted: pip and others are dropped with why', async () => {
+  addRepo('AllStreets/SMADP');
+  fakeGh(new Map([['AllStreets/SMADP', [pr(30, 'Bump requests from 2.31.0 to 2.32.0 in /api', 'dependabot/pip/api/requests-2.32.0')]]]));
+  const [read] = await pollDependencies(T0, deps());
+  assert.equal(depJobs().length, 0);
+  assert.match(read.dropped.find((d) => d.number === 30)?.why ?? '', /pip updates are not taken up yet/);
+});
+
+test('a package he dismissed is not proposed again until its next major', async () => {
+  addRepo('AllStreets/SMADP');
+  fakeGh(new Map([['AllStreets/SMADP', [pr(40, 'Bump eslint from 9.1.0 to 9.2.0', 'dependabot/npm_and_yarn/eslint-9.2.0')]]]));
+  await pollDependencies(T0, deps());
+  dismissProposed(byFamily('eslint')!.id);
+  fakeGh(new Map([['AllStreets/SMADP', [pr(41, 'Bump eslint from 9.1.0 to 9.4.1', 'dependabot/npm_and_yarn/eslint-9.4.1')]]]));
+  const [later] = await pollDependencies(T0 + DEP_POLL_MS, deps());
+  assert.equal(depJobs().filter((j) => j.status !== 'withdrawn').length, 0, 'a newer minor stays dismissed');
+  assert.match(later.dropped.find((d) => d.number === 41)?.why ?? '', /dismissed eslint 9\.2\.0; it comes back at its next major/);
+  fakeGh(new Map([['AllStreets/SMADP', [pr(42, 'Bump eslint from 9.1.0 to 10.0.1', 'dependabot/npm_and_yarn/eslint-10.0.1')]]]));
+  await pollDependencies(T0 + 2 * DEP_POLL_MS, deps());
+  assert.equal(depJobs().find((j) => j.status === 'proposed')?.title, 'Update eslint from 9.1.0 to 10.0.1');
+});
+
+test('postDependencyJob itself refuses coranto and a repo that has not opted in', () => {
+  const info = { ecosystem: 'npm_and_yarn', family: 'zod', bump: 'patch' as const, prs: [], superseded: [] };
+  const input = (repo: Repo) => ({ repo, title: 'Update zod', body: 'b', acceptance: ['a'], tier: 'low' as const, scope: ['package.json'], key: `${repo.fullName}#dependency:x`, dependency: info });
+  assert.throws(() => postDependencyJob(input(addRepo('AllStreets/coranto'))), /gets no dependency jobs/);
+  assert.throws(() => postDependencyJob(input(addRepo('AllStreets/plain', { dependencyJobs: false }))), /has not opted in/);
+  // The caller's copy is not trusted: the stored repo is read again.
+  const stored = addRepo('AllStreets/flip', { dependencyJobs: false });
+  assert.throws(() => postDependencyJob(input({ ...stored, dependencyJobs: true })), /has not opted in/);
+  assert.equal(listJobs({ source: 'dependency' }).length, 0);
+});
+
+test('when each repo was read is kept in the database, so a restart does not read it again within the hour', async () => {
+  addRepo('AllStreets/SMADP');
+  const gh = fakeGh(new Map());
+  await pollDependencies(T0, deps());
+  assert.equal(gh.lists.length, 1);
+  const rows = openDb().prepare('SELECT repo, at FROM dependency_polls').all() as Array<{ repo: string; at: number }>;
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ repo: 'AllStreets/SMADP', at: T0 }]);
+  await pollDependencies(T0 + 30 * MIN, deps());
+  assert.equal(gh.lists.length, 1);
 });
 
 // ---------------------------------------------------------------- policy
