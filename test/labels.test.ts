@@ -260,10 +260,10 @@ test("the campus's plate is named School and stands on the street before its gat
   let opened = 0;
   const plate = labels.campusPlate({ origin, anchors }, '3 nets trained, 1 trusted', () => opened++);
   assert.equal(plate.key, 'campus');
-  assert.equal(plate.name, 'School');
+  assert.equal(plate.name, 'Institute for Machine Judgment');
   assert.equal(plate.sub, '3 nets trained, 1 trusted');
   plate.onActivate?.();
-  assert.equal(opened, 1, 'a click opens the school');
+  assert.equal(opened, 1, 'a click opens the Institute');
   assert.ok(plate.at, 'the plate stands at its own point, not round the campus centre (which is inside its walls)');
   const foot = plate.at!(new THREE.Vector3());
   const again = plate.at!(new THREE.Vector3(9, 9, 9));

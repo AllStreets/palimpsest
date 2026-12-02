@@ -264,10 +264,10 @@ test('turning the school off stops a build, which pauses', async () => {
   assert.equal(info.reason, TURNED_OFF_REASON);
   assert.ok(candidatesOf(info.id).some((c) => c.state === 'untried'));
   patchSettings({ school: { ...getSettings().school, enabled: false } });
-  assert.deepEqual(await resumeArenas(NOW), [], 'nothing resumes while the school is off');
+  assert.deepEqual(await resumeArenas(NOW), [], 'nothing resumes while the Institute is off');
   const off = await buildPlanted(repo, NOW);
   assert.equal(off.status, 'failed');
-  assert.match(off.reason ?? '', /school is off/);
+  assert.match(off.reason ?? '', /Institute is off/);
   assert.equal(arenaInfoOf(info.id)?.status, 'paused', 'a refusal leaves the paused arena as it was');
 });
 

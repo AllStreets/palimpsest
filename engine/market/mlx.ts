@@ -415,13 +415,13 @@ async function start(model: ModelRef, adapter: { id: string; path: string | null
 export class GraduatesDown extends Error {
   readonly unavailable = true;
   constructor(what: string) {
-    super(`The school's graduates are not served while ${what} runs`);
+    super(`The Institute's graduates are not served while ${what} runs`);
     this.name = 'GraduatesDown';
   }
 }
 
 /** The reason a graduate is refused while the school is off. */
-export const SCHOOL_OFF = 'the school is off';
+export const SCHOOL_OFF = 'the Institute is off';
 
 /** Thrown when a graduate is asked for while the school is off: the model is unavailable, not broken. */
 export class SchoolOff extends Error {

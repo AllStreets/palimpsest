@@ -782,7 +782,7 @@ test('triage reorders recommendations only when trusted and the school is on, an
   assert.deepEqual(b.sections.waiting.map((x) => x.id), briefData(now).sections.waiting.map((x) => x.id));
 
   patchSettings({ school: { ...getSettings().school, enabled: false } });
-  assert.deepEqual(recs(briefData(now)), phase3, 'the school off: Phase 3 again');
+  assert.deepEqual(recs(briefData(now)), phase3, 'the Institute off: Phase 3 again');
   assert.equal(suggestion(briefData(now)), null);
 });
 

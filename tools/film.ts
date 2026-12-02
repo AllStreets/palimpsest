@@ -58,7 +58,7 @@ export const FILM_PLAN: Segment[] = [
   { title: 'The morning brief and the README audit' },
   { still: 'brief', seconds: 4 },
   { still: 'audit', seconds: 4 },
-  { title: 'The school' },
+  { title: 'The Institute' },
   { clip: 'voyage', from: 1, seconds: 7 },
   { clip: 'observatory', from: 1, seconds: 6 },
   { title: 'The week in review' },

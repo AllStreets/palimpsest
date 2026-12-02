@@ -262,7 +262,7 @@ test('mining is bounded per pass and per repo', async () => {
 test('an email he lists in his settings is his too', async () => {
   const h = history();
   await mineHistory(NOW);
-  assert.equal(historyRows(NOW).find((r) => r.id.endsWith(h.work)), undefined, 'an email the school cannot tie to him is not his');
+  assert.equal(historyRows(NOW).find((r) => r.id.endsWith(h.work)), undefined, 'an email the Institute cannot tie to him is not his');
   // a stored list with things in it that are not emails is read for its strings alone, and never throws
   patchSettings({ school: { ...getSettings().school, historyAuthors: [42, null, 'Connor@Work.dev'] as unknown as string[] } });
   await mineHistory(NOW);

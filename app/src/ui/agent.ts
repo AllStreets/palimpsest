@@ -240,7 +240,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     const sec = el('section', 'detail-sec agent-school');
     if (g) {
       sec.dataset.school = 'graduate';
-      sec.append(secHead('Graduated from the school', shortDate(g.at)));
+      sec.append(secHead('Graduated from the Institute', shortDate(g.at)));
       const figs = el('div', 'graduate-sealed');
       figs.append(schoolFigure('On the sealed race', g.sealed.value, intervalText(g.sealed, 'sealed')), schoolFigure('Its base, on the same tasks', g.baseSealed.value, intervalText(g.baseSealed, 'sealed'), true));
       sec.append(figs);
@@ -253,19 +253,19 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
         dl.append(r);
       };
       row('base', cleanText(g.base, 80), 'The model it was taught on, on this Mac.');
-      row('adapter', cleanText(g.loraId, 40), 'Its LoRA: the weights the school trained on top of the base.');
+      row('adapter', cleanText(g.loraId, 40), 'Its LoRA: the weights the Institute trained on top of the base.');
       row('examples', String(g.examples), graduatedLine(g, arenas));
       row('served as', cleanText(g.model, 60), `Graduated ${longDate(g.at)}.`);
       sec.append(dl);
       const more = el('p', 'agent-school-more');
-      more.append(pageLink('agent-school-link', 'Its record in the school', 'graduate', g.id));
+      more.append(pageLink('agent-school-link', 'Its record in the Institute', 'graduate', g.id));
       sec.append(more);
       return sec;
     }
     const voyage = v!;
     sec.dataset.school = 'bred';
     const champ = voyage.champion;
-    sec.append(secHead('Bred by the school', `generation ${champ?.generation ?? voyage.generation}`));
+    sec.append(secHead('Bred by the Institute', `generation ${champ?.generation ?? voyage.generation}`));
     const arena = arenas.find((a) => a.id === voyage.arena) ?? null;
     const origin = el('p', 'master-line agent-school-origin', bredLine({ generation: champ?.generation ?? voyage.generation, commissionedBy: voyage.commissionedBy }, arena, firmName));
     sec.append(origin);
@@ -314,9 +314,9 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
       }
       sec.append(t);
     }
-    sec.append(el('p', 'jobs-key', voyage.claim ? 'It beat every seeded local agent on an unspent sealed split, which is why the school put it on the roster. Claude agents are never raced.' : 'It makes no claim over the seeded local agents.'));
+    sec.append(el('p', 'jobs-key', voyage.claim ? 'It beat every seeded local agent on an unspent sealed split, which is why the Institute put it on the roster. Claude agents are never raced.' : 'It makes no claim over the seeded local agents.'));
     const more = el('p', 'agent-school-more');
-    more.append(pageLink('agent-school-link', 'Its voyage in the school', 'voyage', voyage.id));
+    more.append(pageLink('agent-school-link', 'Its voyage in the Institute', 'voyage', voyage.id));
     sec.append(more);
     return sec;
   }

@@ -91,7 +91,7 @@ function bookText(r: BookRow, count: number, names: StoryNames): string {
     case 'sale':
       return r.agentId ? `Bought ${names.agent(r.agentId)}’s tower` : 'Bought a dark tower';
     case 'commission':
-      return 'Paid the school to sail a voyage';
+      return 'Paid the Institute to sail a voyage';
     case 'correction':
       if (r.reason === 'toolless-review') return title ? `Refund: a reviewer with no tools failed the work on ${title}` : 'Refund: a reviewer with no tools failed the work';
       return 'Restated: last week’s bids and work charged again under the new rules';
@@ -213,8 +213,8 @@ export function lineageWords(a: Pick<Agent, 'lineage'>): string {
       return `Hired from the roster on ${when}.`;
     case 'school':
       // A graduate is taught on his work, not bred: the school's generation 0, with no parents.
-      if (a.lineage.generation === 0 && a.lineage.parents.length === 0) return `Graduated from the school on ${when}: taught on his verified work, not bred.`;
-      return `Bred in the school on ${when}, generation ${a.lineage.generation}.`;
+      if (a.lineage.generation === 0 && a.lineage.parents.length === 0) return `Graduated from the Institute on ${when}: taught on his verified work, not bred.`;
+      return `Bred in the Institute on ${when}, generation ${a.lineage.generation}.`;
     default:
       return `Seeded with the city on ${when}.`;
   }

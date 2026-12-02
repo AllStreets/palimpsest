@@ -66,7 +66,7 @@ export interface StartTrain {
 }
 
 /** The reason a train is paused when the trainer's own switch goes off while it runs. */
-export const SCHOOL_OFF_REASON = 'the school is off';
+export const SCHOOL_OFF_REASON = 'the Institute is off';
 /** The reason a train found running in the ledger at engine start is paused. */
 export const ENGINE_STOPPED_REASON = 'the engine stopped';
 const NOT_SET_UP = 'The trainer is not set up on this Mac';

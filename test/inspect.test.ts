@@ -508,7 +508,7 @@ test('every reviewer busy or paused for now: the inspection stops before the rev
   assert.equal(parked.passed, false);
   assert.equal(parked.inconclusive, null, 'no verdict: nothing is inconclusive yet');
   assert.ok(parked.awaitingReviewer, 'the inspection waits for a reviewer');
-  assert.match(parked.awaitingReviewer!.reason, /school holds the local slot/);
+  assert.match(parked.awaitingReviewer!.reason, /Institute holds the local slot/);
   assert.ok(parked.awaitingReviewer!.reviewChars > 0);
   assert.deepEqual(parked.checks.map((c) => c.name), ['test', 'typecheck', 'lint', 'build', 'scope']);
   assert.equal(statusOf(parked.checks, 'test'), 'pass');

@@ -219,7 +219,7 @@ export function registerPrediction(job: Job, r: Run | null, now: number = Date.n
   let reason: string | null = null;
   let inputs: Partial<Record<MasterInputName, number | null>> = {};
   if (!getSettings().school.enabled) {
-    reason = 'the school is off';
+    reason = 'the Institute is off';
   } else {
     let raw: RawRow | null = null;
     let failed: string | null = null;

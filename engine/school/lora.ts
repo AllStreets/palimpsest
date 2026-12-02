@@ -837,7 +837,7 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     let run = loraRuns().filter((r) => r.status !== 'failed').at(-1) ?? null;
     if (run?.status === 'trained') return answer('trained', null, run);
     // nothing is built or started for a train the switch or the gate would refuse now
-    if (!getSettings().school.enabled) return answer('waiting', 'the school is off', run);
+    if (!getSettings().school.enabled) return answer('waiting', 'the Institute is off', run);
     if (!trainerPython()) return answer('failed', 'The trainer is not set up on this Mac', run);
     const g = await readGate('heavy', now);
     if (!g.ok) return answer('waiting', g.reason ?? 'the gate closed', run);
@@ -1279,7 +1279,7 @@ export async function evaluateAdapter(loraId: string, now: number = Date.now()):
 async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
   const mlx = await import('../market/mlx.js');
   const canStart = (): void => {
-    if (!getSettings().school.enabled) throw new EvaluationRefused('The school is off');
+    if (!getSettings().school.enabled) throw new EvaluationRefused('The Institute is off');
     const down = mlx.heavyRunning();
     if (down) throw new EvaluationRefused(`The adapter is not scored while ${down} runs: the graduates' server stays down until it ends`);
     if (liveTrains().length > 0) throw new EvaluationRefused('A train is already running');
@@ -1561,7 +1561,7 @@ export async function graduateDue(now: number = Date.now()): Promise<Graduate | 
   const asked = run.evaluationAskedAt ?? '';
   const stops = (run.evaluations ?? []).filter((e) => e.status === 'stopped' && e.at > asked).length;
   if (stops >= EVAL_RETRIES) {
-    run.evaluationHeld = `Its sealed race stopped ${stops} times before it finished, so the school does not race it again on its own until he asks`;
+    run.evaluationHeld = `Its sealed race stopped ${stops} times before it finished, so the Institute does not race it again on its own until he asks`;
     writeRun(run);
     return null;
   }

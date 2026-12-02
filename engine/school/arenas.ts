@@ -1635,7 +1635,7 @@ function toolsOf(info: Pick<ArenaInfo, 'id' | 'repo'>): BeagleToolSpec[] {
           if (bad) return { error: bad };
           const r = await runSuite(s, command, mutantCapMs(readState(info.id)?.headMs), ctl.signal);
           if (r.refused) return { error: noLocalPaths(`the tests could not run: ${r.refused}`) };
-          if (r.aborted) return { error: 'stopped: the school was turned off' };
+          if (r.aborted) return { error: 'stopped: the Institute was turned off' };
           if (r.tampered.length) return { passed: false, error: `the run changed ${r.tampered.join(', ')}, which the code under test may not write; such an answer scores 0` };
           return {
             passed: r.code === 0 && !r.timedOut,

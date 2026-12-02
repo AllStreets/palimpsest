@@ -500,7 +500,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       const meta = el('p', 'treasury-meta os-figs');
       if (f) meta.append(el('span', 'treasury-root', `${ROOT_NAMES[f.root] ?? f.root} quarter`));
       else if (kind === 'firm') meta.append(el('span', 'treasury-root', 'a firm'));
-      else meta.append(el('span', 'treasury-city', id === 'school' || id === 'train' ? 'the school' : 'the city’s own'));
+      else meta.append(el('span', 'treasury-city', id === 'school' || id === 'train' ? 'the Institute' : 'the city’s own'));
       const title = el('h3', 'treasury-title');
       if (kind === 'firm') {
         const a = el('a', 'treasury-name', p.label);

@@ -85,7 +85,7 @@ export const BUSY_REFUSAL = 'A train is already running; build the arena once it
  * disables its "Build an arena" with them, so the two never disagree.
  */
 export function arenaRefusal(repo: Pick<Repo, 'fullName' | 'connected' | 'market'> & { checks: { test: string | null } | null }, schoolOn: boolean): string | null {
-  if (!schoolOn) return 'The school is off';
+  if (!schoolOn) return 'The Institute is off';
   if (!repo.connected) return `${repo.fullName} is not connected`;
   if (!repo.market) return `The market is off on ${repo.fullName}; an arena is built only from a market-on repo`;
   if (!repo.checks?.test) return `${repo.fullName} has no test command, so its tests cannot judge a planted bug`;

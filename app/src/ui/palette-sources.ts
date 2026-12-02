@@ -78,7 +78,7 @@ function repoState(r: Repo, d: District | undefined): string {
 const GRANT_STATE: Record<Grant['state'], string> = {
   asked: 'Asked, waiting on you',
   granted: 'Granted',
-  suspended: 'Suspended by the school',
+  suspended: 'Suspended by the Institute',
   revoked: 'Revoked',
   declined: 'Declined',
 };
@@ -109,11 +109,11 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
     label: 'Page',
     stale: () => false,
     async read() {
-      const pages: PaletteEntry[] = SCREENS.map((s) => ({ key: `screen:${s.route}`, kind: 'screen', name: s.name, state: '', go: () => ways.navigate(s.route) }));
+      const pages: PaletteEntry[] = SCREENS.map((s) => ({ key: `screen:${s.route}`, kind: 'screen', name: s.route === 'school' ? 'Institute for Machine Judgment' : s.name, state: '', ...(s.route === 'school' ? { keys: ['school', 'institute', 'IMJ'] } : {}), go: () => ways.navigate(s.route) }));
       // The master is a net, read live by the nets' source; the other sections are pages of the school.
       for (const section of SCHOOL_SECTIONS) {
         if (section === 'master') continue;
-        pages.push({ key: `screen:school/${section}`, kind: 'screen', name: cap(section), state: 'In the school', keys: ['school'], go: () => ways.navigate('school', section) });
+        pages.push({ key: `screen:school/${section}`, kind: 'screen', name: cap(section), state: 'In the Institute', keys: ['school', 'institute', 'IMJ'], go: () => ways.navigate('school', section) });
       }
       return pages;
     },

@@ -355,7 +355,7 @@ test('a weights file linked to outside the school is refused, read through the l
   rmSync(file);
   symlinkSync(outside, file);
   assert.equal(current('master'), null);
-  assert.match(netCard('master', NOW).reason ?? '', /outside the school/);
+  assert.match(netCard('master', NOW).reason ?? '', /outside the Institute/);
   // a link that stays inside the school is followed
   const inside = join(paths().school, 'nets', 'master', 'kept.json');
   writeFileSync(inside, readFileSync(outside));

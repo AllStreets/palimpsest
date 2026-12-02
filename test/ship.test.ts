@@ -269,7 +269,7 @@ test('a PR opened registers one prediction with the merge kind (Phase 4 Task 14)
   assert.equal(rows[0].jobId, job.id);
   // the school is off by default: an abstention, and the PR is open all the same
   assert.equal(rows[0].p, null);
-  assert.equal(rows[0].reason, 'the school is off');
+  assert.equal(rows[0].reason, 'the Institute is off');
   assert.equal(out.stage, 'waiting');
 });
 

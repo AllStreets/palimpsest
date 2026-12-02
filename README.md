@@ -19,11 +19,11 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/hero.webp" alt="The sample city at dusk from above the rooftops, in a violet haze. Five towers stand on lit plazas over the low blocks. Left of centre the inspection guild's searchlights climb the Gothic tower to a crane at its top, and a second crane stands on the tower behind it. The tallest tower stands on the right with a lamp at the tip of its mast, and the university's red brick halls and green lawns lie in the foreground." width="100%" />
+  <img src="docs/media/hero.webp" alt="The sample city at dusk from above the rooftops, in a violet haze. Five towers stand on lit plazas over the low blocks. Left of centre the inspection guild's searchlights climb the Gothic tower to a crane at its top, and a second crane stands on the tower behind it. The tallest tower stands on the right with a lamp at the tip of its mast, and the Institute's red brick halls and green lawns lie in the foreground." width="100%" />
 </p>
 
 <p align="center">
-  <a href="docs/media/film.mp4"><img src="docs/media/film-poster.webp" alt="The launch film's poster, its last frame: the sample city's skyline at dusk under a violet sky. Five towers stand on lit plazas over the low blocks. Left of centre the inspection guild's searchlights climb the Gothic tower to a crane at its top, the domed exchange and its clock tower stand between the towers, the tallest tower rises on the right, and the university's lawns and brick halls lie along the foot of the frame." width="100%" /></a>
+  <a href="docs/media/film.mp4"><img src="docs/media/film-poster.webp" alt="The launch film's poster, its last frame: the sample city's skyline at dusk under a violet sky. Five towers stand on lit plazas over the low blocks. Left of centre the inspection guild's searchlights climb the Gothic tower to a crane at its top, the domed exchange and its clock tower stand between the towers, the tallest tower rises on the right, and the Institute's lawns and brick halls lie along the foot of the frame." width="100%" /></a>
 </p>
 
 <p align="center"><sub>The launch film, 83 seconds, silent. Click to play.</sub></p>
@@ -31,7 +31,7 @@
 <p align="center">
   <a href="docs/media/flyover.mp4"><picture>
     <source type="image/avif" srcset="docs/media/flyover.avif" />
-    <img src="docs/media/flyover-poster.webp" alt="A slow flight in an arc around the sample city at dusk. The towers slide past each other over the haze, the guild's searchlights stand on the Gothic tower under its crane, and the university's halls and lawns pass below." width="100%" />
+    <img src="docs/media/flyover-poster.webp" alt="A slow flight in an arc around the sample city at dusk. The towers slide past each other over the haze, the guild's searchlights stand on the Gothic tower under its crane, and the Institute's halls and lawns pass below." width="100%" />
   </picture></a>
 </p>
 
@@ -52,7 +52,7 @@ Palimpsest turns that history into a city. Each repo you connect becomes a distr
 
 A palimpsest is a manuscript that was scraped and written over for centuries, with every layer still readable. I wanted each tower to work the same way.
 
-Everything in these pictures is the real app, rendered by its own engine. The repos, firms and jobs in them are a sample city, a scripted sample market and a sample school I made up for the purpose.
+Everything in these pictures is the real app, rendered by its own engine. The repos, firms and jobs in them are a sample city, a scripted sample market and a sample Institute I made up for the purpose.
 
 ## Reading a tower
 
@@ -135,7 +135,7 @@ An inspection report lists each check with what it found and how long it took, t
 
 The firms page lists the firms by pass rate, calibration and durability, which is the share of their merges never reverted. An agent's page shows its design as the genome reads it (model, tools, workflow shape and memory examples), its lineage, its persona in full and its tower floor by floor.
 
-<img src="docs/media/treasury.webp" alt="The Treasury screen: the five-hour window at 45%, resetting at 18:39 as Settings says, and the seven-day window at 21%, each a rule marking the plan's use, the city's share, its cap and the 90% hard stop, then what is running now, no run under way, the night cap, the API switch, the school's training and keep-awake." />
+<img src="docs/media/treasury.webp" alt="The Treasury screen: the five-hour window at 45%, resetting at 18:39 as Settings says, and the seven-day window at 21%, each a rule marking the plan's use, the city's share, its cap and the 90% hard stop, then what is running now, no run under way, the night cap, the API switch, the Institute's training and keep-awake." />
 
 The treasury shows my plan against what the city has spent of it, the caps, what is running, and every firm's books. The daily reports are read here too.
 
@@ -237,37 +237,37 @@ T in the city, or Walk through the week in Monday's brief, walks the camera from
 
 The ride also stops at a few of the floors earned in the market: the newest, the scars, and any floor a proposal built. Under the caption it shows what is inside the floor: how many files and lines the change touched, the inspection's verdict, the agent's plan, and for a proposal's floor, the README claim it came from.
 
-## The school
+## The Institute for Machine Judgment
 
-<img src="docs/media/campus-quad.webp" alt="The university's front quad at dusk from above the gate: four lawns cut by lit walks with students crossing them, collegiate gothic halls of red brick under slate roofs on either side, the clock tower with its two lit dials on the left, and at the far end the library's gable with its great pointed window and the pointed bays either side lit warm, with the city's towers and a dark glass block behind it." />
+<img src="docs/media/campus-quad.webp" alt="The Institute's front quad at dusk from above the gate: four lawns cut by lit walks with students crossing them, collegiate gothic halls of red brick under slate roofs on either side, the clock tower with its two lit dials on the left, and at the far end the library's gable with its great pointed window and the pointed bays either side lit warm, with the city's towers and a dark glass block behind it." />
 
-The city has a university. It teaches the city from what actually happened in it: it breeds agents on arenas built from my own repos, teaches a small local coder on work that passed and survived, trains five small nets and a master net on the ledger, and asks my permission, one kind of work and one repo at a time, before the city does anything on its own.
+The city has a school of its own, the Institute for Machine Judgment, IMJ for short. It teaches the city from what actually happened in it: it breeds agents on arenas built from my own repos, teaches a small local coder on work that passed and survived, trains five small nets and a master net on the ledger, and asks my permission, one kind of work and one repo at a time, before the city does anything on its own.
 
-The school is off until I switch it on in Settings. While it is off nothing is built, nothing sails, nothing trains, no net touches an award or the brief, and the city never acts by itself. Turning it off stops a train that is running. It also cuts off a graduate in the middle of a market job: that job goes back to the board without costing its firm an attempt, and no graduate is served again until the school is back on.
+The Institute is off until I switch it on in Settings. While it is off nothing is built, nothing sails, nothing trains, no net touches an award or the brief, and the city never acts by itself. Turning it off stops a train that is running. It also cuts off a graduate in the middle of a market job: that job goes back to the board without costing its firm an attempt, and no graduate is served again until the Institute is back on.
 
 Everything it trains is shown with a held-out score, a 95% interval and how many rows it was scored on. A net with too little to learn from says so, and says why, instead of showing a number.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/media/diagram-school-dark.webp" />
   <source media="(prefers-color-scheme: light)" srcset="docs/media/diagram-school-light.webp" />
-  <img src="docs/media/diagram-school-light.webp" alt="How the school learns, and when the city may act. The ledger becomes rows, the rows train five nets, and the nets feed the master, which guesses whether I would approve. Its guess is written before each of my decisions; when it has agreed with me on 95% of my last 50 decisions of a kind, the city asks in my brief, and only my answer grants it. Under a grant the city acts only while the master is trusted and sure; an undo suspends the grant and a revert revokes it. Below, an arena from one of my repos feeds a voyage and a LoRA, each raced on sealed tasks, and a winner graduates to the roster." width="100%" />
+  <img src="docs/media/diagram-school-light.webp" alt="How the Institute learns, and when the city may act. The ledger becomes rows, the rows train five nets, and the nets feed the master, which guesses whether I would approve. Its guess is written before each of my decisions; when it has agreed with me on 95% of my last 50 decisions of a kind, the city asks in my brief, and only my answer grants it. Under a grant the city acts only while the master is trusted and sure; an undo suspends the grant and a revert revokes it. Below, an arena from one of my repos feeds a voyage and a LoRA, each raced on sealed tasks, and a winner graduates to the roster." width="100%" />
 </picture>
 
 The top half is the nets and the master, and the bottom half is the arenas, the voyages and the coder. Each part has its own section below.
 
-### The university
+### The Institute's campus
 
-<img src="docs/media/campus-home.webp" alt="The sample city from the app's home view in a violet dusk haze, its towers rising from lit plazas. At the lower left, on its own block, the university: red brick halls with slate roofs round green lawns and the small clock tower between them." />
+<img src="docs/media/campus-home.webp" alt="The sample city from the app's home view in a violet dusk haze, its towers rising from lit plazas. At the lower left, on its own block, the Institute: red brick halls with slate roofs round green lawns and the small clock tower between them." />
 
-The university stands on its own plot in the district spiral, on a terrace six metres above the street. It took the next free plot the first time an engine with the school started, so nothing that was already standing moved. Behind the gate are two quads of collegiate gothic halls, a library and a clock tower, and an observatory dome at the back corner, where the master net lives.
+The Institute stands on its own plot in the district spiral, on a terrace six metres above the street. It took the next free plot the first time an engine with the Institute started, so nothing that was already standing moved. Behind the gate are two quads of collegiate gothic halls, a library and a clock tower, and an observatory dome at the back corner, where the master net lives.
 
-<img src="docs/media/campus-clock.webp" alt="The university's red brick clock tower at dusk from across the quad, with pinnacles at its corners and two white clock faces lit from within. Slate-roofed halls with dormers stand at its foot beside the lawn, and the city's blocks rise behind." />
+<img src="docs/media/campus-clock.webp" alt="The Institute's red brick clock tower at dusk from across the quad, with pinnacles at its corners and two white clock faces lit from within. Slate-roofed halls with dormers stand at its foot beside the lawn, and the city's blocks rise behind." />
 
 The clock tower keeps the city's time, and its dials light after sunset. Students in gowns cross the quads, and an agent whose design is a parent in a voyage walks up the stair and in through the gate, and goes home when the voyage pauses for the night.
 
 ### Arenas from my repos
 
-An arena is a set of coding tasks cut from one of my repos and graded by that repo's own tests. It is built only when I click Build an arena on a repo's page, only while the school is on, and only for a repo whose market is on and that has a test command. Nothing from a repo reaches a model before I have opened its market, and the school never builds one by itself.
+An arena is a set of coding tasks cut from one of my repos and graded by that repo's own tests. It is built only when I click Build an arena on a repo's page, only while the Institute is on, and only for a repo whose market is on and that has a test command. Nothing from a repo reaches a model before I have opened its market, and the Institute never builds one by itself.
 
 There are two kinds:
 
@@ -279,26 +279,26 @@ Each arena is split into breeding, race and sealed tasks, 60, 25 and 15 in a hun
 ### Breeding agents
 
 <p align="center">
-  <a href="docs/media/voyage.mp4"><img src="docs/media/voyage-poster.webp" alt="The university library at dusk across the inner quad's lawn: a red brick hall under a steep slate roof with two pinnacled turrets at its gable, its great pointed window and the tall pointed bays of its reading room lit warm from within, lamps along the walk and a student crossing in a gown." width="100%" /></a>
+  <a href="docs/media/voyage.mp4"><img src="docs/media/voyage-poster.webp" alt="The Institute library at dusk across the inner quad's lawn: a red brick hall under a steep slate roof with two pinnacled turrets at its gable, its great pointed window and the tall pointed bays of its reading room lit warm from within, lamps along the walk and a student crossing in a gown." width="100%" /></a>
 </p>
 
-<p align="center"><sub>The library's reading room lighting for a voyage on the sample school, a bay for each design racing. Click for the video.</sub></p>
+<p align="center"><sub>The library's reading room lighting for a voyage on the sample Institute, a bay for each design racing. Click for the video.</sub></p>
 
 Breeding runs on [Beagle](https://github.com/AllStreets/beagle), my agent breeding engine, imported as a library. Every model call it makes goes through the city's own caps, slots and credits, so it can't spend outside them.
 
 A voyage is one breeding run on one arena: eight agent designs, four generations, local models only. A designer proposes the children from what their parents did on the breeding tasks, and a child is kept only when it beats its parents on the race tasks by a margin whose interval stays above zero. A voyage is about 500 runs that each use tools, so it spans several nights, and it picks up where it stopped. The champion is then raced on the sealed tasks against the local agents the firms were seeded with, the same ones the voyage started from. If it beats each of them, it joins the roster for firms to hire. Claude agents are not in that comparison, and the screen says so.
 
-The designer runs on Claude Sonnet by default, at most 30 credits a day, and Settings can put it on a local model instead. A firm with at least 400 credits can pay the school 120 to sail a voyage on an arena of a repo it has worked, and gets the first offer of its champion for a week. The fee is all it pays. The voyage's own spend is the city's, under the same caps as everything else.
+The designer runs on Claude Sonnet by default, at most 30 credits a day, and Settings can put it on a local model instead. A firm with at least 400 credits can pay the Institute 120 to sail a voyage on an arena of a repo it has worked, and gets the first offer of its champion for a week. The fee is all it pays. The voyage's own spend is the city's, under the same caps as everything else.
 
 ### Coders taught on verified work
 
-<img src="docs/media/agent-graduate.webp" alt="Ada Quarry's agent page, the sample school's graduate: taught, not bred, with no parents. Its score on the sealed race, 0.61, stands beside its base model's 0.47 on the same tasks, each with its interval, and a line says it beat its base by 0.14, 95% interval 0.06 to 0.22, so it graduated. Below are its base model, its adapter, the 112 examples it was taught on and the name it is served as." />
+<img src="docs/media/agent-graduate.webp" alt="Ada Quarry's agent page, the sample Institute's graduate: taught, not bred, with no parents. Its score on the sealed race, 0.61, stands beside its base model's 0.47 on the same tasks, each with its interval, and a line says it beat its base by 0.14, 95% interval 0.06 to 0.22, so it graduated. Below are its base model, its adapter, the 112 examples it was taught on and the name it is served as." />
 
-The school also fine-tunes a small local coder, Qwen2.5 Coder 7B, with a LoRA on MLX, on changes that are known to be good. What counts as verified work:
+The Institute also fine-tunes a small local coder, Qwen2.5 Coder 7B, with a LoRA on MLX, on changes that are known to be good. What counts as verified work:
 
 - the city's merges that passed inspection and stood for 30 days without a revert or a fix of mine after them;
 - my own merged pull requests that were never reverted;
-- and, while Count my own commits as verified work is on in Settings, my own commits on a default branch that touch code, are at least 30 days old, were never reverted or followed by a fix within two weeks, and pass their tests at that commit when the school checks.
+- and, while Count my own commits as verified work is on in Settings, my own commits on a default branch that touch code, are at least 30 days old, were never reverted or followed by a fix within two weeks, and pass their tests at that commit when the Institute checks.
 
 That last rule is mine. My repos have very few merged pull requests, so without my own commits there wouldn't be enough to learn from. Anything in a sealed set, any file over 24 KB, and any change that looks like it carries a secret is left out. Training needs 100 examples.
 
@@ -306,13 +306,13 @@ A trained coder graduates only if it beats its own base model on a sealed race, 
 
 <img src="docs/media/graduate-tower.webp" alt="A graduate's tower on its collegiate root at dusk: a two-storey block of red brick with limestone quoins and string courses, pointed windows and a lit pointed doorway up a short stair, under a low slate roof, standing on a paved court with a lamp beside it and the Gothic tower of a district behind." />
 
-A graduate's tower stands in its firm's quarter on a root of the university's own brick and limestone, with a slated roof and a lit doorway.
+A graduate's tower stands in its firm's quarter on a root of the Institute's own brick and limestone, with a slated roof and a lit doorway.
 
 ### The nets and the master
 
-<img src="docs/media/school.webp" alt="The School screen over the left half of the window: the nets in a ruled ledger, each with what it learns, its held-out Brier score with its 95% interval and row count, a small plate of its interval against its baseline, and its labels. The pass appraiser and triage are trusted, the router is trained but not trusted, the cost appraiser is not trained yet, and durability is thin and says why. The city stays visible on the right." />
+<img src="docs/media/school.webp" alt="The Institute screen over the left half of the window: the nets in a ruled ledger, each with what it learns, its held-out Brier score with its 95% interval and row count, a small plate of its interval against its baseline, and its labels. The pass appraiser and triage are trusted, the router is trained but not trusted, the cost appraiser is not trained yet, and durability is thin and says why. The city stays visible on the right." />
 
-The school trains five small nets, each with one job it can be scored on:
+The Institute trains five small nets, each with one job it can be scored on:
 
 | Net | Learns | From |
 |---|---|---|
@@ -331,10 +331,10 @@ The nets retrain at night from the ledger, and a net with no new labels is left 
 A net's page plots every version with its interval against the baseline. A net with one version gets a sentence instead of a chart.
 
 <p align="center">
-  <a href="docs/media/observatory.mp4"><img src="docs/media/observatory-poster.webp" alt="The observatory at the back of the university at dusk: a round red brick drum under a green copper dome whose two shutters stand parted over a slit lit amber inside, the white tube of the telescope tilted up in it, a pointed door with a lamp at the foot of the walk, and the city's blocks behind." width="100%" /></a>
+  <a href="docs/media/observatory.mp4"><img src="docs/media/observatory-poster.webp" alt="The observatory at the back of the Institute at dusk: a round red brick drum under a green copper dome whose two shutters stand parted over a slit lit amber inside, the white tube of the telescope tilted up in it, a pointed door with a lamp at the foot of the walk, and the city's blocks behind." width="100%" /></a>
 </p>
 
-<p align="center"><sub>The observatory opening while the sample school's nets train. Click for the video.</sub></p>
+<p align="center"><sub>The observatory opening while the sample Institute's nets train. Click for the video.</sub></p>
 
 The observatory is shut and dark between trainings. Whenever the nets train, trusted or not, the dome's shutters part, the inside lights and the telescope turns, and each new master looks at a new part of the sky. The brass plate by the door waits for trust: it lights only once the master is trusted.
 
@@ -346,7 +346,7 @@ The master's guess on each decision is written down before I make it: when a job
 
 There are six kinds of work: harness proposals, README gap proposals, and low, normal, high tier and UI merges. When the master has agreed with me on at least 95% of my last 50 decisions of a kind, across all repos, and a repo has 10 decisions of that kind with none of its last 10 against, the city asks in the brief whether it may do that kind of work on its own there. Only my answer grants it. A kind I approve nearly every time may never be offered, because a master that can't do better than always saying yes isn't trusted.
 
-Under a grant, the city acts only when every check holds at that moment: the school is on, the grant stands, the master is current and trusted and predicts I'd approve at 0.9 or more, and the agreement still holds. Before a merge it reads the repo again for a revert. A merge is `gh pr merge --merge` on the pull request's exact head, never with `--admin`, `--auto` or `--delete-branch`. Anything it can't check is a no.
+Under a grant, the city acts only when every check holds at that moment: the Institute is on, the grant stands, the master is current and trusted and predicts I'd approve at 0.9 or more, and the agreement still holds. Before a merge it reads the repo again for a revert. A merge is `gh pr merge --merge` on the pull request's exact head, never with `--admin`, `--auto` or `--delete-branch`. Anything it can't check is a no.
 
 <img src="docs/media/autonomy-settings.webp" alt="The Autonomy section of Settings: four pairs of a kind of work and a repo. README gap proposals on harbor-ledger asked today, low-tier merges on kumo suspended because the master agreed on only 44 of the last 50, normal-tier merges on quarry taken back and quiet until 17 December, and normal-tier merges on fieldnotes revoked by a revert. Each shows the master's agreement on that kind and the moves it allows." />
 
@@ -356,7 +356,7 @@ Taking it back:
 - If I undo something it did, by withdrawing a job it accepted or closing a pull request it opened, the grant is suspended.
 - I can take any grant back from Settings or the repo's page. A grant I take back isn't asked about again for 30 days, though I can grant it again from Settings whenever I like. An ask I answer with Not yet stays quiet for 30 days.
 
-Beagle is never asked about or granted anything while Palimpsest imports it, so no code the city writes reaches the school's own engine except through a pin I approve.
+Beagle is never asked about or granted anything while Palimpsest imports it, so no code the city writes reaches the Institute's own engine except through a pin I approve.
 
 ### When the Mac trains, and what it costs
 
@@ -370,11 +370,11 @@ Training runs only when all of this holds:
 
 Train now in Settings skips the window and the idle wait for three hours, but never the power, the thermals or the disk. The gate is read every 30 seconds while anything trains, races or builds an arena, and when a reading fails, that work is stopped. A train resumes from its last checkpoint the next time the gate holds, and an arena build goes on with the candidates it hasn't graded yet. Only one of them runs at a time: an arena build is refused while a train or a voyage runs, and they wait for a build. A resumed LoRA restarts its optimiser, and its card says so.
 
-Local training and racing are charged as local credits by the minute and the model's size, and never touch my Claude windows. The school's only Claude use is the voyage designer: at most 30 credits a day, 3% of a window, in one of the city's Claude slots, waiting while I'm using Claude myself, and counted in the night cap.
+Local training and racing are charged as local credits by the minute and the model's size, and never touch my Claude windows. The Institute's only Claude use is the voyage designer: at most 30 credits a day, 3% of a window, in one of the city's Claude slots, waiting while I'm using Claude myself, and counted in the night cap.
 
 ## Using it
 
-<img src="docs/media/overview.webp" alt="The app as it opens, with nothing over the city but a name plate under each district and each firm's quarter, such as harbor-ledger, tidewater, 115 floors, The exchange, 5 jobs posted, 3 taking bids, and Kiln Brothers, 2 agents, 322 credits. The university's lawns lie in the foreground." />
+<img src="docs/media/overview.webp" alt="The app as it opens, with nothing over the city but a name plate under each district and each firm's quarter, such as harbor-ledger, tidewater, 115 floors, The exchange, 5 jobs posted, 3 taking bids, and Kiln Brothers, 2 agents, 322 credits. The Institute's lawns lie in the foreground." />
 
 The app opens on the city. Each district has a small plate with the repo's name and its floor count. A repo with no commits yet stands as a root with nothing on it.
 
@@ -384,7 +384,7 @@ Clicking a tower opens the inspector. It lists every floor with the change behin
 
 You can move round the city without the mouse, the way Chicago-Open-World does it. The arrow keys or W, A, S and D glide over the city, and Shift with W, A, S or D goes three times as fast. Shift with the arrow keys, or Q and E, turns and tilts the view. Page Up and Page Down rise and fall, and + and - zoom. Double-clicking a tower, a plate or the ground travels there. The keys leave the camera alone while you type in a field or in Cmd+K, and while a screen is open.
 
-Cmd+K, or Find in the running head, opens one search over everything the city holds: districts, firms, agents, jobs, the screens, the school's nets, voyages, graduates and grants, and what the brief has waiting. Enter goes there.
+Cmd+K, or Find in the running head, opens one search over everything the city holds: districts, firms, agents, jobs, the screens, the Institute's nets, voyages, graduates and grants, and what the brief has waiting. Enter goes there.
 
 <img src="docs/media/palette.webp" alt="Find over the city, opened with Cmd+K and harb typed: 12 of 38 matches, each with its kind on the left, such as Job, District, Voyage, Grant and Brief, its title, and where it stands, such as merged, 115 floors, 22 lit, or Waiting in the brief. Esc closes it." />
 
@@ -394,7 +394,7 @@ Repos lists what your GitHub CLI can see. Nothing is connected until you turn it
 
 <img src="docs/media/settings.webp" alt="The Settings screen's providers: Claude through Claude Code, with the five-hour window at 45%, resetting at 18:39, and the week at 21%, a line saying the brief and the treasury show the same figures, and the usage hook installed; the Anthropic API off, with no key stored and a five dollar daily cap; and Ollama reachable on loopback with its installed models." />
 
-Settings shows your Claude plan usage from the statusline hook, the caps the city keeps to, the providers the firms can use and a switch that stops the city. It also has the school's switch, its training window and its Claude allowance, every autonomy grant, and a quality setting for older Macs.
+Settings shows your Claude plan usage from the statusline hook, the caps the city keeps to, the providers the firms can use and a switch that stops the city. It also has the Institute's switch, its training window and its Claude allowance, every autonomy grant, and a quality setting for older Macs.
 
 ## Turning the market on safely
 
@@ -432,7 +432,7 @@ Every agent's instructions carry the never list: never, without asking, delete a
 
 ## Where it stands
 
-I built it in five phases: the standing city, the market, the reading, the school, and polish and launch. All five are built and tested against the sample city, the sample market and the sample school.
+I built it in five phases: the standing city, the market, the reading, the Institute, and polish and launch. All five are built and tested against the sample city, the sample market and the sample Institute.
 
 What works now:
 
@@ -443,18 +443,18 @@ What works now:
 - Live construction from real runs: the crane, the frame and the sparks, the searchlights, the cure, the scar.
 - README audits with five verdicts and evidence checked against the commit, proposals as jobs that wait for me, and the morning brief.
 - The mast, the finial, the scaffolding lights, the ribbon, the week tour and the floor dossier on the ride.
-- The school: arenas from planted bugs and past changes, voyages through Beagle, the LoRA and graduation on a sealed race, the five nets and the master with held-out scores and intervals, the training gate, and earned autonomy with its asks, grants, suspensions and revocations.
-- The university on its terrace, with its halls, library, clock tower and observatory, the students, and the collegiate root under a graduate's tower.
+- The Institute: arenas from planted bugs and past changes, voyages through Beagle, the LoRA and graduation on a sealed race, the five nets and the master with held-out scores and intervals, the training gate, and earned autonomy with its asks, grants, suspensions and revocations.
+- The Institute on its terrace, with its halls, library, clock tower and observatory, the students, and the collegiate root under a graduate's tower.
 - The city in three.js, with its river and bridges, trams, elevated rail, maglev pods, ferries and cabs, ambient traffic and crowds, and the agents as people you can follow.
-- The inspector, Cmd+K, and the brief, job, run, inspection, audit, firms, firm, agent, school, net, voyage, graduate, treasury, repos, district and settings screens.
+- The inspector, Cmd+K, and the brief, job, run, inspection, audit, firms, firm, agent, Institute, net, voyage, graduate, treasury, repos, district and settings screens.
 - Reading live Claude plan usage through a statusline hook, and the usage Codex and Gemini report of their own, if you have them.
 - A native Mac app, built with Tauri, in `src-tauri/`, with its own icon. It opens on a splash while it looks for the engine. If the engine isn't running, it offers to start it. If macOS is keeping it out of the folder the source lives in, it says which folder and opens the right pane of System Settings.
 - The sample city in one command, and the four diagrams and the film in this README, each made by a script in `tools/`.
 
 <!-- Each count is from a full run of its suite: npm test (2 of the Node tests skip unless PALIMPSEST_REAL_SECURITY_TEST=1, since they run the real security tool), npm run test:trainer on the trainer's venv, and cargo test in src-tauri. Recount all three if a suite changes. -->
-There are 2,131 tests: 2,094 in Node for the engine, the market, the school and the city (`npm test`), 22 in Python for the trainer (`npm run test:trainer`), and 15 for the app shell (`cargo test` in `src-tauri/`). An end to end UI test (`npm run ui-test`) also drives the built city in Chromium against the sample city, the sample market and the sample school, through every screen.
+There are 2,131 tests: 2,094 in Node for the engine, the market, the Institute and the city (`npm test`), 22 in Python for the trainer (`npm run test:trainer`), and 15 for the app shell (`cargo test` in `src-tauri/`). An end to end UI test (`npm run ui-test`) also drives the built city in Chromium against the sample city, the sample market and the sample Institute, through every screen.
 
-The sample runs through the market's and the school's own code, with stand-ins for GitHub, the models and the trainer. Every score in the school pictures, such as the appraiser's Brier of 0.14 or the graduate beating its base by 0.14, is the sample's, made up to show what the screens do with real numbers.
+The sample runs through the market's and the Institute's own code, with stand-ins for GitHub, the models and the trainer. Every score in the Institute pictures, such as the appraiser's Brier of 0.14 or the graduate beating its base by 0.14, is the sample's, made up to show what the screens do with real numbers.
 
 ### What has run for real
 
@@ -464,24 +464,24 @@ The first real README audits ran on 15 November, on two of my public repos. The 
 
 The broken one was the claim that the audit only calls a claim real when a test backs it. The audit ran my Node tests inside its own sandbox, and the test for that rule failed there. It isn't a bug in the rule. The test passes on a clean checkout. Inside the audit's sandbox, macOS won't let the engine start `ps`, which it uses to clean up after each command, so the test's own pretend audit stopped early.
 
-The school hasn't trained on anything real yet. Still to run:
+The Institute hasn't trained on anything real yet. Still to run:
 
-- the school's first night: the trainer, the gate and the nets on my ledger;
+- the Institute's first night: the trainer, the gate and the nets on my ledger;
 - a first arena, voyage and coder on one of my repos.
 
 Their numbers will go here once they have run.
 
-### The school, honestly
+### The Institute, honestly
 
 What I already know is that there is very little to learn from. The one real job above is the market's whole record on my repos so far, and every net needs 30 rows to train on and 10 to test on. So every net is thin, and nothing can be asked or granted yet. My repos have very few merged pull requests between them, far fewer than the 100 examples a coder needs, which is why my own surviving commits count as verified work. Taste has nothing from Understudy yet either.
 
-Until then the school's screens say what they lack and why, as below, and the arenas and voyages on a repo whose market is on are what can run first.
+Until then the Institute's screens say what they lack and why, as below, and the arenas and voyages on a repo whose market is on are what can run first.
 
-<img src="docs/media/school-empty.webp" alt="The School screen on a fresh home with no repos: the school is off and none of the nets is trusted. Each net reads no score: thin, 0 labels, and a sentence saying why, such as 0 of 40 labels, no bid has been run: the market is off on every repo, or no city merge has had 30 days yet. No chart is drawn anywhere. The empty city stands on the right." />
+<img src="docs/media/school-empty.webp" alt="The Institute screen on a fresh home with no repos: the Institute is off and none of the nets is trusted. Each net reads no score: thin, 0 labels, and a sentence saying why, such as 0 of 40 labels, no bid has been run: the market is off on every repo, or no city merge has had 30 days yet. No chart is drawn anywhere. The empty city stands on the right." />
 
-That is the school on a fresh home: every net thin with its cause, no arena, no voyage and no graduate, and no chart anywhere.
+That is the Institute on a fresh home: every net thin with its cause, no arena, no voyage and no graduate, and no chart anywhere.
 
-The school needed a few library fixes in Beagle. I merged them on Beagle's main, and the dependency is pinned to that merge commit on GitHub by its full sha, so a fresh clone of Palimpsest installs anywhere. One more thing waits on me: the base model for the coder, about 4.3 GB, downloads only when I click Download in Settings.
+The Institute needed a few library fixes in Beagle. I merged them on Beagle's main, and the dependency is pinned to that merge commit on GitHub by its full sha, so a fresh clone of Palimpsest installs anywhere. One more thing waits on me: the base model for the coder, about 4.3 GB, downloads only when I click Download in Settings.
 
 ### Where it differs from the design
 
@@ -505,7 +505,7 @@ I measure the city with `npm run perf` on the sample city, in Chromium on the GP
 | The exchange | 59.9 fps, 658 draw calls, 7.3M triangles | 59.9 fps, 512 draw calls, 4.4M triangles |
 | A street | 59.9 fps, 683 draw calls, 8.3M triangles | 59.9 fps, 493 draw calls, 4.4M triangles |
 | The river | 59.9 fps, 605 draw calls, 6.1M triangles | 59.9 fps, 457 draw calls, 3.7M triangles |
-| The university | 59.9 fps, 648 draw calls, 8.9M triangles | 59.9 fps, 523 draw calls, 5.5M triangles |
+| The Institute | 59.9 fps, 648 draw calls, 8.9M triangles | 59.9 fps, 523 draw calls, 5.5M triangles |
 | The lift ride | 59.9 fps, 663 draw calls, 8.2M triangles | 59.9 fps, 484 draw calls, 4.4M triangles |
 
 That was at 1512 by 890, the visible window of my MacBook's built-in display, at density 2. 59.9 is as fast as the 60 Hz display goes, and every other view the run measures holds it too on both tiers, though following an agent on high still misses a frame now and then. No view on high draws more than 951 calls or 10.9 million triangles. The first frame of the city takes about three and a half seconds.
@@ -521,7 +521,7 @@ npm install
 npm run sample
 ```
 
-It prints `The sample city is at http://127.0.0.1:4790`. Open that in a browser. It builds the UI the first time, writes the sample city, its market and its school into `sample-home/` in the folder you run it from, and runs an engine on that folder with the job board moving. Ctrl+C stops it. Each run starts the sample again from nothing, and it refuses any folder that has files in it and isn't a sample, including your real Palimpsest folder. `PALIMPSEST_SAMPLE_HOME` puts it somewhere else.
+It prints `The sample city is at http://127.0.0.1:4790`. Open that in a browser. It builds the UI the first time, writes the sample city, its market and its Institute into `sample-home/` in the folder you run it from, and runs an engine on that folder with the job board moving. Ctrl+C stops it. Each run starts the sample again from nothing, and it refuses any folder that has files in it and isn't a sample, including your real Palimpsest folder. `PALIMPSEST_SAMPLE_HOME` puts it somewhere else.
 
 ## Run it
 
@@ -545,7 +545,7 @@ node bin/palimpsest.mjs engine install
 npm run app
 ```
 
-<!-- Task 33 keeps the sentence that matches npm run install:check. While it fails, put this line here: "A fresh clone will not install yet: the school's Beagle dependency points at a copy on my Mac until its pull request is merged." While it passes, as now, there is no sentence here. Before choosing, re-run npm run install:check on main, and check the Beagle sentence in The school, honestly, and the plain npm install in Try it on the sample city and in Run it against that result. -->
+<!-- Task 33 keeps the sentence that matches npm run install:check. While it fails, put this line here: "A fresh clone will not install yet: the Institute's Beagle dependency points at a copy on my Mac until its pull request is merged." While it passes, as now, there is no sentence here. Before choosing, re-run npm run install:check on main, and check the Beagle sentence in The Institute, honestly, and the plain npm install in Try it on the sample city and in Run it against that result. -->
 
 `engine install` sets the engine up as a launchd user agent, so it keeps running when the window is closed. It serves the city at http://127.0.0.1:4770, which also works in a browser. `node bin/palimpsest.mjs engine status` tells you whether it's up, and `engine uninstall` removes it.
 
@@ -559,13 +559,13 @@ node bin/palimpsest.mjs usage install
 
 The market needs that hook: Claude jobs pause while the newest usage reading is more than five hours old.
 
-The school trains in a Python environment of its own, with MLX, on Apple silicon. Setting it up downloads Python and the MLX packages from PyPI into `trainer/.venv`, so it runs only when you run it:
+The Institute trains in a Python environment of its own, with MLX, on Apple silicon. Setting it up downloads Python and the MLX packages from PyPI into `trainer/.venv`, so it runs only when you run it:
 
 ```sh
 npm run trainer:setup
 ```
 
-Until then the school says the trainer is not set up on this Mac, and nothing trains.
+Until then the Institute says the trainer is not set up on this Mac, and nothing trains.
 
 Your data lives in `~/Library/Application Support/Palimpsest`. Set `PALIMPSEST_HOME` to put it somewhere else. An engine on another folder leaves your Claude settings alone, unless you also set `PALIMPSEST_CLAUDE_SETTINGS` to the settings file the usage hook should use.
 
@@ -579,7 +579,7 @@ It never reads your Claude, Codex or Gemini logins and never offers a Claude log
 
 An audit reads the repo's README and code on this Mac. What leaves is the same as for a job: the calls your own `claude` CLI makes on your login, or nothing at all for a local model. A repo whose market is off is audited only when you ask.
 
-The school is off by default, and it never builds an arena from a repo whose market is off. Training runs on this Mac, in a sandbox with no network at all except a loopback port for serving a graduate. The nets' rows, the arenas' tasks and the coder's examples stay on this Mac, and the engine never serves them, even to the app. The one exception is the voyage designer, which may run on Claude through your own `claude` CLI as a job does, and then sees what the agents did on an arena's breeding tasks, never its sealed ones. The voyages themselves race local models only. The base model downloads from Hugging Face only when you click Download, without your Hugging Face login, and every other trainer process runs offline. Understudy's database is read, read only, only if you switch it on, and its taste statements then join the design check for every UI inspection.
+The Institute is off by default, and it never builds an arena from a repo whose market is off. Training runs on this Mac, in a sandbox with no network at all except a loopback port for serving a graduate. The nets' rows, the arenas' tasks and the coder's examples stay on this Mac, and the engine never serves them, even to the app. The one exception is the voyage designer, which may run on Claude through your own `claude` CLI as a job does, and then sees what the agents did on an arena's breeding tasks, never its sealed ones. The voyages themselves race local models only. The base model downloads from Hugging Face only when you click Download, without your Hugging Face login, and every other trainer process runs offline. Understudy's database is read, read only, only if you switch it on, and its taste statements then join the design check for every UI inspection.
 
 An Anthropic API key is a separate provider, off by default. If you add one in Settings, it is stored in your login keychain, goes only into the request header, and is spent only up to the daily dollar cap you set.
 
@@ -587,7 +587,7 @@ Plan usage comes from a statusline hook you install yourself. Claude Code alread
 
 ## How the pictures were made
 
-Every image and clip in this README was captured from the app by [`tools/capture.ts`](tools/capture.ts). It starts a separate engine on its own port with a temporary data folder, and fills it with the sample city from [`tools/sample.ts`](tools/sample.ts) and the sample market from [`engine/market/sample-economy.ts`](engine/market/sample-economy.ts). That is six made-up repos with histories from nine years down to none, and eight days of made-up market history on them: six firms, their jobs, bids, runs, inspections and books, README audits and the jobs proposed from them, the city's milestones and a morning brief. On top of that is a sample school: its arenas, a voyage sailing and one finished, nets with versions, scores and intervals, my decisions and the master's guesses, a grant, a suspension, a revocation and an open ask, and one graduate. GitHub, the models and the trainer are answered by stand-ins, so nothing real is read, run or trained. The empty school is shot on a second, fresh data folder with nothing in it. The UI tests and `npm run sample` use the same sample.
+Every image and clip in this README was captured from the app by [`tools/capture.ts`](tools/capture.ts). It starts a separate engine on its own port with a temporary data folder, and fills it with the sample city from [`tools/sample.ts`](tools/sample.ts) and the sample market from [`engine/market/sample-economy.ts`](engine/market/sample-economy.ts). That is six made-up repos with histories from nine years down to none, and eight days of made-up market history on them: six firms, their jobs, bids, runs, inspections and books, README audits and the jobs proposed from them, the city's milestones and a morning brief. On top of that is a sample Institute: its arenas, a voyage sailing and one finished, nets with versions, scores and intervals, my decisions and the master's guesses, a grant, a suspension, a revocation and an open ask, and one graduate. GitHub, the models and the trainer are answered by stand-ins, so nothing real is read, run or trained. The empty Institute is shot on a second, fresh data folder with nothing in it. The UI tests and `npm run sample` use the same sample.
 
 The capture opens the built UI in Chromium on the GPU, at twice the window's density. It sets the camera itself for every frame and waits for that frame to render before taking it. For the clips it also holds the city's clock still between frames and moves it on by exactly one frame each time, so everything moves at its real pace however long a frame takes to save. Nothing is screen-recorded, so no frame is dropped or repeated. ffmpeg turns the frames into MP4s and animated AVIFs.
 

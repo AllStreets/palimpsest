@@ -767,12 +767,12 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
   const grants = grantsBlock({ where: 'settings', changed: () => readSchool() });
   /** A school switched off asks for nothing: say so, with the way to its switch in the open (Task 7's minor). */
   const offLine = el('p', 'set-state autonomy-off');
-  const toSchool = osKey('Run the school', 'look', () => {
+  const toSchool = osKey('Run the Institute', 'look', () => {
     const sw = sheet.root.querySelector<HTMLElement>('[role="switch"].school-on');
     sw?.scrollIntoView({ block: 'center' });
     sw?.focus({ preventScroll: true });
   }, { className: 'autonomy-to-school' });
-  offLine.append(el('span', 'autonomy-off-word', 'The school is off.'), toSchool);
+  offLine.append(el('span', 'autonomy-off-word', 'The Institute is off.'), toSchool);
   offLine.hidden = true;
   autonomy.sec.append(grants.el, offLine, whyText(SETTINGS_LINES.autonomyFoot, 'set-foot'));
 
@@ -910,7 +910,7 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
 
   // ---------------------------------------------------------------- the school (Phase 4 Task 32)
 
-  const schoolSec = section('School', 'school');
+  const schoolSec = section('Institute for Machine Judgment', 'school');
   const school = schoolSettings(schoolSec.sec, schoolSec.count, (label) => row(schoolSec.sec, label), () => readSchool());
 
   /** While the base model comes down, the school is read again every two seconds, so Ready shows when it lands. */

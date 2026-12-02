@@ -4323,18 +4323,18 @@ async function plateChecks(page: Page): Promise<void> {
     check(plates.length >= 3 && worstSub >= PLATE_CONTRAST, `at ${name} every shown tower plate's second line stands at least ${PLATE_CONTRAST}:1 against the bright tenth of the city behind it (the least ${worstSub.toFixed(2)})`);
     check(plates.length >= 3 && whole, `at ${name} every shown tower plate's name is whole on screen`);
     // The school's campus has its plate too (Dec 1), counted in the contrast above whenever it shows.
-    if (campus) console.log(`info  the school's plate at ${name}: ${plates.some((p) => p.name.text === 'School') ? 'shown' : 'not shown from here'}`);
+    if (campus) console.log(`info  the school's plate at ${name}: ${plates.some((p) => p.name.text === 'Institute for Machine Judgment') ? 'shown' : 'not shown from here'}`);
   }
   if (!campus) return;
   // The campus's plate: named School, its second line the school's own figures, and a click on it opens the school.
   const school = (await page.evaluate(`(() => {
-    const p = [...document.querySelectorAll('.plates .plate')].find((e) => e.querySelector('.plate-name')?.textContent === 'School');
+    const p = [...document.querySelectorAll('.plates .plate')].find((e) => e.querySelector('.plate-name')?.textContent === 'Institute for Machine Judgment');
     return p ? { sub: p.querySelector('.plate-sub')?.textContent ?? '', label: p.getAttribute('aria-label') ?? '', disabled: p.disabled } : null;
   })()`)) as { sub: string; label: string; disabled: boolean } | null;
-  check(!!school && /^(No net trained yet|\d+ nets? trained(, \d+ trusted)?)(, \d+ graduates?)?$/.test(school.sub), `the campus has its plate, School, with the school's figures under it (${school ? school.sub : 'none'})`);
+  check(!!school && /^(No net trained yet|\d+ nets? trained(, \d+ trusted)?)(, \d+ graduates?)?$/.test(school.sub), `the campus has its plate, Institute for Machine Judgment, with the school's figures under it (${school ? school.sub : 'none'})`);
   if (!school) return;
   check(!school.disabled, 'the school plate can be clicked');
-  await page.evaluate(`[...document.querySelectorAll('.plates .plate')].find((e) => e.querySelector('.plate-name')?.textContent === 'School').click()`);
+  await page.evaluate(`[...document.querySelectorAll('.plates .plate')].find((e) => e.querySelector('.plate-name')?.textContent === 'Institute for Machine Judgment').click()`);
   check((await debug(page, (x) => x.opened)) === '#/school', `the school plate opens the school (${await debug(page, (x) => x.opened)})`);
   await page.evaluate(() => {
     location.hash = '#/';

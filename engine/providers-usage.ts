@@ -329,9 +329,9 @@ export function anthropicApiUsage(now: number = Date.now()): ProviderUsage {
 export function mlxUsage(): ProviderUsage {
   const n = Number((openDb().prepare('SELECT COUNT(*) AS n FROM graduates').get() as { n: number | bigint }).n);
   const base = { provider: 'mlx' as const, windows: [], tokens: null, spendUsd: null };
-  if (n > 0) return { ...base, status: 'ready', detail: `${n === 1 ? 'One graduate of the school runs' : `${n} graduates of the school run`} on it, on this Mac` };
-  if (!getSettings().school.enabled) return { ...base, status: 'off', detail: "Off while the school is off. The school's graduates run on it, on this Mac" };
-  return { ...base, status: 'off', detail: "No graduate yet. The school's graduates run on it, on this Mac" };
+  if (n > 0) return { ...base, status: 'ready', detail: `${n === 1 ? 'One graduate of the Institute runs' : `${n} graduates of the Institute run`} on it, on this Mac` };
+  if (!getSettings().school.enabled) return { ...base, status: 'off', detail: "Off while the Institute is off. The Institute's graduates run on it, on this Mac" };
+  return { ...base, status: 'off', detail: "No graduate yet. The Institute's graduates run on it, on this Mac" };
 }
 
 type Reader = () => ProviderUsage | Promise<ProviderUsage>;

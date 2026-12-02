@@ -289,7 +289,7 @@ export function loadCurrent(net: NetName): { current: Current | null; reason: st
   if (!version) return { current: null, reason: `v${n} is promoted but was never recorded` };
   const file = weightsPath(version);
   if (file === 'missing') return { current: null, reason: `v${n}'s weights are missing` };
-  if (!file) return { current: null, reason: `v${n}'s weights could not be read: its path is outside the school` };
+  if (!file) return { current: null, reason: `v${n}'s weights could not be read: its path is outside the Institute` };
   let size: number;
   try {
     size = statSync(file).size;

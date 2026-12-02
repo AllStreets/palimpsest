@@ -365,7 +365,7 @@ const SECTION_KEY: Record<Section, string> = {
  * school whole.
  */
 export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolScreen {
-  const screen = mountScreen(parent, 'school', { title: 'School', onDismiss: opts.onDismiss, city: opts.city, quietPins: false });
+  const screen = mountScreen(parent, 'school', { title: 'Institute for Machine Judgment', onDismiss: opts.onDismiss, city: opts.city, quietPins: false });
   const { head, list: body, sheet } = screen;
   const title = head.querySelector<HTMLElement>('.sheet-title')!;
 
@@ -379,7 +379,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
   // The slim bar the head folds to once the list scrolls: the title and the figures in small, for the eye.
   const slim = el('div', 'school-slim');
   slim.setAttribute('aria-hidden', 'true');
-  const slimTitle = el('span', 'school-slim-title', 'School');
+  const slimTitle = el('span', 'school-slim-title', 'IMJ');
   const slimFigs = el('span', 'school-slim-figs os-figs');
   slim.append(slimTitle, slimFigs);
   head.append(figs, slim);
@@ -652,7 +652,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
         kind: 'voyage',
         data: { voyage: x.id, status: x.queued ? 'queued' : x.status },
         pin: library(`voyage:${x.id}`),
-        meta: [el('span', 'sch-meta-k', x.commissionedBy ? `commissioned by ${names().firm(x.commissionedBy)}` : 'the school’s own'), el('span', 'sch-meta-when', x.queued ? 'not yet sailed' : `${shortDate(x.startedAt)}${x.endedAt ? ` to ${shortDate(x.endedAt)}` : ''}`)],
+        meta: [el('span', 'sch-meta-k', x.commissionedBy ? `commissioned by ${names().firm(x.commissionedBy)}` : 'the Institute’s own'), el('span', 'sch-meta-when', x.queued ? 'not yet sailed' : `${shortDate(x.startedAt)}${x.endedAt ? ` to ${shortDate(x.endedAt)}` : ''}`)],
         title: voyageName(x),
         href: placeHref('voyage', x.id),
         reads: said,
@@ -693,7 +693,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     // Switched off, the way back on stands on the row itself, not behind Why (Task 7's minor).
     let note: HTMLElement | undefined;
     if (!v.settings.enabled) {
-      gateWhy.push(p('gate-off', 'The school is off: nothing trains, no voyage sails and the master makes no prediction.'));
+      gateWhy.push(p('gate-off', 'The Institute is off: nothing trains, no voyage sails and the master makes no prediction.'));
       note = el('p', 'sch-note');
       const a = el('a', 'gate-settings', 'Turn it on in Settings');
       a.href = routeHref('settings');
@@ -703,7 +703,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     if (v.gate.light.ok !== v.gate.heavy.ok || v.gate.light.reason !== v.gate.heavy.reason) gateWhy.push(p('gate-line light', `For the nets: ${gateLine(v.gate.light, v.settings.window)}`));
     gateWhy.push(p('trainer-line', trainerLine(v.trainer)));
     const w = v.settings.window;
-    gateWhy.push(p('gate-settings-line', `Window ${w.from} to ${w.to}, after ${plural(v.settings.idleMinutes, 'minute')} idle, on power${v.settings.allowLowPower ? ', Low Power allowed' : ''}; ${v.settings.claudeCreditsPerDay} Claude credits a day for the school’s own asks.`));
+    gateWhy.push(p('gate-settings-line', `Window ${w.from} to ${w.to}, after ${plural(v.settings.idleMinutes, 'minute')} idle, on power${v.settings.allowLowPower ? ', Low Power allowed' : ''}; ${v.settings.claudeCreditsPerDay} Claude credits a day for the Institute’s own asks.`));
     const range = rangefinder(hours.label, hours.pct, null);
     range.setAttribute('aria-label', `${range.getAttribute('aria-label')} of its ${hours.hours} hours this week trained${hours.over ? ', over' : ''}`);
     // The reading names the hours it is a share of, and says over in a word past them (Task 7's minor).
@@ -717,11 +717,11 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       kind: 'gate',
       data: { open: String(v.gate.heavy.ok) },
       pin: pin('training', st.campus ? 'campus:clock' : null, CAMPUS_NAME.clock, schoolPinFigure('clock', v, now), v.settings.enabled && v.gate.heavy.ok ? 'ok' : 'quiet'),
-      meta: [el('span', 'sch-meta-k', v.settings.enabled ? (running ? `${plural(running, 'train')} running` : 'nothing running') : 'the school is off')],
+      meta: [el('span', 'sch-meta-k', v.settings.enabled ? (running ? `${plural(running, 'train')} running` : 'nothing running') : 'the Institute is off')],
       title: 'The gate',
       note,
       reads: [
-        v.settings.enabled ? (v.gate.heavy.ok ? { v: 'open', k: 'training may run', tone: 'ok' } : { v: 'shut', k: 'training waits', tone: 'quiet' }) : { v: 'off', k: 'school', tone: 'quiet' },
+        v.settings.enabled ? (v.gate.heavy.ok ? { v: 'open', k: 'training may run', tone: 'ok' } : { v: 'shut', k: 'training waits', tone: 'quiet' }) : { v: 'off', k: 'IMJ', tone: 'quiet' },
         { v: hoursText(Math.max(0, v.trainedSeconds || 0)), k: 'trained this week' },
       ],
       inst: range,
@@ -747,7 +747,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       case 'master': {
         if (v.grants.length) return [];
         const trusted = v.nets.find((n) => n.net === 'master')?.status === 'trusted';
-        return [empty(trusted ? 'No autonomy has been asked for yet: no kind of work has reached 50 agreed decisions at 95% on a repo with a test command.' : 'No autonomy has been asked for yet. The school asks only once the master is trusted and has agreed with you on 50 decisions of a kind at 95%.')];
+        return [empty(trusted ? 'No autonomy has been asked for yet: no kind of work has reached 50 agreed decisions at 95% on a repo with a test command.' : 'No autonomy has been asked for yet. The Institute asks only once the master is trusted and has agreed with you on 50 decisions of a kind at 95%.')];
       }
       case 'arenas': {
         const out: Array<Node | null> = [];
@@ -764,11 +764,11 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
         return out;
       }
       case 'voyages':
-        return v.voyages.length ? [] : [empty(v.arenas.length ? 'No voyage has sailed. The school sails one on an arena on its next night that the gate allows, or a firm commissions one.' : 'No voyage has sailed. A voyage breeds agents on an arena, and there is no arena yet.')];
+        return v.voyages.length ? [] : [empty(v.arenas.length ? 'No voyage has sailed. The Institute sails one on an arena on its next night that the gate allows, or a firm commissions one.' : 'No voyage has sailed. A voyage breeds agents on an arena, and there is no arena yet.')];
       case 'graduates':
         return v.graduates.length ? [] : [empty('No LoRA has graduated. One trains once 100 verified changes are in and the base model is downloaded, and graduates only by beating its base on a sealed race.')];
       case 'training':
-        return v.trains.length ? [] : [empty(v.settings.enabled ? 'No train has run yet. The nets train on the school’s next night that the gate allows, once one has enough labels.' : 'No train has run yet; none will while the school is off.')];
+        return v.trains.length ? [] : [empty(v.settings.enabled ? 'No train has run yet. The nets train on the Institute’s next night that the gate allows, once one has enough labels.' : 'No train has run yet; none will while the Institute is off.')];
       default:
         return [];
     }
@@ -794,14 +794,14 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
         return v.graduates.length ? plural(v.graduates.length, 'graduate') : 'none';
       case 'training': {
         const running = v.trains.filter((t) => t.status === 'running').length;
-        return running ? `${plural(running, 'train')} running` : v.settings.enabled ? 'nothing running' : 'the school is off';
+        return running ? `${plural(running, 'train')} running` : v.settings.enabled ? 'nothing running' : 'the Institute is off';
       }
     }
   }
 
   function facts(v: SchoolView): string {
     const trusted = v.nets.filter((n) => n.status === 'trusted').length;
-    const state = v.settings.enabled ? `The school is on; ${trusted ? `${trusted} of ${v.nets.length} nets are trusted` : 'no net is trusted yet'}${v.graduates.length ? `, ${plural(v.graduates.length, 'graduate')}` : ''}.` : 'The school is off: nothing trains and nothing is offered.';
+    const state = v.settings.enabled ? `The Institute is on; ${trusted ? `${trusted} of ${v.nets.length} nets are trusted` : 'no net is trusted yet'}${v.graduates.length ? `, ${plural(v.graduates.length, 'graduate')}` : ''}.` : 'The Institute is off: nothing trains and nothing is offered.';
     return `What the city has learned from your decisions and its own work, each claim with its number. ${state}`;
   }
 
@@ -847,9 +847,9 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     trail.hidden = onLedger;
     if (v) screen.setStream(streamWords(v, now));
     if (onLedger) {
-      title.textContent = 'School';
+      title.textContent = 'Institute for Machine Judgment';
       title.title = '';
-      slimTitle.textContent = 'School';
+      slimTitle.textContent = 'IMJ';
       draw(pageHost, '', () => []);
       if (!v) return;
       const figures = schoolFigures(v, now);
@@ -879,7 +879,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
    */
   function pageTrail(sec: Section, label: string): void {
     setTrail(trail, [
-      ['School', routeHref('school')],
+      ['IMJ', routeHref('school')],
       [SECTION_TITLE[sec], placeHref('school', sec)],
       [label, null],
     ]);
@@ -1063,7 +1063,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
         key: [sentence, SCORE_KEY],
         lead,
         rows,
-        after: versions.length ? [] : [empty('Not trained yet. A net trains on the school’s nights once it has its labels.')],
+        after: versions.length ? [] : [empty('Not trained yet. A net trains on the Institute’s nights once it has its labels.')],
       },
     ];
     if (d.net === 'master') {
@@ -1210,7 +1210,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       kind: 'cost',
       data: {},
       pin: null,
-      meta: [el('span', 'sch-meta-k', vv.commissionedBy ? `commissioned by ${n.firm(vv.commissionedBy)}` : 'the school’s own'), el('span', 'sch-meta-when', vv.queued ? 'not yet sailed' : `${shortDate(vv.startedAt)}${vv.endedAt ? ` to ${shortDate(vv.endedAt)}` : ''}`)],
+      meta: [el('span', 'sch-meta-k', vv.commissionedBy ? `commissioned by ${n.firm(vv.commissionedBy)}` : 'the Institute’s own'), el('span', 'sch-meta-when', vv.queued ? 'not yet sailed' : `${shortDate(vv.startedAt)}${vv.endedAt ? ` to ${shortDate(vv.endedAt)}` : ''}`)],
       title: 'Cost',
       reads: [{ v: (Number.isFinite(vv.credits) ? vv.credits : 0).toFixed(2), k: 'credits of local model time' }, { v: String(spent), k: spent === 1 ? 'sealed use spent' : 'sealed uses spent' }],
       why: [p('cost-line', vv.queued ? 'Not yet sailed.' : `Sailed from ${longDate(vv.startedAt)}${vv.endedAt ? ` to ${longDate(vv.endedAt)}` : ''}.`)],
@@ -1229,7 +1229,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     const sailing = v.voyages.some((x) => x.status === 'sailing' && !x.queued);
     // The graduate stands as its agent's tower once it has one, else in the library.
     const subjectPin = g.agentId && st.agent(g.agentId) ? pin(subject, `agent:${g.agentId}`, graduateName(g), `${fixed(g.sealed.value)} sealed`, 'ok') : pin(subject, st.campus ? 'campus:library' : null, CAMPUS_NAME.library, schoolPinFigure('library', v, now), sailing || v.graduates.length ? 'ok' : 'quiet');
-    const sentence = `A graduate of the school: a LoRA on ${cleanText(g.base, 60)} that beat its base by ${signed(g.vsBase.diff)} on the sealed race${firm ? `, hired by ${firm}` : ''}.`;
+    const sentence = `A graduate of the Institute: a LoRA on ${cleanText(g.base, 60)} that beat its base by ${signed(g.vsBase.diff)} on the sealed race${firm ? `, hired by ${firm}` : ''}.`;
     const scale = { min: 0, max: 1 };
     const race: RowSpec[] = [
       {

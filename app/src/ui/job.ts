@@ -696,7 +696,7 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
     const sec = el('section', 'detail-sec job-school');
     const toMaster = el('a', 'job-school-link', 'The master');
     toMaster.href = placeHref('school', 'master');
-    sec.append(secHead('What the school thinks', toMaster));
+    sec.append(secHead('What the Institute thinks', toMaster));
     if (s.master) {
       const p = el('p', `job-school-master${s.master.p === null ? ' abstained' : ''}`, masterGuessLine(s.master));
       sec.append(p);

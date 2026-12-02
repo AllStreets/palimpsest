@@ -338,7 +338,7 @@ test('clicking the dome opens the school screen at the master', () => {
   ray.layers.enableAll();
   const hits = ray.intersectObjects([...campus.pickables.keys()], false);
   assert.ok(hits.length > 0, 'the dome is picked');
-  assert.equal(campus.pickables.get(hits[0].object), SCHOOL_MASTER_ROUTE, 'and names the school screen at the master');
+  assert.equal(campus.pickables.get(hits[0].object), SCHOOL_MASTER_ROUTE, 'and names the Institute screen at the master');
   assert.equal(SCHOOL_MASTER_ROUTE, '#/school/master');
   // The state reaches the dome through the campus.
   campus.setSchool({ training: true, masterTrusted: true, version: 1 });

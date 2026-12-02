@@ -163,7 +163,7 @@ const voyage = (over: Partial<VoyageView>): VoyageView => ({
 
 test('a voyage says how far it has sailed, or why it waits, in one line', () => {
   assert.equal(voyageLine(voyage({})), 'Sailing: generation 2 of 4, 137 of 480 runs. A voyage spans several nights.');
-  assert.equal(voyageLine(voyage({ status: 'paused', generation: 0, scores: [], runs: { done: 0, of: 480 }, queued: true, commissionedBy: 'quickset', reason: "Commissioned by Quickset; it sails first on the school's next night" })), "Queued. Commissioned by Quickset; it sails first on the school's next night.");
+  assert.equal(voyageLine(voyage({ status: 'paused', generation: 0, scores: [], runs: { done: 0, of: 480 }, queued: true, commissionedBy: 'quickset', reason: "Commissioned by Quickset; it sails first on the Institute's next night" })), "Queued. Commissioned by Quickset; it sails first on the Institute's next night.");
   assert.equal(voyageLine(voyage({ status: 'paused', runs: { done: 60, of: 480 }, reason: 'outside the training window' })), 'Paused at generation 2 of 4, 60 of 480 runs: outside the training window.');
   assert.equal(voyageLine(voyage({ status: 'done', generation: 4, runs: { done: 480, of: 480 }, endedAt: '2026-11-09T04:00:00.000Z', claim: true, champion: { genome: 'g', name: 'Harbor 4.3', model: 'ollama:qwen', generation: 4, parents: [] } })), 'Done after 4 generations and 480 runs. Harbor 4.3 beat every seeded local agent on the sealed tasks.');
   assert.equal(voyageLine(voyage({ status: 'done', generation: 4, runs: { done: 480, of: 480 }, claim: false, champion: { genome: 'g', name: 'Harbor 4.3', model: 'ollama:qwen', generation: 4, parents: [] }, reason: 'The sealed split was spent' })), 'Done after 4 generations and 480 runs. Harbor 4.3 makes no claim: the sealed split was spent.');
@@ -176,7 +176,7 @@ const grant = (over: Partial<Grant>): Grant => ({ kind: 'merge:low', repo: 'hosh
 test("a grant's line says its state in the engine's own words", () => {
   assert.equal(grantLine(grant({}), NOW), 'Granted by you on 4 Nov; the city has acted on it 2 times.');
   assert.equal(grantLine(grant({ acted: 0 }), NOW), 'Granted by you on 4 Nov; the city has not acted on it yet.');
-  assert.equal(grantLine(grant({ state: 'suspended', by: 'school', reason: 'The master agreed with you on 44 of the last 50 merge:low decisions; autonomy needs 50 at 95%.', acted: 2 }), NOW), 'Suspended by the school: the master agreed with you on 44 of the last 50 merge:low decisions; autonomy needs 50 at 95%. The city acted on it 2 times before.');
+  assert.equal(grantLine(grant({ state: 'suspended', by: 'school', reason: 'The master agreed with you on 44 of the last 50 merge:low decisions; autonomy needs 50 at 95%.', acted: 2 }), NOW), 'Suspended by the Institute: the master agreed with you on 44 of the last 50 merge:low decisions; autonomy needs 50 at 95%. The city acted on it 2 times before.');
   assert.equal(grantLine(grant({ state: 'asked', at: new Date(2026, 10, 10, 1, 0).toISOString(), acted: 0 }), NOW), 'Asked 14 hours ago; waiting on you.');
   assert.equal(grantLine(grant({ state: 'revoked', by: 'him', at: new Date(2026, 10, 10, 8, 0).toISOString(), quietUntil: new Date(2026, 11, 10, 8, 0).toISOString(), acted: 1 }), NOW), 'Taken back by you on 10 Nov, after the city acted on it once; not asked again until 10 Dec.');
   assert.equal(grantLine(grant({ state: 'revoked', by: 'revert', at: new Date(2026, 10, 9, 8, 0).toISOString(), reason: 'You reverted a merge the city made', acted: 1 }), NOW), 'Revoked by your revert on 9 Nov: you reverted a merge the city made.');
@@ -224,7 +224,7 @@ const guess = (over: Partial<Prediction>): Prediction => ({ id: 1, key: 'propose
 test("a job page says the master's guess with its version and when, or why it made none", () => {
   assert.equal(masterGuessLine(guess({})), 'The master guessed you would accept it: 0.88, from v5, written down 12 November at 18:30.');
   assert.equal(masterGuessLine(guess({ kind: 'merge:low', p: 0.22 })), 'The master guessed you would not merge it: 0.22 that you would, from v5, written down 12 November at 18:30.');
-  assert.equal(masterGuessLine(guess({ p: null, version: null, reason: 'the school is off' })), 'The master made no guess: the school is off.');
+  assert.equal(masterGuessLine(guess({ p: null, version: null, reason: 'the Institute is off' })), 'The master made no guess: the Institute is off.');
   assert.equal(masterGuessLine(guess({ p: null, version: null, reason: 'The master v3 is 9 days old.' })), 'The master made no guess: the master v3 is 9 days old.');
   assert.equal(masterGuessLine(guess({ p: null, version: null, reason: null })), 'The master made no guess.');
   noDashes(masterGuessLine(guess({ kind: 'merge:ui', p: 0.5 })));
@@ -278,7 +278,7 @@ test("a school agent's page says where it came from", () => {
   assert.equal(arenaWords(arena), 'the planted bugs arena on tidewater/harbor-ledger');
   assert.equal(arenaWords({ ...arena, kind: 'past' }), 'the past changes arena on tidewater/harbor-ledger');
   assert.equal(bredLine({ generation: 2, commissionedBy: 'quickset' }, arena, (id) => (id === 'quickset' ? 'Quickset' : id)), 'Bred in generation 2 of a voyage on the planted bugs arena on tidewater/harbor-ledger, commissioned by Quickset.');
-  assert.equal(bredLine({ generation: 4, commissionedBy: null }, null, (id) => id), 'Bred in generation 4 of one of the school’s own voyages.');
+  assert.equal(bredLine({ generation: 4, commissionedBy: null }, null, (id) => id), 'Bred in generation 4 of one of the Institute’s own voyages.');
   assert.equal(graduatedLine({ examples: 112, arenas: ['arena-harbor-ledger-1'] }, [arena]), 'Taught on 112 verified changes, and raced sealed on the planted bugs arena on tidewater/harbor-ledger.');
   assert.equal(graduatedLine({ examples: 1, arenas: ['gone'] }, []), 'Taught on 1 verified change, and raced sealed on arena gone.');
   for (const s of [bredLine({ generation: 2, commissionedBy: null }, arena, (id) => id), graduatedLine({ examples: 3, arenas: [] }, [])]) noDashes(s);
@@ -301,8 +301,8 @@ test('a net with enough labels and no training says when it trains, or why not',
   const s = { enabled: true, window: { from: '01:00', to: '06:00' }, idleMinutes: 20 };
   const waiting = card({ status: 'untrained', reason: 'Enough labels; not trained yet', cause: null, labels: 77 });
   assert.equal(untrainedWhen(waiting, s, gate({ kind: 'light', ok: false, reason: 'outside 01:00 to 06:00', inWindow: false })), '77 labels, enough to train. It trains in the next window, 01:00 to 06:00, once the Mac is on power and idle 20 minutes; now training waits: outside 01:00 to 06:00.');
-  assert.equal(untrainedWhen(waiting, s, gate({ kind: 'light' })), '77 labels, enough to train. The gate is open, so it trains on the school\'s next pass.');
-  assert.equal(untrainedWhen(waiting, { ...s, enabled: false }, gate({ kind: 'light' })), '77 labels, enough to train. The school is off, so nothing trains until you turn it on in Settings.');
+  assert.equal(untrainedWhen(waiting, s, gate({ kind: 'light' })), '77 labels, enough to train. The gate is open, so it trains on the Institute\'s next pass.');
+  assert.equal(untrainedWhen(waiting, { ...s, enabled: false }, gate({ kind: 'light' })), '77 labels, enough to train. The Institute is off, so nothing trains until you turn it on in Settings.');
   // The engine's own refusal is kept whole.
   assert.equal(untrainedWhen(card({ status: 'untrained', reason: "v3's weights are missing", cause: null, labels: 77 }), s, gate({ kind: 'light' })), "v3's weights are missing.");
   // Any other standing says what netRowLine says.
@@ -491,7 +491,7 @@ test("the head's figures: nets trusted of seven, the master's agreement, voyages
   assert.deepEqual(voiceOf.schoolFigures(busy, now)[4], { value: '11 h', label: 'trained this week' });
   assert.equal(voiceOf.schoolPinFigure('clock', busy, now), '11 h this week');
   // The school off says so where the hours stand.
-  assert.deepEqual(voiceOf.schoolFigures(home({ settings: { ...home().settings, enabled: false } }), now)[4], { value: 'off', label: 'school', tone: 'quiet' });
+  assert.deepEqual(voiceOf.schoolFigures(home({ settings: { ...home().settings, enabled: false } }), now)[4], { value: 'off', label: 'IMJ', tone: 'quiet' });
 });
 
 test("a campus pin's figure: the dome its nets, the library its voyages and graduates, the clock its hours", () => {
@@ -504,7 +504,7 @@ test("a campus pin's figure: the dome its nets, the library its voyages and grad
   assert.equal(voiceOf.schoolPinFigure('dome', e, now), '0 of 7 trusted');
   assert.equal(voiceOf.schoolPinFigure('library', e, now), 'none sailing');
   assert.equal(voiceOf.schoolPinFigure('clock', e, now), '0 min this week');
-  assert.equal(voiceOf.schoolPinFigure('clock', home({ settings: { ...e.settings, enabled: false } }), now), 'school off');
+  assert.equal(voiceOf.schoolPinFigure('clock', home({ settings: { ...e.settings, enabled: false } }), now), 'IMJ off');
 });
 
 test('the stream carries the school in short words: nets, the master, each voyage sailing, graduates, the hours', () => {

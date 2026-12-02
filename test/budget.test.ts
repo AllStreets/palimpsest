@@ -837,7 +837,7 @@ test('school leases queue FIFO behind a full Claude pool and a stale wait is ref
   });
   const late = await acquire('claude:sonnet', 'school', 3, { now: NOW, waitUntil: NOW + 30 });
   assert.equal(late.ok, false);
-  if (!late.ok) assert.match((late.reason as { detail: string }).detail, /school/);
+  if (!late.ok) assert.match((late.reason as { detail: string }).detail, /Institute/);
   a.release();
   const got = await first;
   assert.equal(got.ok, true);
@@ -890,7 +890,7 @@ test('while the school claims the local slot a market local run waits, a run in 
 
   const busy = await acquire('ollama:qwen3:30b', 'work', 10, { now: NOW });
   assert.equal(busy.ok, false);
-  assert.ok(!busy.ok && /school/.test(busy.reason.detail), !busy.ok ? busy.reason.detail : '');
+  assert.ok(!busy.ok && /Institute/.test(busy.reason.detail), !busy.ok ? busy.reason.detail : '');
   // A Claude run's local reviewer waits too; its Claude slot does not.
   const run = await lease('claude:opus', 'work');
   const localReview = run.sub('review', 'ollama:qwen3:30b', REVIEW_ESTIMATE);
@@ -904,6 +904,6 @@ test('while the school claims the local slot a market local run waits, a run in 
 
   release();
   const after = await acquire('ollama:qwen3:30b', 'work', 10, { now: NOW });
-  assert.ok(after.ok, "the slot is the market's again once the school lets go");
+  assert.ok(after.ok, "the slot is the market's again once the Institute lets go");
   after.lease.release();
 });

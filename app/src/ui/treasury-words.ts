@@ -108,14 +108,14 @@ export function spendFigure(n: number): string {
 // ---------------------------------------------------------------- the screen's words (stage 5)
 
 /** A credits entry's kind, as an entry names it. */
-export const KIND_WORDS: Record<string, string> = { bid: 'Bid', run: 'Run', review: 'Review', judge: 'Design check', audit: 'Audit', school: 'School call', train: 'Training' };
+export const KIND_WORDS: Record<string, string> = { bid: 'Bid', run: 'Run', review: 'Review', judge: 'Design check', audit: 'Audit', school: 'Institute call', train: 'Training' };
 
 /** The city's own calls, a row each by kind, in the budget's order (engine/market/budget.ts SPEND_KINDS). */
 export const CITY_ROWS: Record<string, string> = {
   review: 'Reviews',
   judge: 'Design checks',
   audit: 'Audits',
-  school: 'School calls',
+  school: 'Institute calls',
   train: 'Training',
 };
 
@@ -260,7 +260,7 @@ export function nowReadouts(v: Pick<TreasuryView, 'concurrency' | 'night' | 'api
     v.api.enabled ? { key: 'api', v: `$${finiteOr0(v.api.spentUsdToday).toFixed(2)}/$${finiteOr0(v.api.dailyUsd).toFixed(2)}`, k: 'API today' } : { key: 'api', v: 'off', k: 'API', tone: 'quiet' },
   ];
   const sch = v.school;
-  if (sch) out.push(sch.enabled || sch.trainedSeconds > 0 ? { key: 'school', v: trainedFigure(sch.trainedSeconds), k: sch.enabled ? 'trained this week' : 'trained, school off' } : { key: 'school', v: 'off', k: 'school', tone: 'quiet' });
+  if (sch) out.push(sch.enabled || sch.trainedSeconds > 0 ? { key: 'school', v: trainedFigure(sch.trainedSeconds), k: sch.enabled ? 'trained this week' : 'trained, IMJ off' } : { key: 'school', v: 'off', k: 'IMJ', tone: 'quiet' });
   const k = v.keepAwake;
   out.push({ key: 'awake', v: k.on ? (k.held ? 'holding' : 'on') : 'off', k: 'keep awake', ...(k.on ? {} : { tone: 'quiet' as const }) });
   if (v.interactiveActive) out.push({ key: 'interactive', v: 'busy', k: 'your Claude Code, one city run', tone: 'warn' });

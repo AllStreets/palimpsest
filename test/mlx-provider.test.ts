@@ -78,16 +78,16 @@ test('with the school off no graduate is served, and a run cut off by the flip g
   const r = await run;
   assert.equal(r.ended, 'crashed');
   assert.equal(r.spendsAttempt, false, 'the firm keeps its attempt');
-  assert.equal(r.reason, 'the school is off');
+  assert.equal(r.reason, 'the Institute is off');
   assert.equal(serverState(), null);
 
   // a hired graduate's next call never starts the server again
-  await assert.rejects(ensureServer(GRAD_1), (err: Error) => err instanceof SchoolOff && err.message === 'the school is off');
-  await assert.rejects(complete(GRAD_1), /the school is off/);
+  await assert.rejects(ensureServer(GRAD_1), (err: Error) => err instanceof SchoolOff && err.message === 'the Institute is off');
+  await assert.rejects(complete(GRAD_1), /the Institute is off/);
   const w = await mlxProvider().work(workInput('run-off'));
   assert.equal(w.ended, 'crashed');
   assert.equal(w.spendsAttempt, false);
-  assert.equal(w.reason, 'the school is off');
+  assert.equal(w.reason, 'the Institute is off');
   assert.equal(spawned.length, 1, 'no server started after the flip');
 });
 
@@ -147,7 +147,7 @@ test('a heavy train waits for the calls in flight, stops the server and keeps it
 
   // while it runs: refused in plain words, nothing started
   assert.equal(heavyRunning(), 'a lora train');
-  await assert.rejects(ensureServer(GRAD_1), (err: Error) => err instanceof GraduatesDown && err.message === "The school's graduates are not served while a lora train runs");
+  await assert.rejects(ensureServer(GRAD_1), (err: Error) => err instanceof GraduatesDown && err.message === "The Institute's graduates are not served while a lora train runs");
   await assert.rejects(complete(GRAD_1), /not served while a lora train runs/);
   // a market run on a graduate: the model is unavailable, the job goes back to the board unspent
   const w = await mlxProvider().work(workInput('run-down'));
@@ -172,7 +172,7 @@ test('a run whose next turn finds a train holding the machine goes back to the b
     const r = await run;
     assert.equal(r.ended, 'crashed');
     assert.equal(r.spendsAttempt, false);
-    assert.equal(r.reason, "The school's graduates are not served while a voyage runs");
+    assert.equal(r.reason, "The Institute's graduates are not served while a voyage runs");
     assert.equal(bodies.length, 1, 'the first turn finished; the second never reached a server');
   } finally {
     giveBack();

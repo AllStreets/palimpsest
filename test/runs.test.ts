@@ -1797,7 +1797,7 @@ test('a slow fetch before bidding is cut short so the bid window stays whole', a
 
 // ---------------------------------------------------------------- a change that waits for a reviewer
 
-const WAIT_REASON = 'Every reviewer who could read the change was busy or paused. Agent g1 (beta): The school holds the local slot in its training window, so this local run waits its turn.';
+const WAIT_REASON = 'Every reviewer who could read the change was busy or paused. Agent g1 (beta): The Institute holds the local slot in its training window, so this local run waits its turn.';
 const passedTest: CheckResult = { name: 'test', status: 'pass', detail: 'node --test', durationMs: 1_000, logPath: null, testsRun: 2 };
 
 /** An inspection that stops before its review because every reviewer is busy for now, then passes once the review is taken up. */
@@ -1889,7 +1889,7 @@ test('a change that waited 24 hours for a reviewer ends inconclusive as before: 
     assert.equal(ended.stage, 'done');
     assert.equal(ended.scar, false);
     assert.match(ended.endedReason ?? '', /in 24 hours of waiting/);
-    assert.match(ended.endedReason ?? '', /school holds the local slot/);
+    assert.match(ended.endedReason ?? '', /Institute holds the local slot/);
     assert.doesNotMatch(ended.endedReason ?? '', /\u2014|--/);
     assert.equal(engineFault(ended), true, 'refunded as the engine\'s fault');
     assert.ok(ended.inspectionId);
@@ -1987,7 +1987,7 @@ test('with the real inspection, a change parked for a reviewer is reviewed from 
     await s.idle();
     const [r] = runsOf(j.id);
     assert.equal(r.stage, AWAITING_REVIEWER, r.endedReason ?? '');
-    assert.match(r.reviewWait?.reason ?? '', /school holds the local slot/);
+    assert.match(r.reviewWait?.reason ?? '', /Institute holds the local slot/);
     assert.ok(r.reviewWait!.checks.some((c) => c.name === 'test' && c.status === 'pass'));
     assert.ok(!r.reviewWait!.checks.some((c) => c.name === 'review'));
     assert.equal(entries().filter((e) => e.kind === 'inspection.done').length, 0);

@@ -380,7 +380,7 @@ async function settingsSteps(
   {
     // MLX says where the school's graduates stand (Phase 4 Task 32), never that it arrives later.
     const mlx = ((await sheet.locator('.prov[data-provider="mlx"]').textContent()) ?? '').trim();
-    check(/(graduates? of the school runs? on it|No graduate yet|Off while the school is off)/.test(mlx) && !/arrive/i.test(mlx), `MLX says where the school's graduates stand (${mlx.slice(0, 120)})`);
+    check(/(graduates? of the Institute runs? on it|No graduate yet|Off while the Institute is off)/.test(mlx) && !/arrive/i.test(mlx), `MLX says where the school's graduates stand (${mlx.slice(0, 120)})`);
   }
   const apiProv = sheet.locator('.prov[data-provider="anthropic-api"]');
   check(((await apiProv.locator('.prov-line').textContent()) ?? '').trim() === "Spends your API key's dollars, not your Claude plan.", 'the API key says whose dollars it spends');

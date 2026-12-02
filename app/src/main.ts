@@ -1330,7 +1330,7 @@ async function main(): Promise<void> {
   function describeTrip(trip: Trip, agent: Agent): string {
     const title = titleOf(trip.jobId);
     const place = placeOf(trip.to);
-    if (trip.reason === 'school') return 'to the university, a parent in the voyage';
+    if (trip.reason === 'school') return 'to the Institute, a parent in the voyage';
     if (trip.reason === 'home') return `home to ${firmViews.get(agent.firmId)?.name ?? place}`;
     if (trip.reason === 'bid') return title ? `to the exchange to bid on ${title}` : 'to the exchange to bid';
     if (trip.reason === 'inspect') return title ? `to ${place} to inspect ${title}` : `to ${place} to inspect`;

@@ -446,7 +446,7 @@ test('every reviewer turned away for a passing reason (the school holds the loca
     assert.equal(out.reviewerAgentId, null);
     assert.equal(reviewed.length, 0, 'no call went out');
     assert.ok(out.waitFor, 'the review can wait for a reviewer');
-    assert.match(out.waitFor!, /school holds the local slot/);
+    assert.match(out.waitFor!, /Institute holds the local slot/);
     assert.match(out.waitFor!, /usage reading/);
     assert.doesNotMatch(out.waitFor!, /\u2014|--/, 'plain words: no em dash, no double hyphen');
   } finally {

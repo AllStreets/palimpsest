@@ -2397,7 +2397,7 @@ function seedSchool(now: number, start: number, q: Queue): void {
       startedAt: iso(),
       endedAt: null,
       repo: info.repo,
-      reason: `Commissioned by ${firm('quickset')?.name ?? 'Quickset'}; it sails first on the school's next night`,
+      reason: `Commissioned by ${firm('quickset')?.name ?? 'Quickset'}; it sails first on the Institute's next night`,
       pausedAt: null,
       champion: null,
       vsLocal: [],

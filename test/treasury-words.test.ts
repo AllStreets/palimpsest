@@ -229,7 +229,7 @@ test('treasuryPinFigure and the stream', () => {
 });
 
 test('the words moved from the screen: the entry kinds and the city’s rows, cut short', () => {
-  assert.deepEqual(Object.values(voiceOf.CITY_ROWS), ['Reviews', 'Design checks', 'Audits', 'School calls', 'Training']);
+  assert.deepEqual(Object.values(voiceOf.CITY_ROWS), ['Reviews', 'Design checks', 'Audits', 'Institute calls', 'Training']);
   assert.equal(voiceOf.KIND_WORDS.judge, 'Design check');
 });
 

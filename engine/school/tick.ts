@@ -62,7 +62,7 @@ export const TRAIN_ORDER: readonly NetName[] = ['appraiser-pass', 'appraiser-cos
 /** How often the school looks at the clock and the gate. */
 export const TICK_MS = 10 * 60_000;
 /** The reason every live train is paused with when he turns the school off. */
-export const TURNED_OFF_REASON = 'the school was turned off';
+export const TURNED_OFF_REASON = 'the Institute was turned off';
 
 const HALF_DAY_MS = 12 * 60 * 60_000;
 
@@ -216,10 +216,10 @@ export function startSchool(o: SchoolOptions = {}): School {
 
   async function tick(nowIn?: number): Promise<TickResult> {
     const now = nowIn ?? Date.now();
-    if (stopped) return skip('the school tick is stopped');
+    if (stopped) return skip('the Institute tick is stopped');
     if (!getSettings().school.enabled) {
       if (!busy) letGo();
-      return skip('the school is off');
+      return skip('the Institute is off');
     }
     // The asks come first: they wait on no train and no gate, and an ask that fails never stops the retrain.
     let asked: Grant[] = [];

@@ -52,8 +52,8 @@ test('every run stage, check, job state and net appears in its diagram', () => {
   for (const k of f) if (k.startsWith('move:')) assert.ok(moves.has(k.slice(5)), `the floor diagram draws no move the code lacks (${k})`);
 
   const n = keysOf(school());
-  for (const net of NETS) assert.ok(n.has(`net:${net}`), `the school diagram draws the net ${net}`);
-  for (const k of AUTONOMY_CHAIN) assert.ok(n.has(`ledger:${k}`), `the school diagram draws ${k}`);
+  for (const net of NETS) assert.ok(n.has(`net:${net}`), `the Institute diagram draws the net ${net}`);
+  for (const k of AUTONOMY_CHAIN) assert.ok(n.has(`ledger:${k}`), `the Institute diagram draws ${k}`);
   for (const k of LEDGER_AUTONOMY_KINDS) assert.ok((AUTONOMY_CHAIN as readonly string[]).includes(k), `the autonomy chain draws the ledger kind ${k}`);
   for (const k of AUTONOMY_CHAIN) assert.ok((LEDGER_KINDS as readonly string[]).includes(k), `${k} is a ledger kind`);
 

@@ -354,7 +354,7 @@ test('the stop file mid-tick stops further acts', async () => {
   assert.equal(storedJob(p3.id)?.status, 'open');
   assert.equal(storedJob(p4.id)?.status, 'proposed');
   school(true);
-  assert.equal(await act(clock), 1, 'with the school back on, the next tick takes it');
+  assert.equal(await act(clock), 1, 'with the Institute back on, the next tick takes it');
   assert.equal(storedJob(p4.id)?.status, 'open');
 });
 
@@ -410,7 +410,7 @@ test('act does nothing with the school off', async () => {
   const s = startSchool({ intervalMs: 60 * 60_000, gate: async () => ({ kind: 'light', ok: false, reason: 'test', power: 'ac', powerMode: null, idleMin: null, inWindow: true, trainNowUntil: null, freeGB: null, thermal: 'nominal' }) });
   try {
     const r = await s.tick(clock);
-    assert.equal(r.reason, 'the school is off');
+    assert.equal(r.reason, 'the Institute is off');
     assert.equal(r.acted, 0);
     school(true);
     const again = await s.tick(clock);

@@ -494,7 +494,7 @@ test('school Claude spend in a voyage stops at the day\'s 30 credits', async () 
   assert.equal(view.status, 'paused');
   assert.match(view.reason ?? '', /credits a day/);
   const spent = schoolClaudeSpent(localDay(NOW), NOW + HOUR);
-  assert.ok(spent > 20 && spent <= getSettings().school.claudeCreditsPerDay, `the school spent ${spent} on Claude`);
+  assert.ok(spent > 20 && spent <= getSettings().school.claudeCreditsPerDay, `the Institute spent ${spent} on Claude`);
   const design = calls.filter((c) => c.model.startsWith('claude:'));
   assert.equal(design.length, 2, 'two designs, then the allowance refused the third');
   assert.ok(calls.filter((c) => !c.system.startsWith('You design agents')).every((c) => c.model.startsWith('ollama:')), 'the agents race on local models');
@@ -570,7 +570,7 @@ test('a voyage does not sail while another train runs, or with the school off', 
   backends();
   await fakeArena();
   patchSettings({ school: { ...getSettings().school, enabled: false } });
-  await assert.rejects(sailVoyage(ARENA, NOW), /school is off/);
+  await assert.rejects(sailVoyage(ARENA, NOW), /Institute is off/);
   patchSettings({ school: { ...getSettings().school, enabled: true } });
   gateOk = () => false;
   await assert.rejects(sailVoyage(ARENA, NOW), /on battery/);

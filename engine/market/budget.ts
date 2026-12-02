@@ -509,7 +509,7 @@ const schoolClaims = new Set<symbol>();
 
 const CLAIMED: Refusal = {
   ok: false,
-  reason: { reason: 'busy', detail: 'The school holds the local slot in its training window, so this local run waits its turn.' },
+  reason: { reason: 'busy', detail: 'The Institute holds the local slot in its training window, so this local run waits its turn.' },
 };
 
 /**
@@ -743,14 +743,14 @@ export function acquire(
 function schoolRefused(pool: Pool, estimate: number, c: Core, now: number): Refusal | null {
   if (pool !== 'claude') return null;
   if (interactiveActive(now)) {
-    return { ok: false, reason: { reason: 'busy', detail: 'You are using Claude, so the school waits and the one Claude slot stays the market\'s.' } };
+    return { ok: false, reason: { reason: 'busy', detail: 'You are using Claude, so the Institute waits and the one Claude slot stays the market\'s.' } };
   }
   const allowance = c.settings.school.claudeCreditsPerDay;
   const spent = schoolClaudeSpent(localDay(now), now) + reservedSchool('claude');
   if (spent + estimate > allowance + 1e-9) {
     return {
       ok: false,
-      reason: { reason: 'cap', detail: `The school has spent ${round(spent)} of its ${allowance} credits a day on Claude.` },
+      reason: { reason: 'cap', detail: `The Institute has spent ${round(spent)} of its ${allowance} credits a day on Claude.` },
     };
   }
   return null;
@@ -777,7 +777,7 @@ function acquireSchool(pool: Pool, estimate: number, now: number, c: Core, waitU
   }
   const busy: Refusal = {
     ok: false,
-    reason: { reason: 'busy', detail: pool === 'local' ? 'A market run holds the local model, so the school waits.' : `No ${pool} slot was free for the school.` },
+    reason: { reason: 'busy', detail: pool === 'local' ? 'A market run holds the local model, so the Institute waits.' : `No ${pool} slot was free for the Institute.` },
   };
   if (waitUntil === undefined || waitUntil <= now) return Promise.resolve(busy);
   return new Promise((resolve) => {
@@ -791,7 +791,7 @@ function acquireSchool(pool: Pool, estimate: number, now: number, c: Core, waitU
       timer: setTimeout(() => {
         const i = schoolQueues[pool].indexOf(w);
         if (i >= 0) schoolQueues[pool].splice(i, 1);
-        resolve({ ok: false, reason: { reason: 'busy', detail: `No ${pool} slot came free for the school before it stopped waiting.` } });
+        resolve({ ok: false, reason: { reason: 'busy', detail: `No ${pool} slot came free for the Institute before it stopped waiting.` } });
       }, waitUntil - now),
     };
     schoolQueues[pool].push(w);

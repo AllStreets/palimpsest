@@ -193,7 +193,7 @@ test("a suspended pair names his undo, or keeps the engine's sentence whole", ()
   assert.equal(grantState(pair({ kind: 'merge:normal', state: 'suspended', by: 'school', reason: 'he undid it' }), NOW), 'suspended: you undid a merge it made');
   const window = 'The master agreed with you on 44 of the last 50 merge:low decisions; autonomy needs 50 at 95%.';
   assert.equal(grantState(pair({ state: 'suspended', by: 'school', reason: window }), NOW), 'suspended: the master agreed with you on 44 of the last 50 low-tier merges; autonomy needs 50 at 95%');
-  assert.equal(grantState(pair({ state: 'suspended', by: 'school', reason: null }), NOW), 'suspended by the school');
+  assert.equal(grantState(pair({ state: 'suspended', by: 'school', reason: null }), NOW), 'suspended by the Institute');
 });
 
 test('each state offers only what the engine accepts, and Beagle is never offered a grant', () => {

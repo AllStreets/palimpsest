@@ -391,7 +391,7 @@ test("the daily report counts the school's calls and its training under the city
   const md = writeDailyReport(day);
   const credits = md.slice(md.indexOf('## Credits'), md.indexOf('## Halts'));
   assert.match(credits, /Model calls cost 8 credits/);
-  assert.match(credits, /3 on the school's model calls/);
+  assert.match(credits, /3 on the Institute's model calls/);
   assert.match(credits, /5 on training/);
   assert.match(credits, /\| mlx:grad-qwen-1 \| 5 \| local \|/);
   const data = latestReport()!.data;

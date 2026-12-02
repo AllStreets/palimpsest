@@ -713,7 +713,7 @@ test("award without a trusted appraiser equals Phase 2's choice on the bids fixt
   };
   await same('no school at all');
   schoolOn(true);
-  await same('the school on, no appraiser');
+  await same('the Institute on, no appraiser');
   installNet(longPlans(1), { trusted: false });
   await same('an appraiser that does not beat its baseline');
 });

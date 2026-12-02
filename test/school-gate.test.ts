@@ -233,7 +233,7 @@ test('19 GB free fails heavy', async () => {
   let g = await both(NIGHT);
   assert.equal(g.light.ok, true, String(g.light.reason));
   assert.equal(g.heavy.ok, false);
-  assert.equal(g.heavy.reason, 'only 19 GB free, the school needs 20');
+  assert.equal(g.heavy.reason, 'only 19 GB free, the Institute needs 20');
   mac.freeGB = 20;
   g = await both(NIGHT);
   assert.equal(g.heavy.ok, true, String(g.heavy.reason));
@@ -314,8 +314,8 @@ test('the stop file and school.enabled false fail both', async () => {
   rmSync(paths().stop);
   school({ enabled: false });
   g = await both(NIGHT);
-  assert.equal(g.light.reason, 'the school is off');
-  assert.equal(g.heavy.reason, 'the school is off');
+  assert.equal(g.light.reason, 'the Institute is off');
+  assert.equal(g.heavy.reason, 'the Institute is off');
 });
 
 test('probes are cached for 10 seconds', async () => {

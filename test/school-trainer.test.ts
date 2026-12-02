@@ -271,7 +271,7 @@ test('the school switched off where patchSettings never saw it pauses a live tra
   spawned[0].end(0);
   const r = await p;
   assert.equal(r.status, 'paused');
-  assert.equal(r.reason, 'the school is off');
+  assert.equal(r.reason, 'the Institute is off');
   assert.equal(trainRows().at(-1)?.kind, 'train.paused');
 });
 

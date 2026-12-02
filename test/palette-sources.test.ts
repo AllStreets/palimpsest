@@ -59,7 +59,7 @@ test('screens come from the router: every screen and the school sections but the
   const { api, ways, calls } = world();
   const screens = await paletteSources(api, ways).find((s) => s.kind === 'screen')!.read();
   assert.equal(screens.length, SCREENS.length + SCHOOL_SECTIONS.length - 1);
-  assert.deepEqual(screens.slice(0, SCREENS.length).map((e) => e.name), SCREENS.map((s) => s.name));
+  assert.deepEqual(screens.slice(0, SCREENS.length).map((e) => e.name), SCREENS.map((s) => (s.route === 'school' ? 'Institute for Machine Judgment' : s.name)));
   screens.find((e) => e.name === 'Treasury')!.go();
   screens.find((e) => e.name === 'Arenas')!.go();
   assert.deepEqual(calls, ['navigate treasury', 'navigate school arenas']);

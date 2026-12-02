@@ -312,7 +312,7 @@ export async function mayAct(kind: WorkKind, repo: string, jobId: string, now: n
  */
 function standing(kind: WorkKind, repo: string, now: number): { refused: string | null; repoRow: Repo | null; master: ReturnType<typeof masterState>['master'] } {
   const none = { repoRow: null, master: null };
-  if (!getSettings().school.enabled) return { ...none, refused: 'The school is off.' };
+  if (!getSettings().school.enabled) return { ...none, refused: 'The Institute is off.' };
   if (isBeagle(repo)) return { ...none, refused: `${BEAGLE_REPO} is never acted on while Palimpsest imports it.` };
 
   const g = grantOf(kind, repo);

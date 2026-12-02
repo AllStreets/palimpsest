@@ -13,7 +13,7 @@ test("the firm's estimate keeps Phase 2's words, and the appraiser's says it is 
   assert.equal(estimateHeaderTip([{}, { appraisalSource: 'firm' }]), FIRM_ESTIMATE);
   assert.equal(estimateHeaderTip([]), FIRM_ESTIMATE);
   assert.equal(estimateHeaderTip([{ appraisalSource: 'appraiser' }]), APPRAISER_ESTIMATE);
-  assert.match(APPRAISER_ESTIMATE, /school's appraiser/);
+  assert.match(APPRAISER_ESTIMATE, /Institute's appraiser/);
   assert.match(APPRAISER_ESTIMATE, /pass/);
   const mixed = estimateHeaderTip([{ appraisalSource: 'appraiser' }, { appraisalSource: 'firm' }]);
   assert.match(mixed, /appraiser/);

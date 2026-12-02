@@ -303,7 +303,7 @@ test('the fix job has its own source: the school never decides on it, and no gra
   assert.ok(!workKind(fix, null).startsWith('propose:'), 'never a proposal kind, so no propose grant reaches it');
   assert.equal(query({ kind: 'master.predicted', jobId: fix.id }).length, 0);
   acceptProposed(fix.id);
-  assert.equal(query({ kind: 'decision.resolved', jobId: fix.id }).length, 0, 'his accept is no decision the school learns');
+  assert.equal(query({ kind: 'decision.resolved', jobId: fix.id }).length, 0, 'his accept is no decision the Institute learns');
   // Nor may any merge grant merge its PR: he merges it himself.
   for (const kind of ['merge:high', 'propose:readme-gap'] as const) {
     const said = await mayAct(kind, FULL, fix.id);

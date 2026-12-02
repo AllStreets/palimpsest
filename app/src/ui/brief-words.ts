@@ -445,7 +445,7 @@ export function grantState(g: Grant, now: number = Date.now()): string {
     case 'granted':
       return `granted ${dayMonth(at)}, ${actedSince(g)} since`;
     case 'suspended': {
-      if (!g.reason) return 'suspended by the school';
+      if (!g.reason) return 'suspended by the Institute';
       if (g.reason.trim() === UNDO_REASON) return `suspended: ${g.kind.startsWith('propose:') ? 'you undid an accepted proposal' : 'you undid a merge it made'}`;
       return `suspended: ${lowerFirst(sayKinds(cleanText(g.reason, 400)).replace(/\.$/, ''))}`;
     }

@@ -303,15 +303,15 @@ describe('provider usage', () => {
   test("mlx says where the school's graduates stand, never that it arrives later", () => {
     let u = mlxUsage();
     assert.equal(u.status, 'off');
-    assert.equal(u.detail, "Off while the school is off. The school's graduates run on it, on this Mac");
+    assert.equal(u.detail, "Off while the Institute is off. The Institute's graduates run on it, on this Mac");
     patchSettings({ school: { ...getSettings().school, enabled: true } });
     u = mlxUsage();
     assert.equal(u.status, 'off');
-    assert.equal(u.detail, "No graduate yet. The school's graduates run on it, on this Mac");
+    assert.equal(u.detail, "No graduate yet. The Institute's graduates run on it, on this Mac");
     openDb().prepare('INSERT INTO graduates (id, json) VALUES (?, ?)').run('grad-x', '{}');
     u = mlxUsage();
     assert.equal(u.status, 'ready');
-    assert.equal(u.detail, 'One graduate of the school runs on it, on this Mac');
+    assert.equal(u.detail, 'One graduate of the Institute runs on it, on this Mac');
     assert.ok(!/arrive|later/i.test(JSON.stringify(u)));
   });
 

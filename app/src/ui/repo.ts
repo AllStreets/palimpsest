@@ -805,12 +805,12 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
   /** Why the school has asked nothing here, in the engine's terms (ruling 17). */
   function noAsk(r: Repo, v: SchoolView): string {
     if (isBeagle(r.fullName)) return `${r.fullName} is never asked about: Palimpsest imports it as a library.`;
-    if (!v.settings.enabled) return 'The school is off, so it asks for no autonomy here.';
-    if (!r.market) return 'Nothing asked. The school asks for autonomy only on a market-on repo, and the market here is off.';
+    if (!v.settings.enabled) return 'The Institute is off, so it asks for no autonomy here.';
+    if (!r.market) return 'Nothing asked. The Institute asks for autonomy only on a market-on repo, and the market here is off.';
     const missing = [r.checks?.test ? null : 'test', r.checks?.build ? null : 'build'].filter(Boolean);
-    if (missing.length) return `Nothing asked. The school asks for autonomy only on a repo with a test and a build command, and this one has no ${missing.join(' or ')} command.`;
+    if (missing.length) return `Nothing asked. The Institute asks for autonomy only on a repo with a test and a build command, and this one has no ${missing.join(' or ')} command.`;
     if (r.halted) return 'Nothing asked while the repo is halted.';
-    return 'Nothing asked yet. The school asks once the master has agreed with you on 50 decisions of a kind at 95%, and on its last ten here.';
+    return 'Nothing asked yet. The Institute asks once the master has agreed with you on 50 decisions of a kind at 95%, and on its last ten here.';
   }
 
   function fillAutonomy(r: Repo): void {
@@ -929,7 +929,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
       b.setAttribute('aria-checked', String(on));
       b.tabIndex = on ? 0 : -1;
     }
-    kindWhat.textContent = `${ARENA_KINDS.find(([k]) => k === arenaKind)?.[2] ?? ''}. The school races its graduates and voyages on it; its sealed tasks are held out of every training set.`.replace(/^./, (c) => c.toUpperCase());
+    kindWhat.textContent = `${ARENA_KINDS.find(([k]) => k === arenaKind)?.[2] ?? ''}. The Institute races its graduates and voyages on it; its sealed tasks are held out of every training set.`.replace(/^./, (c) => c.toUpperCase());
     const held = arenaHeld(r, v);
     // A build he asked for that the engine turned away as it started (a race begun meanwhile), newer than his ask.
     const refused = v.arenaRefusals.find((x) => x.repo === r.fullName && (!arenaAsked || Date.parse(x.at) >= arenaAsked.at - 2000));
@@ -939,7 +939,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
       buildWhy.textContent = `${held.replace(/\.?$/, '.')}`;
     } else {
       buildBtn.removeAttribute('aria-disabled');
-      buildWhy.textContent = arenaError || (pending ? `Asked ${ago(arenaAsked!.at)}: an arena ${ARENA_WORD[arenaAsked!.kind]} is being built. The school's page follows it.` : refused ? `Refused ${ago(Date.parse(refused.at))}: ${cleanText(refused.reason, 300).replace(/\.?$/, '.')}` : '');
+      buildWhy.textContent = arenaError || (pending ? `Asked ${ago(arenaAsked!.at)}: an arena ${ARENA_WORD[arenaAsked!.kind]} is being built. The Institute's page follows it.` : refused ? `Refused ${ago(Date.parse(refused.at))}: ${cleanText(refused.reason, 300).replace(/\.?$/, '.')}` : '');
     }
     buildRow.classList.toggle('held', held !== null);
     buildBtn.disabled = arenaBusy;

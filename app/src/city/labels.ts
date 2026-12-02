@@ -154,7 +154,7 @@ export function campusPlate(campus: { origin: { x: number; z: number }; anchors:
   return {
     key: 'campus',
     origin: { x: o.x, z: o.z },
-    name: 'School',
+    name: 'Institute for Machine Judgment',
     sub,
     at: (v) => v.copy(foot),
     ...(onActivate ? { onActivate } : {}),

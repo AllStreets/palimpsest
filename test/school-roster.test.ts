@@ -186,7 +186,7 @@ test('a commission is refused without an idle agent, a floor on the repo, a read
   floorOn('rook-1', REPO);
   assert.throws(() => commission('rook', 'arena-1', NOW), /idle agent/);
   patchSettings({ school: { ...getSettings().school, enabled: false } });
-  assert.throws(() => commission('quill', 'arena-1', NOW), /school is off/);
+  assert.throws(() => commission('quill', 'arena-1', NOW), /Institute is off/);
   assert.deepEqual(creditRows(), []);
   assert.deepEqual(voyages(), []);
 });
