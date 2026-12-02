@@ -489,7 +489,7 @@ export function updateRepoMarket(fullName: string, p: Partial<Pick<Repo, 'halted
 // ---------------------------------------------------------------- lessons
 
 /** A lesson is one short line; longer text is cut here. */
-export const LESSON_MAX = 300;
+export const LESSON_MAX = 240;
 /** The most lessons a repo keeps; past it the oldest go. */
 export const MAX_LESSONS = 20;
 
@@ -509,7 +509,14 @@ export function repoLessons(fullName: string): RepoLesson[] {
 
 /** The lessons' text alone, as the plan and work prompts read them. */
 export function lessonTexts(fullName: string): string[] {
-  return repoLessons(fullName).map((l) => l.text);
+  return lessonTextsOf(loadRepo(fullName));
+}
+
+/** A stored repo's lessons as text, each once, oldest first (the one reading bids.ts and the prompts share). */
+export function lessonTextsOf(repo: Pick<Repo, 'lessons'> | null | undefined): string[] {
+  const lessons = repo?.lessons;
+  if (!Array.isArray(lessons)) return [];
+  return [...new Set(lessons.map((l) => (typeof l?.text === 'string' ? l.text.trim() : '')).filter(Boolean))];
 }
 
 /**

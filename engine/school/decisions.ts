@@ -354,7 +354,7 @@ export function catchUpPredictions(now: number = Date.now()): Prediction[] {
   };
   try {
     const jobs = new Map(listJobs().map((j) => [j.id, j]));
-    for (const j of jobs.values()) if (j.status === 'proposed') tryOne(j, null);
+    for (const j of jobs.values()) if (j.status === 'proposed' && j.source !== 'deploy-fix') tryOne(j, null);
     for (const r of listRuns()) {
       const j = jobs.get(r.jobId);
       if (!j || j.status !== 'waiting' || r.stage !== 'waiting' || r.prNumber === null || r.outcome !== null || r.endedAt) continue;
@@ -575,6 +575,8 @@ function hear(type: string, data: unknown, at: number, suspend: Suspend): void {
     const j = d.job as Job | undefined;
     const from = d.from;
     if (!j || typeof j.id !== 'string' || from === j.status) return;
+    // His accept or dismissal of a deploy fix (Dec 1) is not a README or harness decision: the school never learns it.
+    if (from === 'proposed' && j.source === 'deploy-fix') return;
     if (from === 'proposed' && j.status === 'open') resolve(j, 'accept', at, { suspend });
     else if (j.status === 'withdrawn' && j.withdrawnBy === 'him') resolve(j, from === 'proposed' ? 'dismiss' : 'undo', at, { suspend });
     else if (j.status === 'merged' && from === 'waiting') {

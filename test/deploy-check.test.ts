@@ -9,14 +9,14 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 
-import { deployBuild, deployLesson, ignoredBy, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals } from '../engine/guild/deploy.js';
+import { deployBuild, deployLesson, ignoredBy, ignoreProblem, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals } from '../engine/guild/deploy.js';
 import { inspect } from '../engine/guild/inspect.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
 import { F1_LESSON } from '../engine/repos.js';
 import type { ReviewInput } from '../engine/market/provider.js';
 import type { CheckResult } from '../shared/types.js';
-import { addAgent, checks, makeRepo, makeRun, postJob, setUp, tearDown, workLease, write } from './guild-fixtures.js';
+import { addAgent, checks, git, makeRepo, makeRun, postJob, setUp, tearDown, workLease, write } from './guild-fixtures.js';
 
 let reviewed: ReviewInput[] = [];
 
@@ -35,7 +35,7 @@ beforeEach(() => {
 afterEach(tearDown);
 
 const byName = (cs: CheckResult[], name: string) => cs.find((c) => c.name === name);
-const PLAIN = /—|–|\s--\s|\p{Extended_Pictographic}/u;
+const PLAIN = /\u2014|\u2013|\s--\s|\p{Extended_Pictographic}/u;
 
 // ---------------------------------------------------------------- the reading
 
@@ -57,6 +57,29 @@ test('.vercelignore leaves out what gitignore would: folders at any depth, ancho
   assert.equal(ignoredBy('README.md', pats), '*.md');
   assert.equal(ignoredBy('KEEP.md', pats), null);
   assert.equal(ignoredBy('index.html', pats), null);
+});
+
+test('a negation never lets a file back in under a folder left out, as git reads it', () => {
+  assert.equal(ignoredBy('a/b', ['a/', '!a/b']), 'a/');
+  assert.equal(ignoredBy('a/b/c.js', ['a/**', '!a/b/c.js']), 'a/**', 'a/** leaves out the folder a/b itself');
+  assert.equal(ignoredBy('x.log', ['*.log', '!x.log']), null);
+  assert.equal(ignoredBy('src/a.test.js', ['**/*.test.js']), '**/*.test.js');
+  assert.equal(ignoredBy('docs/a/b/c.md', ['/docs/**/*.md']), '/docs/**/*.md');
+  assert.equal(ignoredBy('lib/x.js', ['{lib,tools}/']), '{lib,tools}/');
+});
+
+test('a hostile pattern cannot make the match slow: past 200 characters or 10 stars it is refused, and within the bounds it stays fast', () => {
+  const path = `${'a'.repeat(40)}/${'a'.repeat(39)}`;
+  // The pattern that took 2.6 s against this path as a backtracking regex.
+  assert.throws(() => ignoredBy(path, ['**a**a**a**a**a**a**a**a**b']), /holds 18 stars, more than the 10 the city reads/);
+  assert.equal(ignoreProblem([`${'x'.repeat(201)}`]), 'a .vercelignore pattern is 201 characters long, more than the 200 the city reads');
+  assert.match(ignoreProblem(['{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}']) ?? '', /more than 32 alternatives/);
+  assert.equal(ignoreProblem(['tools/', '*.md']), null);
+  const started = performance.now();
+  for (let i = 0; i < 200; i++) {
+    ignoredBy(`${'a'.repeat(100)}/${'a'.repeat(99)}/x`, ['*a*a*a*a*a*b', '**/a*a*a*a*b/**', `${'a?'.repeat(60)}`]);
+  }
+  assert.ok(performance.now() - started < 1000, `200 paths took ${Math.round(performance.now() - started)} ms`);
 });
 
 test('the build Vercel runs: vercel.json buildCommand first, else the lockfile manager running the build script, else nothing', () => {
@@ -87,10 +110,14 @@ test('a change touches the deploy through package.json scripts, vercel.json, .ve
 
 test("F1PixelCup's failure leaves exactly the lesson he wrote", () => {
   const pkg = JSON.stringify({ scripts: { build: 'node tools/build.js' } });
-  const lesson = deployLesson({ title: 'Add a baseline test and build harness', build: deployBuild(['package.json'], pkg, null), scripts: scriptsOf(pkg), ignore: parseIgnore('tools/\n') });
+  const lesson = deployLesson({ sha: 'e15e75e0000000000000000000000000000000ab', build: deployBuild(['package.json'], pkg, null), scripts: scriptsOf(pkg), ignore: parseIgnore('tools/\n') });
   assert.equal(lesson, F1_LESSON);
-  const general = deployLesson({ title: 'Make the menu faster.', build: null, scripts: {}, ignore: [] });
-  assert.match(general, /^The production deploy failed after Make the menu faster\. Before changing package\.json scripts/);
+  // The general lesson names the merge by its sha, never by a title an issue or a model wrote.
+  const general = deployLesson({ sha: 'e15e75e0000000000000000000000000000000ab', build: null, scripts: {}, ignore: [] });
+  assert.equal(general, 'The production deploy failed after the merge e15e75e. Before changing package.json scripts, vercel.json or .vercelignore, run the build Vercel runs on the files .vercelignore leaves in.');
+  // A folder whose name is not plain is not put in a lesson.
+  const odd = JSON.stringify({ scripts: { build: 'node ignore~all/build.js' } });
+  assert.match(deployLesson({ sha: 'e15e75e0000000000000000000000000000000ab', build: deployBuild(['package.json'], odd, null), scripts: scriptsOf(odd), ignore: ['ignore~all/'] }), /^The production deploy failed after the merge/);
   for (const l of [lesson, general]) assert.doesNotMatch(l, PLAIN);
 });
 
@@ -181,4 +208,42 @@ test('a change that does not touch how the repo builds gets no deploy check, nor
   } finally {
     lease.release();
   }
+});
+
+test('a .vercelignore past the bounds leaves the deploy check not judged, with a plain reason, and the inspection inconclusive', { timeout: 120_000 }, async () => {
+  const repo = f1Repo({ '.vercelignore': '**a**a**a**a**a**a**a**a**b\n' });
+  const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+  addAgent('rex', 'beta', 'claude:sonnet');
+  const job = postJob(['**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => {
+    write(dir, 'package.json', JSON.stringify({ name: 'f1', private: true, scripts: { build: 'node tools/build.js' } }, null, 2));
+    write(dir, 'tools/build.js', "console.log('built');\n");
+  });
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    const d = byName(insp.checks, 'deploy');
+    assert.equal(d?.status, 'fail');
+    assert.equal(d?.inconclusive, 'refused');
+    assert.equal(d?.detail, 'Not judged: a .vercelignore pattern holds 18 stars, more than the 10 the city reads.');
+    assert.ok(insp.inconclusive, 'the city could not judge it: no verdict against the firm');
+  } finally {
+    lease.release();
+  }
+});
+
+test('the deploy copy leaves a folder and a nested repo alone when .vercelignore names them', { timeout: 120_000 }, async () => {
+  const { dropIgnored } = await import('../engine/guild/inspect.js');
+  const { createShipDir } = await import('../engine/market/worktree.js');
+  const repo = f1Repo({ '.vercelignore': 'tools/\nvendor\n', 'tools/a.js': '1;\n' });
+  const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+  const job = postJob(['**']);
+  const { run } = await makeRun(repo, job, worker, (dir) => {
+    write(dir, 'app.js', '2;\n');
+    // A gitlink named vendor: a nested repo the copy must not try to remove as a file.
+    git(dir, 'update-index', '--add', '--cacheinfo', `160000,${git(dir, 'rev-parse', 'HEAD')},vendor`);
+  });
+  const dir = await createShipDir(repo, run.id, run.dir as string, run.branch, run.headSha as string, 'deploy');
+  const gone = await dropIgnored(dir);
+  assert.deepEqual(gone, ['tools/a.js']);
 });

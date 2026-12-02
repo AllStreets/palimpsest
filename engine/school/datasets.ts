@@ -292,6 +292,8 @@ function durabilityRows(now: number): Row[] {
   // A failed production deploy (Dec 1) broke the merge as surely as a revert.
   for (const e of query({ kind: ['merge.reverted', 'merge.followup', 'deploy.failed'] })) {
     const d = e.data as Data;
+    // A deploy already failing before the merge did not break it.
+    if (e.kind === 'deploy.failed' && d.blamed === false) continue;
     const runId = str(d.runId);
     const jobId = str(d.jobId);
     const [map, id] = runId ? [badByRun, runId] : [badByJob, jobId];
@@ -451,7 +453,8 @@ function finishedDays(now: number) {
 
 /** The work kind a proposal job is decided as (ruling 14's `workKind`). */
 function proposalKind(j: Job | undefined): WorkKind | null {
-  if (!j) return null;
+  // A deploy fix is no README or harness proposal: the master is never asked to teach on it.
+  if (!j || j.source === 'deploy-fix') return null;
   return j.source === 'harness' ? 'propose:harness' : 'propose:readme-gap';
 }
 

@@ -61,7 +61,7 @@ import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit, removeOwned } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
 import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
-import { deployBuild, deploysViaGitHub, ignoredBy, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
+import { deployBuild, deploysViaGitHub, ignoredBy, ignoreProblem, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -970,6 +970,10 @@ export async function deployPlan(dir: string, base: string, head: string, change
  * Removes from the scratch copy at `dir` every tracked file the head's
  * .vercelignore leaves out of an upload, as Vercel never sees them. Returns
  * the paths removed. A .vercelignore that is not a regular file is not read.
+ * A nested repo (a gitlink) and anything that is not a plain file or link
+ * are left as they are, and a file that cannot be removed is passed over.
+ * Throws when the patterns are past what the city reads (deploy.ts
+ * ignoreProblem) or git cannot list the files; the check is then not judged.
  */
 export async function dropIgnored(dir: string): Promise<string[]> {
   let text: string | null = null;
@@ -981,13 +985,26 @@ export async function dropIgnored(dir: string): Promise<string[]> {
   }
   const patterns = parseIgnore(text);
   if (!patterns.length) return [];
-  const ls = await engineGit(dir, ['ls-files', '-z']);
+  const problem = ignoreProblem(patterns);
+  if (problem) throw new Error(problem);
+  // With its mode, so a gitlink (160000) is known and left alone.
+  const ls = await engineGit(dir, ['ls-files', '-z', '-s']);
   if (ls.code !== 0) throw new Error(`git ls-files failed: ${ls.stderr.trim()}`);
   const gone: string[] = [];
-  for (const p of ls.stdout.split('\0').filter(Boolean)) {
-    if (!ignoredBy(p, patterns)) continue;
-    rmSync(join(dir, p), { force: true });
-    gone.push(p);
+  for (const entry of ls.stdout.split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t');
+    if (tab < 0) continue;
+    const mode = entry.slice(0, entry.indexOf(' '));
+    const p = entry.slice(tab + 1);
+    if (mode === '160000' || !ignoredBy(p, patterns)) continue;
+    try {
+      const st = lstatSync(join(dir, p));
+      if (!st.isFile() && !st.isSymbolicLink()) continue;
+      rmSync(join(dir, p), { force: true });
+      gone.push(p);
+    } catch {
+      // gone already, or not removable: the build runs on what is there
+    }
   }
   return gone;
 }
@@ -1033,6 +1050,23 @@ async function deployCheck(ctx: RunContext, run: Run, repo: Repo, plan: DeployPl
     return { ...check('deploy', 'fail', `The deploy check could not copy the change: ${err instanceof Error ? err.message : String(err)}`, Date.now() - started), inconclusive: 'refused' };
   }
   try {
+    return await deployBuildIn(ctx, dir, repo, plan, capMs, ictx, egress, started);
+  } catch (err) {
+    // The check never throws out of the inspection: a stop goes on up, anything else is the city's own failure, not judged.
+    if (ctx.signal.aborted) throw err;
+    return { ...check('deploy', 'fail', `Not judged: ${err instanceof Error ? err.message : String(err)}.`.replace(/\.\.$/, '.'), Date.now() - started), inconclusive: 'refused' };
+  } finally {
+    try {
+      removeOwned(dir);
+    } catch {
+      // a scratch copy left behind is replaced by the next inspection of this run
+    }
+  }
+}
+
+/** The deploy check's work in its scratch copy at `dir`: drop the ignored files, install, build. */
+async function deployBuildIn(ctx: RunContext, dir: string, repo: Repo, plan: DeployPlan, capMs: number, ictx: InspectContext, egress: Pick<Egress, 'setStage'> | undefined, started: number): Promise<CheckResult> {
+  {
     const gone = await dropIgnored(dir);
     const without = gone.length ? `without the ${gone.length} file${gone.length === 1 ? '' : 's'} .vercelignore leaves out (${fewPaths(gone)})` : 'with every file (.vercelignore leaves none out)';
     const dctx: RunContext = { ...ctx, dir };
@@ -1052,12 +1086,6 @@ async function deployCheck(ctx: RunContext, run: Run, repo: Repo, plan: DeployPl
     }
     if (r.status === 'fail') return r;
     return { ...r, detail: `Vercel's build passes: ${plan.build.command} (${from}) ran in a copy of the change ${without}.`.slice(0, 4000) };
-  } finally {
-    try {
-      removeOwned(dir);
-    } catch {
-      // a scratch copy left behind is replaced by the next inspection of this run
-    }
   }
 }
 

@@ -183,7 +183,12 @@ export interface SchoolSettings {
 // ---------------------------------------------------------------- the market
 
 export type Tier = 'low' | 'normal' | 'high';
-export type JobSource = 'issue' | 'manual' | 'harness' | 'proposal' | 'brief';
+/**
+ * Where a job came from. `deploy-fix` is the fix a failed production deploy
+ * proposes by itself (Dec 1): never a decision the school learns from or
+ * acts on, and not among the nets' source values (it encodes as no source).
+ */
+export type JobSource = 'issue' | 'manual' | 'harness' | 'proposal' | 'brief' | 'deploy-fix';
 export type JobStatus =
   | 'proposed'
   | 'open'

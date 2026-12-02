@@ -295,7 +295,7 @@ export async function verifiedChanges(repo: Repo, now: number, o: { check?: bool
     const detected = query({ kind: 'merge.detected', runId: r.id, last: true })[0]?.data as { mergedAt?: unknown } | undefined;
     const at = typeof detected?.mergedAt === 'string' ? detected.mergedAt : r.endedAt;
     if (!at || !ageOk(at, now)) continue;
-    if (query({ kind: ['merge.reverted', 'merge.followup', 'deploy.failed'], runId: r.id }).length) continue;
+    if (query({ kind: ['merge.reverted', 'merge.followup', 'deploy.failed'], runId: r.id }).some((e) => e.kind !== 'deploy.failed' || (e.data as { blamed?: unknown }).blamed !== false)) continue;
     const c = bySha.get(r.mergeSha);
     if (!c || revertedIn(all, c.sha, [])) continue;
     out.push(changeOf(c, 'city', `city:${r.jobId}`, at));

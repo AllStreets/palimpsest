@@ -581,9 +581,10 @@ export async function recentCommits(fullName: string, branch: string, since: str
 
 // ---------------------------------------------------------------- deployments (Dec 1)
 
-/** One GitHub deployment of a commit and its newest status, as Vercel's GitHub app writes them. */
+/** One GitHub deployment and its newest status, as Vercel's GitHub app writes them. */
 export interface DeployStatus {
   deploymentId: number;
+  sha: string;
   /** `Production` or `Preview` for Vercel (sometimes with the project's name after it). */
   environment: string;
   /** The newest status's state (`success`, `failure`, `error`, `pending`, `in_progress`, ...), or `pending` with none yet. */
@@ -596,8 +597,18 @@ export interface DeployStatus {
   creator: string | null;
 }
 
+/** A deployment as GitHub lists it, before its statuses are read. */
+export interface Deployment {
+  id: number;
+  sha: string;
+  environment: string;
+  createdAt: string;
+  creator: string | null;
+}
+
 interface DeploymentRow {
   id?: unknown;
+  sha?: unknown;
   environment?: unknown;
   created_at?: unknown;
   creator?: { login?: unknown } | null;
@@ -612,38 +623,76 @@ interface DeploymentStatusRow {
 }
 
 const text = (x: unknown): string => (typeof x === 'string' ? x : '');
+const SHA40 = /^[0-9a-f]{40}$/;
 
-/** The deployments GitHub records on commit `sha`, newest first, each with its newest status. */
-export async function deploymentStatuses(fullName: string, sha: string): Promise<DeployStatus[]> {
+/** The statuses a deployment ends in. */
+export const TERMINAL_STATES: ReadonlySet<string> = new Set(['success', 'failure', 'error']);
+
+/** A deployment Vercel's own GitHub app made (its creator is `vercel[bot]` or a login like it). */
+export function isVercelDeployment(d: { creator?: string | null }): boolean {
+  return /vercel/i.test(d.creator ?? '');
+}
+
+/** A Production deployment, as Vercel names its environment (`Production`, or `Production, a dash, then the project`). */
+export function isProduction(d: { environment: string }): boolean {
+  return /^production\b/i.test(d.environment.trim());
+}
+
+/** A Production deployment that Vercel made: the only kind the deploy watch reads. */
+export function isVercelProduction(d: { environment: string; creator?: string | null }): boolean {
+  return isProduction(d) && isVercelDeployment(d);
+}
+
+/** Deployments GitHub lists for the repo (on `sha` when given), newest first. One gh call. */
+export async function listDeployments(fullName: string, o: { sha?: string; perPage?: number } = {}): Promise<Deployment[]> {
   checkName(fullName);
-  if (!/^[0-9a-f]{40}$/.test(sha)) throw new GhError('other', `Bad commit sha ${JSON.stringify(sha)}`);
-  const list = await runGh(['api', `repos/${fullName}/deployments?sha=${sha}&per_page=20`]);
-  const rows = (JSON.parse(list.stdout || '[]') as DeploymentRow[]).filter((d) => typeof d.id === 'number');
-  const out: DeployStatus[] = [];
-  for (const d of rows.slice(0, 10)) {
-    const st = await runGh(['api', `repos/${fullName}/deployments/${d.id as number}/statuses?per_page=1`]);
-    const [newest] = JSON.parse(st.stdout || '[]') as DeploymentStatusRow[];
-    out.push({
-      deploymentId: d.id as number,
-      environment: text(d.environment),
-      state: newest ? text(newest.state) || 'pending' : 'pending',
-      description: newest ? text(newest.description) : '',
-      url: (newest && (text(newest.target_url) || text(newest.log_url) || text(newest.environment_url))) || null,
-      createdAt: text(d.created_at),
-      creator: text(d.creator?.login) || null,
-    });
-  }
-  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.deploymentId - a.deploymentId);
+  if (o.sha !== undefined && !SHA40.test(o.sha)) throw new GhError('other', `Bad commit sha ${JSON.stringify(o.sha)}`);
+  const per = Math.min(100, Math.max(1, o.perPage ?? 20));
+  const list = await runGh(['api', `repos/${fullName}/deployments?${o.sha ? `sha=${o.sha}&` : ''}per_page=${per}`]);
+  return (JSON.parse(list.stdout || '[]') as DeploymentRow[])
+    .filter((d) => typeof d.id === 'number')
+    .map((d) => ({ id: d.id as number, sha: text(d.sha), environment: text(d.environment), createdAt: text(d.created_at), creator: text(d.creator?.login) || null }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id);
 }
 
-/** A Vercel deployment as GitHub lists it: made by Vercel's app, or in Vercel's Production or Preview environment. */
-export function isVercelDeployment(d: { environment?: unknown; creator?: { login?: unknown } | null }): boolean {
-  return /vercel/i.test(text(d.creator?.login)) || /^(?:production|preview)(?:\b|$)/i.test(text(d.environment));
+/** A deployment's newest status. One gh call. */
+export async function deploymentStatus(fullName: string, d: Deployment): Promise<DeployStatus> {
+  checkName(fullName);
+  const st = await runGh(['api', `repos/${fullName}/deployments/${d.id}/statuses?per_page=1`]);
+  const [newest] = JSON.parse(st.stdout || '[]') as DeploymentStatusRow[];
+  return {
+    deploymentId: d.id,
+    sha: d.sha,
+    environment: d.environment,
+    state: newest ? text(newest.state) || 'pending' : 'pending',
+    description: newest ? text(newest.description) : '',
+    url: (newest && (text(newest.target_url) || text(newest.log_url) || text(newest.environment_url))) || null,
+    createdAt: d.createdAt,
+    creator: d.creator,
+  };
 }
 
-/** Whether GitHub lists any Vercel deployment on the repo (its newest few). Throws a GhError when gh cannot say. */
+/**
+ * The newest Vercel Production deployment of commit `sha` with its newest
+ * status, or null when there is none. The list is filtered before any status
+ * is read, and only the newest one's status is read: two gh calls at most.
+ */
+export async function latestProduction(fullName: string, sha: string): Promise<DeployStatus | null> {
+  const [d] = (await listDeployments(fullName, { sha })).filter(isVercelProduction);
+  return d ? deploymentStatus(fullName, d) : null;
+}
+
+/**
+ * The repo's newest Vercel Production deployment made before `before` (an
+ * ISO time) of a commit other than `except`, with its status, or null. The
+ * deploy before a merge, when its parent commit has none of its own.
+ */
+export async function productionBefore(fullName: string, before: string, except: string): Promise<DeployStatus | null> {
+  const [d] = (await listDeployments(fullName, { perPage: 30 })).filter((x) => isVercelProduction(x) && x.sha !== except && x.createdAt < before);
+  return d ? deploymentStatus(fullName, d) : null;
+}
+
+/** Whether GitHub lists any deployment Vercel made on the repo (its newest few). Throws a GhError when gh cannot say. */
 export async function hasVercelDeployments(fullName: string): Promise<boolean> {
-  checkName(fullName);
-  const list = await runGh(['api', `repos/${fullName}/deployments?per_page=10`]);
-  return (JSON.parse(list.stdout || '[]') as DeploymentRow[]).some(isVercelDeployment);
+  return (await listDeployments(fullName, { perPage: 10 })).some(isVercelDeployment);
 }

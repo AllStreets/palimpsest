@@ -23,7 +23,6 @@
  */
 import { posix } from 'node:path';
 
-import { globRegex } from '../../shared/market-rules.js';
 import { getRunner, realRunner } from '../exec.js';
 import { hasVercelDeployments } from '../github.js';
 import { onRealDataHome } from '../home.js';
@@ -77,37 +76,135 @@ export function parseIgnore(text: string | null): string[] {
     .filter((l) => l && !l.startsWith('#'));
 }
 
+/** The longest .vercelignore pattern the city reads, and the most `*` one may hold: past either, the deploy check is not judged. */
+export const MAX_PATTERN_CHARS = 200;
+export const MAX_PATTERN_STARS = 10;
+/** The most patterns a .vercelignore may hold. */
+export const MAX_PATTERNS = 500;
+/** The most alternatives `{a,b}` may make of one pattern. */
+const MAX_ALTERNATIVES = 32;
+
+/** Why a .vercelignore is past what the city reads, in plain words, or null when it is within bounds. */
+export function ignoreProblem(patterns: readonly string[]): string | null {
+  if (patterns.length > MAX_PATTERNS) return `.vercelignore has ${patterns.length} patterns, more than the ${MAX_PATTERNS} the city reads`;
+  for (const p of patterns) {
+    if (p.length > MAX_PATTERN_CHARS) return `a .vercelignore pattern is ${p.length} characters long, more than the ${MAX_PATTERN_CHARS} the city reads`;
+    const stars = (p.match(/\*/g) ?? []).length;
+    if (stars > MAX_PATTERN_STARS) return `a .vercelignore pattern holds ${stars} stars, more than the ${MAX_PATTERN_STARS} the city reads`;
+    if (expand(p).length > MAX_ALTERNATIVES) return `a .vercelignore pattern makes more than ${MAX_ALTERNATIVES} alternatives`;
+  }
+  return null;
+}
+
+/** A pattern's `{a,b}` alternatives, expanded; at most MAX_ALTERNATIVES + 1 (enough to tell it is too many). */
+function expand(p: string): string[] {
+  const open = p.indexOf('{');
+  const close = open < 0 ? -1 : p.indexOf('}', open);
+  if (open < 0 || close < 0) return [p];
+  const out: string[] = [];
+  for (const alt of p.slice(open + 1, close).split(',')) {
+    for (const rest of expand(p.slice(close + 1))) {
+      out.push(p.slice(0, open) + alt + rest);
+      if (out.length > MAX_ALTERNATIVES) return out;
+    }
+  }
+  return out;
+}
+
 /**
- * The pattern of `patterns` that leaves `path` out of the upload, as
- * gitignore reads it: a pattern with no slash but a trailing one matches a
+ * One path segment against one glob segment: `*` any run of characters,
+ * `?` one, anything else literal. The walk keeps one saved star and never
+ * backtracks past it, so it takes at most pattern times name steps.
+ */
+export function segMatch(pat: string, name: string): boolean {
+  const p = pat.replace(/\*{2,}/g, '*');
+  let i = 0;
+  let j = 0;
+  let star = -1;
+  let mark = 0;
+  while (j < name.length) {
+    if (i < p.length && (p[i] === '?' || p[i] === name[j])) {
+      i++;
+      j++;
+    } else if (i < p.length && p[i] === '*') {
+      star = i++;
+      mark = j;
+    } else if (star >= 0) {
+      i = star + 1;
+      j = ++mark;
+    } else return false;
+  }
+  while (i < p.length && p[i] === '*') i++;
+  return i === p.length;
+}
+
+/** Path segments against glob segments, where a `**` segment is any number of segments; memoised, so at most pattern times path segment matches. */
+function pathMatch(pat: string[], path: string[]): boolean {
+  const memo = new Map<number, boolean>();
+  const go = (i: number, j: number): boolean => {
+    const key = i * (path.length + 1) + j;
+    const had = memo.get(key);
+    if (had !== undefined) return had;
+    let r: boolean;
+    if (i === pat.length) r = j === path.length;
+    else if (pat[i] === '**') r = go(i + 1, j) || (j < path.length && go(i, j + 1));
+    else r = j < path.length && segMatch(pat[i], path[j]) && go(i + 1, j + 1);
+    memo.set(key, r);
+    return r;
+  };
+  return go(0, 0);
+}
+
+interface Rule {
+  raw: string;
+  negate: boolean;
+  dirOnly: boolean;
+  anchored: boolean;
+  alts: string[][];
+}
+
+function rule(raw: string): Rule | null {
+  const negate = raw.startsWith('!');
+  let pat = negate ? raw.slice(1) : raw;
+  const dirOnly = pat.endsWith('/');
+  pat = pat.replace(/\/+$/, '');
+  const anchored = pat.startsWith('/') || pat.includes('/');
+  pat = pat.replace(/^\/+/, '');
+  if (!pat) return null;
+  return { raw, negate, dirOnly, anchored, alts: expand(pat).map((a) => a.split('/').filter(Boolean)) };
+}
+
+function ruleMatches(r: Rule, segs: string[], isDir: boolean): boolean {
+  if (r.dirOnly && !isDir) return false;
+  return r.alts.some((a) => (r.anchored ? pathMatch(a, segs) : a.length === 1 && segMatch(a[0], segs[segs.length - 1])));
+}
+
+/**
+ * The pattern of `patterns` that leaves `path` out of the upload, as git
+ * reads a .gitignore: a pattern with no slash but a trailing one matches a
  * name at any depth; one with a slash is anchored at the root; a trailing
- * slash matches folders only, so it leaves out what is under them. A later
- * `!pattern` that matches lets the path back in. Null when nothing leaves it out.
+ * slash matches folders only. A later `!pattern` lets a path back in, but
+ * never one under a folder already left out (git cannot re-include it).
+ * Null when nothing leaves it out. Throws when the patterns are past the
+ * bounds ignoreProblem names, so a hostile file cannot make it slow.
  */
 export function ignoredBy(path: string, patterns: readonly string[]): string | null {
+  const problem = ignoreProblem(patterns);
+  if (problem) throw new Error(problem);
   const p = posix.normalize(path).replace(/^\.\//, '').replace(/\/+$/, '');
   if (!p || p === '.' || p.startsWith('../')) return null;
   const segs = p.split('/');
-  let hit: string | null = null;
-  for (const raw of patterns) {
-    const negate = raw.startsWith('!');
-    let pat = negate ? raw.slice(1) : raw;
-    const dirOnly = pat.endsWith('/');
-    pat = pat.replace(/\/+$/, '');
-    const anchored = pat.startsWith('/') || pat.includes('/');
-    pat = pat.replace(/^\/+/, '');
-    if (!pat) continue;
-    const re = globRegex(pat);
-    let matched = false;
-    // Each folder on the way down, then the path itself (a folder-only pattern never matches the file itself).
-    for (let k = 1; k <= segs.length && !matched; k++) {
-      if (dirOnly && k === segs.length) break;
-      const prefix = segs.slice(0, k).join('/');
-      matched = anchored ? re.test(prefix) : re.test(segs[k - 1]);
-    }
-    if (matched) hit = negate ? null : raw;
+  const rules = patterns.map(rule).filter((r): r is Rule => r !== null);
+  for (let k = 1; k <= segs.length; k++) {
+    const isDir = k < segs.length;
+    const here = segs.slice(0, k);
+    let hit: string | null = null;
+    for (const r of rules) if (ruleMatches(r, here, isDir)) hit = r.negate ? null : r.raw;
+    // A folder left out takes everything under it, whatever a later negation says.
+    if (isDir && hit) return hit;
+    if (!isDir) return hit;
   }
-  return hit;
+  return null;
 }
 
 // ---------------------------------------------------------------- the build Vercel runs
@@ -212,23 +309,30 @@ function sortKeys(o: Record<string, string>): Array<[string, string]> {
 
 // ---------------------------------------------------------------- the lesson a failed deploy leaves
 
+/** A path an agent-written build may name, safe to put in a lesson: letters, digits, `.`, `_` and `-` only. */
+const LESSON_WORD = /^[A-Za-z0-9._-]{1,60}$/;
+
 /**
  * The plain lesson a failed production deploy leaves on its repo. When the
  * build names a path .vercelignore leaves out, it says so in a line an agent
  * can follow ("Vercel runs any npm build script, and .vercelignore leaves
  * tools/ out: do not add a build script that needs tools/."); otherwise it
- * says to run the build Vercel runs before changing how the repo builds.
+ * says to run the build Vercel runs before changing how the repo builds,
+ * naming the merge by its short sha. No text from a job, an issue or a
+ * model reaches it: only a folder name that passes LESSON_WORD.
  */
-export function deployLesson(o: { title: string; build: DeployBuild | null; scripts: Record<string, string>; ignore: string[] }): string {
-  if (o.build) {
+export function deployLesson(o: { sha: string; build: DeployBuild | null; scripts: Record<string, string>; ignore: string[] }): string {
+  if (o.build && !ignoreProblem(o.ignore)) {
     for (const p of namedPaths(o.build.command, o.scripts)) {
       const pat = ignoredBy(p, o.ignore);
       if (!pat) continue;
-      const dir = p.includes('/') ? `${p.split('/')[0]}/` : p;
+      const top = p.split('/')[0];
+      if (!LESSON_WORD.test(top)) continue;
+      const dir = p.includes('/') ? `${top}/` : top;
       const lead = o.build.from === 'vercel.json' ? 'Vercel runs the buildCommand in vercel.json' : 'Vercel runs any npm build script';
       return `${lead}, and .vercelignore leaves ${dir} out: do not add a build script that needs ${dir}.`;
     }
   }
-  const title = o.title.replace(/\s+/g, ' ').trim().replace(/[.!?]+$/, '').slice(0, 120);
-  return `The production deploy failed after ${title}. Before changing package.json scripts, vercel.json or .vercelignore, run the build Vercel runs on the files .vercelignore leaves in.`;
+  const sha = /^[0-9a-f]{7,40}$/.test(o.sha) ? o.sha.slice(0, 7) : 'a city merge';
+  return `The production deploy failed after the merge ${sha}. Before changing package.json scripts, vercel.json or .vercelignore, run the build Vercel runs on the files .vercelignore leaves in.`;
 }

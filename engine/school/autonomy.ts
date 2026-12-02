@@ -448,6 +448,8 @@ function candidates(kind: WorkKind, repo: string): Candidate[] {
   const out: Candidate[] = [];
   if (kind.startsWith('propose:')) {
     for (const job of listJobs({ status: 'proposed' })) {
+      // A deploy fix (Dec 1) always waits for his click, whatever grant the repo holds.
+      if (job.source === 'deploy-fix') continue;
       if (job.repo !== repo || workKind(job, null) !== kind || actedBefore(job.id) || decided(itemKey(kind, job.id))) continue;
       out.push({ job, run: null });
     }

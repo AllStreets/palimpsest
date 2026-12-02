@@ -56,6 +56,7 @@ import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { query, record } from '../ledger.js';
+import { lessonTexts } from '../repos.js';
 import { appraise, appraiseCost } from '../school/hooks.js';
 import { getSettings } from '../settings.js';
 import { chargesItself } from './anthropic-api.js';
@@ -294,13 +295,6 @@ export function firmExamples(firmId: string, n: number): string[] {
     }
   }
   return out.reverse().slice(0, want);
-}
-
-/** The repo's lessons (Repo.lessons) as the plan reads them, oldest first. */
-function lessonTexts(fullName: string): string[] {
-  const row = openDb().prepare('SELECT json FROM repos WHERE full_name = ?').get(fullName) as { json: string } | undefined;
-  const lessons = row ? (JSON.parse(row.json) as Repo).lessons : undefined;
-  return Array.isArray(lessons) ? lessons.map((l) => l?.text).filter((t): t is string => typeof t === 'string' && t.length > 0) : [];
 }
 
 function repoSummary(fullName: string): string {

@@ -233,13 +233,19 @@ function makeJob(p: {
   };
 }
 
+/** A fix a failed deploy proposed (Dec 1): it always waits for his click, and no decision on it feeds the school. */
+export function isDeployFix(j: Pick<Job, 'source'>): boolean {
+  return j.source === 'deploy-fix';
+}
+
 function post(j: Job): Job {
   save(j);
   const kind = j.status === 'proposed' ? 'job.proposed' : 'job.posted';
   record(kind, { job: j });
   emit(kind, { job: j });
   // A proposal waits on his click: the master's guess is written down first (Phase 4 ruling 15), and never stops the post.
-  if (j.status === 'proposed') notePending(j, null);
+  // A deploy fix is never a decision the school learns from (isDeployFix).
+  if (j.status === 'proposed' && !isDeployFix(j)) notePending(j, null);
   return j;
 }
 
@@ -504,7 +510,7 @@ export function postDeployFix(input: DeployFixInput): Job {
   ].join('\n');
   return post(makeJob({
     repo: input.repo.fullName,
-    source: 'proposal',
+    source: 'deploy-fix',
     issue: null,
     url: null,
     title,

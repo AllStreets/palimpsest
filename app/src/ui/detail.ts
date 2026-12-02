@@ -617,6 +617,7 @@ function sentence(row: LedgerRow, names: Names): string {
     case 'job.posted': {
       const j = d.job ?? {};
       if (j.source === 'issue' && typeof j.issue === 'number') return `Posted from issue #${j.issue}.`;
+      if (j.source === 'deploy-fix') return 'Proposed by the city after a failed deploy.';
       return j.source === 'harness' ? 'Proposed by the city.' : 'Posted by you.';
     }
     case 'job.proposed':

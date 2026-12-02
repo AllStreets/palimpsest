@@ -11,7 +11,8 @@
  * - a fail: `inspection.done` `{ inspection: { jobId, passed: false } }`,
  *   `floor.scarred` `{ jobId, size? }`, or `run.ended` with outcome `failed` or `closed`.
  * - `merge.reverted` `{ jobId }`: a merge that did not last; so is
- *   `deploy.failed` `{ jobId }` (Dec 1), a merge whose production deploy failed.
+ *   `deploy.failed` `{ jobId, blamed }` (Dec 1), a merge whose production deploy
+ *   failed after one that passed (`blamed: false` counts for nothing).
  * A job's award resolves once, on the first outcome after it; a later award
  * of the same job (a retry) resolves again for whichever firm then holds it.
  * Size comes from the outcome's `size` (or its `floor.size`), else from the
@@ -107,7 +108,9 @@ export function resolvedBids(log: LedgerEntry[] = reputationLog()): Resolved[] {
       if (jobId && bid && typeof bid.firmId === 'string') holding.set(jobId, { bid, tier });
       continue;
     }
+    // A deploy that was failing before the merge (`blamed: false`) is no mark against it.
     if (e.kind === 'merge.reverted' || e.kind === 'deploy.failed') {
+      if (e.kind === 'deploy.failed' && (d as { blamed?: unknown }).blamed === false) continue;
       const merged = merges.get(str(d.jobId) ?? '');
       if (merged && !merged.reverted) {
         merged.reverted = true;
