@@ -51,6 +51,9 @@ let nextPr = 12;
 /** GitHub's check runs and commit statuses on a commit, as `--jq` prints them (tab-separated rows). */
 let ciRuns = '';
 let ciStatuses = '';
+/** main's latest commit on GitHub and its check runs; null: main cannot be read. */
+let mainTip: string | null = null;
+let mainRuns = '';
 /** Runs before a git command reaches real git (to move the stand-in remote under a push). */
 let beforeGit: ((args: string[]) => void) | null = null;
 /** Answers a git call in place of real git when it returns a result (GitHub refusing a push). */
@@ -68,6 +71,8 @@ const fakeGh: Runner = async (cmd, args, opts) => {
       const rows = prCommits.get(Number(pulls[1])) ?? [];
       return { stdout: rows.map((c) => `${c.sha}\t${c.author}\t${c.committer}\n`).join(''), stderr: '', code: 0 };
     }
+    if (args[0] === 'api' && args[1] === `repos/${FULL}/commits/main`) return mainTip ? { stdout: `${mainTip}\n`, stderr: '', code: 0 } : { stdout: '', stderr: 'HTTP 502', code: 1 };
+    if (args[0] === 'api' && mainTip && (args[1] ?? '').startsWith(`repos/${FULL}/commits/${mainTip}/check-runs`)) return { stdout: mainRuns, stderr: '', code: 0 };
     if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/check-runs/.test(args[1] ?? '')) return { stdout: ciRuns, stderr: '', code: 0 };
     if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/status$/.test(args[1] ?? '')) return { stdout: ciStatuses, stderr: '', code: 0 };
     if (args[0] === 'api' && args[1] === 'user') return { stdout: `${viewer}\n`, stderr: '', code: 0 };
@@ -105,6 +110,8 @@ beforeEach(() => {
   nextPr = 12;
   ciRuns = '';
   ciStatuses = '';
+  mainTip = null;
+  mainRuns = '';
   beforeGit = null;
   gitAnswer = null;
   mergeAnswer = () => ({ stdout: '', stderr: '', code: 0 });
@@ -1343,4 +1350,30 @@ test('a queued merge GitHub has put in its merge queue waits, and is not held', 
   assert.ok(merges().length >= 1);
   assert.equal(kinds('merge.held').length, 0, 'in flight on GitHub: it waits');
   assert.equal(storedJob(ready.job.id)?.status, 'waiting');
+});
+
+// SMADP PR #38 (Dec 2): a Makefile and README change, red only because main was already red (ruff I001, Playwright on ubuntu26.04).
+test('red checks that fail on main too do not block a push, and the run notes them', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  ciRuns = 'lint (ruff)\tcompleted\tfailure\ne2e (playwright)\tcompleted\tfailure\ntests\tcompleted\tsuccess\n';
+  mainTip = 'c'.repeat(40);
+  mainRuns = 'lint (ruff)\tcompleted\tfailure\ne2e (playwright)\tcompleted\tfailure\ntests\tcompleted\tsuccess\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.equal(out.outcome, 'merged');
+  assert.equal(kinds('pushed').length, 1);
+  const note = kinds('run.note').find((e) => e.data.runId === ready.run.id && /fails on main too/.test(String(e.data.note)));
+  assert.ok(note, 'the run says which checks fail on main too');
+  assert.match(String(note.data.note), /lint \(ruff\), e2e \(playwright\)/);
+  assert.doesNotMatch(String(note.data.note), /\u2014|--/);
+});
+
+test('a check that passes on main and fails on the change still blocks, and so does any red when main cannot be read', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  ciRuns = 'lint (ruff)\tcompleted\tfailure\ntests\tcompleted\tfailure\n';
+  mainTip = 'c'.repeat(40);
+  mainRuns = 'lint (ruff)\tcompleted\tfailure\ntests\tcompleted\tsuccess\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.equal(out.stage, 'waiting');
+  assert.equal(kinds('pushed').length, 0);
+  assert.match(String(kinds('merge.held')[0]?.data.why), /CI failed on [0-9a-f]{7} \(tests\)/);
 });

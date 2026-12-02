@@ -689,8 +689,9 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   if (pushGate) {
     expects = await expectsChecks(repo.fullName, base);
     const t = Date.now();
-    const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects });
+    const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects, branch: repo.defaultBranch });
     if (gate.verdict === 'hold') held = gate.why;
+    else if (gate.note) mainRed(r, repo, gate.note, log);
     else if (gate.verdict === 'wait' || expects) queue = true;
   }
   if (held) {
@@ -742,8 +743,9 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
     if (checkedTip && now === checkedTip) {
       // GitHub's checks once more, now the PR is open: red holds it, still running queues it.
       const t = Date.now();
-      const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects: false });
+      const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects: false, branch: repo.defaultBranch });
       if (gate.verdict === 'merge') {
+        if (gate.note) mainRed(r, repo, gate.note, log, pr);
         const merged = await mergeOwnPR(r, job, repo, pr, lines, log);
         if (merged) return merged;
       } else if (gate.verdict === 'wait') queueMerge(r, job, repo, pr, checkedTip, t, false);
@@ -767,6 +769,18 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
 }
 
 type Merged = Run;
+
+/**
+ * Notes, on the run his brief reads, the checks the city merged past because
+ * they fail on the base branch too (ci-gate.ts): not the change's, but his
+ * to know about. Once per run and set of checks.
+ */
+function mainRed(r: Run, repo: Repo, what: string, log: (t: string) => void, pr: { number: number; url: string } | null = null): void {
+  const note = plain(`merged past red checks that are not the change's: ${what}`);
+  if (query({ kind: 'run.note', runId: r.id }).some((e) => (e.data as { note?: unknown }).note === note)) return;
+  log(note);
+  record('run.note', { runId: r.id, jobId: r.jobId, repo: repo.fullName, note, ...(pr ? { pr: pr.number, prUrl: pr.url } : {}), at: iso() });
+}
 
 /** What gh says of a PR already in GitHub's merge queue. */
 const MERGE_QUEUED = /already (?:queued|enqueued|in the merge queue)|added to the merge queue|queued to merge/i;
@@ -815,9 +829,10 @@ async function tryQueuedMerge(r: Run, s: PRState, now: number): Promise<void> {
     log(note);
   };
   if (s.headRefOid !== r.headSha) return hold(`the head of PR #${q.pr} moved from the inspected ${r.headSha.slice(0, 7)}`);
-  const gate = await ciGate(r.repo, r.headSha, { since: q.since, now, expects: q.expects });
+  const gate = await ciGate(r.repo, r.headSha, { since: q.since, now, expects: q.expects, branch: repo.defaultBranch });
   if (gate.verdict === 'wait') return;
   if (gate.verdict === 'hold') return hold(gate.why ?? 'CI failed');
+  if (gate.note) mainRed(r, repo, gate.note, log, { number: q.pr, url: q.prUrl });
   const tip = await defaultTip(repo, log);
   if (tip !== q.checkedTip) return hold(`${repo.defaultBranch} moved since the checks ran`);
   const job = storedJob(r.jobId);
@@ -901,7 +916,8 @@ async function pushMode(
 
     // GitHub's checks on the change, read again after the recheck: red or still running, nothing is pushed.
     const t = Date.now();
-    const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects: false });
+    const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects: false, branch: def });
+    if (gate.verdict === 'merge' && gate.note) mainRed(r, repo, gate.note, log);
     if (gate.verdict === 'hold') return new Fallback(plain(gate.why ?? 'CI failed'), false, true);
     if (gate.verdict === 'wait') return new Fallback('its checks were still running on GitHub, so the city merges the PR once they pass', false, false, tip, true);
 

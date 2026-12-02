@@ -169,7 +169,8 @@ function inspectionOf(r: Run, over: Partial<Inspection> = {}): Inspection {
 function waitingPR(id: string, o: { tier?: Job['tier']; repo?: string; headSha?: string; run?: Partial<Run> } = {}): { job: Job; run: Run } {
   const repo = o.repo ?? FULL;
   const job = storeJobRow(`job-${id}`, { repo, tier: o.tier ?? 'normal', status: 'waiting', runId: `run-${id}`, title: `Add the ${id} widget` });
-  const run = storeRunRow(`run-${id}`, job.id, repo, { headSha: o.headSha ?? HEAD, startedAt: new Date(clock).toISOString(), ...o.run });
+  // Opened ten minutes ago: past the minutes a repo is given for its first checks to report (ci-gate.ts).
+  const run = storeRunRow(`run-${id}`, job.id, repo, { headSha: o.headSha ?? HEAD, startedAt: new Date(clock - 10 * 60_000).toISOString(), ...o.run });
   const insp = inspectionOf(run);
   registerPrediction(job, run, clock, insp);
   later();

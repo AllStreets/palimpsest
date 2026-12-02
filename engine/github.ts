@@ -498,6 +498,16 @@ const STATUS_FAILED = new Set(['failure', 'error']);
  * completed or a pending status is pending. Throws a GhError when GitHub
  * cannot be read: a caller that cannot read the checks never merges.
  */
+/** The latest commit of `branch` on GitHub, read with `gh api`. Throws a GhError when it cannot be read. */
+export async function branchTip(fullName: string, branch: string): Promise<string> {
+  checkName(fullName);
+  checkBranch(branch, BRANCH);
+  const r = await runGh(['api', `repos/${fullName}/commits/${branch}`, '--jq', '.sha']);
+  const sha = r.stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new GhError('other', `GitHub named no commit for ${branch}`);
+  return sha;
+}
+
 export async function headChecks(fullName: string, sha: string): Promise<HeadChecks> {
   checkName(fullName);
   if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new GhError('other', `Bad sha ${JSON.stringify(sha)}: expected 40 hex characters`);

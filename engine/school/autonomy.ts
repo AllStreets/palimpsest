@@ -419,7 +419,7 @@ async function check(kind: WorkKind, repo: string, jobId: string, now: number): 
     const opened = query({ kind: 'pr.opened', runId: run.id, last: true })[0];
     const since = Date.parse(opened?.at ?? run.startedAt);
     const expects = run.baseSha ? await expectsChecks(repo, run.baseSha) : true;
-    const gate = await ciGate(repo, run.headSha, { since: Number.isFinite(since) ? since : now, now, expects });
+    const gate = await ciGate(repo, run.headSha, { since: Number.isFinite(since) ? since : now, now, expects, branch: repoRow.defaultBranch });
     if (gate.verdict === 'hold') {
       const why = `${gate.why}; the PR waits for you`;
       record('merge.held', { runId: run.id, jobId, repo, pr: run.prNumber, prUrl: run.prUrl, why, at: new Date(now).toISOString() });
@@ -427,6 +427,13 @@ async function check(kind: WorkKind, repo: string, jobId: string, now: number): 
       return no(`${capital(why)}.`);
     }
     if (gate.verdict === 'wait') return no(`${capital(gate.why ?? 'its checks are still running')}; the city waits for them.`);
+    // Red checks that fail on main too are not the change's: the merge goes ahead, and his brief says which.
+    if (gate.note) {
+      const note = `merged past red checks that are not the change's: ${gate.note}`;
+      if (!query({ kind: 'run.note', runId: run.id }).some((e) => (e.data as { note?: unknown }).note === note)) {
+        record('run.note', { runId: run.id, jobId, repo, note, pr: run.prNumber, prUrl: run.prUrl, at: new Date(now).toISOString() });
+      }
+    }
     const moved = again();
     if (moved) return no(moved);
   }
