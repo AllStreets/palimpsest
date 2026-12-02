@@ -11,6 +11,7 @@ import { benched } from '../../shared/market-rules';
 import { setClusterCulling } from './city/batch';
 import { homeKey } from './city/camera';
 import { api } from './api';
+import { syncHealth } from './health-sync';
 import { coalesced } from './coalesce';
 import { bandKey, campusPlate, type Plate } from './city/labels';
 import { dropText } from './city/governor';
@@ -905,10 +906,7 @@ async function main(): Promise<void> {
   const settings = createSettings(document.body, { listen, onDismiss: toCity, onStopped: setStopped, drawn: () => ({ quality: city.quality(), drop: droppedAt }), city: osCity });
   // The job board on the screens' shell (stage 4 Task 6): each job in flight pinned over its floor in the city.
   const jobBoard = createJobs(document.body, { listen, onDismiss: toCity, city: osCity });
-  void api.health().then((h) => {
-    setStopped(h.stopped);
-    runhead.setDraining(h.draining === true);
-  }, () => {});
+  syncHealth(api.health, { setStopped, setDraining: (d) => runhead.setDraining(d) });
 
   // ---------------------------------------------------------------- the inspector
   const inspector = createInspector(document.body, {
@@ -1529,10 +1527,7 @@ async function main(): Promise<void> {
         takeRepos(list);
         place();
       }, () => {});
-      void api.health().then((h) => {
-        setStopped(h.stopped);
-        runhead.setDraining(h.draining === true);
-      }, () => {});
+      syncHealth(api.health, { setStopped, setDraining: (d) => runhead.setDraining(d) });
       refresh();
       readBoard();
       readLive();

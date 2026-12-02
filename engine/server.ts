@@ -351,6 +351,8 @@ function handleSse(req: IncomingMessage, res: ServerResponse, sseClients: Set<Se
     connection: 'keep-alive',
   });
   res.write(': connected\n\n');
+  // The state now, to this client alone: a drain a fresh engine cleared at startup sent nothing the app could hear.
+  writeSseEvent(res, { type: 'engine.drain', data: { draining: draining() } } as Event);
 
   const unsubscribe = subscribe((e) => writeSseEvent(res, e));
   const heartbeat = setInterval(() => {

@@ -136,6 +136,26 @@ test('POST /api/drain sets and clears the drain, and /api/health reports it', as
   }
 });
 
+test('a client that connects to the event stream is told the drain state at once, false on a fresh engine', async () => {
+  const server = await startServer({ port: 0, claudeSettingsPath: join(tempDir, 'claude-settings.json') });
+  const controller = new AbortController();
+  try {
+    const sse = await fetch(`http://127.0.0.1:${server.port}/api/events`, { signal: controller.signal });
+    const reader = sse.body!.getReader();
+    let buffer = '';
+    const deadline = Date.now() + 5000;
+    while (!buffer.includes('event: engine.drain') && Date.now() < deadline) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += new TextDecoder().decode(value);
+    }
+    assert.match(buffer, /event: engine\.drain\ndata: \{"draining":false\}/);
+  } finally {
+    controller.abort();
+    await server.close();
+  }
+});
+
 test('the restart script drains before it waits and clears the drain when it gives up', () => {
   const script = readFileSync(join(import.meta.dirname, '..', 'tools', 'restart-engine.sh'), 'utf8');
   const body = script.slice(script.indexOf('if [[ "${1:-}" != "--now" ]]'));
