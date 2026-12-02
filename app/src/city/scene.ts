@@ -265,6 +265,8 @@ export interface City {
   rideTower(key: string): RideFloor[] | null;
   /** The crew's hoist on the site at work on a repo's tower, in the world, or null when no crane stands there. */
   siteHoist(repo: string): { object: THREE.Object3D; height: number; setCar(y: number): void } | null;
+  /** Bumped whenever a tower or a job site may have been rebuilt (a floor laid, a site moved onto a new roof): the ride reads its tower again then. */
+  towerRevision(): number;
   /** Hands the camera to a scripted path (the ride) until a drag, a scroll, unscript() or the path's end; see camera.ts. */
   script(path: (dt: number) => ScriptPose | null, onRelease?: (why: 'user' | 'end') => void, focus?: 'ride' | 'tour'): void;
   unscript(): void;
@@ -934,9 +936,12 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
     yield;
     afterSwapLater();
   }
+  /** Bumped when towers are swapped in or the sites are placed again (ride.ts follows a tower that grew under it). */
+  let towerRev = 0;
   /** What follows any rebuild once it stands: the sites move onto new roofs, the searchlights and the dust find it, the shadow is redrawn. */
   /** In the frame of the swap: what draws the new pieces as the old drew (the searchlights' streak, a dark tower's dust). */
   function afterSwap(roots: THREE.Object3D[]): void {
+    towerRev++;
     // Only what was swapped in: the materials of what already stood were given the searchlights' streak and the dust
     // when it was swapped in itself (walking the whole district group is a frame's worth of work on its own).
     for (const r of roots) {
@@ -1262,6 +1267,7 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
   }
 
   function placeConstructions(): void {
+    towerRev++;
     const byRepo = new Map<string, SiteState>();
     for (const s of liveSites) {
       const had = byRepo.get(s.repo);
@@ -2464,6 +2470,7 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
     },
     following: () => people?.following() ?? null,
     rideTower,
+    towerRevision: () => towerRev,
     siteHoist(repo) {
       for (const { c, site } of constructions.values()) {
         if (site.repo !== repo) continue;
