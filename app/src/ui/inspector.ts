@@ -461,14 +461,14 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
     close.setAttribute('aria-label', 'Close the inspector');
     close.innerHTML = CLOSE_ICON;
     close.addEventListener('click', () => api.close());
-    const title = el('h2', 'insp-name', 'The University');
+    const title = el('h2', 'insp-name', 'Institute for Machine Judgment');
     title.id = 'insp-name';
     panel.setAttribute('aria-labelledby', title.id);
     const sections = campusSections(v, names);
     const facts = v.voyage ? (v.voyage.status === 'sailing' ? 'A voyage sails tonight' : 'A voyage, paused for the night') : 'Nothing sails tonight';
-    head.append(close, el('p', 'insp-owner', 'The school'), title, el('p', 'insp-facts', `${facts}; ${plural(v.nets.length, 'net')} trained, ${plural(v.graduates.length, 'graduate')}`));
+    head.append(close, el('p', 'insp-owner', 'IMJ'), title, el('p', 'insp-facts', `${facts}; ${plural(v.nets.length, 'net')} trained, ${plural(v.graduates.length, 'graduate')}`));
     const list = el('ol', 'insp-floors');
-    list.setAttribute('aria-label', 'The university: its voyage, nets and graduates');
+    list.setAttribute('aria-label', 'Institute for Machine Judgment: its voyage, nets and graduates');
     for (const sec of sections) {
       const h = el('li', `insp-era insp-${sec.key}`);
       h.append(el('span', 'insp-era-name', sec.heading), el('span', 'insp-era-count', sec.count));

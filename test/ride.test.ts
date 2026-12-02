@@ -322,3 +322,94 @@ test("the car's materials carry those colours, and its glass is too rough to fla
   for (const x of [m.glass, m.lamp, m.downlight, m.halo]) x.dispose();
   m.haloTex.dispose();
 });
+
+// ---------------------------------------------------------------- the lift grows with the tower
+
+import { makeHoist } from '../app/src/city/construction.js';
+import { rideTrack, type RideFloor, type SiteHoist } from '../app/src/city/ride.js';
+
+/** A root and `n` floors 4 m tall on it, as scene.ts hands them to the ride. */
+function towerOf(n: number): RideFloor[] {
+  const floors: RideFloor[] = [{ id: null, x: 0, z: 0, y0: 0, h: 12, half: 14, ry: 0 }];
+  for (let i = 0; i < n; i++) floors.push({ id: `r#f${i}`, x: 0, z: 0, y0: 12 + i * 4, h: 4, half: 9, ry: 0 });
+  return floors;
+}
+
+function fakeCity(floors: () => RideFloor[], hoist: () => SiteHoist | null, rev: () => number) {
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera();
+  camera.position.set(0, 30, 120);
+  return { scene, camera, rideTower: () => floors(), siteHoist: () => hoist(), towerRevision: () => rev() };
+}
+
+const railTopOf = (scene: THREE.Scene): number => {
+  const rail = scene.getObjectByName('ride:rail');
+  assert.ok(rail, 'the rail stands in the scene');
+  return new THREE.Box3().setFromObject(rail).max.y;
+};
+
+test('the glass car rail reaches the top of the tower, and again after a floor is laid under the ride', () => {
+  let floors = towerOf(5);
+  let rev = 1;
+  const city = fakeCity(() => floors, () => null, () => rev);
+  const track = rideTrack(city, 'r', null);
+  assert.ok(track);
+  assert.equal(track.rail.top, 32);
+  assert.ok(railTopOf(city.scene) >= 32 + 2.75, 'the rail stands a car over the roof');
+  // Nothing changed: nothing is read again or built again.
+  assert.equal(track.sync(), false);
+  const first = track.rig;
+  // Two floors laid: the city bumps its revision, and the rail is laid again to the new top on the same face.
+  floors = towerOf(7);
+  assert.equal(track.sync(), false, 'the tower is read again only when the city says it changed');
+  rev++;
+  assert.equal(track.sync(), true);
+  assert.equal(track.rail.top, 40);
+  assert.notEqual(track.rig, first, 'the car and rail are built again');
+  assert.equal(city.scene.children.filter((o) => o.name === 'ride').length, 1, 'the old rail is taken down');
+  assert.ok(railTopOf(city.scene) >= 40 + 2.75, `the rail reaches the new roof (${railTopOf(city.scene).toFixed(2)})`);
+  assert.equal(track.floors.filter((f) => f.id !== null).length, 7);
+  // A revision with the same tower lays nothing again.
+  rev++;
+  assert.equal(track.sync(), false);
+  track.dispose();
+  assert.equal(city.scene.getObjectByName('ride'), undefined);
+});
+
+test("the hoist ride follows the site's new hoist when the site is built again over a taller tower", () => {
+  let floors = towerOf(3);
+  let hoist: SiteHoist = makeHoist(30);
+  let rev = 0;
+  const city = fakeCity(() => floors, () => hoist, () => rev);
+  const track = rideTrack(city, 'r', 'r');
+  assert.ok(track);
+  assert.equal(track.hoist, hoist);
+  assert.equal(track.hoistTop, 30 - 2.4);
+  floors = towerOf(5);
+  hoist = makeHoist(38);
+  rev++;
+  assert.equal(track.sync(), true);
+  assert.equal(track.hoist, hoist, 'the ride rides the new hoist');
+  assert.equal(track.hoistTop, 38 - 2.4, 'its car climbs to the new top');
+  assert.equal(track.rail.top, 32);
+  track.dispose();
+});
+
+test('a hoist taken down under the ride hands it to a glass car on the tower, never a dead mast', () => {
+  const floors = towerOf(4);
+  let hoist: SiteHoist | null = makeHoist(34);
+  let rev = 0;
+  const city = fakeCity(() => floors, () => hoist, () => rev);
+  const track = rideTrack(city, 'r', 'r');
+  assert.ok(track && track.hoist && !track.rig);
+  // The crane is struck: the site has no hoist any more.
+  hoist = null;
+  rev++;
+  assert.equal(track.sync(), true);
+  assert.equal(track.hoist, null, 'the old hoist is let go');
+  assert.ok(track.rig, 'a glass car stands on the tower instead');
+  assert.equal(track.hoistTop, Infinity);
+  assert.ok(railTopOf(city.scene) >= 28 + 2.75, 'its rail reaches the roof');
+  track.dispose();
+  assert.equal(city.scene.getObjectByName('ride'), undefined);
+});

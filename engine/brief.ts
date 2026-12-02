@@ -25,8 +25,9 @@ import { latestAudit, listAudits } from './audit/store.js';
 import { emit } from './events.js';
 import { query, record, type LedgerEntry } from './ledger.js';
 import { treasury } from './market/budget.js';
+import { SIGN_IN_TITLE, signInNeeded } from './market/claude-auth.js';
 import { listFirms } from './market/firms.js';
-import { acceptProposed, dismissProposed, job as storedJob, listJobs, plain, redact, repost, setTier } from './market/jobs.js';
+import { acceptProposed, dismissProposed, job as storedJob, listJobs, plain, redact, repost, setTier, supersededList } from './market/jobs.js';
 import { listMilestones, weekTour } from './market/milestones.js';
 import { claimOf, latestReport, num, reportData, type ReportData } from './market/report.js';
 import { listRuns, resumeRepo } from './market/runs.js';
@@ -36,6 +37,7 @@ import { repoAcceptShare } from './school/datasets.js';
 import { agreement, predict } from './school/decisions.js';
 import { getSettings, patchSettings } from './settings.js';
 import { LOOKS } from '../shared/brief-actions.js';
+import { fixPRsNow } from './fix-prs.js';
 import { briefHandled, FINISHING } from '../shared/brief-rules.js';
 
 const DAY_MS = 24 * 3_600_000;
@@ -111,6 +113,10 @@ interface Draft {
   actions: BriefAction[];
   /** The numbers the sentence says, as fields (screens redesign Task 15). */
   figures?: BriefFigures | null;
+  /** A city PR he merged on GitHub (BriefItem.merged). */
+  merged?: { pr: number; at: string };
+  /** A fix PR closed on GitHub without a merge (BriefItem.closed). */
+  closed?: { pr: number; at: string };
 }
 
 function toItem(d: Draft): BriefItem {
@@ -126,6 +132,8 @@ function toItem(d: Draft): BriefItem {
     actions: d.actions,
     acted: null,
     figures: d.figures ?? null,
+    ...(d.merged ? { merged: d.merged } : {}),
+    ...(d.closed ? { closed: d.closed } : {}),
   };
 }
 
@@ -312,6 +320,11 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
     });
   }
   // From the state now: what waits on him.
+  // A dependency job's PR (Dec 2) names the Dependabot PRs he may close once it merges; the city never closes them.
+  const closes = (j: Job | null): string => {
+    const list = j ? supersededList(j) : null;
+    return list ? ` Merging this lets you close ${list}.` : '';
+  };
   const prs = listRuns().filter((r: Run) => r.stage === 'waiting' && r.outcome === null && r.prNumber);
   for (const r of prs.sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
     const j = storedJob(r.jobId);
@@ -320,11 +333,71 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
       kind: 'pr',
       repo: r.repo,
       title: j?.title ?? r.jobId,
-      text: `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)} waits for your review.`,
+      text: `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)} waits for your review.${closes(j)}`,
       at: r.startedAt,
       refs: { jobId: r.jobId, runId: r.id, firmId: r.firmId, ...(r.prUrl ? { prUrl: redact(r.prUrl) } : {}), ...(r.inspectionId ? { inspectionId: r.inspectionId } : {}) },
       actions: ['open-pr', 'diff', 'why'],
       figures: { kind: 'pr', pr: r.prNumber! },
+    });
+  }
+  // A city PR he merged on GitHub: once the engine has seen the merge (merge.detected, pollPRs) the run is no longer
+  // waiting, so the row leaves Waiting on you and stands under Handled today, under its own id, with the merge on it.
+  // The "Merged, and a firm was paid" row stays the night's news; this one is his part, done.
+  // A merge the city made on its own under a grant is the acted row's (below), not his.
+  const cityMerged = new Set(
+    query({ kind: 'autonomy.acted', from: since })
+      .map((e) => e.data as { kind?: unknown; jobId?: unknown })
+      .filter((d) => typeof d.kind === 'string' && d.kind.startsWith('merge:') && typeof d.jobId === 'string')
+      .map((d) => d.jobId as string),
+  );
+  for (const e of query({ kind: 'merge.detected', from: since })) {
+    const d = e.data as { jobId?: unknown; runId?: unknown; repo?: unknown; pr?: unknown; prUrl?: unknown; mergedAt?: unknown; byCity?: unknown };
+    if (d.byCity === true || typeof d.runId !== 'string' || typeof d.jobId !== 'string' || typeof d.pr !== 'number' || cityMerged.has(d.jobId)) continue;
+    const id = `pr:${d.runId}`;
+    if (drafts.some((x) => x.id === id)) continue;
+    const jobId = d.jobId;
+    const j = storedJob(jobId);
+    const r = listRuns({ jobId }).find((x) => x.id === d.runId) ?? null;
+    const repo = typeof d.repo === 'string' ? d.repo : (r?.repo ?? j?.repo ?? null);
+    const paid = drafts.find((x) => x.kind === 'merged' && x.refs?.jobId === jobId) ?? null;
+    const prUrl = typeof d.prUrl === 'string' ? d.prUrl : (r?.prUrl ?? null);
+    const at = typeof d.mergedAt === 'string' && Number.isFinite(Date.parse(d.mergedAt)) ? d.mergedAt : e.at;
+    drafts.push({
+      id,
+      kind: 'pr',
+      repo,
+      title: j?.title ?? jobId,
+      text: `You merged PR #${d.pr}${repo ? ` on ${repo}` : ''}${r?.firmId ? ` by ${firm(r.firmId)}` : ''}.${j && supersededList(j) ? ` You can close Dependabot's ${supersededList(j)} now.` : ''}`,
+      at,
+      refs: { jobId, runId: d.runId, ...(r?.firmId ? { firmId: r.firmId } : {}), ...(prUrl ? { prUrl: redact(prUrl) } : {}), ...(paid?.refs?.floorId ? { floorId: paid.refs.floorId } : j?.floorId ? { floorId: j.floorId } : {}) },
+      actions: [...(prUrl ? (['open-pr'] as const) : []), 'diff', ...(paid?.refs?.floorId || j?.floorId ? (['fly'] as const) : [])],
+      figures: { kind: 'pr', pr: d.pr },
+      merged: { pr: d.pr, at },
+    });
+  }
+  // Dec 1: the fix PRs his maintenance sessions opened outside the market (fix-prs.ts reads them), open ones waiting
+  // on him and the ones merged or closed in this window under Handled today. No firm's work: no job, no run, no firm.
+  for (const p of fixPRsNow()) {
+    const done = p.state === 'MERGED' ? p.mergedAt : p.state === 'CLOSED' ? p.closedAt : null;
+    if (p.state !== 'OPEN' && (!done || Date.parse(done) < Date.parse(since))) continue;
+    const url = /^https:\/\/github\.com\//.test(p.url) ? redact(p.url) : null;
+    drafts.push({
+      id: `fixpr:${p.repo}#${p.number}`,
+      kind: 'fix',
+      repo: p.repo,
+      title: p.title || `Fix PR #${p.number}`,
+      text:
+        p.state === 'MERGED'
+          ? `You merged fix PR #${p.number}, opened by a maintenance session outside the market.`
+          : p.state === 'CLOSED'
+            ? `Fix PR #${p.number}, opened by a maintenance session outside the market, was closed without a merge.`
+            : `Fix PR #${p.number} waits for your review. A maintenance session opened it outside the market; the city never merges it.`,
+      at: p.createdAt,
+      refs: url ? { prUrl: url } : {},
+      actions: [...(url ? (['open-pr', 'diff'] as const) : [])],
+      figures: { kind: 'pr', pr: p.number },
+      ...(p.state === 'MERGED' && done ? { merged: { pr: p.number, at: done } } : {}),
+      ...(p.state === 'CLOSED' && done ? { closed: { pr: p.number, at: done } } : {}),
     });
   }
   // Proposals waiting now, and the ones he already answered in this window (they keep their line, with his answer on it).
@@ -476,6 +549,19 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
     });
   }
 
+  // Claude could not sign in three times in half an hour: a real logout, which only he can fix (claude-auth.ts).
+  if (signInNeeded(now)) {
+    drafts.push({
+      id: 'signin',
+      kind: 'signin',
+      repo: null,
+      title: SIGN_IN_TITLE,
+      text: 'Claude could not sign in three times in half an hour, so the city holds Claude work and tries again every ten minutes. Local models carry on. Run claude in a terminal and sign in.',
+      at: iso(now),
+      actions: ['why'],
+    });
+  }
+
   // The week's tour, on a Monday morning: the week that just ended.
   let tour: Tour | null = null;
   if (new Date(now).getDay() === 1) {
@@ -515,6 +601,10 @@ const SECTION: Record<BriefItemKind, keyof Brief['sections']> = {
   autonomy: 'waiting',
   acted: 'overnight',
   graduate: 'city',
+  // Dec 1: a maintenance fix PR waits on him like the city's own.
+  fix: 'waiting',
+  // Dec 2: only he can sign Claude in again.
+  signin: 'waiting',
 };
 
 /** The stored report data of each day, newest written last. */
@@ -629,7 +719,8 @@ const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 function triage(sections: Brief['sections'], now: number): void {
   try {
     if (!getSettings().school.enabled) return;
-    const all = [...sections.waiting, ...sections.overnight, ...sections.recommendations, ...sections.city];
+    // A maintenance fix PR is never put to a net, nor counted in the positions it reads (school/datasets.ts leaves it out too).
+    const all = [...sections.waiting, ...sections.overnight, ...sections.recommendations, ...sections.city].filter((it) => it.kind !== 'fix');
     const position = new Map(all.map((it, i) => [it.id, i]));
     const d = new Date(now);
     const day = localDay(now);

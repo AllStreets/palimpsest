@@ -39,6 +39,15 @@
  * force-pushed; the only branches ever deleted are the city's own
  * `palimpsest/<jobId>`.
  *
+ * No merge the city makes by itself (push mode, its own PR on a protected
+ * main) goes ahead past red CI (ci-gate.ts): GitHub's check runs and commit
+ * statuses on the head are read first. Red holds the PR for him with a note,
+ * as a rejected push does (no merge, so no pay). Checks still running, or a
+ * repo with workflows whose checks may not have reported yet, open the PR
+ * and queue the merge (`merge.queued`); the PR poll merges it once they pass
+ * and main is still the tip the change was checked on, or holds it for him
+ * (`merge.held`) when they fail or are still running after 30 minutes.
+ *
  * The revert watch halts a repo whose city merge was reverted (self-halt),
  * and notes (never halting, never scarring) a fix of his that followed a
  * city merge into the files it touched (`merge.followup`, ruling 9).
@@ -62,10 +71,11 @@ import { mirrorDir, mirrorReadEnv, syncMirror } from '../mirror.js';
 import { earnedFloors, getRepo, layEarnedFloor, listRepos, removeEarnedFloor, updateEarnedFloor, updateRepoMarket } from '../repos.js';
 import { notePending, noteRevert } from '../school/hooks.js';
 import { bidById } from './bids.js';
+import { ciGate, expectsChecks } from './ci-gate.js';
 import type { Egress } from './egress.js';
 import { agent as storedAgent, agentTowerId } from './firms.js';
 import { installDeps as defaultInstallDeps, type InstallDeps, type RunContext } from './install.js';
-import { job as storedJob, publicSummary, transition } from './jobs.js';
+import { isDependencyJob, job as storedJob, publicSummary, supersededList, transition } from './jobs.js';
 import type { RunLogLine } from './provider.js';
 import { reapRun } from './reaper.js';
 import { eraFor } from './reputation.js';
@@ -73,8 +83,40 @@ import { finishWaitingRun, haltRepo, listRuns, liveRunIds, run as storedRun, upd
 import { SYSTEM_PATH } from './sandbox.js';
 import { createShipDir, engineGit, ENGINE_GIT_FLAGS } from './worktree.js';
 
-/** How often one waiting PR is asked about. */
-export const PR_POLL_MS = 5 * 60_000;
+/**
+ * How often one waiting PR is asked about: with the scheduler's 15 s tick (runs.ts TICK_MS), a PR he merges on
+ * GitHub is seen within a minute, so it leaves the Brief's Waiting on you while he is still looking. One `gh` call a
+ * PR each time, and only for the few PRs waiting on him.
+ */
+export const PR_POLL_MS = 45_000;
+/** At most this many PRs are asked about in one pass (one scheduler tick), the longest unasked first: 6 a tick is at most 1,440 calls an hour however many wait. */
+export const PR_POLL_PER_PASS = 6;
+/** A PR waiting longer than this (since its run started) is asked about only every PR_STALE_POLL_MS. */
+export const PR_STALE_AFTER_MS = 24 * 3_600_000;
+export const PR_STALE_POLL_MS = 5 * 60_000;
+
+/**
+ * The waiting PRs one pass asks about: those due (every PR_POLL_MS, or every PR_STALE_POLL_MS once a PR has waited
+ * more than a day), the longest unasked first, at most PR_POLL_PER_PASS of them. A merge is seen within about a
+ * minute while few PRs wait; sixty waiting PRs still share one pass in turn and none is starved.
+ */
+export function prsToPoll<T extends { id: string; startedAt: string }>(runs: ReadonlyArray<T>, last: ReadonlyMap<string, number>, now: number): T[] {
+  const asked = (r: T): number => last.get(r.id) ?? Number.NEGATIVE_INFINITY;
+  const due = runs.filter((r) => {
+    const since = Date.parse(r.startedAt);
+    const every = Number.isFinite(since) && now - since > PR_STALE_AFTER_MS ? PR_STALE_POLL_MS : PR_POLL_MS;
+    return now - asked(r) >= every;
+  });
+  // Never asked first, then by when each was last asked; among equals the newest run first, since a fresh PR is
+  // the one he most likely just merged.
+  due.sort((a, b) => {
+    const x = asked(a);
+    const y = asked(b);
+    if (x !== y) return x < y ? -1 : 1;
+    return (Date.parse(b.startedAt) || 0) - (Date.parse(a.startedAt) || 0);
+  });
+  return due.slice(0, PR_POLL_PER_PASS);
+}
 /** How often one repo with lit floors is read for reverts. */
 export const REVERT_WATCH_MS = 30 * 60_000;
 const PUSH_TIMEOUT_MS = 120_000;
@@ -447,18 +489,19 @@ function removeFloors(r: Run, jobId: string): void {
 /**
  * A failed inspection's scar (ruling 7): on the repo's tower only, never on
  * the agent's. Its id names the run, so a job that fails twice leaves two
- * scars and a later merge of it still lays its own floor.
+ * scars and a later merge of it still lays its own floor. A failed deploy
+ * after a merge (deploy-watch.ts) lays one the same way under its own id and title.
  */
-export function layScar(r: Run, job: Job, lines = 0): Floor {
+export function layScar(r: Run, job: Job, lines = 0, o: { id?: string; title?: string; refs?: string[]; url?: string | null } = {}): Floor {
   const towerId = repoTowerId(r.repo);
   const floor = floorOf(r, job, {
-    id: `${r.repo}#scar-${r.id}`,
+    id: o.id ?? `${r.repo}#scar-${r.id}`,
     kind: 'commits',
-    refs: [r.headSha ? r.headSha.slice(0, 7) : r.id],
-    url: null,
+    refs: o.refs ?? [r.headSha ? r.headSha.slice(0, 7) : r.id],
+    url: o.url ?? null,
     lines,
     state: 'scar',
-    title: `Failed inspection: ${job.title}`,
+    title: o.title ?? `Failed inspection: ${job.title}`,
   });
   const laid = earnedFloors(towerId).some((f) => f.id === floor.id) ? (updateEarnedFloor(floor.id, floor) as Floor) : layEarnedFloor(towerId, floor);
   record('floor.scarred', { jobId: job.id, runId: r.id, towerId, floor: laid, size: laid.size });
@@ -470,6 +513,16 @@ export function layScar(r: Run, job: Job, lines = 0): Floor {
 
 function cell(s: string): string {
   return publicSummary(s).replace(/\|/g, '\\|').slice(0, 160);
+}
+
+/**
+ * What a dependency job's PR says of Dependabot's (Dec 2): the PRs it
+ * supersedes, which the city never closes itself. Null for any other job.
+ */
+export function dependencyNote(job: Job): string | null {
+  const list = supersededList(job);
+  if (!list) return null;
+  return `Supersedes Dependabot's ${list} on this repo. The city does not close them: once this merges, close them yourself.`;
 }
 
 /** The PR body: the job, the bid's plan (quoted as data), the inspection table and where the ledger is. */
@@ -484,6 +537,7 @@ export function prBody(r: Run, job: Job, inspection: Inspection, note: string | 
   const rows = inspection.checks.map((c: CheckResult) => `| ${c.name} | ${c.status} | ${cell(c.detail)} |`);
   return [
     `Palimpsest job ${job.id}${job.issue ? `\n\nCloses #${job.issue}` : ''}`,
+    dependencyNote(job),
     note ? `Note: ${publicSummary(note)}` : null,
     '## Plan',
     planLines.length ? `The winning bid's plan, quoted as written:\n\n${planLines.join('\n')}` : 'No plan was recorded with the bid.',
@@ -512,6 +566,8 @@ class Fallback {
     readonly noteIt = false,
     /** The default branch's tip the merge was rechecked on, when there was one. */
     readonly tip: string | null = null,
+    /** GitHub's checks on the change were still running: the PR's merge is queued for the poll. */
+    readonly queue = false,
   ) {}
 }
 
@@ -620,10 +676,15 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   const hasChecks = !!checks?.test && !!checks?.build;
   const clean = inspection.pushable && canPush(inspection.checks);
   const claudeReview = claudeReviewed(inspection.reviewerModel);
-  const pushGate = repo.pushMode && clean && hasChecks && claudeReview;
+  // A major dependency update (Dec 2) may break what no check covers: push mode never merges one by itself.
+  const dep = storedJob(job.id) ?? job;
+  const majorDependency = isDependencyJob(dep) && dep.dependency?.bump !== 'patch' && dep.dependency?.bump !== 'minor';
+  const pushGate = repo.pushMode && clean && hasChecks && claudeReview && !majorDependency;
   let note: string | null = null;
   if (repo.pushMode && !pushGate) {
-    note = !hasChecks
+    note = majorDependency
+      ? 'a major dependency update is never merged by the city itself; this change goes up as a PR and waits for you'
+      : !hasChecks
       ? 'push mode waits for a test and a build command; this change goes up as a PR'
       : !clean
         ? 'the inspection was not clean enough to push; this change goes up as a PR'
@@ -636,16 +697,40 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   let mergeIt = false;
   // The default branch's tip the change was checked on: the inspection's base, or the tip push mode rechecked.
   let checkedTip: string | null = null;
-  if (pushGate && knownProtected(repo)) {
+  // A red PR is never merged by the city: GitHub's checks on the head come first (ci-gate.ts). Red holds
+  // the change for him; checks still running, or a repo whose checks may not have reported yet, queue it.
+  let queue = false;
+  let expects = false;
+  let held: string | null = null;
+  if (pushGate) {
+    expects = await expectsChecks(repo.fullName, base);
+    const t = Date.now();
+    const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects, branch: repo.defaultBranch });
+    if (gate.verdict === 'hold') held = gate.why;
+    else if (gate.note) mainRed(r, repo, gate.note, log);
+    else if (gate.verdict === 'wait' || expects) queue = true;
+  }
+  if (held) {
+    note = plain(`${held}; this change goes up as a PR and waits for you`);
+    log(note);
+    record('run.note', { runId: r.id, jobId: job.id, repo: repo.fullName, note, at: iso() });
+  } else if (queue) {
+    checkedTip = base;
+    note = 'the city merges this PR itself once its checks pass on GitHub';
+    log(note);
+  }
+  const go = pushGate && !held && !queue;
+  if (go && knownProtected(repo)) {
     mergeIt = true;
     checkedTip = base;
     note = `${repo.defaultBranch} is protected, so push mode opens a PR and merges it`;
     log(`${note} (found ${repo.protectedBranch?.at ?? 'earlier'})`);
-  } else if (pushGate) {
+  } else if (go) {
     const out = await pushMode(r, job, repo, url, lines, runLog, log, stop, signal, ctx);
     if (!(out instanceof Fallback)) return out;
     note = out.why;
     mergeIt = out.protectedMain;
+    queue = out.queue;
     checkedTip = out.tip;
     log(`${out.why}; this change goes up as a PR`);
     if (out.noteIt) record('run.note', { runId: r.id, jobId: job.id, repo: repo.fullName, note: plain(`${out.why}; this change goes up as a PR`), at: iso() });
@@ -663,14 +748,28 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   const at = iso();
   record('pr.opened', { runId: r.id, jobId: job.id, repo: repo.fullName, number: pr.number, url: pr.url, branch, headSha: head, at });
 
+  if (queue && checkedTip) queueMerge(r, job, repo, pr, checkedTip, Date.parse(at), expects);
+  // Held at ship time for red CI: final, so no later act (the school's self-merge) merges it.
+  if (held && note) record('merge.held', { runId: r.id, jobId: job.id, repo: repo.fullName, pr: pr.number, prUrl: pr.url, why: note, at: iso() });
   if (mergeIt) {
     stop();
     // The city merges only what was checked: the change on the tip the checks ran on. A main that moved
     // since makes a combination nobody tested, so that PR waits for him.
     const now = await defaultTip(repo, log);
     if (checkedTip && now === checkedTip) {
-      const merged = await mergeOwnPR(r, job, repo, pr, lines, log);
-      if (merged) return merged;
+      // GitHub's checks once more, now the PR is open: red holds it, still running queues it.
+      const t = Date.now();
+      const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects: false, branch: repo.defaultBranch });
+      if (gate.verdict === 'merge') {
+        if (gate.note) mainRed(r, repo, gate.note, log, pr);
+        const merged = await mergeOwnPR(r, job, repo, pr, lines, log);
+        if (merged) return merged;
+      } else if (gate.verdict === 'wait') queueMerge(r, job, repo, pr, checkedTip, t, false);
+      else {
+        const why = plain(`${gate.why}; the PR waits for you`);
+        log(why);
+        record('run.note', { runId: r.id, jobId: job.id, repo: repo.fullName, note: why, pr: pr.number, prUrl: pr.url, at: iso() });
+      }
     } else {
       const why = `${repo.defaultBranch} moved since the checks ran, so the change waits for you`;
       log(`${why} (checked on ${checkedTip?.slice(0, 7) ?? 'an unknown tip'}, now ${now?.slice(0, 7) ?? 'unreadable'})`);
@@ -686,6 +785,89 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
 }
 
 type Merged = Run;
+
+/**
+ * Notes, on the run his brief reads, the checks the city merged past because
+ * they fail on the base branch too (ci-gate.ts): not the change's, but his
+ * to know about. Once per run and set of checks.
+ */
+function mainRed(r: Run, repo: Repo, what: string, log: (t: string) => void, pr: { number: number; url: string } | null = null): void {
+  const note = plain(`merged past red checks that are not the change's: ${what}`);
+  if (query({ kind: 'run.note', runId: r.id }).some((e) => (e.data as { note?: unknown }).note === note)) return;
+  log(note);
+  record('run.note', { runId: r.id, jobId: r.jobId, repo: repo.fullName, note, ...(pr ? { pr: pr.number, prUrl: pr.url } : {}), at: iso() });
+}
+
+/** What gh says of a PR already in GitHub's merge queue. */
+const MERGE_QUEUED = /already (?:queued|enqueued|in the merge queue)|added to the merge queue|queued to merge/i;
+
+/** A merge the city queued for the PR poll: it waits for GitHub's checks on the PR. */
+interface QueuedMerge {
+  pr: number;
+  prUrl: string;
+  checkedTip: string;
+  expects: boolean;
+  since: number;
+}
+
+function queueMerge(r: Run, job: Job, repo: Repo, pr: { number: number; url: string }, checkedTip: string, since: number, expects: boolean): void {
+  record('merge.queued', { runId: r.id, jobId: job.id, repo: repo.fullName, pr: pr.number, prUrl: pr.url, headSha: r.headSha, checkedTip, expects, since, at: iso() });
+}
+
+/** The run's queued merge, when it has one that was neither held nor done. */
+function queuedMerge(r: Run): QueuedMerge | null {
+  const q = query({ kind: 'merge.queued', runId: r.id, last: true })[0];
+  if (!q) return null;
+  if (query({ kind: 'merge.held', runId: r.id }).some((h) => h.id > q.id)) return null;
+  const d = q.data as Partial<QueuedMerge>;
+  if (typeof d.pr !== 'number' || typeof d.checkedTip !== 'string' || typeof d.since !== 'number') return null;
+  return { pr: d.pr, prUrl: typeof d.prUrl === 'string' ? d.prUrl : '', checkedTip: d.checkedTip, expects: d.expects !== false, since: d.since };
+}
+
+/**
+ * A queued merge, at the PR poll: while GitHub's checks on the PR's head
+ * still run it waits; once they pass, and main is still the tip the change
+ * was checked on and the PR's head the inspected one, the city merges it
+ * (paid, never heard as his decision). Red checks, checks still running
+ * after 30 minutes, a moved main or head, or GitHub refusing the merge hold
+ * it for him with a note. Nothing while the repo is halted or the stop file
+ * is set.
+ */
+async function tryQueuedMerge(r: Run, s: PRState, now: number): Promise<void> {
+  const q = queuedMerge(r);
+  const repo = getRepo(r.repo);
+  if (!q || !repo || repo.halted || existsSync(paths().stop) || !r.headSha) return;
+  const log = (text: string) => fileLog(runRootOf(r))({ at: iso(), kind: 'engine', text: `[shipping] ${text}` });
+  const hold = (why: string) => {
+    const note = plain(`${why}; the PR waits for you`);
+    record('merge.held', { runId: r.id, jobId: r.jobId, repo: r.repo, pr: q.pr, prUrl: q.prUrl, why: note, at: iso(now) });
+    record('run.note', { runId: r.id, jobId: r.jobId, repo: r.repo, note, pr: q.pr, prUrl: q.prUrl, at: iso(now) });
+    log(note);
+  };
+  if (s.headRefOid !== r.headSha) return hold(`the head of PR #${q.pr} moved from the inspected ${r.headSha.slice(0, 7)}`);
+  const gate = await ciGate(r.repo, r.headSha, { since: q.since, now, expects: q.expects, branch: repo.defaultBranch });
+  if (gate.verdict === 'wait') return;
+  if (gate.verdict === 'hold') return hold(gate.why ?? 'CI failed');
+  if (gate.note) mainRed(r, repo, gate.note, log, { number: q.pr, url: q.prUrl });
+  const tip = await defaultTip(repo, log);
+  if (tip !== q.checkedTip) return hold(`${repo.defaultBranch} moved since the checks ran`);
+  const job = storedJob(r.jobId);
+  const subject = `${prTitle(job?.title ?? 'Palimpsest change')} (#${q.pr})`;
+  const body = `Palimpsest job ${r.jobId}, merged by the city once its checks passed.\n\nPalimpsest-Job: ${r.jobId}\n`;
+  let res: Awaited<ReturnType<typeof mergeCityPR>>;
+  try {
+    res = await mergeCityPR(r.repo, q.pr, r.headSha, { subject, body });
+  } catch (err) {
+    res = { merged: false, detail: errText(err) };
+  }
+  // GitHub took it into its merge queue: the merge is in flight, so it waits for the next poll.
+  if (!res.merged && MERGE_QUEUED.test(res.detail)) return;
+  if (!res.merged) return hold(`GitHub would not merge PR #${q.pr} by itself (${res.detail.replace(/\s*\(mergePullRequest\)\s*$/, '').replace(/^GraphQL:\s*/, '')})`);
+  const after = await prState(r.repo, q.pr);
+  if (after.state !== 'MERGED') return;
+  await merged(r, after, { style: res.style });
+  record('run.note', { runId: r.id, jobId: r.jobId, repo: r.repo, note: `merged PR #${q.pr} by itself once its checks passed`, pr: q.pr, prUrl: q.prUrl, at: iso() });
+}
 
 async function pushMode(
   r: Run,
@@ -727,7 +909,7 @@ async function pushMode(
     // The recheck: install (registries only), then the test and the build (nothing reachable), under the tool profile.
     await (ctx.reap ?? reapRun)(runRoot);
     stop();
-    wipeScratch(runRoot);
+    if (!wipeScratch(runRoot, log)) return new Fallback('the scratch folders could not be emptied before the recheck after the merge');
     const rctx: RunContext = { runId: r.id, runRoot, dir: ship, log: runLog, signal, side: 'head', ...(ctx.egress ? { egress: ctx.egress } : {}) };
     const install = await (ctx.installDeps ?? defaultInstallDeps)(rctx, repo);
     ctx.egress?.setStage('checks', []);
@@ -747,6 +929,13 @@ async function pushMode(
       await deleteCityBranch(ship, runRoot, url, `palimpsest/${job.id}`, log);
       throw new Error(`HEAD in the ship clone moved from the recorded merge ${mergeSha.slice(0, 7)} during the recheck: nothing is pushed.`);
     }
+
+    // GitHub's checks on the change, read again after the recheck: red or still running, nothing is pushed.
+    const t = Date.now();
+    const gate = await ciGate(repo.fullName, head, { since: t, now: t, expects: false, branch: def });
+    if (gate.verdict === 'merge' && gate.note) mainRed(r, repo, gate.note, log);
+    if (gate.verdict === 'hold') return new Fallback(plain(gate.why ?? 'CI failed'), false, true);
+    if (gate.verdict === 'wait') return new Fallback('its checks were still running on GitHub, so the city merges the PR once they pass', false, false, tip, true);
 
     stop();
     const res = await push(ship, runRoot, url, [`${mergeSha}:${target}`], [target]);
@@ -888,7 +1077,7 @@ async function hisCommitsOnTop(r: Run, s: PRState): Promise<string[] | null> {
   return his ? extra.map((c) => c.sha) : null;
 }
 
-async function merged(r0: Run, s: PRState): Promise<void> {
+async function merged(r0: Run, s: PRState, city: { style: 'squash' | 'merge' } | null = null): Promise<void> {
   let r = r0;
   const repo = getRepo(r.repo);
   const def = repo?.defaultBranch ?? 'main';
@@ -920,7 +1109,7 @@ async function merged(r0: Run, s: PRState): Promise<void> {
   }
   const at = s.mergedAt ?? iso();
   const floor = earnedFloors(repoTowerId(r.repo)).find((f) => f.id === repoFloorId(r.repo, r.jobId));
-  record('merge.detected', { jobId: r.jobId, runId: r.id, repo: r.repo, pr: r.prNumber, prUrl: r.prUrl, mergeSha, mergedAt: at, size: floor?.size ?? null, withHisChanges: his !== null, at: iso() });
+  record('merge.detected', { jobId: r.jobId, runId: r.id, repo: r.repo, pr: r.prNumber, prUrl: r.prUrl, mergeSha, mergedAt: at, size: floor?.size ?? null, withHisChanges: his !== null, ...(city ? { byCity: true, style: city.style } : {}), at: iso() });
   if (his) {
     record('run.note', { runId: r.id, jobId: r.jobId, repo: r.repo, note: `${HIS_CHANGES_NOTE}: ${his.length} commit${his.length === 1 ? '' : 's'} of his on top of ${r.headSha?.slice(0, 7)}`, pr: r.prNumber, prUrl: r.prUrl, headRefOid: s.headRefOid, commits: his, at: iso() });
   }
@@ -939,22 +1128,23 @@ function closed(r: Run): void {
 }
 
 /**
- * Asks GitHub about every run waiting on its PR, each at most every five
- * minutes: a merge records `merge.detected`, lights the floors and resolves
+ * Asks GitHub about every run waiting on its PR, each at most every PR_POLL_MS
+ * (45 s): a merge records `merge.detected`, lights the floors and resolves
  * the job (paid through `job.changed` to `merged`); a close removes the
  * waiting floors and closes the job, with no scar and no payment. A job
  * whose issue closed meanwhile is settled here too.
  */
 export async function pollPRs(now: number = Date.now()): Promise<void> {
   const live = new Set(liveRunIds());
-  for (const r of listRuns()) {
-    if (r.stage !== 'waiting' || r.outcome !== null || !r.prNumber || live.has(r.id)) continue;
-    if (now - (lastPoll.get(r.id) ?? -Infinity) < PR_POLL_MS) continue;
+  const waiting = listRuns().filter((r) => r.stage === 'waiting' && r.outcome === null && !!r.prNumber && !live.has(r.id));
+  for (const r of prsToPoll(waiting, lastPoll, now)) {
     lastPoll.set(r.id, now);
+    if (!r.prNumber) continue;
     try {
       const s = await prState(r.repo, r.prNumber);
       if (s.state === 'MERGED') await merged(r, s);
       else if (s.state === 'CLOSED') closed(r);
+      else await tryQueuedMerge(r, s, now);
     } catch (err) {
       console.warn(`palimpsest: could not read ${r.repo}#${r.prNumber}: ${errText(err)}`);
     }

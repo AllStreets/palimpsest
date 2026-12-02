@@ -394,7 +394,7 @@ function parentsOf(view: VoyageView) {
  * sealed answer.
  */
 export async function sailVoyage(arenaId: string, now: number): Promise<VoyageView> {
-  if (!getSettings().school.enabled) throw new VoyageRefused('The school is off');
+  if (!getSettings().school.enabled) throw new VoyageRefused('The Institute is off');
   if (sailing) throw new VoyageRefused(`A voyage is already sailing (on ${sailing.arena})`);
   if (liveTrains().length > 0) throw new VoyageRefused('A train is already running');
   const info = arenaInfo(arenaId);
@@ -404,7 +404,7 @@ export async function sailVoyage(arenaId: string, now: number): Promise<VoyageVi
   try {
     const g = await readGate('heavy', now);
     if (!g.ok) throw new VoyageRefused(g.reason ?? 'the gate closed');
-    if (!getSettings().school.enabled) throw new VoyageRefused('The school is off');
+    if (!getSettings().school.enabled) throw new VoyageRefused('The Institute is off');
     // a voyage is a heavy train: the graduates' server (ruling 26) ends its calls, stops, and stays down until it ends
     const giveBack = await takeMachine('a voyage');
     try {

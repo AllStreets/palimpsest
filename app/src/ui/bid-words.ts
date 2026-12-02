@@ -9,7 +9,7 @@ import { clock } from './time-words.js';
 /** The phrase under the "City's estimate" header for the firm's pass rate (Phase 2's words). */
 export const FIRM_ESTIMATE = "How often this firm's work of this size has passed";
 /** The phrase for the school's appraiser. */
-export const APPRAISER_ESTIMATE = "The school's appraiser: its estimate that this work will pass";
+export const APPRAISER_ESTIMATE = "The Institute's appraiser: its estimate that this work will pass";
 
 /** The source of a bid's estimate; a bid placed before Phase 4 carries none and is the firm's. */
 export function estimateSource(b: Pick<Bid, 'appraisalSource'>): 'firm' | 'appraiser' {

@@ -32,6 +32,7 @@ import type { Page, Request } from 'playwright';
 import { SAMPLE_USED } from '../engine/sample.js';
 import { LIVE_JOB_STATUSES, runsHoldingSlots } from '../shared/market-rules.js';
 import type { Job, TreasuryView } from '../shared/types.js';
+import { missingSeededDays } from './seeded-reports.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -89,7 +90,7 @@ const text = async (page: Page, sel: string): Promise<string> => ((await page.lo
 /** A firm's name as a hostile hand might set it (Review Focus 5): a bidi override and markup, to be shown only as text. */
 const HOSTILE = 'Quick\u202eset <img src=x onerror="window.__pwned=1">';
 
-export async function treasuryChecks(page: Page, check: Check, shots: string): Promise<void> {
+export async function treasuryChecks(page: Page, check: Check, shots: string, seededAt: number): Promise<void> {
   const before = page.viewportSize();
   await page.setViewportSize(SIZE);
   const { sampleReading } = await import('../engine/market/sample-economy.js');
@@ -237,7 +238,9 @@ export async function treasuryChecks(page: Page, check: Check, shots: string): P
     check(await within(page, 6000, async () => (await report.locator('.report-h1').count()) === 1), 'the latest daily report renders below');
     const days = t.reports;
     const dayRadio = (d: string) => sheet.locator(`.report-days .os-radio[data-value="${d}"]`);
-    check(days.length >= 3, `the economy wrote three reports (${days.join(', ')})`);
+    // The three days the seed wrote, from the seed's clock: a run that reaches here after midnight has a later today.
+    const missing = missingSeededDays(days, seededAt);
+    check(days.length >= 3 && missing.length === 0, `the economy wrote three reports (${days.join(', ')}${missing.length ? `; missing ${missing.join(', ')}` : ''})`);
     check((await sheet.locator('.report-days .os-radio[aria-checked="true"]').getAttribute('data-value')) === days[0], 'the latest day is picked');
     const waiting = report.locator('.report-sec[data-sec="waiting-on-you"]');
     check(/assay-kit/.test((await waiting.textContent()) ?? '') && /proposed job/i.test((await waiting.textContent()) ?? ''), `the proposed harness job waits on him (${((await waiting.textContent()) ?? '').slice(0, 160)})`);
@@ -254,6 +257,94 @@ export async function treasuryChecks(page: Page, check: Check, shots: string): P
     check(await within(page, 5000, async () => (await text(page, '.treasury .report-h1')) !== firstHead), `the day picker opens an earlier day (${await text(page, '.treasury .report-h1')})`);
     await dayRadio(days[1]).press('ArrowRight');
     check(await within(page, 5000, async () => (await sheet.locator('.report-days .os-radio[aria-checked="true"]').getAttribute('data-value')) === days[0]), 'and the arrow keys walk the days');
+
+    // ------------------------------------------------------------ many days: a strip inside the panel (Connor, Dec 1)
+    // His Treasury on Dec 1 had more days than the row could hold: the row stretched the panel past its edge, the
+    // newest off-screen. Here the engine's answer is padded to 10 days (newest first, as it sends them) in a
+    // narrower window, read only: nothing is written.
+    {
+      const many = [...days];
+      const step = 86_400_000;
+      let at = new Date(`${days[days.length - 1]}T12:00:00`).getTime();
+      while (many.length < 10) {
+        at -= step;
+        const d = new Date(at);
+        many.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
+      }
+      const latest = [...many].sort().at(-1)!;
+      await page.route('**/api/treasury', async (route) => {
+        const res = await route.fetch();
+        const json = (await res.json()) as TreasuryView;
+        await route.fulfill({ response: res, json: { ...json, reports: many } });
+      });
+      // The padded days have no report to read; each answers a one-line one, so no read fails.
+      await page.route('**/api/report/*', async (route) => {
+        const d = decodeURIComponent(new URL(route.request().url()).pathname.split('/').pop() ?? '');
+        if (days.includes(d)) return route.fallback();
+        await route.fulfill({ json: { day: d, markdown: `# Report for ${d}\n`, data: null } });
+      });
+      await page.setViewportSize({ width: 1000, height: 900 });
+      await go(page, '#/');
+      await go(page, '#/treasury');
+      const strip = sheet.locator('.report-days .os-radios-row');
+      const radios = sheet.locator('.report-days .os-radio');
+      await within(page, 6000, async () => (await radios.count()) >= 7);
+      await sheet.locator('.treasury-report').evaluate((sec) => {
+        const body = sec.closest('.sheet-body') as HTMLElement;
+        body.scrollTop += sec.getBoundingClientRect().top - body.getBoundingClientRect().top - 80;
+      });
+      await page.waitForTimeout(300);
+      const values = await radios.evaluateAll((bs) => bs.map((b) => (b as HTMLElement).dataset.value ?? ''));
+      check(values.length >= 7 && values.at(-1) === latest && values.join() === [...values].sort().join(), `with ${many.length} days the strip runs oldest to newest, the newest at the right end (${values.join(', ')})`);
+      check((await sheet.locator('.report-days .os-radio[aria-checked="true"]').getAttribute('data-value')) === latest, `it opens on the latest day, ${latest}`);
+      const sizes = async () =>
+        page.evaluate(() => {
+          const panel = document.querySelector('.sheet.treasury') as HTMLElement;
+          const body = panel.querySelector('.sheet-body') as HTMLElement;
+          const row = panel.querySelector('.report-days .os-radios-row') as HTMLElement;
+          const on = row.querySelector('.os-radio[aria-checked="true"]') as HTMLElement;
+          const r = row.getBoundingClientRect();
+          const b = on.getBoundingClientRect();
+          return {
+            panel: [panel.scrollWidth, panel.clientWidth],
+            body: [body.scrollWidth, body.clientWidth],
+            page: [document.documentElement.scrollWidth, document.documentElement.clientWidth],
+            strip: [row.scrollWidth, row.clientWidth, Math.round(row.scrollLeft)],
+            overflow: getComputedStyle(row).overflowX,
+            inView: b.left >= r.left - 1 && b.right <= r.right + 1,
+            // What stands past the panel's right edge, its frame aside: the echo set back 16px and the corner marks are drawn outside on purpose.
+            wide: [...panel.querySelectorAll('*')]
+              .filter((e) => !e.closest('.os-back, .os-marks') && e.getBoundingClientRect().right > panel.getBoundingClientRect().right + 0.5)
+              .slice(0, 6)
+              .map((e) => `${e.tagName.toLowerCase()}.${[...e.classList].join('.')}:${Math.round(e.getBoundingClientRect().right - panel.getBoundingClientRect().right)}`),
+          };
+        });
+      const s = await sizes();
+      check(s.wide.length === 0 && s.body[0] <= s.body[1] && s.panel[0] <= s.panel[1] + 16 && s.page[0] <= s.page[1], `the panel does not stretch: its scrollWidth is within its clientWidth, its frame's 16px echo aside (${JSON.stringify(s)})`);
+      check(s.overflow === 'auto' && s.strip[0] > s.strip[1], `the strip scrolls instead (${s.strip.join(' / ')}, overflow ${s.overflow})`);
+      check(s.inView && s.strip[2] > 0, `the picked latest day is scrolled into view (${JSON.stringify(s)})`);
+      // The keyboard: Home walks to the oldest day and the strip follows; End comes back to the latest.
+      await sheet.locator('.report-days .os-radio[aria-checked="true"]').press('Home');
+      await within(page, 3000, async () => (await sizes()).strip[2] === 0);
+      const home = await sizes();
+      check((await sheet.locator('.report-days .os-radio[aria-checked="true"]').getAttribute('data-value')) === values[0] && home.inView, `Home picks the oldest day shown and the strip scrolls it into view (${JSON.stringify(home.strip)})`);
+      await sheet.locator('.report-days .os-radio[aria-checked="true"]').press('End');
+      await within(page, 3000, async () => (await sizes()).inView && (await sizes()).strip[2] > 0);
+      const end = await sizes();
+      check((await sheet.locator('.report-days .os-radio[aria-checked="true"]').getAttribute('data-value')) === latest && end.inView, `End comes back to the latest and the strip follows (${JSON.stringify(end.strip)})`);
+      // The wheel: turned over the strip, it scrolls the strip sideways.
+      const box = (await strip.boundingBox())!;
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await page.mouse.wheel(0, -240);
+      const wheeled = await within(page, 2000, async () => (await sizes()).strip[2] < end.strip[2]);
+      check(wheeled, `a wheel over the strip scrolls it sideways (${end.strip[2]} to ${(await sizes()).strip[2]})`);
+      await page.unroute('**/api/treasury');
+      await page.unroute('**/api/report/*');
+      await page.setViewportSize(SIZE);
+      await go(page, '#/');
+      await go(page, '#/treasury');
+      await within(page, 6000, async () => (await sheet.locator('.report-days .os-radio').count()) === Math.min(days.length, 7));
+    }
 
     // ------------------------------------------------------------ a hostile firm name (Review Focus 5)
     const victim = wantPins.find((k) => k !== 'firm:quickset')?.slice(5) ?? 'quickset';

@@ -248,6 +248,8 @@ test('the full words the current screen still says', () => {
   assert.equal(sourceWords('issue'), 'from an issue');
   assert.equal(sourceWords('manual'), 'posted by you');
   assert.equal(sourceWords('proposal'), 'proposed by the city');
+  assert.equal(sourceWords('deploy-fix'), 'proposed by the city after a failed deploy');
+  assert.equal(sourceWords('dependency'), 'proposed by the city from Dependabot’s PRs');
   assert.equal(withdrawAsk(true), 'Withdraw it and stop the run?');
   assert.equal(withdrawAsk(false), 'Withdraw this job?');
   assert.equal(boardEmpty('hoshi/kumo'), 'Nothing on kumo today.');

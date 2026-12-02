@@ -30,6 +30,7 @@ import { getSettings, patchSettings } from '../engine/settings.js';
 import { CHECK_MS } from '../engine/guild/checks.js';
 import type { ArenaInfo, GateState, Repo } from '../shared/types.js';
 import { addAgent, checks, FULL, git, makeRepo, setUp, tearDown, tempDir } from './guild-fixtures.js';
+import { guardSpawner, killSpawned } from './spawn-guard.js';
 
 /** 03:00 local on 12 November 2026: inside the default window, unattended. */
 const NOW = new Date(2026, 10, 12, 3, 0).getTime();
@@ -74,8 +75,10 @@ const recording: Spawner = (cmd, args, opts) => {
   const s = { cmd, args, cwd: opts.cwd ?? '', env: { ...(opts.env ?? {}) } };
   spawns.push(s);
   onSpawn?.(s);
-  return realSpawner(cmd, args, opts);
+  return guarded(cmd, args, opts);
 };
+/** Grades run in their own process groups: guarded, so none outlives a teardown or this test process. */
+const guarded = guardSpawner(realSpawner);
 
 function gateState(ok: boolean): GateState {
   return { kind: 'heavy', ok, reason: null, power: 'ac', powerMode: 0, idleMin: 60, inWindow: true, trainNowUntil: null, freeGB: 300, thermal: 'nominal' };
@@ -102,6 +105,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  killSpawned();
   await arenas.releaseArenaViews?.();
   setRunner(realRunner);
   resetGateCache();

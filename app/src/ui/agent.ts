@@ -319,7 +319,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
         cls: 'school-grad',
         data: { school: 'graduate' },
         meta: [el('span', 'fp-meta-k', 'graduated'), el('span', 'fp-meta-when', shortDate(g.at)), el('span', 'fp-meta-when', `on ${cleanText(g.base, 80)}`)],
-        title: 'Its record in the school',
+        title: 'Its record in the Institute',
         href: placeHref('graduate', g.id),
         linkCls: 'agent-school-link',
         reads: [
@@ -333,7 +333,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
           para('agent-school-adapter', `Its LoRA ${cleanText(g.loraId, 40)}, trained on ${cleanText(g.base, 80)} on this Mac. ${graduatedLine(g, arenas)} Served as ${cleanText(g.model, 60)}, graduated ${longDate(g.at)}.`),
         ],
       };
-      return pageSection({ sec: 'school', cls: 'agent-school', name: 'Graduated from the school', count: shortDate(g.at), key: ['A graduate is a LoRA on a local base model, trained from changes that survived in your repos, that beat its base on a sealed race.'], rows: [row] }, open);
+      return pageSection({ sec: 'school', cls: 'agent-school', name: 'Graduated from the Institute', count: shortDate(g.at), key: ['A graduate is a LoRA on a local base model, trained from changes that survived in your repos, that beat its base on a sealed race.'], rows: [row] }, open);
     }
     const voyage = v!;
     const champ = voyage.champion;
@@ -348,7 +348,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
       why.push(para('agent-school-parents', `Bred from ${named.length > 1 ? `${named.slice(0, -1).join(', ')} and ${named.at(-1)}` : named[0]}.`));
     }
     for (const x of voyage.vsLocal ?? []) why.push(para('vslocal-row', `Against ${cleanText(x.name, 80)}: ${signed(x.diff)}, 95% interval ${signed(x.lo)} to ${signed(x.hi)}.`));
-    why.push(para('agent-school-claim', voyage.claim ? 'It beat every seeded local agent on an unspent sealed split, which is why the school put it on the roster. Claude agents are never raced.' : 'It makes no claim over the seeded local agents.'));
+    why.push(para('agent-school-claim', voyage.claim ? 'It beat every seeded local agent on an unspent sealed split, which is why the Institute put it on the roster. Claude agents are never raced.' : 'It makes no claim over the seeded local agents.'));
     const reads: Readout[] = [{ v: String(champ?.generation ?? voyage.generation), k: 'generation' }];
     if (voyage.sealed) reads.push({ v: fixed(voyage.sealed.value), k: 'sealed' });
     if (voyage.vsLocal?.length) reads.push({ v: `${voyage.vsLocal.filter((x) => x.lo > 0).length}/${voyage.vsLocal.length}`, k: 'local agents beaten' });
@@ -356,13 +356,13 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
       cls: 'school-bred',
       data: { school: 'bred' },
       meta: [el('span', 'fp-meta-k', 'bred'), el('span', 'fp-meta-when', voyage.claim ? 'claims its place' : 'no claim')],
-      title: 'Its voyage in the school',
+      title: 'Its voyage in the Institute',
       href: placeHref('voyage', voyage.id),
       linkCls: 'agent-school-link',
       reads,
       why,
     };
-    return pageSection({ sec: 'school', cls: 'agent-school', name: 'Bred by the school', count: `generation ${champ?.generation ?? voyage.generation}`, key: ['A voyage breeds agents on an arena: each generation raced on its tasks, its champion claiming only what it beat on the sealed tasks.'], rows: [row] }, open);
+    return pageSection({ sec: 'school', cls: 'agent-school', name: 'Bred by the Institute', count: `generation ${champ?.generation ?? voyage.generation}`, key: ['A voyage breeds agents on an arena: each generation raced on its tasks, its champion claiming only what it beat on the sealed tasks.'], rows: [row] }, open);
   }
 
   // ---------------------------------------------------------------- tower

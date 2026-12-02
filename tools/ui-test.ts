@@ -50,6 +50,7 @@ import { HAZE_VEIL_LUMA, hazeVeil } from './haze-veil.js';
 import { autonomyChecks, lineageChecks, schoolChecks, schoolEmptyChecks, schoolSettingsChecks } from './ui-test-school.js';
 import { jobBoardChecks } from './ui-test-jobs.js';
 import { auditChecks } from './ui-test-audit.js';
+import { moveChecks } from './ui-test-move.js';
 import { briefChecks, emptyMorningChecks } from './ui-test-brief.js';
 import { dropNoticeChecks, noticeChecks } from './ui-test-notices.js';
 import { brandChecks, everyScreenChecks, freedPlotChecks, reposChecks, screensHarness, settingsChecks, splashChecks } from './ui-test-screens.js';
@@ -315,6 +316,9 @@ async function kitFailureChecks(browser: Browser): Promise<void> {
 
 // ---------------------------------------------------------------- earned floors (Task 22)
 
+/** The clock earnedChecks seeded the economy with; the treasury's report check reads its days from it, not from the time it runs. */
+let economySeededAt = Date.now();
+
 /**
  * The sample economy laid over the sample city (engine/market/sample-economy.ts):
  * a tower with lit, waiting and scar floors over its bronze band, shot as
@@ -323,7 +327,8 @@ async function kitFailureChecks(browser: Browser): Promise<void> {
 async function earnedChecks(page: Page): Promise<void> {
   const { seedEconomy } = await import('../engine/market/sample-economy.js');
   // Lodestar's dark tower is held back from the daily tick's sale, so darkTowerChecks sees it dark and then sold live.
-  await seedEconomy(Date.now(), { holdSale: true });
+  economySeededAt = Date.now();
+  await seedEconomy(economySeededAt, { holdSale: true });
   await page.reload();
   await page.waitForFunction(() => (window as unknown as { __palimpsest?: { ready: boolean } }).__palimpsest?.ready === true, null, { timeout: 30_000 });
   await fullDensity(page);
@@ -4260,6 +4265,7 @@ async function plateChecks(page: Page): Promise<void> {
   const cx = city.reduce((a, d) => a + d.origin.x, 0) / city.length;
   const cz = city.reduce((a, d) => a + d.origin.z, 0) / city.length;
   const home = await debug(page, (d) => d.limits().home);
+  const campus = (await debug(page, (d) => d.campus())) !== null;
   for (const [name, eye, target] of [
     ['overview', [cx + BEARING.x * 900, 300, cz + BEARING.z * 900], [cx, 70, cz]],
     ['home', home.eye, home.target],
@@ -4316,7 +4322,24 @@ async function plateChecks(page: Page): Promise<void> {
     check(plates.length >= 3 && worstName >= PLATE_CONTRAST, `at ${name} every shown tower plate's name stands at least ${PLATE_CONTRAST}:1 against the bright tenth of the city behind it (${plates.length} plates, the least ${worstName.toFixed(2)})`);
     check(plates.length >= 3 && worstSub >= PLATE_CONTRAST, `at ${name} every shown tower plate's second line stands at least ${PLATE_CONTRAST}:1 against the bright tenth of the city behind it (the least ${worstSub.toFixed(2)})`);
     check(plates.length >= 3 && whole, `at ${name} every shown tower plate's name is whole on screen`);
+    // The school's campus has its plate too (Dec 1), counted in the contrast above whenever it shows.
+    if (campus) console.log(`info  the school's plate at ${name}: ${plates.some((p) => p.name.text === 'Institute for Machine Judgment') ? 'shown' : 'not shown from here'}`);
   }
+  if (!campus) return;
+  // The campus's plate: named School, its second line the school's own figures, and a click on it opens the school.
+  const school = (await page.evaluate(`(() => {
+    const p = [...document.querySelectorAll('.plates .plate')].find((e) => e.querySelector('.plate-name')?.textContent === 'Institute for Machine Judgment');
+    return p ? { sub: p.querySelector('.plate-sub')?.textContent ?? '', label: p.getAttribute('aria-label') ?? '', disabled: p.disabled } : null;
+  })()`)) as { sub: string; label: string; disabled: boolean } | null;
+  check(!!school && /^(No net trained yet|\d+ nets? trained(, \d+ trusted)?)(, \d+ graduates?)?$/.test(school.sub), `the campus has its plate, Institute for Machine Judgment, with the school's figures under it (${school ? school.sub : 'none'})`);
+  if (!school) return;
+  check(!school.disabled, 'the school plate can be clicked');
+  await page.evaluate(`[...document.querySelectorAll('.plates .plate')].find((e) => e.querySelector('.plate-name')?.textContent === 'Institute for Machine Judgment').click()`);
+  check((await debug(page, (x) => x.opened)) === '#/school', `the school plate opens the school (${await debug(page, (x) => x.opened)})`);
+  await page.evaluate(() => {
+    location.hash = '#/';
+  });
+  await page.waitForTimeout(600);
 }
 
 async function hazeChecks(page: Page): Promise<void> {
@@ -4724,6 +4747,7 @@ async function main(): Promise<void> {
     // UI_ONLY=hitches: no frame over 33 ms through a floor landing, hires, a re-clad, a disconnect, the ride, a follow and home (Task 13).
     // UI_ONLY=cull: the street and the court draw a quarter fewer triangles than round 0, home no more calls (Phase 5 Task 12).
     // UI_ONLY=perfpass: the home guard on both tiers and a step down to medium in the middle of a ride (Phase 5 Task 15).
+    // UI_ONLY=move: the arrow keys and W A S D, the palette keeping its keys, and the double-click's travel (city/locomotion.ts).
     // UI_ONLY=textures: the first city frame within 4 s over five cold loads, and SSIM 0.98 against the original textures (UI_TEXTURE_BASE) at four views (Task 14).
     const brandOnly = process.env.UI_ONLY === 'brand';
     const spireOnly = ['brief', 'jobs', 'firms', 'spire', 'revival', 'ribbon', 'tour', 'dossier', 'budget', 'campus', 'school', 'schoolscreen', 'autonomy', 'schoolsettings', 'lineage', 'street', 'people', 'traffic', 'close', 'haze', 'far', 'market', 'trees', 'lens', 'cull', 'hitches', 'textures', 'plates', 'perfpass', 'treasury', 'settings', 'detail', 'audit'].includes(process.env.UI_ONLY ?? '');
@@ -4735,6 +4759,9 @@ async function main(): Promise<void> {
       await page.reload();
       await page.waitForFunction(() => (window as unknown as { __palimpsest?: { ready: boolean } }).__palimpsest?.ready === true, null, { timeout: 30_000 });
       await everyScreenChecks(page, consoleErrors);
+    } else if (process.env.UI_ONLY === 'move' && ready) {
+      // The keys and the double-click alone (city/locomotion.ts), on the sample city.
+      await moveChecks(page, check, SHOTS);
     } else if (process.env.UI_ONLY === 'textures' && ready) {
       await textureChecks(browser, page);
     } else if (process.env.UI_ONLY === 'repos' && ready) {
@@ -4757,7 +4784,7 @@ async function main(): Promise<void> {
         await schoolChecks(page, check, SHOTS);
       } else if (process.env.UI_ONLY === 'treasury') {
         // The treasury and the daily report alone (screens redesign stage 5's rounds), on the sample economy.
-        await treasuryChecks(page, check, SHOTS);
+        await treasuryChecks(page, check, SHOTS, economySeededAt);
       } else if (process.env.UI_ONLY === 'lineage') {
         await lineageChecks(page, check, SHOTS);
       } else if (process.env.UI_ONLY === 'schoolsettings') {
@@ -4936,6 +4963,8 @@ async function main(): Promise<void> {
           () => (window as unknown as { __palimpsest: { lastPick: { repo: string } | null } }).__palimpsest.lastPick,
         );
         check(pick?.repo === SAMPLE[0].fullName, `clicking a plinth picks its district (got ${pick?.repo ?? 'nothing'})`);
+        // Moving by the keys and the double-click (city/locomotion.ts); it leaves the city plain, as it found it.
+        await moveChecks(page, check, SHOTS);
 
         await measureFps(page);
         check((await debug(page, (d) => d.quality())) === 'high', 'the city holds high quality at the default settings (no automatic drop)');
@@ -4965,7 +4994,7 @@ async function main(): Promise<void> {
         await firmChecks(page, check, SHOTS);
         await rideAgentChecks(page);
         // The treasury and the daily report (Task 39).
-        await treasuryChecks(page, check, SHOTS);
+        await treasuryChecks(page, check, SHOTS, economySeededAt);
         // The school screen, full (Phase 4 Task 30); its empty variant runs on the empty home at the end.
         await schoolChecks(page, check, SHOTS);
         // The school's settings and its spend in the treasury (Phase 4 Task 32): the refusals it provokes are 400s, excused.

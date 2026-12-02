@@ -19,10 +19,11 @@
  * as data (quote.ts), never as instructions.
  */
 import { claudeReviewed } from '../../shared/market-rules.js';
-import type { Agent, CheckResult, Job, ModelRef, Run } from '../../shared/types.js';
+import type { Agent, CheckResult, Job, ModelRef, ReviewVerdict, Run, SecondOpinion } from '../../shared/types.js';
 import { chargesItself } from '../market/anthropic-api.js';
+import { testResultLine } from '../market/claude.js';
 import { callPaused, charge, REVIEW_ESTIMATE, type Lease } from '../market/budget.js';
-import { firm as storedFirm, listAgents, listFirms } from '../market/firms.js';
+import { agent as storedAgent, firm as storedFirm, listAgents, listFirms } from '../market/firms.js';
 import type { Usage } from '../market/provider.js';
 import { providerFor } from '../market/providers.js';
 import { reputation, reputationLog } from '../market/reputation.js';
@@ -64,6 +65,8 @@ export function isTooLarge(err: unknown): boolean {
 }
 
 const ZERO: Usage = { weightedTokens: 0, seconds: 0, usd: 0, credits: 0 };
+
+export { testResultLine };
 
 /* ------------------------------------------------------------------ */
 /* Names the change relies on                                          */
@@ -124,13 +127,50 @@ function linesWith(diff: string, id: string): number {
   return addedLines(diff).filter((l) => re.test(l.text)).length;
 }
 
+/** HTTP header names: never a name the repository defines. */
+const HEADER_NAMES = new Set([
+  'accept-charset', 'accept-encoding', 'accept-language', 'accept-ranges', 'cache-control', 'content-disposition', 'content-encoding',
+  'content-language', 'content-length', 'content-security-policy', 'content-type', 'if-match', 'if-modified-since', 'if-none-match',
+  'last-modified', 'proxy-authorization', 'retry-after', 'set-cookie', 'transfer-encoding', 'user-agent', 'www-authenticate',
+]);
+const isHeader = (id: string) => /^x-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || HEADER_NAMES.has(id);
+
+/**
+ * The quoted ids of an added line that are string values, not names the
+ * code relies on: an HTTP header name ('x-ratelimit-reset'), the value set
+ * for a header ("User-Agent": "crucible-discovery"), and the members of a
+ * list or set literal none of whose ids the repository has (a vocabulary of
+ * new values, as crucible's GitHub topics {"awesome-lists", "curated-list"}).
+ * Wren Sparrow refused crucible's change on those four (Dec 2). A list
+ * beside an id the repository has is a roster, and stays checked.
+ */
+function stringValues(text: string, known: Set<string>): Set<string> {
+  const out = new Set<string>();
+  for (const id of quotedIds(text)) if (isHeader(id)) out.add(id);
+  for (const m of text.matchAll(/(['"`])([A-Za-z][A-Za-z0-9-]*)\1\s*:\s*(['"`])([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\3/g)) {
+    if (isHeader(m[2].toLowerCase())) out.add(m[4]);
+  }
+  for (const m of text.matchAll(/[[{]([^[\]{}]*)[\]}]/g)) {
+    const strings = [...m[1].matchAll(/(['"`])[^'"`]*\1/g)].length;
+    const ids = quotedIds(m[1]);
+    if (strings >= 2 && ids.length && !ids.some((id) => known.has(id))) ids.forEach((id) => out.add(id));
+  }
+  return out;
+}
+
 /**
  * Ids the diff quotes outside its tests that are neither anywhere in the
  * repository before the change (`known`) nor defined by the diff: carried
- * by one added line alone, the line that uses them.
+ * by one added line alone, the line that uses them. String values
+ * (stringValues) are not names and are never listed.
  */
 export function unfoundIds(diff: string, known: Set<string>): string[] {
-  const used = new Set(addedLines(diff).filter((l) => !TEST_FILE.test(l.file)).flatMap((l) => quotedIds(l.text)));
+  const used = new Set<string>();
+  for (const l of addedLines(diff)) {
+    if (TEST_FILE.test(l.file)) continue;
+    const values = stringValues(l.text, known);
+    for (const id of quotedIds(l.text)) if (!values.has(id)) used.add(id);
+  }
   return [...used].filter((id) => !known.has(id) && linesWith(diff, id) <= 1).sort();
 }
 
@@ -196,12 +236,22 @@ export function reviewerCandidates(run: Pick<Run, 'firmId'>): Agent[] {
 }
 
 /**
+ * The candidates a review may ask: every one, or for a second opinion on
+ * `second` (a refusal), only the Claude reviewers other than its author.
+ */
+function candidatesFor(run: Pick<Run, 'firmId'>, second?: ReviewVerdict | null): Agent[] {
+  const all = reviewerCandidates(run);
+  return second ? all.filter((a) => claudeReviewed(a.model) && a.id !== second.agentId) : all;
+}
+
+/**
  * The reviewers who could read a diff of `chars` characters, in the order a
  * review tries them: the candidates whose window holds it whole, Claude
- * reviewers first when `preferClaude` (a push-mode repo).
+ * reviewers first when `preferClaude` (a push-mode repo). For a second
+ * opinion on `second`, only the Claude reviewers other than its author.
  */
-export function reviewOrder(run: Pick<Run, 'firmId'>, chars: number, preferClaude = false): Agent[] {
-  const fitting = reviewerCandidates(run).filter((a) => chars <= reviewWindow(a.model));
+export function reviewOrder(run: Pick<Run, 'firmId'>, chars: number, preferClaude = false, second?: ReviewVerdict | null): Agent[] {
+  const fitting = candidatesFor(run, second).filter((a) => chars <= reviewWindow(a.model));
   return preferClaude ? [...fitting.filter((a) => claudeReviewed(a.model)), ...fitting.filter((a) => !claudeReviewed(a.model))] : fitting;
 }
 
@@ -239,6 +289,15 @@ const add = (a: Usage, b: Usage): Usage => ({
   credits: a.credits + b.credits,
 });
 
+/** What a review is handed besides the change: the names pre-check, push mode, the head checkout, and the refusal a second opinion is for. */
+export interface ReviewPre {
+  unfound?: Unfound[];
+  preferClaude?: boolean;
+  dir?: string;
+  /** A second opinion on this refusal: only a Claude reviewer other than its author is asked. */
+  second?: ReviewVerdict | null;
+}
+
 export interface ReviewOutcome {
   result: CheckResult;
   reviewerAgentId: string | null;
@@ -257,6 +316,10 @@ export interface ReviewOutcome {
    * window, a call that failed).
    */
   waitFor?: string;
+  /** Calls that went out to a reviewer and failed, when nobody's verdict came back. */
+  tried?: number;
+  /** With waitFor: the wait is for a Claude second opinion on this refusal. */
+  secondOpinion?: ReviewVerdict;
 }
 
 /** What the reviewer is told of a preexisting check that shows no new failures (inspect.ts compareTestCheck). */
@@ -287,7 +350,7 @@ export function checksForReviewer(checks: CheckResult[]): CheckResult[] {
  * `dir` is the head checkout the checks ran in, handed on for a reviewer
  * whose backend can read it (claude.ts).
  */
-export async function review(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: { unfound?: Unfound[]; preferClaude?: boolean; dir?: string } = {}): Promise<ReviewOutcome> {
+export async function review(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: ReviewPre = {}): Promise<ReviewOutcome> {
   const started = Date.now();
   const unfound = (pre.unfound ?? []).slice(0, MAX_UNFOUND);
   // The engine's own findings stand in the verdict whatever the reviewer answers.
@@ -298,8 +361,8 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   let tries = 0;
   let tooLarge = false;
   const shown = checksForReviewer(checks);
-  const candidates = reviewerCandidates(run);
-  const fits = reviewOrder(run, diff.length, pre.preferClaude);
+  const candidates = candidatesFor(run, pre.second);
+  const fits = reviewOrder(run, diff.length, pre.preferClaude, pre.second);
   // Reviewers turned away for now, each with why: a budget pause, the school's hold, no slot free.
   const refused: string[] = [];
   // Whether any of them was turned away for a reason that passes on its own.
@@ -376,11 +439,167 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   const waitFor = tries === 0 && passing ? `Every reviewer who could read the change was busy or paused. ${refused.join(' ')}`.slice(0, 2000) : undefined;
   return {
     ...(waitFor ? { waitFor } : {}),
+    ...(tries ? { tried: tries } : {}),
     result: { name: 'review', status: 'fail', detail: [`${lead}No reviewer from another firm could review the change${why}.`, ...found].join('\n').slice(0, 4000), durationMs: Date.now() - started, logPath: null, testsRun: null },
     reviewerAgentId: null,
     reviewerFirmId: null,
     reviewerModel: null,
     usage,
     credits,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* The second opinion                                                  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A reviewer saying it could not see the engine's own check output: the
+ * test, check or build output, log, summary or count, with the inability in
+ * the same clause ("could not see / read / view", "exceeded the tool's
+ * limit", "was truncated"). That is no verdict on the change (the engine ran
+ * the checks and tells the reviewer their result). Wren Sparrow's
+ * F1PixelCup refusal (Dec 2): "the test's output exceeded the tool's limit,
+ * so I could not see the pass/fail summary". The change's own output or
+ * logs ("the new error output exceeds 80 columns") are never this.
+ */
+const CHECK_OUTPUT = String.raw`(?:test|tests|test suite|check|checks|build|ci|runner|pytest|npm test)(?:'s)?\s+(?:output|log|logs|summary|results?|counts?)`;
+const UNSEEN = [
+  // "I could not see the test output", "unable to view the test results"
+  new RegExp(String.raw`\b(?:could\s*not|couldn't|cannot|can\s*not|can't|unable to|was not able to|wasn't able to)\s+(?:see|read|view|access|open)\s+(?:the\s+|any\s+)?(?:engine's\s+|full\s+|raw\s+)?${CHECK_OUTPUT}\b`, 'i'),
+  // "the test's output exceeded the tool's limit", "the build output was truncated"
+  new RegExp(String.raw`\b${CHECK_OUTPUT}\s+(?:exceed(?:ed|s)?\s+(?:the\s+)?(?:tool'?s?\s+|my\s+)?(?:limit|context|window)|(?:was|were|is|got)\s+(?:truncated|cut off))`, 'i'),
+];
+
+export function unseenOutput(text: string): boolean {
+  return UNSEEN.some((re) => re.test(text));
+}
+
+/**
+ * A refusal only for check output the reviewer could not see: it says so,
+ * and every concern it names is that (a concrete concern beside it makes it
+ * a real refusal). The same rule for a local reviewer and a Claude one.
+ */
+export function unseenOnly(notes: string, concerns: string[]): boolean {
+  return unseenOutput([notes, ...concerns].join('\n')) && concerns.every(unseenOutput);
+}
+
+/** A reviewer's verdict as a second opinion keeps it, from its outcome. */
+function verdictOf(rv: ReviewOutcome): ReviewVerdict {
+  const notes = rv.result.notes ?? '';
+  const concerns = rv.result.concerns ?? [];
+  const id = rv.reviewerAgentId as string;
+  return {
+    agentId: id,
+    firmId: rv.reviewerFirmId as string,
+    name: storedAgent(id)?.name ?? id,
+    model: rv.reviewerModel as ModelRef,
+    approve: rv.result.status === 'pass',
+    notes,
+    concerns,
+    ...(rv.result.status !== 'pass' && unseenOnly(notes, concerns) ? { unseen: true } : {}),
+  };
+}
+
+/** A refusal's words, as review() writes them. */
+function refusalDetail(v: ReviewVerdict): string {
+  return [`${v.name} (${v.firmId}) did not approve.`, v.notes, ...v.concerns.map((c) => `Concern: ${c}`)].filter(Boolean).join('\n');
+}
+
+/**
+ * Whether a review's refusal goes to a Claude reviewer before it fails the
+ * run: a reviewer read the change and refused it, no check before the review
+ * failed, and the reviewer is a local model (claudeReviewed says no), or a
+ * Claude one whose every concern is output it could not see. Wren Sparrow
+ * (qwen2.5-coder 7B) refused three green changes on Dec 2 for an identifier
+ * the diff defines, tests the diff adds and output it could not see.
+ */
+export function needsSecondOpinion(rv: ReviewOutcome, checks: CheckResult[]): boolean {
+  if (!rv.reviewerAgentId || !rv.reviewerModel || rv.result.status !== 'fail') return false;
+  if (checks.some((c) => c.status === 'fail')) return false;
+  if (!claudeReviewed(rv.reviewerModel)) return true;
+  return unseenOnly(rv.result.notes ?? '', rv.result.concerns ?? []);
+}
+
+const plus = (a: ReviewOutcome, b: ReviewOutcome) => ({ usage: add(a.usage, b.usage), credits: a.credits + b.credits });
+
+/**
+ * The review of a change, with a second opinion when it needs one
+ * (needsSecondOpinion): a Claude reviewer other than the refusal's author,
+ * asked under the same sub-lease and budget rules as any review, decides.
+ * Both verdicts stay on the review check (`secondOpinion`) for the school.
+ *
+ * With no Claude verdict to be had: when the Claude reviewers are only busy
+ * or paused for now, the outcome says so (`waitFor`, with the refusal in
+ * `secondOpinion`) and the inspection may park the run for one, as for any
+ * reviewer; otherwise a refusal for output the reviewer could not see is no
+ * verdict (no reviewer on record, so the inspection is inconclusive) and any
+ * other refusal stands, saying no second opinion could be had.
+ *
+ * `pre.second` takes up a parked second opinion: the refusal is not asked again.
+ */
+export async function reviewChange(run: Run, job: Job, diff: string, checks: CheckResult[], lease: Lease, pre: ReviewPre = {}): Promise<ReviewOutcome> {
+  const started = Date.now();
+  let spent: ReviewOutcome | null = null;
+  let first: ReviewVerdict;
+  if (pre.second) first = pre.second;
+  else {
+    const rv = await review(run, job, diff, checks, lease, pre);
+    if (!needsSecondOpinion(rv, checks)) return rv;
+    first = verdictOf(rv);
+    spent = rv;
+  }
+  const second = await review(run, job, diff, checks, lease, { ...pre, second: first });
+  const cost = spent ? plus(spent, second) : { usage: second.usage, credits: second.credits };
+  const firstAs = `${first.name} (${first.firmId}, ${first.model}) did not approve${first.unseen ? ', only because it could not see output' : ''}`;
+  if (second.reviewerAgentId) {
+    const claude = verdictOf(second);
+    const lead = `Second opinion: ${firstAs}, so ${claude.name} (${claude.firmId}, ${claude.model}) was asked, and its verdict decides.`;
+    return {
+      ...second,
+      ...cost,
+      result: { ...second.result, detail: `${lead}\n${second.result.detail}`.slice(0, 4000), durationMs: Date.now() - started, secondOpinion: { first, claude } },
+    };
+  }
+  const why = second.result.detail.slice(0, 1000);
+  const secondOpinion: SecondOpinion = { first, claude: null, why };
+  const waiting = second.waitFor ? { waitFor: second.waitFor, secondOpinion: first } : {};
+  // A Claude reviewer was asked and its call failed (an error, a timeout): no verdict, never a fail on the first reviewer's word.
+  const failed = !second.waitFor && (second.tried ?? 0) > 0;
+  if (first.unseen || failed) {
+    return {
+      ...waiting,
+      result: {
+        name: 'review',
+        status: 'fail',
+        detail: `No verdict: ${firstAs}, and ${failed ? 'the Claude second opinion failed' : 'no Claude reviewer could give a second opinion'}. ${why}`.slice(0, 4000),
+        durationMs: Date.now() - started,
+        logPath: null,
+        testsRun: null,
+        secondOpinion,
+      },
+      reviewerAgentId: null,
+      reviewerFirmId: null,
+      reviewerModel: null,
+      ...cost,
+    };
+  }
+  return {
+    ...waiting,
+    result: {
+      name: 'review',
+      status: 'fail',
+      detail: `${refusalDetail(first)}\nNo second opinion: ${why}`.slice(0, 4000),
+      durationMs: Date.now() - started,
+      logPath: null,
+      testsRun: null,
+      notes: first.notes,
+      concerns: first.concerns,
+      secondOpinion,
+    },
+    reviewerAgentId: first.agentId,
+    reviewerFirmId: first.firmId,
+    reviewerModel: first.model,
+    ...cost,
   };
 }

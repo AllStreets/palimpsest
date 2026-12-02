@@ -31,6 +31,7 @@ const PROPER = new Set([
   'HTTP',
   'PR',
   'I',
+  'Institute',
 ]);
 
 const STRIP = /^[^\p{L}\p{N}~.]+|[^\p{L}\p{N}]+$/gu;

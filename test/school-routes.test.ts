@@ -171,7 +171,7 @@ test('on an empty home the school view has seven thin cards each with a cause, n
   assert.equal(v.settings.enabled, false);
   assert.equal(v.gate.light.kind, 'light');
   assert.equal(v.gate.heavy.kind, 'heavy');
-  assert.equal(v.gate.heavy.reason, 'the school is off');
+  assert.equal(v.gate.heavy.reason, 'the Institute is off');
   assert.ok(Array.isArray(v.agreements) && v.agreements.length === 6, 'an agreement per kind');
   assert.ok(!calls.some((c) => /python|ollama|mlx/.test(c)), `nothing but the gate's probes ran (${calls.join(', ')})`);
 });
@@ -371,10 +371,10 @@ test('a refused school setting says why in words he can act on (Task 32)', async
   assert.equal(await said({ window: { from: '25:00', to: '06:00' } }), '25:00 is not a time of day: say it as hours and minutes, 00:00 to 23:59.');
   assert.equal(await said({ window: { from: '01:00', to: '01:00' } }), 'The window starts and ends at the same time; give it some hours.');
   assert.equal(await said({ idleMinutes: 2 }), 'The idle wait is a whole number of minutes, 5 to 120.');
-  assert.equal(await said({ claudeCreditsPerDay: 101 }), 'The school may spend a whole number of credits a day, 0 to 100.');
+  assert.equal(await said({ claudeCreditsPerDay: 101 }), 'The Institute may spend a whole number of credits a day, 0 to 100.');
   assert.equal(await said({ designer: 'gpt-4' }), 'Name a model as ollama:<name> or claude:<name>.');
-  assert.equal(await said({ enabled: 'yes' }), 'Run the school is either on or off.');
-  assert.equal(await said({ baseModelReady: true }), 'baseModelReady is set by the school itself, not from Settings.');
+  assert.equal(await said({ enabled: 'yes' }), 'Run the Institute is either on or off.');
+  assert.equal(await said({ baseModelReady: true }), 'baseModelReady is set by the Institute itself, not from Settings.');
   // Nothing refused was kept.
   assert.deepEqual(getSettings().school.window, { from: '01:00', to: '06:00' });
   assert.equal(getSettings().school.idleMinutes, 15);
@@ -445,7 +445,7 @@ test('AgentDetail.school for the sample graduate carries its graduate row (Task 
   openDb().prepare('INSERT OR REPLACE INTO graduates (id, json) VALUES (?, ?)').run(g.id, JSON.stringify(g));
   openDb().prepare('INSERT OR REPLACE INTO arenas (id, repo, json) VALUES (?, ?, ?)').run(g.arenas[0], 'tidewater/harbor-ledger', JSON.stringify({ id: g.arenas[0], repo: 'tidewater/harbor-ledger', kind: 'planted', sha: 'a'.repeat(40), tasks: { breeding: 18, race: 15, sealed: 15 }, candidates: 60, kept: 48, sealedUses: 3, sealedHash: null, builtAt: new Date().toISOString(), status: 'ready', reason: null }));
   const seed = schoolRoster().find((x) => x.id === g.id);
-  assert.ok(seed, 'the graduate is on the school roster');
+  assert.ok(seed, 'the graduate is on the Institute roster');
   const hired = hireSeed('ashlar-vane', seed!);
   assert.ok(hired, 'Ashlar & Vane hires it');
   const d = (await call('GET', `/api/agents/${g.id}`)).json;

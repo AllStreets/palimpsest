@@ -5,9 +5,11 @@
  * Windows: his last reading plus what the city has spent since, with a
  * margin that grows by a tenth per hour the reading is stale. Pauses in
  * priority order: stopped (the stop file), hard (either window at the hard
- * stop), stale (no reading for five hours, past which one probe at a time
- * may still go out to take a fresh reading: probeOpen), cap (the city's share of the
- * five-hour window), night (the weekly night cap while unattended).
+ * stop by a whole, fresh reading plus the city's spend since; the only pause
+ * that aborts runs under way), stale (no reading for five hours, past which
+ * one probe at a time may still go out to take a fresh reading: probeOpen),
+ * cap (a blind window estimated at the hard stop, Dec 2; or the city's share
+ * of the five-hour window), night (the weekly night cap while unattended).
  *
  * Pools: `claude` and `local` work slots, an unlimited `api` pool bounded
  * by dollars, and a plan pool (two Claude, one local) for bid-time plan
@@ -42,9 +44,10 @@ import {
   sessionReadingAt,
   storedCalibration,
   transcriptTokens,
-  weekPerWindowPct,
+  windowRates,
 } from '../usage.js';
 import type { Usage } from './provider.js';
+import { claudeAuthHold, resetClaudeAuth } from './claude-auth.js';
 
 /**
  * Credits a bid-time plan call is assumed to cost before it runs (its lease
@@ -272,7 +275,14 @@ export function charge(o: {
 interface Core {
   now: number;
   stopped: boolean;
+  /** A window a whole, fresh reading speaks for is at the hard stop: leases abort and the listeners fire. */
   hard: boolean;
+  /**
+   * A blind window (no whole, fresh reading for it: usage.ts) is estimated at
+   * the hard stop. Its estimate counts his transcripts at a rate that may be
+   * off, so it only pauses new Claude work, like a cap, and aborts nothing.
+   */
+  blindOver: boolean;
   stale: boolean;
   reading: UsageReading | null;
   tokensPerPct: number;
@@ -281,6 +291,9 @@ interface Core {
   fiveHour: BudgetWindow;
   sevenDay: BudgetWindow;
   nightUsedPct: number;
+  /** Five-hour points per five-hour percent of credits at their price: 1 until the readings measure the window. */
+  fiveRatio: number;
+  /** Weekly points per five-hour percent of credits at their price. */
   weekRatio: number;
   unattended: boolean;
   settings: ReturnType<typeof getSettings>;
@@ -290,8 +303,11 @@ interface Core {
 
 /**
  * One window: his used percent from the reading (zero once the window has
- * reset since), plus the city's Claude tokens since then at the calibrated
- * rate, inflated by 10% per hour of staleness.
+ * reset since), plus the city's Claude tokens since then at `tokensPerPct`,
+ * this window's own rate (usage.ts windowRates: measured where the readings
+ * measure it), inflated by 10% per hour of staleness. `pctPerWindowPct`
+ * turns the city's credits (priced in tenths of a five-hour percent) into
+ * this window's points.
  */
 function windowOf(
   w: { usedPercentage: number; resetsAt: number } | null,
@@ -301,7 +317,7 @@ function windowOf(
   capPct: number,
   tokensPerPct: number,
   now: number,
-): BudgetWindow {
+): BudgetWindow & { blind: boolean } {
   const resetsAtMs = w ? w.resetsAt * 1000 : null;
   const live = w !== null && resetsAtMs !== null && resetsAtMs > now;
   const reset = w !== null && !live;
@@ -317,7 +333,7 @@ function windowOf(
   const blind = !reading || w === null || reset || now - reading.at > FIVE_HOURS_MS;
   const hisTokens = blind ? transcriptTokens(since, now).weighted : 0;
   const cityTokens = cityWeighted(since, now) + hisTokens;
-  const estimatedPct = round(base + (cityTokens / tokensPerPct) * pctPerWindowPct * (1 + STALE_MARGIN_PER_HOUR * hoursStale));
+  const estimatedPct = round(base + (cityTokens / tokensPerPct) * (1 + STALE_MARGIN_PER_HOUR * hoursStale));
   const cityPct = round(pctFor(spentCredits(windowStart, now, 'claude:%')) * pctPerWindowPct);
   return {
     capPct,
@@ -325,6 +341,7 @@ function windowOf(
     usedPct: w ? (live ? w.usedPercentage : 0) : null,
     estimatedPct,
     resetsAt: w ? w.resetsAt : null,
+    blind,
   };
 }
 
@@ -332,10 +349,16 @@ function core(now: number): Core {
   const settings = getSettings();
   const reading = latestReading();
   const cal = storedCalibration();
-  const week = weekPerWindowPct(cal);
+  const rates = windowRates(cal);
+  // The caps read the city's credits at each window's own rate, not at their price (Dec 2): a credit is priced at
+  // `tokensPerPct` and stands for tokensPerPct / rate points of the window. With nothing measured the five-hour
+  // factor is 1 and the week's is the weekly ratio, as before; credit prices and balances never change here.
+  const five = cal.value / rates.fiveHour;
+  const week = cal.value / rates.sevenDay;
   const capPct = todayCap(settings, localDay(now));
-  const fiveHour = windowOf(reading?.fiveHour ?? null, reading, FIVE_HOURS_MS, 1, capPct, cal.value, now);
-  const sevenDay = windowOf(reading?.sevenDay ?? null, reading, SEVEN_DAYS_MS, week, settings.hardStopPct, cal.value, now);
+  const fiveHour = windowOf(reading?.fiveHour ?? null, reading, FIVE_HOURS_MS, five, capPct, rates.fiveHour, now);
+  const sevenDay = windowOf(reading?.sevenDay ?? null, reading, SEVEN_DAYS_MS, week, settings.hardStopPct, rates.sevenDay, now);
+  const over = (w: BudgetWindow): boolean => w.estimatedPct >= settings.hardStopPct;
   const weekStart =
     reading?.sevenDay && reading.sevenDay.resetsAt * 1000 > now ? reading.sevenDay.resetsAt * 1000 - SEVEN_DAYS_MS : now - SEVEN_DAYS_MS;
   const nightUsedPct = round(pctFor(spentCredits(weekStart, now, 'claude:%', true)) * week);
@@ -350,7 +373,9 @@ function core(now: number): Core {
   return {
     now,
     stopped: existsSync(paths().stop),
-    hard: fiveHour.estimatedPct >= settings.hardStopPct || sevenDay.estimatedPct >= settings.hardStopPct,
+    // Only a whole, fresh reading (with the city's own spend since it) may be the hard stop that aborts runs.
+    hard: (!fiveHour.blind && over(fiveHour)) || (!sevenDay.blind && over(sevenDay)),
+    blindOver: (fiveHour.blind && over(fiveHour)) || (sevenDay.blind && over(sevenDay)),
     stale,
     reading,
     tokensPerPct: cal.value,
@@ -359,6 +384,7 @@ function core(now: number): Core {
     fiveHour,
     sevenDay,
     nightUsedPct,
+    fiveRatio: five,
     weekRatio: week,
     unattended: unattended(now),
     settings,
@@ -389,7 +415,7 @@ function probeOpen(pool: Pool, estimate: number, c: Core, probe: boolean): boole
   const last = lastProbeAt();
   if (last !== null && c.now - last < PROBE_RETRY_MS) return false;
   const limit = c.settings.hardStopPct - PROBE_HEADROOM_PCT;
-  const five = c.fiveHour.estimatedPct + CREDIT_PCT * estimate;
+  const five = c.fiveHour.estimatedPct + CREDIT_PCT * estimate * c.fiveRatio;
   const week = c.sevenDay.estimatedPct + CREDIT_PCT * estimate * c.weekRatio;
   return five < limit && week < limit;
 }
@@ -397,6 +423,23 @@ function probeOpen(pool: Pool, estimate: number, c: Core, probe: boolean): boole
 /** Notes a Claude lease granted past a stale reading: it is the probe. */
 function noteProbe(pool: Pool, c: Core, now: number): void {
   if (c.stale && pool === 'claude') noteProbeAt(now);
+}
+
+/**
+ * Claude's sign-in hold (claude-auth.ts), as a soft pause: after a session
+ * that could not sign in, new Claude work waits; nothing under way stops.
+ * After a real logout, once the retry wait has passed, one Claude call at a
+ * time may go out to see whether he has signed in again.
+ */
+function authHeld(now: number): Paused | null {
+  const hold = claudeAuthHold(now);
+  if (!hold) return null;
+  if (hold.signIn && now >= hold.until) {
+    let out = false;
+    for (const r of live) if (r.pool === 'claude') out = true;
+    if (!out) return null;
+  }
+  return { reason: 'cap', detail: hold.detail };
 }
 
 /**
@@ -422,14 +465,23 @@ function gate(pool: Pool, estimate: number, c: Core, probe = false): Paused | nu
     };
   }
   if (pool === 'local') return null;
+  const auth = authHeld(c.now);
+  if (auth) return auth;
   if (c.stale && !probeOpen(pool, estimate, c, probe)) {
     return {
       reason: 'stale',
       detail: c.reading ? 'The last usage reading is more than five hours old.' : 'No usage reading yet.',
     };
   }
+  if (c.blindOver) {
+    const blindPct = Math.max(c.fiveHour.blind ? c.fiveHour.estimatedPct : 0, c.sevenDay.blind ? c.sevenDay.estimatedPct : 0);
+    return {
+      reason: 'cap',
+      detail: `A window is estimated at ${blindPct.toFixed(1)}% without a whole reading to go on, at or above the ${c.settings.hardStopPct}% hard stop, so no new Claude work starts until a reading comes; nothing under way is stopped.`,
+    };
+  }
   const reserved = reservedCredits('claude');
-  if (c.fiveHour.cityPct + CREDIT_PCT * (reserved + estimate) > c.capPct + 1e-9) {
+  if (c.fiveHour.cityPct + CREDIT_PCT * (reserved + estimate) * c.fiveRatio > c.capPct + 1e-9) {
     return {
       reason: 'cap',
       detail: `The city has spent ${c.fiveHour.cityPct.toFixed(1)}% of this window; the cap is ${c.capPct}%.`,
@@ -509,7 +561,7 @@ const schoolClaims = new Set<symbol>();
 
 const CLAIMED: Refusal = {
   ok: false,
-  reason: { reason: 'busy', detail: 'The school holds the local slot in its training window, so this local run waits its turn.' },
+  reason: { reason: 'busy', detail: 'The Institute holds the local slot in its training window, so this local run waits its turn.' },
 };
 
 /**
@@ -743,14 +795,14 @@ export function acquire(
 function schoolRefused(pool: Pool, estimate: number, c: Core, now: number): Refusal | null {
   if (pool !== 'claude') return null;
   if (interactiveActive(now)) {
-    return { ok: false, reason: { reason: 'busy', detail: 'You are using Claude, so the school waits and the one Claude slot stays the market\'s.' } };
+    return { ok: false, reason: { reason: 'busy', detail: 'You are using Claude, so the Institute waits and the one Claude slot stays the market\'s.' } };
   }
   const allowance = c.settings.school.claudeCreditsPerDay;
   const spent = schoolClaudeSpent(localDay(now), now) + reservedSchool('claude');
   if (spent + estimate > allowance + 1e-9) {
     return {
       ok: false,
-      reason: { reason: 'cap', detail: `The school has spent ${round(spent)} of its ${allowance} credits a day on Claude.` },
+      reason: { reason: 'cap', detail: `The Institute has spent ${round(spent)} of its ${allowance} credits a day on Claude.` },
     };
   }
   return null;
@@ -777,7 +829,7 @@ function acquireSchool(pool: Pool, estimate: number, now: number, c: Core, waitU
   }
   const busy: Refusal = {
     ok: false,
-    reason: { reason: 'busy', detail: pool === 'local' ? 'A market run holds the local model, so the school waits.' : `No ${pool} slot was free for the school.` },
+    reason: { reason: 'busy', detail: pool === 'local' ? 'A market run holds the local model, so the Institute waits.' : `No ${pool} slot was free for the Institute.` },
   };
   if (waitUntil === undefined || waitUntil <= now) return Promise.resolve(busy);
   return new Promise((resolve) => {
@@ -791,7 +843,7 @@ function acquireSchool(pool: Pool, estimate: number, now: number, c: Core, waitU
       timer: setTimeout(() => {
         const i = schoolQueues[pool].indexOf(w);
         if (i >= 0) schoolQueues[pool].splice(i, 1);
-        resolve({ ok: false, reason: { reason: 'busy', detail: `No ${pool} slot came free for the school before it stopped waiting.` } });
+        resolve({ ok: false, reason: { reason: 'busy', detail: `No ${pool} slot came free for the Institute before it stopped waiting.` } });
       }, waitUntil - now),
     };
     schoolQueues[pool].push(w);
@@ -959,4 +1011,5 @@ export function resetBudget(): void {
   keepAwakeFn = null;
   sseCount = 0;
   sseLast = null;
+  resetClaudeAuth();
 }

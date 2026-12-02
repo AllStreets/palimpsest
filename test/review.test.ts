@@ -198,6 +198,29 @@ test('the review prompt points at changes to checks and tests', async () => {
   assert.match(prompt, /tests, test fixtures/);
 });
 
+// crucible issue #2 (Dec 1): a change that skips tests passes the count, and the reviewer judges the skips.
+test("the review prompt counts the tests that now skip and quotes their reasons, so the reviewer can judge them", async () => {
+  const { reviewPrompt, ENGINE_RAN } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  const newSkips = [
+    { why: "could not import 'smadp': No module named 'smadp'", count: 2, where: ['tests/test_dependency.py:7'], hides: 'failed' as const },
+    { why: 'launchctl is refused here', count: 3, where: ['tests/test_schedule.py:21'], hides: 'passed' as const },
+  ];
+  const newXfails = [{ why: 'broken upstream', count: 1, where: ['tests/b.py::test_z'] }];
+  const test = { name: 'test' as const, status: 'pass' as const, detail: 'x', durationMs: 1, logPath: null, testsRun: 194, newSkips, newXfails };
+  const prompt = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [test] });
+  assert.match(prompt, /^test: pass, 5 tests now skip that ran before the change, 1 now xfails$/m);
+  assert.match(prompt, /^> skip, 2 at tests\/test_dependency\.py:7, hides a test that failed before: could not import 'smadp': No module named 'smadp'$/m);
+  assert.match(prompt, /^> skip, 3 at tests\/test_schedule\.py:21, hides a test that passed before: launchctl is refused here$/m);
+  assert.match(prompt, /^> xfail, 1 at tests\/b\.py::test_z: broken upstream$/m);
+  assert.match(ENGINE_RAN, /now skip/);
+  assert.ok(prompt.includes(ENGINE_RAN));
+  assert.doesNotMatch(prompt, /—/);
+  const none = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [{ ...test, newSkips: undefined, newXfails: undefined }] });
+  assert.match(none, /^test: pass$/m);
+  assert.doesNotMatch(none, /launchctl is refused here/);
+});
+
 test('the review prompt asks the reviewer to check that every new name the change relies on exists', async () => {
   const { reviewPrompt } = await import('../engine/market/claude.js');
   const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
@@ -271,6 +294,23 @@ test('unfoundIds names an id found neither in the repo nor elsewhere in the diff
   assert.deepEqual(unfoundIds(twice, new Set(['dagny-hollis', 'ines-ashlar', 'corin-hale'])), []);
 });
 
+test('unfoundIds leaves string values alone: HTTP headers, header values and a list of new values (crucible, Dec 2)', async () => {
+  const { unfoundIds } = await import('../engine/guild/review.js');
+  // run-8261ac789b57: Wren Sparrow refused on these four, which the pre-check had listed.
+  const crucible = [
+    'diff --git a/crucible/discover.py b/crucible/discover.py',
+    '+++ b/crucible/discover.py',
+    '+_LIST_TOPICS = {"awesome", "awesome-list", "awesome-lists", "curated-list", "list"}',
+    '+        "User-Agent": "crucible-discovery",',
+    "+            detail = f\"HTTP {resp.status}, reset {resp.headers.get('x-ratelimit-reset', 'unknown')}\"",
+    "+    headers = {'Content-Type': 'application/json', 'accept-encoding': 'gzip'}",
+    '',
+  ].join('\n');
+  assert.deepEqual(unfoundIds(crucible, new Set()), []);
+  // A list beside an id the repo has is still a roster, and a lone new id is still a lead (PR #13).
+  assert.deepEqual(unfoundIds(PR13, new Set(['dagny-hollis', 'ines-ashlar'])), ['corin-hale', 'tram-leg']);
+});
+
 test("a name the engine could not find is the reviewer's concern, whatever the reviewer says", { timeout: 60_000 }, async () => {
   const { job, run } = await setting({ id: 'ann', firmId: 'aaa', model: 'claude:sonnet' });
   addAgent('bea', 'bbb', 'claude:sonnet');
@@ -316,8 +356,11 @@ test('the review prompt says what the engine already ran, each check with its re
   const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
   const prompt = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: PASSED });
   assert.match(prompt, /The engine already ran/);
-  assert.match(prompt, /install, test, typecheck, lint, build and scope/);
+  assert.match(prompt, /install, test, typecheck, lint, build, the deploy build \(as Vercel runs it/);
   for (const line of ['install: pass', 'test: pass', 'typecheck: skipped', 'lint: skipped', 'build: pass', 'scope: pass']) assert.ok(prompt.includes(line), line);
+  // The deploy check, when the inspection ran one, is in the list the reviewer sees like any other.
+  const deploy = { name: 'deploy' as const, status: 'fail' as const, detail: 'Vercel would fail to build this.', durationMs: 1, logPath: null, testsRun: null };
+  assert.ok(reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [...PASSED, deploy] }).includes('deploy: fail'));
   assert.match(prompt, /skipped .*proves nothing/i);
 });
 
@@ -420,7 +463,7 @@ test('every reviewer turned away for a passing reason (the school holds the loca
     assert.equal(out.reviewerAgentId, null);
     assert.equal(reviewed.length, 0, 'no call went out');
     assert.ok(out.waitFor, 'the review can wait for a reviewer');
-    assert.match(out.waitFor!, /school holds the local slot/);
+    assert.match(out.waitFor!, /Institute holds the local slot/);
     assert.match(out.waitFor!, /usage reading/);
     assert.doesNotMatch(out.waitFor!, /\u2014|--/, 'plain words: no em dash, no double hyphen');
   } finally {
@@ -466,4 +509,38 @@ test('refusals that clear only when he acts (no usage reading yet, the API backe
   } finally {
     lease.release();
   }
+});
+
+// crucible PR #3 (Dec 2): the store began to refuse unpinned inputs, and 25 callers' writes broke.
+test('a diff that tightens validation tells the reviewer to check the callers in the head for writes that now fail', async () => {
+  const { reviewPrompt, tightenedValidation } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  const diff = [
+    'diff --git a/crucible/store.py b/crucible/store.py',
+    '--- a/crucible/store.py',
+    '+++ b/crucible/store.py',
+    '@@ -1,2 +1,4 @@',
+    ' def put(item):',
+    '+    if not item.pinned:',
+    '+        raise ValueError("input not pinned")',
+    'diff --git a/tests/test_store.py b/tests/test_store.py',
+    '--- a/tests/test_store.py',
+    '+++ b/tests/test_store.py',
+    '+    raise AssertionError("only a test")',
+  ].join('\n');
+  assert.deepEqual(tightenedValidation(diff), ['crucible/store.py']);
+  const read = reviewPrompt({ job, agent: {} as never, persona: '', diff, acceptance: ['a'], checks: [] }, { readDir: '/tmp/x' });
+  assert.match(read, /tightens validation/);
+  assert.match(read, /crucible\/store\.py/);
+  assert.match(read, /callers/);
+  assert.match(read, /would now fail/);
+  const blind = reviewPrompt({ job, agent: {} as never, persona: '', diff, acceptance: ['a'], checks: [] });
+  assert.match(blind, /tightens validation/);
+  for (const p of [read, blind]) assert.doesNotMatch(p, /—| -- /);
+
+  for (const added of ['+  throw new Error("missing id");', '+  name: z.string().min(1),', '+    required: true,', '+  "required": ["id"],', '+    id: str = Field(...)']) {
+    assert.deepEqual(tightenedValidation(`+++ b/src/model.ts\n${added}`), ['src/model.ts'], added);
+  }
+  const plain = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+++ b/src/a.ts\n+const x = 1;', acceptance: ['a'], checks: [] });
+  assert.doesNotMatch(plain, /tightens validation/);
 });

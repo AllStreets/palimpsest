@@ -120,6 +120,8 @@ export interface Health {
   ok: boolean;
   version: string;
   stopped: boolean;
+  /** True while the engine drains for a restart (no new run starts). */
+  draining?: boolean;
 }
 
 export interface UsageState {
@@ -150,6 +152,8 @@ const EVENT_TYPES = [
   'repo.disconnected',
   'engine.stopped',
   'engine.resumed',
+  // Dec 2: the drain for a restart set, cleared or lifted by its own time.
+  'engine.drain',
   // The market (Task 20): everything the engine emits about jobs, runs, floors, firms and the city.
   'job.posted',
   'job.proposed',
@@ -184,6 +188,8 @@ const EVENT_TYPES = [
   'audit.stage',
   'audit.ended',
   'brief.action',
+  // Dec 1: his maintenance fix PRs read again (engine/fix-prs.ts).
+  'brief.fixprs',
   'milestone.reached',
   'milestone.changed',
   // Phase 4: the school's training and its nets (the observatory opens while the nets train, Task 36).
@@ -217,7 +223,7 @@ export type SettingsPatch = Partial<
 };
 
 /** What a repo patch may carry (the engine checks every value again). */
-export type RepoPatchBody = Partial<Pick<Repo, 'pushMode' | 'root' | 'market' | 'label'>> & { checks?: Partial<RepoChecks> };
+export type RepoPatchBody = Partial<Pick<Repo, 'pushMode' | 'root' | 'market' | 'label' | 'dependencyJobs'>> & { checks?: Partial<RepoChecks> };
 
 async function request<T>(method: string, path: string, body?: unknown, as: 'json' | 'text' = 'json', signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = {};

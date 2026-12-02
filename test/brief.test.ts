@@ -17,6 +17,7 @@ import { haltRepo } from '../engine/market/runs.js';
 import { installTreasury } from '../engine/market/treasury.js';
 import { askDue, grantOf, noteActed, noteActResult } from '../engine/school/autonomy.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
+import { briefHandled } from '../shared/brief-rules.js';
 import { localDay } from '../shared/day.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { AGREE } from '../shared/school-rules.js';
@@ -628,6 +629,59 @@ test('an item acted on carries its action and a PR item stays until its PR close
   assert.ok(allItems(after).some((x) => x.id === `merged:${job.id}`));
 });
 
+/** What pollPRs does when it sees a PR merged on GitHub (ship.ts merged()): merge.detected, the run done, the job merged. */
+function mergeOnGithub(job: Job, run: Run, mergedAt: string, over: Record<string, unknown> = {}): void {
+  record('merge.detected', { jobId: job.id, runId: run.id, repo: run.repo, pr: run.prNumber, prUrl: run.prUrl, mergeSha: 'c'.repeat(40), mergedAt, size: 'medium', withHisChanges: false, at: new Date().toISOString(), ...over });
+  openDb().prepare('UPDATE runs SET stage = ?, json = ? WHERE id = ?').run('done', JSON.stringify({ ...run, stage: 'done', outcome: 'merged', mergeSha: 'c'.repeat(40) }), run.id);
+  transition(job, 'merged');
+}
+
+test('a PR he merges on GitHub leaves Waiting on you for Handled today as soon as the merge is seen', () => {
+  seedFirms([]);
+  addRepo(FULL);
+  const { job, run } = prJob(FULL, 'Tidy the gear table', 39);
+  const now = Date.now();
+  openBrief(now);
+  // He opened the PR from the Brief, then merged it on GitHub.
+  actOn(`pr:${run.id}`, 'open-pr', {}, now);
+  const before = briefData(now);
+  assert.equal(before.counts.waiting, 1);
+  assert.ok(!briefHandled(item(before, `pr:${run.id}`)), 'open while the PR waits');
+  const mergedAt = new Date(now + 30_000).toISOString();
+  mergeOnGithub(job, run, mergedAt);
+  const b = briefData(now + 60_000);
+  const pr = item(b, `pr:${run.id}`);
+  // Still under Waiting on you's section, but settled: the Brief's Handled today group, with the merge on it.
+  assert.ok(b.sections.waiting.some((x) => x.id === pr.id), 'the row stays in its section, among what he handled');
+  assert.ok(briefHandled(pr), 'it counts as handled');
+  assert.deepEqual(pr.merged, { pr: 39, at: mergedAt });
+  assert.equal(b.counts.waiting, 0, 'nothing waits on him');
+  assert.match(b.lead, /^Nothing waits on you/);
+  // The firm's pay stays the night's news, in its own row.
+  assert.ok(b.sections.overnight.some((x) => x.id === `merged:${job.id}`), 'the merged row is still the news');
+  assert.equal(pr.text, `You merged PR #39 on ${FULL} by Ashlar & Vane.`);
+  assert.ok(!/—|--/.test(pr.text), 'plain words');
+  assert.ok(!pr.actions.includes('why') && pr.actions.includes('diff') && pr.actions.includes('open-pr'), `looks only (${pr.actions.join(', ')})`);
+  assert.deepEqual(pr.figures, { kind: 'pr', pr: 39 });
+});
+
+test("a merge the city made under a grant is not his: it stays the acted row's, not a handled PR", () => {
+  seedFirms([]);
+  addRepo(FULL);
+  const { job, run } = prJob(FULL, 'Tidy the gear table', 40);
+  const now = Date.now();
+  mergeOnGithub(job, run, new Date(now).toISOString(), { byCity: true });
+  const b = briefData(now + 1000);
+  assert.ok(!allItems(b).some((x) => x.id === `pr:${run.id}`), 'no PR row for a merge the city made');
+  assert.ok(allItems(b).some((x) => x.id === `merged:${job.id}`), 'the merged row stands');
+});
+
+test('a waiting PR is asked about often enough that a merge registers within about a minute', async () => {
+  const { PR_POLL_MS } = await import('../engine/market/ship.js');
+  const { TICK_MS } = await import('../engine/market/runs.js');
+  assert.ok(PR_POLL_MS + TICK_MS <= 60_000, `a merge is seen within ${(PR_POLL_MS + TICK_MS) / 1000} s at worst`);
+});
+
 test('a halted repo appears with Resume, and resume clears it', () => {
   seedFirms([]);
   addRepo('acme/gears');
@@ -728,7 +782,7 @@ test('triage reorders recommendations only when trusted and the school is on, an
   assert.deepEqual(b.sections.waiting.map((x) => x.id), briefData(now).sections.waiting.map((x) => x.id));
 
   patchSettings({ school: { ...getSettings().school, enabled: false } });
-  assert.deepEqual(recs(briefData(now)), phase3, 'the school off: Phase 3 again');
+  assert.deepEqual(recs(briefData(now)), phase3, 'the Institute off: Phase 3 again');
   assert.equal(suggestion(briefData(now)), null);
 });
 

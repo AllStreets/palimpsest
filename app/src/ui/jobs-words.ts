@@ -342,7 +342,7 @@ export const valueTip = (t: Tier): string => `${t.charAt(0).toUpperCase()}${t.sl
 
 /** Where a job came from, on its line. */
 export function sourceWords(s: JobSource): string {
-  return s === 'issue' ? 'from an issue' : s === 'manual' ? 'posted by you' : 'proposed by the city';
+  return s === 'issue' ? 'from an issue' : s === 'manual' ? 'posted by you' : s === 'deploy-fix' ? 'proposed by the city after a failed deploy' : s === 'dependency' ? 'proposed by the city from Dependabot’s PRs' : 'proposed by the city';
 }
 
 /** The withdraw's second ask: a running job's work is stopped and lost. */
@@ -450,7 +450,7 @@ export const PAGE_WORDS = {
   terms: 'Scope and done when',
   bids: 'Bids',
   runs: 'Runs',
-  school: 'What the school thinks',
+  school: 'What the Institute thinks',
   floor: 'The floor',
   ledger: 'Ledger',
   stop: 'Stop the run',

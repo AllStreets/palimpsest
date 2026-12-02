@@ -447,7 +447,7 @@ export function renderReport(r: ReportData, names: { firm: (id: string) => strin
     const auditSpend = spend.total.audit ?? 0;
     if (auditSpend > 0) parts.push(`${creditsText(auditSpend)} on README audits`);
     // Reports written before the school existed have no school or training totals.
-    if ((spend.total.school ?? 0) > 0) parts.push(`${creditsText(spend.total.school)} on the school's model calls`);
+    if ((spend.total.school ?? 0) > 0) parts.push(`${creditsText(spend.total.school)} on the Institute's model calls`);
     if ((spend.total.train ?? 0) > 0) parts.push(`${creditsText(spend.total.train)} on training`);
     const advance = spend.paid.advance ?? 0;
     const clawback = spend.paid.clawback ?? 0;

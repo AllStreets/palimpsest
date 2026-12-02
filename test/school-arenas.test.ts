@@ -36,6 +36,7 @@ import { localCredits } from '../shared/credits.js';
 import type { ArenaInfo, GateState, Repo, TrainState } from '../shared/types.js';
 import { CHECK_MS } from '../engine/guild/checks.js';
 import { checks, FULL, git, makeRepo, setUp, tearDown, tempDir } from './guild-fixtures.js';
+import { guardSpawner, killSpawned } from './spawn-guard.js';
 
 /** 03:00 local on 12 November 2026: inside the default window, unattended. */
 const NOW = new Date(2026, 10, 12, 3, 0).getTime();
@@ -80,11 +81,16 @@ interface Spawn {
 let spawns: Spawn[] = [];
 let onSpawn: ((s: Spawn) => void) | null = null;
 
+/**
+ * Every grade runs in its own process group: guarded, so none outlives a test's teardown or this test process (a
+ * hanging mutant's grade once ran for 10 hours after the file running it was stopped mid-grade).
+ */
+const guarded = guardSpawner(realSpawner);
 const recording: Spawner = (cmd, args, opts) => {
   const s = { cmd, args, cwd: opts.cwd ?? '', env: { ...(opts.env ?? {}) }, installed: existsSync(join(opts.cwd ?? '', 'installed.txt')), maxMs: opts.maxMs };
   spawns.push(s);
   onSpawn?.(s);
-  return realSpawner(cmd, args, opts);
+  return guarded(cmd, args, opts);
 };
 
 function gateState(ok: boolean, reason: string | null = null): GateState {
@@ -131,6 +137,8 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  // A grade a test left running (a build not awaited, a failed assertion mid-build) dies here, with its group.
+  killSpawned();
   setRunner(realRunner);
   setTestCheck(null);
   resetGateCache();
@@ -264,10 +272,10 @@ test('turning the school off stops a build, which pauses', async () => {
   assert.equal(info.reason, TURNED_OFF_REASON);
   assert.ok(candidatesOf(info.id).some((c) => c.state === 'untried'));
   patchSettings({ school: { ...getSettings().school, enabled: false } });
-  assert.deepEqual(await resumeArenas(NOW), [], 'nothing resumes while the school is off');
+  assert.deepEqual(await resumeArenas(NOW), [], 'nothing resumes while the Institute is off');
   const off = await buildPlanted(repo, NOW);
   assert.equal(off.status, 'failed');
-  assert.match(off.reason ?? '', /school is off/);
+  assert.match(off.reason ?? '', /Institute is off/);
   assert.equal(arenaInfoOf(info.id)?.status, 'paused', 'a refusal leaves the paused arena as it was');
 });
 

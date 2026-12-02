@@ -470,7 +470,7 @@ test('the download env has HF_HUB_DISABLE_XET=1 and an empty HF_TOKEN and its pr
   assert.ok(!('HF_HUB_OFFLINE' in env), 'HF_HUB_OFFLINE is unset for the download alone');
   assert.equal(env.HTTPS_PROXY, 'http://palimpsest:tok123@127.0.0.1:54321');
   for (const k of KEYS.filter((k) => k !== 'HF_TOKEN')) assert.equal(env[k], undefined, k);
-  assert.ok(env.HF_HOME?.startsWith(paths().school), 'the hub cache is the school, not his');
+  assert.ok(env.HF_HOME?.startsWith(paths().school), 'the hub cache is the Institute, not his');
 
   assert.deepEqual(HF_HOSTS, ['huggingface.co', 'cdn-lfs.huggingface.co', 'cdn-lfs-us-1.huggingface.co', 'cas-bridge.xethub.hf.co', 'us.aws.cdn.hf.co', 'eu.aws.cdn.hf.co', 'cdn-lfs-eu-1.huggingface.co']);
   assert.deepEqual(stages, [{ stage: 'install', hosts: HF_HOSTS }]);

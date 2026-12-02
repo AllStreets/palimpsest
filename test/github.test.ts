@@ -8,17 +8,27 @@ import {
   commentIssue,
   ensureLabel,
   GhError,
+  headChecks,
   issueState,
   mergedPRs,
   mergePR,
   MergeMethodError,
   openIssues,
+  prTitle,
   removeLabel,
 } from '../engine/github.js';
 import { setUp, tearDown } from './guild-fixtures.js';
 
 afterEach(() => {
   setRunner(realRunner);
+});
+
+test('prTitle drops an emoji cut in half at 240 units', () => {
+  const t = prTitle('a'.repeat(239) + '😀');
+  assert.equal(t.length, 239);
+  assert.doesNotMatch(t, /[\ud800-\udbff](?![\udc00-\udfff])/);
+  assert.equal(prTitle('  '), 'Palimpsest change');
+  assert.equal(prTitle('a  b'), 'a b');
 });
 
 test('availableRepos maps gh json', async () => {
@@ -160,6 +170,44 @@ test('GhError kind auth when gh auth fails', async () => {
     assert.ok(err instanceof GhError);
     assert.equal(err.kind, 'auth');
     assert.match(err.message, /gh auth login/);
+    return true;
+  });
+});
+
+test('GhError kind network, in plain words, when gh auth status fails offline', async () => {
+  for (const out of [
+    'error connecting to api.github.com',
+    'dial tcp: lookup api.github.com: no such host',
+    'dial tcp 140.82.112.5:443: connect: no route to host',
+    'Get "https://api.github.com/": context deadline exceeded: i/o timeout',
+    'dial tcp 140.82.112.5:443: connect: connection refused',
+    'read tcp: read: connection reset by peer',
+  ]) {
+    setRunner(async (cmd, args) => {
+      if (args[0] === 'auth') return { stdout: '', stderr: out, code: 1 };
+      return { stdout: '', stderr: 'some repo list failure', code: 1 };
+    });
+
+    await assert.rejects(availableRepos(), (err) => {
+      assert.ok(err instanceof GhError);
+      assert.equal(err.kind, 'network', out);
+      assert.match(err.message, /network/i);
+      assert.doesNotMatch(err.message, /logged in|gh auth login/);
+      return true;
+    });
+  }
+});
+
+test('GhError kind other when gh fails for another reason and auth is fine', async () => {
+  setRunner(async (cmd, args) => {
+    if (args[0] === 'auth') return { stdout: '', stderr: '', code: 0 };
+    return { stdout: '', stderr: 'HTTP 500: server broke', code: 1 };
+  });
+
+  await assert.rejects(availableRepos(), (err) => {
+    assert.ok(err instanceof GhError);
+    assert.equal(err.kind, 'other');
+    assert.match(err.message, /HTTP 500/);
     return true;
   });
 });
@@ -350,4 +398,36 @@ test('only a merge-method refusal is a MergeMethodError; any other failed merge 
     answer(text);
     await assert.rejects(mergePR('acme/widgets', 9, 'b'.repeat(40)), (err: unknown) => err instanceof GhError && !(err instanceof MergeMethodError) && (err as Error).message.includes(text));
   }
+});
+
+// SMADP (Dec 2): the city merged PRs whose checks were red; it never read them.
+test("headChecks reads a commit's check runs and statuses, and says red, pending, green or none", async () => {
+  const SHA = 'a'.repeat(40);
+  let runs = '';
+  let statuses = '';
+  const calls: string[][] = [];
+  setRunner(async (cmd, args) => {
+    assert.equal(cmd, 'gh');
+    calls.push(args);
+    if (args[1] === `repos/acme/widgets/commits/${SHA}/check-runs?per_page=100`) return { stdout: runs, stderr: '', code: 0 };
+    if (args[1] === `repos/acme/widgets/commits/${SHA}/status`) return { stdout: statuses, stderr: '', code: 0 };
+    return { stdout: '', stderr: `unexpected ${args.join(' ')}`, code: 1 };
+  });
+  assert.deepEqual(await headChecks('acme/widgets', SHA), { state: 'none', failing: [], pending: [] });
+  assert.ok(calls.every((a) => a[0] === 'api'), 'reads only');
+
+  runs = 'lint\tcompleted\tsuccess\ntests\tcompleted\tskipped\n';
+  statuses = 'Vercel\tsuccess\n';
+  assert.equal((await headChecks('acme/widgets', SHA)).state, 'green');
+
+  runs = 'lint\tin_progress\t\ntests\tcompleted\tsuccess\n';
+  statuses = 'Vercel\tpending\n';
+  assert.deepEqual(await headChecks('acme/widgets', SHA), { state: 'pending', failing: [], pending: ['lint', 'Vercel'] });
+
+  runs = 'lint\tcompleted\tfailure\ntests\tin_progress\t\nsetup\tcompleted\taction_required\n';
+  statuses = 'Vercel\terror\n';
+  assert.deepEqual(await headChecks('acme/widgets', SHA), { state: 'red', failing: ['lint', 'setup', 'Vercel'], pending: ['tests'] });
+
+  await assert.rejects(headChecks('acme/widgets', 'nope'), /sha/);
+  await assert.rejects(headChecks('bad name', SHA), /Bad repo name/);
 });

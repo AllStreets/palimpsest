@@ -35,6 +35,26 @@ export interface Repo {
    * it instead of pushing first. Cleared when a direct push goes through again.
    */
   protectedBranch?: { branch: string; at: string; detail: string } | null;
+  /**
+   * What the city learned on this repo the hard way (Dec 1): short plain
+   * lessons, oldest first, read into every plan and work prompt for it. A
+   * failed production deploy after a city merge adds one by itself.
+   */
+  lessons?: RepoLesson[];
+  /**
+   * Dependency jobs (Dec 2): the city reads this repo's open Dependabot PRs
+   * and posts a job per package (engine/dependencies.ts). Off unless he turns
+   * it on; absent reads as off.
+   */
+  dependencyJobs?: boolean;
+}
+
+/** One lesson a repo taught the city, and what taught it. */
+export interface RepoLesson {
+  text: string;
+  at: string;
+  /** The merge that taught it, when one did; absent on a lesson seeded by hand. */
+  from?: { runId: string; jobId: string; sha: string } | null;
 }
 
 export interface RepoChecks {
@@ -162,6 +182,12 @@ export interface SchoolSettings {
   designer: ModelRef;
   understudy: boolean;
   commitsAsWork: boolean;
+  /**
+   * Author emails that are his, beyond what the school finds itself (his
+   * repos' owner login and its GitHub noreply address): the durability net
+   * learns only from his own changes. Absent means none listed.
+   */
+  historyAuthors?: string[];
   baseModel: string;
   baseModelReady: boolean;
 }
@@ -169,7 +195,45 @@ export interface SchoolSettings {
 // ---------------------------------------------------------------- the market
 
 export type Tier = 'low' | 'normal' | 'high';
-export type JobSource = 'issue' | 'manual' | 'harness' | 'proposal' | 'brief';
+/**
+ * Where a job came from. `deploy-fix` is the fix a failed production deploy
+ * proposes by itself (Dec 1): never a decision the school learns from or
+ * acts on, and not among the nets' source values (it encodes as no source).
+ * `dependency` (Dec 2) takes up Dependabot's unmerged PRs on a repo he opted
+ * in: the same, never accepted or merged by a school grant, never a decision
+ * the school learns from, and it encodes as no source.
+ */
+export type JobSource = 'issue' | 'manual' | 'harness' | 'proposal' | 'brief' | 'deploy-fix' | 'dependency';
+
+/** How far a dependency update moves: a major may break code, so it is never merged by the city itself. */
+export type BumpClass = 'patch' | 'minor' | 'major';
+
+/** One Dependabot PR a dependency job takes up. */
+export interface DependencyPR {
+  number: number;
+  url: string;
+  /** The package as Dependabot named it (checked against a strict shape before it is stored). */
+  package: string;
+  from: string;
+  to: string;
+  /** The manifest's directory, `/` for the root. */
+  directory: string;
+  bump: BumpClass;
+}
+
+/** What a dependency job updates (source `dependency`). */
+export interface DependencyInfo {
+  /** Dependabot's ecosystem, from its branch (`npm_and_yarn`, `github_actions`, `pip`, ...). */
+  ecosystem: string;
+  /** The group: one package, or one GitHub Action family (`github/codeql-action` covers its init and analyze). */
+  family: string;
+  /** The largest move among its PRs. */
+  bump: BumpClass;
+  /** The PRs this job carries, the newest update of each package and directory. */
+  prs: DependencyPR[];
+  /** Older Dependabot PRs of the same packages that a newer one in `prs` supersedes. */
+  superseded: DependencyPR[];
+}
 export type JobStatus =
   | 'proposed'
   | 'open'
@@ -219,6 +283,8 @@ export interface Job {
   key?: string | null;
   /** Who withdrew a `withdrawn` job: `him` (a dismissal, a withdraw) holds its key; `city` (reserved: the city withdraws nothing today) frees it. */
   withdrawnBy?: 'him' | 'city' | null;
+  /** A dependency job's packages and the Dependabot PRs it supersedes (source `dependency`). */
+  dependency?: DependencyInfo | null;
 }
 
 export type ModelRef = `claude:${string}` | `ollama:${string}` | `anthropic:${string}` | `mlx:${string}`;
@@ -293,12 +359,27 @@ export interface Bid {
    * not above zero there, so the award took the largest whole price that
    * keeps SHADE_MARGIN, no lower than `shadeCost`. `price` is then the
    * shaded price, the one the firm is paid. Absent on a bid not shaded.
+   * Also set on a bid that won by the city's counteroffer (Dec 2, `countered`).
    */
   askedPrice?: number;
-  /** The firm's expected cost for the work that floored the shading. */
+  /**
+   * The bid won by the city's counteroffer (Dec 2): no bid was worth its own
+   * price, so the city offered this one the largest whole price that keeps
+   * SHADE_MARGIN at its chance, and its firm took it because it covers
+   * `shadeCost`. `price` is the agreed price; `askedPrice` what it asked.
+   */
+  countered?: true;
+  /** The firm's expected cost for the work that floored the shading or the counteroffer. */
   shadeCost?: number;
   /** Where `shadeCost` came from: the trusted cost appraiser, the agent's own runs on the tier, or the tier's default. */
   shadeCostSource?: 'appraiser' | 'record' | 'default';
+  /**
+   * A kept plan priced again (Dec 2): the agent's kept plan went unawarded
+   * in two rounds in a row, so the city bid it at the whole credit that
+   * covers the firm's expected cost, with no plan call. `from` is the price
+   * the plan asked before; `price` is the new one, and later rounds bid it.
+   */
+  repriced?: { from: number; cost: number; costSource: 'appraiser' | 'record' | 'default' };
 }
 
 /**
@@ -344,6 +425,13 @@ export interface Run {
   scar: boolean;
   unattended: boolean;
   /**
+   * The run ended as the engine's own failure (Dec 2): its job was settled
+   * `engine` (back on the board, counted toward a halt, no attempt spent).
+   * It never counts against the agent's record on the tier (bids.ts
+   * tierRecord). Absent on runs ended before Dec 2 and on the firm's failures.
+   */
+  engineFault?: true;
+  /**
    * The inspection parked for a reviewer (stage `awaiting-reviewer`): since when, why, the
    * checks already done (kept, never run again) and the change, so the review can be taken up
    * where it stopped. Kept on the run once the review has been taken up, for the record.
@@ -364,8 +452,43 @@ export interface Run {
   hisChanges?: { headRefOid: string; commits: string[] } | null;
 }
 
-export type CheckName = 'install' | 'test' | 'typecheck' | 'lint' | 'build' | 'review' | 'scope' | 'design';
+export type CheckName = 'install' | 'test' | 'typecheck' | 'lint' | 'build' | 'deploy' | 'ci' | 'review' | 'scope' | 'design';
+
+/** Which CI step of the repo's workflows a `ci` check ran (engine/guild/ci.ts). */
+export interface CiStepRef {
+  /** The step's working directory and normalized command, the same at the baseline and the head. */
+  id: string;
+  tool: string;
+  /** The workflow file it came from. */
+  workflow: string;
+  /** The tool was not found where the checks run: the step says nothing about the repo. */
+  missing?: boolean;
+}
 export type CheckStatus = 'pass' | 'fail' | 'skipped' | 'preexisting';
+
+/** One reason tests skipped for, as the runner printed it: how many skipped for it, and where (a file and line, or a test's name). */
+export interface SkipReason {
+  why: string;
+  count: number;
+  where: string[];
+  /** A new skip, read against the baseline: whether a test it skips failed there (`failed`), none did (`passed`), or the baseline cannot say (`unknown`). */
+  hides?: 'failed' | 'passed' | 'unknown';
+}
+
+/** The tests a runner skipped (checks.ts parseTestSkips). */
+export interface TestSkips {
+  /** Skips in the runner's own summary, null when it printed none. */
+  total: number | null;
+  /** The runner's test count already holds its skips (node --test, vitest, jest); pytest's does not. */
+  inRun: boolean;
+  /** Each reason a skip gave; a skip with no reason is counted in `total` and named here under none. */
+  reasons: SkipReason[];
+  /** pytest: tests expected to fail, from its summary, and each reason from its `-rx` lines (never counted as a skip). */
+  xfailed?: number;
+  xfails?: SkipReason[];
+  /** pytest: the tests and files that failed or errored, from its FAILED and ERROR lines, so a new skip can say whether it hides one. */
+  failedAt?: string[];
+}
 
 export interface CheckResult {
   name: CheckName;
@@ -374,8 +497,18 @@ export interface CheckResult {
   durationMs: number;
   logPath: string | null;
   testsRun: number | null;
+  /** Test: the tests the runner skipped, and why. Absent on rows from before they were counted. */
+  testSkips?: TestSkips;
+  /** Test, read against the baseline: the reasons tests skip for now that they did not skip for before (inspect.ts compareTestCheck), for the reviewer to judge. */
+  newSkips?: SkipReason[];
+  /** Test, read against the baseline: the reasons tests now xfail for that they did not before. Named only, never counted. */
+  newXfails?: SkipReason[];
+  /** Test: how many fewer tests ran than at the baseline, made up by tests that now skip with a reason. A check that passes on them needs a Claude review (inspect.ts skipsReviewed). */
+  coveredBySkips?: number;
   /** Test: the names of the tests that failed, from the runner's TAP or spec output, so a baseline can tell old failures from new ones. */
   failingTests?: string[];
+  /** Test: how many tests the runner's own summary says failed (checks.ts parseFailedCount), null when it says nothing. Read when no side names its failures. */
+  failedCount?: number | null;
   /** Test: the failing tests whose output shows the tool sandbox refused them a nested sandbox-exec or the setuid /bin/ps (checks.ts parseSandboxRefused). */
   sandboxRefused?: string[];
   /** Test, at a baseline: the names of the tests that passed, so only a test known to pass before a change can be called flaky after it. Kept off the ledger. */
@@ -384,6 +517,10 @@ export interface CheckResult {
   flakyTests?: string[];
   /** Scope: each changed file outside the job's scope and why, as the detail says it in prose. */
   offenders?: Array<{ path: string; why: string }>;
+  /** CI: the workflow step this check ran. */
+  ciStep?: CiStepRef;
+  /** CI, a lint step that failed: the diagnostics it printed, with numbers made `#` (ci.ts diagnostics). */
+  diagnostics?: string[];
   /** Review: the reviewer's concerns, one each. */
   concerns?: string[];
   /** Review and design: the reviewer's or the judge's own notes. */
@@ -396,6 +533,36 @@ export interface CheckResult {
   inconclusive?: 'refused' | 'timed out' | 'nested sandbox';
   /** A check out of time: the cap it ran out of, in ms (sized from the repo's baseline, checks.ts checkCapMs). Absent on older rows, which had 15 minutes. */
   limitMs?: number;
+  /**
+   * Review: a refusal by a local model (or one that only could not see output) with every
+   * other check green went to a Claude reviewer for a second opinion (review.ts reviewChange).
+   * Both verdicts are kept, so the school can read the disagreement as a label for the local reviewer.
+   */
+  secondOpinion?: SecondOpinion;
+}
+
+/** One reviewer's verdict on a change, as a second opinion keeps it. */
+export interface ReviewVerdict {
+  agentId: string;
+  firmId: string;
+  /** The agent's name, for the words. */
+  name: string;
+  model: ModelRef;
+  approve: boolean;
+  notes: string;
+  concerns: string[];
+  /** The refusal says the reviewer could not see a check's output (review.ts unseenOutput): no verdict on the change. */
+  unseen?: boolean;
+}
+
+/** A refusal and the Claude review asked for after it (CheckResult.secondOpinion). */
+export interface SecondOpinion {
+  /** The first reviewer's refusal. */
+  first: ReviewVerdict;
+  /** The Claude reviewer's verdict, which decides; null when none could be had. */
+  claude: ReviewVerdict | null;
+  /** Why there is no Claude verdict, when there is none. */
+  why?: string;
 }
 
 /** An inspection waiting for a reviewer (Run.reviewWait). */
@@ -412,6 +579,8 @@ export interface ReviewWait {
   reviewChars: number;
   /** When the review was last taken up and turned away again; the next try waits REVIEW_RETRY_MS after it. Absent before the first try. */
   lastTriedAt?: string;
+  /** The wait is for a Claude second opinion on this refusal: only a Claude reviewer other than its author is waited for. */
+  secondOpinion?: ReviewVerdict | null;
 }
 
 export interface Inspection {
@@ -454,7 +623,7 @@ export interface Inspection {
    * waitFor). Why, in words. The runner parks the run (`awaiting-reviewer`)
    * with these checks and takes the review up later; there is no verdict yet.
    */
-  awaitingReviewer?: { reason: string; reviewChars: number } | null;
+  awaitingReviewer?: { reason: string; reviewChars: number; secondOpinion?: ReviewVerdict | null } | null;
 }
 
 export interface Reputation {
@@ -475,6 +644,13 @@ export interface BudgetWindow {
   usedPct: number | null;
   estimatedPct: number;
   resetsAt: number | null;
+  /**
+   * True when no whole, fresh reading speaks for this window (none, stale,
+   * missing the window, or reset since), so the estimate counts his own
+   * transcripts too. A blind estimate over the hard stop pauses new Claude
+   * work but never aborts a run (Dec 2).
+   */
+  blind?: boolean;
 }
 
 export interface TreasuryState {
@@ -611,7 +787,8 @@ export interface Audit {
 /** An audit as the API sends it: the page inline, its proposals as jobs, no path of this Mac. */
 export type AuditView = Omit<Audit, 'markdownPath'> & { markdown: string | null; proposals: Job[] };
 
-export type BriefItemKind = 'merged' | 'failed' | 'pr' | 'proposal' | 'halt' | 'revert' | 'note' | 'audit' | 'audit-due' | 'usage' | 'stale' | 'milestone' | 'tour' | 'autonomy' | 'graduate' | 'acted';
+/** `fix`: a fix PR his maintenance sessions opened outside the market (head `fix/palimpsest-*`), no firm's work. */
+export type BriefItemKind = 'merged' | 'failed' | 'pr' | 'proposal' | 'halt' | 'revert' | 'note' | 'audit' | 'audit-due' | 'usage' | 'stale' | 'milestone' | 'tour' | 'autonomy' | 'graduate' | 'acted' | 'fix' | 'signin';
 export type BriefAction = 'accept' | 'tier' | 'dismiss' | 'why' | 'diff' | 'fly' | 'retry' | 'resume' | 'open-pr' | 'cap' | 'audit' | 'tour' | 'grant' | 'decline' | 'revoke';
 
 /**
@@ -650,6 +827,10 @@ export interface BriefItem {
   refs: { jobId?: string; runId?: string; inspectionId?: string; prUrl?: string; floorId?: string; auditId?: string; milestoneId?: string; firmId?: string };
   actions: BriefAction[];
   acted: { action: BriefAction; at: string } | null;
+  /** A city PR he merged on GitHub, once the engine has seen the merge: the row leaves Waiting on you for Handled today. */
+  merged?: { pr: number; at: string };
+  /** A fix PR closed on GitHub without a merge: the row leaves Waiting on you for Handled today. */
+  closed?: { pr: number; at: string };
   /** Phase 4: a quiet line from a trusted triage net, such as the tier it would suggest; the tier itself stays his. */
   suggestion?: string;
   /** The item's numbers as fields; null for a kind with none. */
@@ -795,7 +976,7 @@ export interface BookRow {
   agentId: string | null;
   /** The job's title, when the movement was for a job. */
   title: string | null;
-  /** Why a correction was booked: `restatement` or `toolless-review`. */
+  /** Why a correction was booked: `restatement`, `toolless-review` or `local-refusal`. */
   reason?: string;
 }
 
@@ -985,11 +1166,32 @@ export interface Interval {
   n: number;
 }
 /** One trained version of a net, as `nets.json` stores it; `path` is its weights under `paths().school/nets`. */
+/**
+ * Where a net's labelled row came from: `market` is the city's own ledger
+ * (his decisions, the runs he merged or closed); `history` is his repos'
+ * past changes read from the mirrors; `voyage` is a school voyage's run on an
+ * arena's race or breeding task, never a sealed one.
+ */
+export type RowOrigin = 'market' | 'history' | 'voyage';
+/** A net scored on the rows set aside from sources other than the market: reported, never the trust gate. */
+export interface AsideScore {
+  rows: number;
+  score: Interval;
+  baseline: Interval;
+  vsBaseline: { diff: number; lo: number; hi: number };
+}
 export interface NetVersion {
   net: NetName;
   version: number;
   at: string;
-  rows: { train: number; heldOut: number; distilled: number };
+  /**
+   * `train` and `heldOut` count real rows; `aside` the rows of other sources
+   * held back by repo and time (scored in `aside`, never the gate); `bySource`
+   * every real row by where it came from.
+   */
+  rows: { train: number; heldOut: number; distilled: number; aside?: number; bySource?: Partial<Record<RowOrigin, number>> };
+  /** The score on the set-aside rows of other sources, or null when there were none. */
+  aside?: AsideScore | null;
   metric: 'brier' | 'mae';
   score: Interval;
   baseline: Interval;

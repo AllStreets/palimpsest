@@ -12,7 +12,7 @@ import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, read
 import { join } from 'node:path';
 
 import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, unanswered } from '../../shared/market-rules.js';
-import type { CheckName, CheckResult, RepoChecks } from '../../shared/types.js';
+import type { CheckName, CheckResult, RepoChecks, SkipReason, TestSkips } from '../../shared/types.js';
 import { getRunner } from '../exec.js';
 import { mirrorReadEnv } from '../mirror.js';
 import { execTool } from '../market/broker.js';
@@ -237,6 +237,13 @@ export async function detectChecksInMirror(mirror: string, branch: string): Prom
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 
 /**
+ * A one-line summary of the node runner's TAP totals, as a wrapper prints it:
+ * `PASS: 568 tests, 566 pass, 0 fail, 2 skipped` (F1PixelCup's `npm test`
+ * since Dec 2 prints only this, so the engine kept no count of its tests).
+ */
+const TAP_LINE = /^(?:PASS|FAIL): (\d+) tests, (\d+) pass, (\d+) fail, (\d+) skipped\s*$/gm;
+
+/**
  * The number of tests a runner says it ran, from its own summary: node
  * --test (TAP and spec), vitest, jest, pytest, cargo test and go test -v.
  * Null when the output carries no count.
@@ -250,6 +257,8 @@ export function parseTestsRun(output: string): number | null {
   // node --test: "# tests 3" (TAP) or "ℹ tests 3" (spec).
   const node = last(/^\s*(?:#|ℹ)\s*tests\s+(\d+)\s*$/gm);
   if (node) return Number(node[1]);
+  const line = last(TAP_LINE);
+  if (line) return Number(line[1]);
   // jest: "Tests:       1 failed, 11 passed, 12 total".
   const jest = last(/^\s*Tests:\s+.*?(\d+)\s+total/gm);
   if (jest) return Number(jest[1]);
@@ -260,11 +269,11 @@ export function parseTestsRun(output: string): number | null {
   const cargo = [...text.matchAll(/test result: \w+\. (\d+) passed; (\d+) failed/g)];
   if (cargo.length) return cargo.reduce((s, m) => s + Number(m[1]) + Number(m[2]), 0);
   // pytest: "===== 5 passed, 2 failed, 1 skipped in 0.31s =====".
-  const pytest = last(/^=+ (.*?) in [\d.]+s.*=+\s*$/gm);
-  if (pytest) {
+  const pytest = pytestSummary(text);
+  if (pytest !== null) {
     let n = 0;
     let found = false;
-    for (const m of pytest[1].matchAll(/(\d+) (passed|failed|errors?|xfailed|xpassed)/g)) {
+    for (const m of pytest.matchAll(/(\d+) (passed|failed|errors?|xfailed|xpassed)/g)) {
       n += Number(m[1]);
       found = true;
     }
@@ -276,6 +285,92 @@ export function parseTestsRun(output: string): number | null {
   return null;
 }
 
+/** Skip reasons a check keeps at most, places named per reason, and characters of each. */
+const MAX_SKIP_REASONS = 50;
+const MAX_SKIP_WHERE = 10;
+const MAX_SKIP_TEXT = 300;
+
+/** What pytest says of a skip that gave no reason of its own. */
+const NO_REASON = /^(?:|unconditional skip|skipped|skip)$/i;
+
+/**
+ * The tests a runner skipped: `total` from its own summary (null when it
+ * printed none), whether its test count already holds them (`inRun`: node
+ * --test, vitest and jest count a skip as a test; pytest does not), and each
+ * reason a skip gave, with how many skipped for it and where. pytest names
+ * its reasons in its `-rs` lines (`SKIPPED [2] tests/x.py:7: reason`, which
+ * childEnv asks for), the node test runner on each skipped test's TAP (`ok 1
+ * - name # SKIP reason`) or spec (`﹣ name (1ms) # reason`) line. A skip with
+ * no reason of its own (`# SKIP`, pytest's "unconditional skip" or bare
+ * "Skipped") is counted and named under none. vitest and jest name none.
+ */
+export function parseTestSkips(output: string): TestSkips {
+  const text = output.replace(ANSI, '');
+  const last = (re: RegExp) => {
+    const all = [...text.matchAll(re)];
+    return all.length ? all[all.length - 1] : null;
+  };
+  const reasons = new Map<string, SkipReason>();
+  const add = (rawWhy: string, count: number, rawWhere: string) => {
+    const why = rawWhy.trim().slice(0, MAX_SKIP_TEXT);
+    if (NO_REASON.test(why)) return;
+    let r = reasons.get(why);
+    if (!r) {
+      if (reasons.size >= MAX_SKIP_REASONS) return;
+      r = { why, count: 0, where: [] };
+      reasons.set(why, r);
+    }
+    r.count += count;
+    const where = rawWhere.trim().slice(0, MAX_SKIP_TEXT);
+    if (where && !r.where.includes(where) && r.where.length < MAX_SKIP_WHERE) r.where.push(where);
+  };
+  const lines = text.split('\n');
+
+  const node = last(/^\s*(?:#|ℹ)\s*skipped\s+(\d+)\s*$/gm);
+  if (node) {
+    for (const l of lines) {
+      const tap = /^\s*ok \d+ - (.*?) # SKIP\b\s*(.*)$/.exec(l);
+      const spec = /^\s*﹣ (.*?) \([\d.]+m?s\) # (.*)$/.exec(l);
+      const m = tap ?? spec;
+      if (m) add(m[2], 1, m[1]);
+    }
+    return { total: Number(node[1]), inRun: true, reasons: [...reasons.values()] };
+  }
+  // The one-line TAP summary (TAP_LINE): node counts its skips among its tests; no reasons are printed.
+  const line = last(TAP_LINE);
+  if (line) return { total: Number(line[4]), inRun: true, reasons: [] };
+  // jest: "Tests:       2 skipped, 11 passed, 13 total"; vitest: "Tests  2 skipped | 11 passed (13)".
+  const jest = last(/^\s*Tests:\s+(.*?)\d+\s+total/gm);
+  if (jest) return { total: Number(/(\d+) skipped/.exec(jest[1])?.[1] ?? 0), inRun: true, reasons: [] };
+  const vitest = last(/^\s*Tests\s+(.*)\(\d+\)\s*$/gm);
+  if (vitest) return { total: Number(/(\d+) skipped/.exec(vitest[1])?.[1] ?? 0), inRun: true, reasons: [] };
+  const pytest = pytestSummary(text);
+  if (pytest !== null && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)/.test(pytest)) {
+    const xfails = new Map<string, SkipReason>();
+    const failedAt = new Set<string>();
+    for (const l of lines) {
+      const m = /^SKIPPED \[(\d+)\] (.+?:\d+): (.*)$/.exec(l) ?? /^SKIPPED \[(\d+)\] ([^:]+): (.*)$/.exec(l);
+      if (m) add(m[3], Number(m[1]), m[2]);
+      // "XFAIL tests/b.py::test_x - reason", "XFAIL tests/b.py::test_y", "XFAIL tests/b.py::test_z - reason: text".
+      const x = /^XFAIL (\S+)(?: - (?:reason: )?(.*))?$/.exec(l);
+      if (x) {
+        const why = (x[2] ?? '').trim().slice(0, MAX_SKIP_TEXT) || 'no reason given';
+        let r = xfails.get(why);
+        if (!r && xfails.size < MAX_SKIP_REASONS) xfails.set(why, (r = { why, count: 0, where: [] }));
+        if (r) {
+          r.count++;
+          if (r.where.length < MAX_SKIP_WHERE) r.where.push(x[1].slice(0, MAX_SKIP_TEXT));
+        }
+      }
+      const f = PYTEST_FAILED.exec(l);
+      if (f && failedAt.size < MAX_FAILING) failedAt.add(f[1].slice(0, MAX_FAILING_NAME));
+    }
+    const count = (what: string) => Number(new RegExp(`(\\d+) ${what}`).exec(pytest)?.[1] ?? 0);
+    return { total: count('skipped'), inRun: false, reasons: [...reasons.values()], xfailed: count('xfailed'), xfails: [...xfails.values()], failedAt: [...failedAt] };
+  }
+  return { total: null, inRun: false, reasons: [] };
+}
+
 /** Failing test names a check keeps at most, and characters of each. */
 const MAX_FAILING = 5000;
 const MAX_FAILING_NAME = 300;
@@ -285,9 +380,10 @@ const MAX_FAILING_NAME = 300;
  * name`, leaving out a suite, whose YAML block says `type: 'suite'`) or
  * spec output (its "failing tests:" summary, which lists each failed test
  * once and no suite). Each name once, in the order first seen; empty when
- * the output names none.
+ * the output names none. The node test runner's alone (the arena reads the
+ * other runners its own way, school/arenas.ts).
  */
-export function parseFailingTests(output: string): string[] {
+export function parseNodeFailingTests(output: string): string[] {
   const lines = output.replace(ANSI, '').split('\n');
   const out = new Set<string>();
   const add = (name: string) => {
@@ -320,6 +416,120 @@ export function parseFailingTests(output: string): string[] {
     if (!suite) add(m[2]);
   }
   return [...out];
+}
+
+/**
+ * The ids of the tests that failed, for the test check: the node test
+ * runner's names (parseNodeFailingTests), else pytest's, jest's, vitest's,
+ * go test's or cargo test's (otherRunnerFailures). Each once, in the order
+ * first seen; empty when the output names none.
+ */
+export function parseFailingTests(output: string): string[] {
+  const node = parseNodeFailingTests(output);
+  if (node.length) return node;
+  const out = new Set<string>();
+  otherRunnerFailures(output.replace(ANSI, ''), (name) => {
+    const n = name.trim().slice(0, MAX_FAILING_NAME);
+    if (n && out.size < MAX_FAILING) out.add(n);
+  });
+  return [...out];
+}
+
+/** pytest's closing summary line: "=== 2 failed, 40 passed in 3.21s ===". */
+const PYTEST_SUMMARY = /^=+ (.*?) in [\d.]+s.*=+\s*$/gm;
+/** pytest -q's summary, with no fences: "2 failed, 1 passed in 0.10s". Read only beside its FAILED or ERROR lines. */
+const PYTEST_QUIET = /^(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected)\b.*?) in [\d.]+s\b.*$/gm;
+/** A pytest FAILED or ERROR line's id: up to the first space, or past the end of a parameter's brackets. */
+export const PYTEST_FAILED = /^(?:FAILED|ERROR) ([^\s\[]+(?:\[[^\]\n]*\])?)/;
+
+/** pytest's closing summary, fenced, or quiet when the output has its FAILED or ERROR lines; null when neither. */
+export function pytestSummary(text: string): string | null {
+  const fenced = lastMatch(text, PYTEST_SUMMARY);
+  if (fenced && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)/.test(fenced[1])) return fenced[1];
+  if (!/^(?:FAILED|ERROR) /m.test(text)) return null;
+  return lastMatch(text, PYTEST_QUIET)?.[1] ?? null;
+}
+/** jest's summary: "Tests:       1 failed, 11 passed, 12 total". */
+const JEST_SUMMARY = /^\s*Tests:\s+(.*?)\d+\s+total/gm;
+/** vitest's summary: "Tests  1 failed | 11 passed (12)". */
+const VITEST_SUMMARY = /^\s*Tests\s+(.*)\(\d+\)\s*$/gm;
+
+function lastMatch(text: string, re: RegExp): RegExpMatchArray | null {
+  const all = [...text.matchAll(re)];
+  return all.length ? all[all.length - 1] : null;
+}
+
+/**
+ * The failures of the runners that are not node --test, each read only when
+ * the output carries that runner's own summary, so a line a test printed that
+ * merely looks like one is not taken for a failure in another runner's run:
+ * pytest's FAILED and ERROR lines (PYTEST_ADDOPTS -rsxfE asks for them), jest's
+ * `● suite › name` headings and `FAIL file` lines, vitest's `FAIL file > name`
+ * lines, go test's `--- FAIL: TestX` and `FAIL pkg` lines, and cargo test's
+ * `test name ... FAILED` lines.
+ */
+function otherRunnerFailures(text: string, add: (name: string) => void): void {
+  const lines = text.split('\n');
+  if (pytestSummary(text) !== null) {
+    for (const l of lines) {
+      const m = PYTEST_FAILED.exec(l);
+      if (m) add(m[1]);
+    }
+    return;
+  }
+  if (lastMatch(text, JEST_SUMMARY)) {
+    for (const l of lines) {
+      const file = /^\s*FAIL\s+(\S+)/.exec(l);
+      if (file) add(file[1]);
+      const m = /^\s*● (.+?)\s*$/.exec(l);
+      if (m && !/^(?:Console|Test suite failed to run)$/.test(m[1])) add(m[1]);
+    }
+    return;
+  }
+  if (lastMatch(text, VITEST_SUMMARY) || /^\s*Test Files\s+/m.test(text)) {
+    for (const l of lines) {
+      const m = /^\s*FAIL\s+(.+?)\s*$/.exec(l);
+      if (m) add(m[1]);
+    }
+    return;
+  }
+  if (/^--- FAIL: |^FAIL\t/m.test(text)) {
+    for (const l of lines) {
+      const m = /^\s*--- FAIL: (\S+)/.exec(l) ?? /^FAIL\t(\S+)/.exec(l);
+      if (m) add(m[1]);
+    }
+    return;
+  }
+  if (/^test result: /m.test(text)) {
+    for (const l of lines) {
+      const m = /^test (\S+) \.\.\. FAILED\s*$/.exec(l);
+      if (m) add(m[1]);
+    }
+  }
+}
+
+/**
+ * How many tests the runner says failed, from its own summary (node --test,
+ * jest, vitest, pytest with its errors, cargo test), or null when it says
+ * nothing. The test check falls back on it when no side names its failures.
+ */
+export function parseFailedCount(output: string): number | null {
+  const text = output.replace(ANSI, '');
+  const node = lastMatch(text, /^\s*(?:#|ℹ)\s*fail\s+(\d+)\s*$/gm);
+  if (node) return Number(node[1]);
+  const line = lastMatch(text, TAP_LINE);
+  if (line) return Number(line[3]);
+  const jest = lastMatch(text, JEST_SUMMARY);
+  if (jest) return Number(/(\d+) failed/.exec(jest[1])?.[1] ?? 0);
+  const vitest = lastMatch(text, VITEST_SUMMARY);
+  if (vitest) return Number(/(\d+) failed/.exec(vitest[1])?.[1] ?? 0);
+  const pytest = pytestSummary(text);
+  if (pytest !== null) {
+    return Number(/(\d+) failed/.exec(pytest)?.[1] ?? 0) + Number(/(\d+) errors?/.exec(pytest)?.[1] ?? 0);
+  }
+  const cargo = [...text.matchAll(/test result: \w+\. \d+ passed; (\d+) failed/g)];
+  if (cargo.length) return cargo.reduce((s, m) => s + Number(m[1]), 0);
+  return null;
 }
 
 /**
@@ -527,7 +737,8 @@ export async function runCheck(
   // Which tests failed, so the inspection can compare head's failures with the baseline's by name.
   // And which of them the tool sandbox refused a nested sandbox-exec or /bin/ps, so compareTestCheck can excuse those alone.
   const refused = name === 'test' ? parseSandboxRefused(output) : [];
-  const failing = name === 'test' ? { failingTests: parseFailingTests(output), ...(refused.length ? { sandboxRefused: refused } : {}), ...(opts.keepPassing ? { passingTests: parsePassingTests(output) } : {}) } : {};
+  // And which tests skipped and why, so a test that now skips with a reason is not read as gone.
+  const failing = name === 'test' ? { failingTests: parseFailingTests(output), failedCount: parseFailedCount(output), testSkips: parseTestSkips(output), ...(refused.length ? { sandboxRefused: refused } : {}), ...(opts.keepPassing ? { passingTests: parsePassingTests(output) } : {}) } : {};
   // What the suite did not exercise in the sandbox, bounded so the cut at 4000 characters never drops it.
   const skipped = name === 'test' ? sandboxSkipNote(parseSandboxSkips(output)) : '';
   if (r.refused) return { name, status: 'fail', detail: `Refused: ${r.refused}`, durationMs, logPath, testsRun: null, inconclusive: 'refused' };

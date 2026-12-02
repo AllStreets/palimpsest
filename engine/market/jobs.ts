@@ -205,6 +205,7 @@ function makeJob(p: {
   acceptance?: string[];
   key?: string | null;
   proposal?: Job['proposal'];
+  dependency?: Job['dependency'];
 }): Job {
   return {
     id: newId(),
@@ -230,7 +231,41 @@ function makeJob(p: {
     haltedFrom: null,
     key: p.key ?? null,
     proposal: p.proposal ?? null,
+    ...(p.dependency ? { dependency: p.dependency } : {}),
   };
+}
+
+/** A fix a failed deploy proposed (Dec 1): it always waits for his click, and no decision on it feeds the school. */
+export function isDeployFix(j: Pick<Job, 'source'>): boolean {
+  return j.source === 'deploy-fix';
+}
+
+/** A job that takes up Dependabot's unmerged PRs (Dec 2, engine/dependencies.ts). */
+export function isDependencyJob(j: Pick<Job, 'source'>): boolean {
+  return j.source === 'dependency';
+}
+
+/**
+ * A job he alone accepts and merges, whatever grant the repo holds: a deploy
+ * fix or a dependency update. No school grant acts on it, the master is never
+ * asked to guess on it, and no decision on it trains the school.
+ */
+export function hisAlone(j: Pick<Job, 'source'>): boolean {
+  return isDeployFix(j) || isDependencyJob(j);
+}
+
+/**
+ * The Dependabot PRs a dependency job supersedes, as "#9 and #12", for the
+ * Brief's line and the city's PR body; null for any other job.
+ */
+export function supersededList(j: Pick<Job, 'source' | 'dependency'>): string | null {
+  if (j.source !== 'dependency' || !j.dependency) return null;
+  const ns = [...new Set([...(j.dependency.prs ?? []), ...(j.dependency.superseded ?? [])].map((p) => p.number))]
+    .filter((n) => Number.isInteger(n) && n > 0)
+    .sort((a, b) => a - b)
+    .map((n) => `#${n}`);
+  if (!ns.length) return null;
+  return ns.length === 1 ? ns[0] : `${ns.slice(0, -1).join(', ')} and ${ns[ns.length - 1]}`;
 }
 
 function post(j: Job): Job {
@@ -239,7 +274,8 @@ function post(j: Job): Job {
   record(kind, { job: j });
   emit(kind, { job: j });
   // A proposal waits on his click: the master's guess is written down first (Phase 4 ruling 15), and never stops the post.
-  if (j.status === 'proposed') notePending(j, null);
+  // A deploy fix or a dependency update is never a decision the school learns from (hisAlone).
+  if (j.status === 'proposed' && !hisAlone(j)) notePending(j, null);
   return j;
 }
 
@@ -451,6 +487,123 @@ export function postProposal(input: ProposalInput): Job {
     acceptance: acceptance.length ? acceptance : [title],
     key: input.key,
     proposal: input.proposal ?? null,
+  }));
+}
+
+export interface DeployFixInput {
+  repo: Repo;
+  /** The merged job whose production deploy failed. */
+  failed: Pick<Job, 'id' | 'title'>;
+  /** The merge sha GitHub's deployment named. */
+  sha: string;
+  /** What Vercel said on the deployment status (it names the inspect command). */
+  description: string;
+  /** The deployment's page on Vercel, when the status gave one. */
+  url?: string | null;
+}
+
+/** The key that holds a deploy fix, one per failed merge sha. */
+export function deployFixKey(repo: string, sha: string): string {
+  return `${repo}#deploy-fix-${sha}`;
+}
+
+/** The Vercel command a deployment status names for its logs (`vercel inspect <id> --logs`), or null. */
+export function inspectCommand(description: string): string | null {
+  const m = /(?:npx\s+)?vercel\s+inspect\s+[A-Za-z0-9_.:/-]+(?:\s+--logs)?/.exec(description ?? '');
+  return m ? m[0].trim() : null;
+}
+
+/**
+ * The fix job a failed production deploy opens by itself (Dec 1): high tier,
+ * the whole repo in scope, titled plainly after the job that broke it, its
+ * body carrying what Vercel said and the inspect command. Proposed, waiting
+ * for his click, unless the repo has push mode on, when it opens at once.
+ * Once per failed sha (the key rule): a second failure read of the same
+ * merge returns the job already there.
+ */
+export function postDeployFix(input: DeployFixInput): Job {
+  const key = deployFixKey(input.repo.fullName, input.sha);
+  const held = keyTaken(input.repo.fullName, key);
+  if (held) return held;
+  const title = plain(`The deploy failed after ${input.failed.title}: fix it`, AUDIT_TEXT_CAPS.title);
+  const said = redact(String(input.description ?? '')).replace(/\s+/g, ' ').trim().slice(0, 1000);
+  const command = inspectCommand(input.description);
+  const body = [
+    CITY_MARKER,
+    `The production deploy on Vercel failed after the city merged ${input.failed.title} (${input.sha.slice(0, 7)}, job ${input.failed.id}).`,
+    '',
+    `What Vercel said: ${said || 'nothing more than that it failed.'}`,
+    ...(command ? ['', `Read the build log with: \`${command}\``] : []),
+    ...(input.url ? ['', `The deployment: ${redact(input.url)}`] : []),
+    '',
+    'Vercel runs `npm run build` whenever package.json has a build script (or the buildCommand in vercel.json), on the files .vercelignore leaves in. Make that build pass.',
+  ].join('\n');
+  return post(makeJob({
+    repo: input.repo.fullName,
+    source: 'deploy-fix',
+    issue: null,
+    url: null,
+    title,
+    body,
+    tier: 'high',
+    status: input.repo.pushMode ? 'open' : 'proposed',
+    scope: ['**'],
+    acceptance: ['The production deploy on Vercel builds and succeeds again', 'The build Vercel runs passes without the files .vercelignore leaves out'],
+    key,
+  }));
+}
+
+export interface DependencyJobInput {
+  repo: Repo;
+  title: string;
+  body: string;
+  acceptance: string[];
+  tier: Tier;
+  /** The paths the update may change (engine/dependencies.ts `groupScope`); each is checked against DENY_SCOPE here again. */
+  scope: string[];
+  key: string;
+  dependency: NonNullable<Job['dependency']>;
+}
+
+/** Coranto gets no market jobs (his word, Nov 19): no dependency job is ever posted on it, whatever its settings say. */
+export function isCoranto(fullName: string): boolean {
+  return (fullName.split('/')[1] ?? '').toLowerCase() === 'coranto';
+}
+
+/**
+ * A dependency job (Dec 2): the update of one package, or one GitHub Action
+ * family, that Dependabot's unmerged PRs ask for. Its text is built by
+ * engine/dependencies.ts from checked fields, never from Dependabot's own
+ * words except a quoted release-notes link. Always proposed, waiting for his
+ * click, push mode or not. Its scope is the manifest and lockfiles for a
+ * patch or minor, the directory for a major. Refused on coranto and on a repo
+ * that has not opted in, whoever calls. Once per key: a key already held
+ * returns its job.
+ */
+export function postDependencyJob(input: DependencyJobInput): Job {
+  if (isCoranto(input.repo.fullName)) throw new Error(`${input.repo.fullName} gets no dependency jobs`);
+  const stored = openDb().prepare('SELECT json FROM repos WHERE full_name = ?').get(input.repo.fullName) as { json: string } | undefined;
+  const now = stored ? (JSON.parse(stored.json) as Repo) : null;
+  if (!now?.connected || now.dependencyJobs !== true) throw new Error(`${input.repo.fullName} has not opted in to dependency jobs`);
+  const held = keyTaken(input.repo.fullName, input.key);
+  if (held) return held;
+  const title = plain(input.title, AUDIT_TEXT_CAPS.title);
+  if (!title) throw new Error('a dependency job needs a title');
+  return post(makeJob({
+    repo: input.repo.fullName,
+    source: 'dependency',
+    issue: null,
+    url: null,
+    title,
+    body: `${CITY_MARKER}\n${redact(input.body).slice(0, PROPOSAL_BODY_MAX - CITY_MARKER.length - 1).trim()}`,
+    tier: input.tier,
+    // Every dependency job waits for his click, push mode included (Dec 2 review). This may loosen later,
+    // for a patch or minor on a repo he trusts, now that its scope is held to the manifest and lockfiles.
+    status: 'proposed',
+    scope: allowedScope(input.scope),
+    acceptance: input.acceptance.map((a) => plain(a, AUDIT_TEXT_CAPS.claim)).filter(Boolean),
+    key: input.key,
+    dependency: input.dependency,
   }));
 }
 

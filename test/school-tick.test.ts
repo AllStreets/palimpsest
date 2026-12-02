@@ -199,6 +199,32 @@ test('the tick retrains only nets with new labels, master last', async () => {
   }
 });
 
+test('the tick mines his history before it counts labels, and a failed mine still trains', async () => {
+  const steps: string[] = [];
+  const order: NetName[] = [];
+  const school = startSchool({
+    train: fakeTrain(order),
+    mine: async () => {
+      steps.push('mine');
+      throw new Error('the mirror is busy');
+    },
+    labels: () => {
+      steps.push('labels');
+      return { ...all(0), durability: 50 };
+    },
+  });
+  try {
+    const r = await school.tick(NOW);
+    assert.deepEqual(steps, ['mine', 'labels']);
+    assert.deepEqual(r.trained, ['durability']);
+    // once a night: a later tick the same night counts labels without reading the history again
+    await school.tick(NOW + 10 * MIN);
+    assert.deepEqual(steps, ['mine', 'labels', 'labels']);
+  } finally {
+    school.stop();
+  }
+});
+
 test('not outside the window or on battery', async () => {
   decide(50);
   const school = startSchool();
@@ -217,7 +243,7 @@ test('not outside the window or on battery', async () => {
     gate = ok();
     const calls = gateCalls;
     const off = await school.tick(NOW);
-    assert.equal(off.reason, 'the school is off');
+    assert.equal(off.reason, 'the Institute is off');
     assert.equal(gateCalls, calls);
     assert.equal(children.length, 0);
   } finally {
@@ -311,7 +337,7 @@ test('turning the school off pauses a live retrain at once', async () => {
     assert.equal(r.results[0]?.status, 'stopped');
     assert.equal(r.results[0]?.reason, TURNED_OFF_REASON);
     const paused = query({ kind: 'train.paused' }).at(-1)?.data as { reason: string };
-    assert.equal(paused.reason, 'the school was turned off');
+    assert.equal(paused.reason, 'the Institute was turned off');
     assert.deepEqual(query({ kind: 'net.trained' }), [], 'a stopped train records no version');
 
     // a second switch-off with the school already off changes nothing
@@ -338,7 +364,7 @@ test('a stopped school ticks no more', async () => {
   const school = startSchool();
   school.stop();
   const r = await school.tick(NOW);
-  assert.equal(r.reason, 'the school tick is stopped');
+  assert.equal(r.reason, 'the Institute tick is stopped');
   assert.equal(children.length, 0);
 });
 
@@ -417,7 +443,7 @@ test('inside the window the school holds the local slot for its pass: a market l
   try {
     const r = await school.tick(NOW);
     assert.equal(r.reason, null);
-    assert.deepEqual(marketTries, [false, false], 'no market local run starts while the school trains or sails in its window');
+    assert.deepEqual(marketTries, [false, false], 'no market local run starts while the Institute trains or sails in its window');
     assert.equal(await tryMarket(), true, 'the slot is handed back between passes');
 
     // Outside the window and outside Train now the school claims nothing and yields as before.
@@ -451,7 +477,7 @@ test('inside the window a market run in flight is waited for, never killed, and 
     assert.equal(running.lease.signal.aborted, false);
     running.lease.release();
     const next = await acquire('ollama:qwen2.5-coder:7b', 'work', 1, { now: NOW });
-    assert.equal(next.ok, false, 'the slot waits for the school until its next tick');
+    assert.equal(next.ok, false, 'the slot waits for the Institute until its next tick');
     gate = ok();
     const r2 = await school.tick(NOW + 10 * MIN);
     assert.equal(r2.reason, null);

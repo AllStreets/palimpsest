@@ -17,6 +17,7 @@ import { openDb } from '../engine/db.js';
 import { subscribe, type Event } from '../engine/events.js';
 import { realRunner, realSpawner, setRunner, setSpawner, type Spawned } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
+import { setDraining } from '../engine/drain.js';
 import { entries } from '../engine/ledger.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { ALLOWED_ONLY, execTool } from '../engine/market/broker.js';
@@ -26,7 +27,8 @@ import type { RunContext } from '../engine/market/install.js';
 import type { AuditInput, AuditResult } from '../engine/market/provider.js';
 import { resetProviders, setProvider } from '../engine/market/providers.js';
 import { verifyReplay } from '../engine/market/replay.js';
-import { createScheduler, failInterruptedRuns, INTERRUPTED_RUN, resetRuns, type SchedulerDeps } from '../engine/market/runs.js';
+import { failInterruptedRuns, INTERRUPTED_RUN, resetRuns, type SchedulerDeps } from '../engine/market/runs.js';
+import { createScheduler } from './quiet-scheduler.js';
 import { checkCommands } from '../engine/audit/schema.js';
 import {
   auditLogPath,
@@ -1128,6 +1130,36 @@ test('the scheduler arms its watcher for an audit alone: the stop file kills a h
   await s2.idle();
   assert.match(storedAudit(stuck.started[0].auditId)?.endedReason ?? '', /wall deadline/);
   stuck.release(stuck.started[0].auditId);
+});
+
+test('while the engine drains for a restart no queued audit starts, and one under way runs on', async () => {
+  const held = heldAudit();
+  useScript({ audit: held.audit });
+  makeRepo();
+  queueAudit(getRepo(FULL) as Repo, 'demand');
+  const s = createScheduler(deps());
+  await s.tick();
+  await until(() => held.started.length === 1);
+  const first = held.started[0].auditId;
+  setDraining(true, clock);
+  await s.tick();
+  assert.equal(storedAudit(first)?.status, 'reading', 'the drain kills nothing');
+  held.release(first);
+  await until(() => !['preparing', 'installing', 'reading'].includes(storedAudit(first)?.status ?? ''));
+  await s.idle();
+
+  makeRepo('acme/second');
+  const queued = queueAudit(getRepo('acme/second') as Repo, 'demand');
+  await s.tick();
+  await s.idle();
+  assert.equal(held.started.length, 1, 'no audit starts while draining');
+  assert.equal(storedAudit(queued.id)?.status, 'waiting');
+
+  setDraining(false, clock);
+  await s.tick();
+  await until(() => held.started.length === 2);
+  held.release(held.started[1].auditId);
+  await s.idle();
 });
 
 test('a queued audit whose repo was disconnected is dropped from the queue, and a reconnect still gets its one automatic audit', async () => {

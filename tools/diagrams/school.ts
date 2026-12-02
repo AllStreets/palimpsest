@@ -15,7 +15,7 @@ type Kind = (typeof AUTONOMY_CHAIN)[number];
 
 export function school(): Diagram {
   const s = new Sheet(W, H);
-  s.text(80, 92, 'How the school learns, and when the city may act', { kind: 'title' });
+  s.text(80, 92, 'How the Institute learns, and when the city may act', { kind: 'title' });
 
   // ------------------------------------------------------------ the ledger to the master
   const A = 168;
@@ -107,12 +107,12 @@ export function school(): Diagram {
   join(s, 820, voyage.rule, lora.rule, 930, race.rule);
   link(s, 1210, race.rule, 1290, grad.rule);
 
-  s.text(80, H - 40, 'Drawn from the nets, the work kinds, the ledger’s autonomy kinds and the school’s rules in shared/school-rules.ts.', { kind: 'source' });
+  s.text(80, H - 40, 'Drawn from the nets, the work kinds, the ledger’s autonomy kinds and the Institute’s rules in shared/school-rules.ts.', { kind: 'source' });
 
   return {
     name: 'school',
-    title: 'How the school learns, and when the city may act',
-    alt: 'How the school learns, and when the city may act. The ledger becomes rows, the rows train five nets, and the nets feed the master, which guesses whether he would approve. Its guess is written before each of his decisions; when it has agreed with him on 95% of his last 50 decisions of a kind, the city asks in his brief, and only his answer grants it. Under a grant the city acts only while the master is trusted and sure; an undo suspends the grant and a revert revokes it. Below, an arena from one of his repos feeds a voyage and a LoRA, each raced on sealed tasks, and a winner graduates to the roster.',
+    title: 'How the Institute learns, and when the city may act',
+    alt: 'How the Institute learns, and when the city may act. The ledger becomes rows, the rows train five nets, and the nets feed the master, which guesses whether he would approve. Its guess is written before each of his decisions; when it has agreed with him on 95% of his last 50 decisions of a kind, the city asks in his brief, and only his answer grants it. Under a grant the city acts only while the master is trusted and sure; an undo suspends the grant and a revert revokes it. Below, an arena from one of his repos feeds a voyage and a LoRA, each raced on sealed tasks, and a winner graduates to the roster.',
     width: W,
     height: H,
     labels: s.labels,

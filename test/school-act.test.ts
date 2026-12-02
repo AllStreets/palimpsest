@@ -48,6 +48,9 @@ let prStates: Map<number, { state: string; headRefOid: string | null; mergeCommi
 /** What `gh pr merge` answers; by default success. */
 let mergeAnswer: (args: string[]) => { stdout: string; stderr: string; code: number };
 
+/** GitHub's check runs on the PR head, as `--jq` prints them. */
+let ciRuns = '';
+
 const fakeGh: Runner = async (cmd, args, opts) => {
   if (cmd === 'gh') {
     ghCalls.push(args);
@@ -57,6 +60,8 @@ const fakeGh: Runner = async (cmd, args, opts) => {
     }
     if (args[0] === 'pr' && args[1] === 'merge') return mergeAnswer(args);
     if (args[0] === 'auth') return { stdout: '', stderr: '', code: 0 };
+    if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/check-runs/.test(args[1] ?? '')) return { stdout: ciRuns, stderr: '', code: 0 };
+    if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/status$/.test(args[1] ?? '')) return { stdout: '', stderr: '', code: 0 };
     return { stdout: '', stderr: `unexpected gh ${args.join(' ')}`, code: 1 };
   }
   return realRunner(cmd, args, opts);
@@ -68,6 +73,7 @@ beforeEach(() => {
   clock = T0;
   ghCalls = [];
   prStates = new Map();
+  ciRuns = '';
   mergeAnswer = () => ({ stdout: '', stderr: '', code: 0 });
   events = [];
   setRunner(fakeGh);
@@ -163,7 +169,8 @@ function inspectionOf(r: Run, over: Partial<Inspection> = {}): Inspection {
 function waitingPR(id: string, o: { tier?: Job['tier']; repo?: string; headSha?: string; run?: Partial<Run> } = {}): { job: Job; run: Run } {
   const repo = o.repo ?? FULL;
   const job = storeJobRow(`job-${id}`, { repo, tier: o.tier ?? 'normal', status: 'waiting', runId: `run-${id}`, title: `Add the ${id} widget` });
-  const run = storeRunRow(`run-${id}`, job.id, repo, { headSha: o.headSha ?? HEAD, ...o.run });
+  // Opened ten minutes ago: past the minutes a repo is given for its first checks to report (ci-gate.ts).
+  const run = storeRunRow(`run-${id}`, job.id, repo, { headSha: o.headSha ?? HEAD, startedAt: new Date(clock - 10 * 60_000).toISOString(), ...o.run });
   const insp = inspectionOf(run);
   registerPrediction(job, run, clock, insp);
   later();
@@ -347,7 +354,7 @@ test('the stop file mid-tick stops further acts', async () => {
   assert.equal(storedJob(p3.id)?.status, 'open');
   assert.equal(storedJob(p4.id)?.status, 'proposed');
   school(true);
-  assert.equal(await act(clock), 1, 'with the school back on, the next tick takes it');
+  assert.equal(await act(clock), 1, 'with the Institute back on, the next tick takes it');
   assert.equal(storedJob(p4.id)?.status, 'open');
 });
 
@@ -403,7 +410,7 @@ test('act does nothing with the school off', async () => {
   const s = startSchool({ intervalMs: 60 * 60_000, gate: async () => ({ kind: 'light', ok: false, reason: 'test', power: 'ac', powerMode: null, idleMin: null, inWindow: true, trainNowUntil: null, freeGB: null, thermal: 'nominal' }) });
   try {
     const r = await s.tick(clock);
-    assert.equal(r.reason, 'the school is off');
+    assert.equal(r.reason, 'the Institute is off');
     assert.equal(r.acted, 0);
     school(true);
     const again = await s.tick(clock);
@@ -706,4 +713,41 @@ test('no autonomous action without a grant', async () => {
   assert.equal(await act(clock), 1, 'only p, which he has not decided');
   assert.equal(storedJob(d.id)?.status, 'proposed');
   assert.deepEqual(actedRows(d.id), []);
+});
+
+// SMADP (Dec 2): the city's self-merges went through on red CI.
+test('a granted merge never goes ahead past red CI: the PR is held for him for good', async () => {
+  granted('merge:normal');
+  const a = waitingPR('a');
+  ciRuns = 'ruff\tcompleted\tfailure\n';
+  assert.equal(await act(clock), 0);
+  assert.equal(merges().length, 0);
+  const held = query({ kind: 'merge.held', runId: a.run.id });
+  assert.equal(held.length, 1);
+  assert.match(String((held[0].data as { why: string }).why), /CI failed on b{7} \(ruff\)/);
+  // Green later: still his.
+  ciRuns = 'ruff\tcompleted\tsuccess\n';
+  assert.equal(await act(clock + 60_000), 0);
+  assert.equal(merges().length, 0);
+});
+
+test('a granted merge waits while CI runs, and merges once it passes', async () => {
+  granted('merge:normal');
+  // Opened a minute ago: inside the 30 minutes the city waits for CI.
+  waitingPR('a', { run: { startedAt: new Date(clock - 60_000).toISOString() } });
+  ciRuns = 'tests\tin_progress\t\n';
+  assert.equal(await act(clock), 0);
+  assert.equal(merges().length, 0);
+  ciRuns = 'tests\tcompleted\tsuccess\n';
+  // Green, and past the minutes given for every check to report.
+  assert.equal(await act(clock + 6 * 60_000), 1);
+  assert.equal(merges().length, 1);
+});
+
+test('a granted merge whose CI is still running 30 minutes after the PR opened is left to him', async () => {
+  granted('merge:normal');
+  const a = waitingPR('a', { run: { startedAt: new Date(clock - 31 * 60_000).toISOString() } });
+  ciRuns = 'tests\tqueued\t\n';
+  assert.equal(await act(clock), 0);
+  assert.match(String((query({ kind: 'merge.held', runId: a.run.id })[0]?.data as { why?: string } | undefined)?.why), /after 30 minutes/);
 });

@@ -258,6 +258,48 @@ test('the reading his statusline takes a second after the five-hour reset is no 
   assert.ok(t.fiveHour.estimatedPct < 1, `estimated ${t.fiveHour.estimatedPct}`);
 });
 
+test('a reading that drops the five-hour window mid-window is ignored, not read as blind (run-b63527afbd52, Dec 2)', async () => {
+  // Dec 2 13:40:28Z his statusline read 4% and 45%; at 13:56:41Z a reading came with only seven_day (44%),
+  // 54 minutes before the five-hour reset, then at 13:56:43Z 4% and 45% again. The partial reading counted
+  // his last five hours of transcripts (7,225,250 weighted) and the city's (81,226) at 60,000 a percent:
+  // 121.8% against the 90% hard stop, and the hard stop killed the run.
+  const at = NOW - 2000;
+  const fiveResets = Math.floor((at + 54 * MIN) / 1000);
+  const week = (pct: number) => ({ used_percentage: pct, resets_at: Math.floor((NOW + 3 * 24 * HOUR) / 1000) });
+  const full = { at: Math.floor((at - 16 * MIN) / 1000), rate_limits: { five_hour: { used_percentage: 4, resets_at: fiveResets }, seven_day: week(45) } };
+  const partial = { at: Math.floor(at / 1000), rate_limits: { seven_day: week(44) } };
+  writeFileSync(join(paths().usage, 'readings.jsonl'), `${JSON.stringify(full)}\n`);
+  writeFileSync(join(paths().usage, 'latest.json'), `${JSON.stringify(full)}\n`);
+  const dir = join(tempDir, 'projects', '-Users-someone-code');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'session.jsonl'),
+    `${JSON.stringify({
+      type: 'assistant',
+      timestamp: new Date(NOW - 2 * HOUR).toISOString(),
+      requestId: 'r',
+      message: { id: 'm', model: 'claude-opus-4-1', usage: { input_tokens: 7_225_250, output_tokens: 0 } },
+    })}\n`,
+  );
+  let fired = 0;
+  onHardStop(() => fired++);
+  const run = await lease('claude:opus', 'work', NOW - 10 * MIN);
+  spend({ weighted: 81_226, at: NOW - 5 * MIN });
+  // Then the partial reading lands.
+  writeFileSync(join(paths().usage, 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(partial)}\n`);
+  writeFileSync(join(paths().usage, 'latest.json'), `${JSON.stringify(partial)}\n`);
+
+  const t = treasury(NOW);
+  assert.notEqual(t.paused?.reason, 'hard', JSON.stringify(t.paused));
+  assert.equal(t.paused, null, JSON.stringify(t.paused));
+  // The last whole reading stands: 4% plus the city's 1.35% since it.
+  assert.equal(t.fiveHour.usedPct, 4);
+  assert.ok(t.fiveHour.estimatedPct < 10, `estimated ${t.fiveHour.estimatedPct}`);
+  assert.equal(fired, 0);
+  assert.equal(run.signal.aborted, false);
+  run.release();
+});
+
 test('no reading at all counts as stale', () => {
   assert.equal(treasury(NOW).paused?.reason, 'stale');
   assert.equal(treasury(NOW).fiveHour.usedPct, null);
@@ -574,7 +616,7 @@ test('a reading missing a window counts as stale', () => {
   assert.equal(treasury(NOW).paused?.reason, 'stale');
 });
 
-test('a resumed stale reading still counts his own transcript use toward the hard stop', () => {
+test('a resumed stale reading still counts his own transcript use, and over the hard stop it pauses new Claude work', () => {
   // His last reading is six hours old; its five-hour window reset two hours ago.
   reading({ at: NOW - 6 * HOUR, five: 80, fiveResets: Math.floor((NOW - 2 * HOUR) / 1000) });
   patchSettings({ resumeStaleUntil: NOW + HOUR });
@@ -594,7 +636,180 @@ test('a resumed stale reading still counts his own transcript use toward the har
   );
   const t = treasury(NOW);
   assert.ok(t.fiveHour.estimatedPct >= 90, `estimated ${t.fiveHour.estimatedPct}`);
+  // A blind estimate pauses new Claude work, softly: it is no hard stop.
+  assert.equal(t.paused?.reason, 'cap');
+  assert.equal(t.fiveHour.blind, true);
+});
+
+/** His Claude Code use: one assistant line of `weighted` opus tokens at `at`. */
+function hisUse(at: number, weighted: number): void {
+  const dir = join(tempDir, 'projects', '-Users-someone-code');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, `session-${at}.jsonl`),
+    `${JSON.stringify({
+      type: 'assistant',
+      timestamp: new Date(at).toISOString(),
+      requestId: `r-${at}`,
+      message: { id: `m-${at}`, model: 'claude-opus-4-1', usage: { input_tokens: weighted, output_tokens: 0 } },
+    })}\n`,
+  );
+}
+
+/** Stores a measured calibration as refreshUsageCalibration would. */
+function storeCalibration(fiveHour: number | null, sevenDay: number | null, samples = 50): void {
+  openDb()
+    .prepare('INSERT INTO settings (key, json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET json = excluded.json')
+    .run(
+      'usageCalibration',
+      JSON.stringify({ at: NOW, since: NOW - 14 * 24 * HOUR, fiveHour: { tokensPerPct: fiveHour, samples }, sevenDay: { tokensPerPct: sevenDay, samples } }),
+    );
+}
+
+test('a blind estimate over the hard stop pauses new Claude work but aborts no lease and fires no listener', async () => {
+  // His last reading is six hours old and he resumed; its five-hour window reset two hours ago.
+  reading({ at: NOW - 6 * HOUR, five: 80, fiveResets: Math.floor((NOW - 2 * HOUR) / 1000) });
+  patchSettings({ resumeStaleUntil: NOW + HOUR });
+  let fired = 0;
+  onHardStop(() => fired++);
+  const run = await lease('claude:opus', 'work');
+  const local = await lease('ollama:qwen3:30b', 'work');
+
+  // His transcripts since the reset come to 95% of a window at the assumed rate.
+  hisUse(NOW - HOUR, 5_700_000);
+  const t = treasury(NOW);
+  assert.ok(t.fiveHour.estimatedPct >= 90, `estimated ${t.fiveHour.estimatedPct}`);
+  assert.equal(t.fiveHour.blind, true);
+  assert.equal(t.paused?.reason, 'cap', JSON.stringify(t.paused));
+  assert.match(t.paused?.detail ?? '', /without a whole reading/);
+  assert.equal(fired, 0);
+  assert.equal(run.signal.aborted, false);
+  assert.equal(local.signal.aborted, false);
+
+  // No new Claude work starts; local work does.
+  const more = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(more.ok, false);
+  if (!more.ok) assert.equal(more.reason.reason, 'cap');
+  assert.equal(callPaused('claude:opus', 10, NOW)?.reason, 'cap');
+  local.release();
+  const local2 = await acquire('ollama:qwen3:30b', 'work', 10, { now: NOW });
+  assert.equal(local2.ok, true);
+  if (local2.ok) local2.lease.release();
+  assert.equal(run.signal.aborted, false);
+  assert.equal(fired, 0);
+
+  // A real whole reading over the hard stop still aborts what is under way and fires the listeners.
+  reading({ five: 93, fiveResets: Math.floor((NOW + 3 * HOUR) / 1000) });
+  const real = treasury(NOW);
+  assert.equal(real.fiveHour.blind, false);
+  assert.equal(real.paused?.reason, 'hard');
+  assert.equal(run.signal.aborted, true);
+  assert.equal(fired, 1);
+  run.release();
+});
+
+test('a real reading under the stop plus the city\'s own spend since it over the stop still aborts', async () => {
+  reading({ five: 85 });
+  let fired = 0;
+  onHardStop(() => fired++);
+  const run = await lease('claude:opus', 'work');
+  // 6% of a window at the assumed rate, spent by the city since the reading.
+  spend({ weighted: 360_000, at: NOW + MIN });
+  const t = treasury(NOW + 2 * MIN);
+  assert.equal(t.fiveHour.blind, false);
+  assert.ok(t.fiveHour.estimatedPct >= 90, `estimated ${t.fiveHour.estimatedPct}`);
   assert.equal(t.paused?.reason, 'hard');
+  assert.equal(run.signal.aborted, true);
+  assert.equal(fired, 1);
+  run.release();
+});
+
+test('the 444% blind estimate of Dec 2 10:04Z kills nothing, and the measured rate reads it as about 44%', async () => {
+  // Dec 2 10:04:40Z: his statusline wrote a reading with only seven_day, and no whole reading stood behind it.
+  // Blind, the five-hour window counted his last five hours of transcripts and the city's at 60,000 weighted
+  // tokens a percent (26,643,515 weighted): 444% against the 90% hard stop, which aborted the runs under way.
+  // The real figure was about 44%: the live readings' last two weeks measure 626,988 weighted tokens a percent.
+  const week = { used_percentage: 45, resets_at: Math.floor((NOW + 3 * 24 * HOUR) / 1000) };
+  const old = { at: Math.floor((NOW - 11 * HOUR) / 1000), rate_limits: { five_hour: { used_percentage: 30, resets_at: Math.floor((NOW - 8 * HOUR) / 1000) }, seven_day: week } };
+  const partial = { at: Math.floor(NOW / 1000), rate_limits: { seven_day: week } };
+  let fired = 0;
+  onHardStop(() => fired++);
+  // A run under way from a whole reading half an hour earlier.
+  reading({ at: NOW - 30 * MIN, five: 40 });
+  const held = await lease('claude:opus', 'work', NOW - 20 * MIN);
+  // Then the partial reading lands, with no whole reading in the ten hours behind it.
+  writeFileSync(join(paths().usage, 'readings.jsonl'), `${JSON.stringify(old)}\n${JSON.stringify(partial)}\n`);
+  writeFileSync(join(paths().usage, 'latest.json'), `${JSON.stringify(partial)}\n`);
+  hisUse(NOW - 2 * HOUR, 26_600_000);
+  spend({ weighted: 43_515, at: NOW - HOUR });
+
+  const blind = treasury(NOW);
+  assert.equal(blind.fiveHour.blind, true);
+  assert.ok(Math.abs(blind.fiveHour.estimatedPct - 444.06) < 0.01, `estimated ${blind.fiveHour.estimatedPct}`);
+  assert.notEqual(blind.paused?.reason, 'hard', JSON.stringify(blind.paused));
+  assert.ok(blind.paused, 'new Claude work still waits');
+  assert.equal(fired, 0);
+  assert.equal(held.signal.aborted, false);
+
+  // With the rate the live readings measure, the same blind window reads as about 44%.
+  storeCalibration(626_988, 5_051_170);
+  const measured = treasury(NOW);
+  assert.ok(Math.abs(measured.fiveHour.estimatedPct - 42.49) < 0.01, `estimated ${measured.fiveHour.estimatedPct}`);
+  assert.equal(fired, 0);
+  assert.equal(held.signal.aborted, false);
+  held.release();
+});
+
+test('a measured calibration sets the rate each window is estimated at; the credits keep theirs', () => {
+  reading({ five: 10, seven: 20, fiveResets: Math.floor((NOW + 4 * HOUR) / 1000) });
+  storeCalibration(600_000, 4_800_000);
+  // 60,000 weighted tokens are still 10 credits: the price of a call is not changed here.
+  assert.equal(spend({ weighted: 600_000, at: NOW + MIN }), 100);
+  const t = treasury(NOW + 2 * MIN);
+  near(t.fiveHour.estimatedPct, 10 + 1 * (1 + 0.1 * (2 / 60)));
+  near(t.sevenDay.estimatedPct, 20 + 0.125 * (1 + 0.1 * (2 / 60)));
+  assert.equal(t.tokensPerPct, 60_000);
+});
+
+test('the day cap counts the city\'s spend at the measured rate, not at the credits\' price', async () => {
+  reading({ five: 10, seven: 20, fiveResets: Math.floor((NOW + 4 * HOUR) / 1000) });
+  storeCalibration(600_000, 4_800_000);
+  // 100 credits: 10% of the window at the price, 1% of it really, and 0.125 points of the week.
+  spend({ weighted: 600_000, at: NOW - MIN, unattended: true });
+  const t = treasury(NOW);
+  near(t.fiveHour.cityPct, 1);
+  near(t.sevenDay.cityPct, 0.125);
+  near(t.night.usedPct, 0.125);
+
+  // 48% of the real window spent: 4,800 credits, which the price alone would read as 480% of a 50% cap.
+  spend({ weighted: 28_200_000, at: NOW - MIN });
+  near(treasury(NOW).fiveHour.cityPct, 48);
+  const plan = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(plan.ok, true, plan.ok ? '' : JSON.stringify(plan.reason));
+  if (plan.ok) plan.lease.release();
+  // A call reserving 210 credits (21% of the window at the price, 2.1% at the measured rate) crosses the 50% cap.
+  const big = await acquire('claude:opus', 'work', 210, { now: NOW });
+  assert.equal(big.ok, false);
+  if (!big.ok) assert.equal(big.reason.reason, 'cap');
+  const fits = await acquire('claude:opus', 'work', 190, { now: NOW });
+  assert.equal(fits.ok, true);
+  if (fits.ok) fits.lease.release();
+});
+
+test('the night cap reads the city\'s unattended week at the measured rate', () => {
+  reading({ five: 10, seven: 20, fiveResets: Math.floor((NOW + 4 * HOUR) / 1000) });
+  storeCalibration(600_000, 4_800_000);
+  patchSettings({ nightCapPct: 5 });
+  noteSseClients(0, NOW - 31 * MIN);
+  // Two days ago, unattended: 23,400,000 weighted is 4.875 weekly points (3,900 credits; 97.5 points at the price and 0.25).
+  spend({ weighted: 23_400_000, at: NOW - 48 * HOUR, unattended: true });
+  const under = treasury(NOW);
+  near(under.night.usedPct, 4.875);
+  assert.equal(under.paused, null, JSON.stringify(under.paused));
+  spend({ weighted: 600_000, at: NOW - 47 * HOUR, unattended: true });
+  const over = treasury(NOW);
+  near(over.night.usedPct, 5);
+  assert.equal(over.paused?.reason, 'night');
 });
 
 test('a resume lasts at most five hours past a stale reading', () => {
@@ -837,7 +1052,7 @@ test('school leases queue FIFO behind a full Claude pool and a stale wait is ref
   });
   const late = await acquire('claude:sonnet', 'school', 3, { now: NOW, waitUntil: NOW + 30 });
   assert.equal(late.ok, false);
-  if (!late.ok) assert.match((late.reason as { detail: string }).detail, /school/);
+  if (!late.ok) assert.match((late.reason as { detail: string }).detail, /Institute/);
   a.release();
   const got = await first;
   assert.equal(got.ok, true);
@@ -890,7 +1105,7 @@ test('while the school claims the local slot a market local run waits, a run in 
 
   const busy = await acquire('ollama:qwen3:30b', 'work', 10, { now: NOW });
   assert.equal(busy.ok, false);
-  assert.ok(!busy.ok && /school/.test(busy.reason.detail), !busy.ok ? busy.reason.detail : '');
+  assert.ok(!busy.ok && /Institute/.test(busy.reason.detail), !busy.ok ? busy.reason.detail : '');
   // A Claude run's local reviewer waits too; its Claude slot does not.
   const run = await lease('claude:opus', 'work');
   const localReview = run.sub('review', 'ollama:qwen3:30b', REVIEW_ESTIMATE);
@@ -904,6 +1119,6 @@ test('while the school claims the local slot a market local run waits, a run in 
 
   release();
   const after = await acquire('ollama:qwen3:30b', 'work', 10, { now: NOW });
-  assert.ok(after.ok, "the slot is the market's again once the school lets go");
+  assert.ok(after.ok, "the slot is the market's again once the Institute lets go");
   after.lease.release();
 });

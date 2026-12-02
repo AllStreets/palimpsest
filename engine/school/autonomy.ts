@@ -49,8 +49,9 @@ import { emit, subscribe } from '../events.js';
 import { MergeMethodError, mergePR, prState } from '../github.js';
 import { paths } from '../home.js';
 import { query, record } from '../ledger.js';
-import { acceptProposed, job as storedJob, listJobs } from '../market/jobs.js';
+import { acceptProposed, hisAlone, isDependencyJob, job as storedJob, listJobs } from '../market/jobs.js';
 import { listRuns, run as storedRun, STOP_REASON } from '../market/runs.js';
+import { ciGate, expectsChecks } from '../market/ci-gate.js';
 import { watchRevertsFor } from '../market/ship.js';
 import { getRepo, listRepos } from '../repos.js';
 import { getSettings } from '../settings.js';
@@ -311,7 +312,7 @@ export async function mayAct(kind: WorkKind, repo: string, jobId: string, now: n
  */
 function standing(kind: WorkKind, repo: string, now: number): { refused: string | null; repoRow: Repo | null; master: ReturnType<typeof masterState>['master'] } {
   const none = { repoRow: null, master: null };
-  if (!getSettings().school.enabled) return { ...none, refused: 'The school is off.' };
+  if (!getSettings().school.enabled) return { ...none, refused: 'The Institute is off.' };
   if (isBeagle(repo)) return { ...none, refused: `${BEAGLE_REPO} is never acted on while Palimpsest imports it.` };
 
   const g = grantOf(kind, repo);
@@ -348,6 +349,10 @@ function standing(kind: WorkKind, repo: string, now: number): { refused: string 
 
 async function check(kind: WorkKind, repo: string, jobId: string, now: number): Promise<MayAct> {
   checkKind(kind);
+  // A deploy fix (Dec 1) and a dependency update (Dec 2) are his alone to accept and to merge, whatever grant the repo holds.
+  const held = storedJob(jobId);
+  if (held?.source === 'deploy-fix') return no(`${jobId} fixes a failed deploy: you accept and merge it yourself.`);
+  if (held && isDependencyJob(held)) return no(`${jobId} updates a dependency: you accept and merge it yourself.`);
   const first = standing(kind, repo, now);
   if (first.refused || !first.repoRow || !first.master) return no(first.refused ?? `There is no grant for ${kind} on ${repo}.`);
   const repoRow = first.repoRow;
@@ -409,6 +414,28 @@ async function check(kind: WorkKind, repo: string, jobId: string, now: number): 
     const pr = await prState(repo, run.prNumber as number);
     if (pr.state !== 'OPEN') return no(`PR #${run.prNumber} on ${repo} is ${pr.state.toLowerCase()}.`);
     if (!run.headSha || pr.headRefOid !== run.headSha) return no(`The head of PR #${run.prNumber} on ${repo} moved: it is ${short(pr.headRefOid)}, not the inspected ${short(run.headSha)}.`);
+    // A red PR is never merged by the city (ci-gate.ts): GitHub's checks on its head first. Red, or still
+    // running 30 minutes after the PR opened, holds it for him for good; still running waits for a later tick.
+    const held = query({ kind: 'merge.held', runId: run.id, last: true })[0];
+    if (held) return no(`PR #${run.prNumber} on ${repo} is held for you: ${sentence(String((held.data as { why?: unknown }).why ?? 'its checks did not pass'))}`);
+    const opened = query({ kind: 'pr.opened', runId: run.id, last: true })[0];
+    const since = Date.parse(opened?.at ?? run.startedAt);
+    const expects = run.baseSha ? await expectsChecks(repo, run.baseSha) : true;
+    const gate = await ciGate(repo, run.headSha, { since: Number.isFinite(since) ? since : now, now, expects, branch: repoRow.defaultBranch });
+    if (gate.verdict === 'hold') {
+      const why = `${gate.why}; the PR waits for you`;
+      record('merge.held', { runId: run.id, jobId, repo, pr: run.prNumber, prUrl: run.prUrl, why, at: new Date(now).toISOString() });
+      record('run.note', { runId: run.id, jobId, repo, note: why, pr: run.prNumber, prUrl: run.prUrl, at: new Date(now).toISOString() });
+      return no(`${capital(why)}.`);
+    }
+    if (gate.verdict === 'wait') return no(`${capital(gate.why ?? 'its checks are still running')}; the city waits for them.`);
+    // Red checks that fail on main too are not the change's: the merge goes ahead, and his brief says which.
+    if (gate.note) {
+      const note = `merged past red checks that are not the change's: ${gate.note}`;
+      if (!query({ kind: 'run.note', runId: run.id }).some((e) => (e.data as { note?: unknown }).note === note)) {
+        record('run.note', { runId: run.id, jobId, repo, note, pr: run.prNumber, prUrl: run.prUrl, at: new Date(now).toISOString() });
+      }
+    }
     const moved = again();
     if (moved) return no(moved);
   }
@@ -448,6 +475,8 @@ function candidates(kind: WorkKind, repo: string): Candidate[] {
   const out: Candidate[] = [];
   if (kind.startsWith('propose:')) {
     for (const job of listJobs({ status: 'proposed' })) {
+      // A deploy fix (Dec 1) or a dependency update (Dec 2) always waits for his click, whatever grant the repo holds.
+      if (hisAlone(job)) continue;
       if (job.repo !== repo || workKind(job, null) !== kind || actedBefore(job.id) || decided(itemKey(kind, job.id))) continue;
       out.push({ job, run: null });
     }
@@ -458,6 +487,8 @@ function candidates(kind: WorkKind, repo: string): Candidate[] {
     if (run.repo !== repo || run.stage !== 'waiting' || run.outcome !== null || run.prNumber === null || !run.headSha || seen.has(run.jobId)) continue;
     const job = storedJob(run.jobId);
     if (!job || job.status !== 'waiting' || job.repo !== repo) continue;
+    // A deploy fix's PR (Dec 1) or a dependency update's (Dec 2) is merged by him alone, whatever merge grant the repo holds.
+    if (hisAlone(job)) continue;
     if (prRun(job)?.id !== run.id) continue;
     if (workKind(job, latestInspection(run.id) ?? {}) !== kind || actedBefore(job.id) || decided(itemKey(kind, job.id))) continue;
     seen.add(job.id);

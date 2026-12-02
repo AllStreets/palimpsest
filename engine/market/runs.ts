@@ -63,6 +63,7 @@ import type {
   Tier,
 } from '../../shared/types.js';
 import { openDb } from '../db.js';
+import { draining } from '../drain.js';
 import { emit } from '../events.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { onRealDataHome, paths } from '../home.js';
@@ -70,7 +71,7 @@ import { record } from '../ledger.js';
 import { cachedBaseline, latestBaseline } from '../guild/baseline.js';
 import { CHECK_MS, CHECK_ORDER, checkCapMs, detectChecks, unanswered } from '../guild/checks.js';
 import { SYNC_FAILED, syncMirror } from '../mirror.js';
-import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, listRepos, updateRepoMarket } from '../repos.js';
+import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, lessonTexts, listRepos, updateRepoMarket } from '../repos.js';
 import { getSettings } from '../settings.js';
 import { chargesItself } from './anthropic-api.js';
 import { award, bidById, collectBids, firmExamples, openBidding } from './bids.js';
@@ -100,11 +101,11 @@ import { attachRun, setInconclusive, job as storedJob, listJobs, pollJobs as def
 import type { Provider, RunLogLine, Usage, WorkInput } from './provider.js';
 import { providerFor } from './providers.js';
 import { quoteAsData } from './quote.js';
-import { reapRun, runQuiet } from './reaper.js';
+import { reapEndedRunDirs, reapRun, runQuiet } from './reaper.js';
 import { sandboxOff } from './sandbox.js';
 import { sandboxCheckBin } from './sandbox-check.js';
 import { layScar, ship as defaultShip, type ShipContext } from './ship.js';
-import { commitAll, diffOf, removeRunDir, createRunDir } from './worktree.js';
+import { commitAll, diffOf, removeRunDir, removeTree, createRunDir, sweepRunDirs } from './worktree.js';
 import { failInterruptedAudits, killAudit, killLiveAudits, liveAuditsNow, liveAuditRoots, resetAudits, startQueuedAudit, watchAudits } from '../audit/run.js';
 
 // ---------------------------------------------------------------- constants
@@ -202,6 +203,12 @@ export interface SchedulerDeps {
   /** Task 16: the open PRs and the revert watch, called every tick (they keep their own pace). */
   pollPRs?: (now: number) => Promise<void>;
   watchReverts?: (now: number) => Promise<void>;
+  /** Dec 1: the fix PRs his maintenance sessions open (engine/fix-prs.ts), read for the Brief at their own slow pace, every tick. */
+  pollFixPRs?: (now: number) => Promise<void>;
+  /** Dec 2: Dependabot's open PRs on the repos he opted in (engine/dependencies.ts), made into jobs at their own slow pace, every tick. */
+  pollDependencies?: (now: number) => Promise<unknown>;
+  /** Dec 1: each city merge's production deploy, read for DEPLOY_WATCH_MS after it (deploy-watch.ts), called every tick. */
+  watchDeploys?: (now: number) => Promise<void>;
   /** Tasks 17 and 18: the daily tick, called once a local day has ended, with that day (YYYY-MM-DD). */
   daily?: (day: string) => Promise<void>;
   /** The last local day already seen (the newest daily report's day after a restart), so the day that ended while the engine was down still gets its daily call. */
@@ -210,6 +217,8 @@ export interface SchedulerDeps {
   quiet?: (runRoot: string) => Promise<unknown>;
   /** Kills whatever of the run is left at its end (default reapRun). */
   reap?: (runRoot: string) => Promise<number[]>;
+  /** At each run's close, kills what ended runs left in their dirs, found by working directory (default sweepEndedRuns). */
+  sweep?: () => Promise<unknown>;
   /** Why no agent run may start, or null (default: the sandbox membership helper must build). */
   preflight?: () => Promise<string | null>;
   /**
@@ -236,7 +245,7 @@ export interface Scheduler {
   watch(): void;
 }
 
-type Optional = 'baseline' | 'pollPRs' | 'watchReverts' | 'daily' | 'runWallMs' | 'lastDay';
+type Optional = 'baseline' | 'pollPRs' | 'pollFixPRs' | 'pollDependencies' | 'watchReverts' | 'watchDeploys' | 'daily' | 'runWallMs' | 'lastDay';
 type Config = Required<Omit<SchedulerDeps, Optional>> & Pick<SchedulerDeps, Optional>;
 
 let preflightOk: Promise<string | null> | null = null;
@@ -266,6 +275,7 @@ function defaults(): Config {
     pollJobs: defaultPollJobs,
     quiet: runQuiet,
     reap: reapRun,
+    sweep: () => sweepEndedRuns(),
     preflight: defaultPreflight,
     sync: syncMirror,
     bidSyncMs: BID_SYNC_MS,
@@ -618,14 +628,22 @@ function checkpoint(st: LiveRun): void {
   if (st.lease.signal.aborted) throw new Killed(reasonOf(st));
 }
 
-function end(st: LiveRun, outcome: RunOutcome, reason: string | null, o: { job: 'reopen' | 'engine' | 'fail' | 'none'; exclude?: boolean; scar?: boolean; summary?: string }): Run {
-  st.run = { ...st.run, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: !!o.scar, summary: st.summary };
+/**
+ * How a run ends. `job` settles its job: `reopen` puts it back as it was,
+ * `engine` reopens it as the engine's own failure (counted toward holding a
+ * job the engine keeps failing), `signin` as the engine's failure that is
+ * no one's on the job (Claude could not sign in, claude-auth.ts: the job
+ * reopens and nothing is counted), `fail` spends an attempt.
+ */
+function end(st: LiveRun, outcome: RunOutcome, reason: string | null, o: { job: 'reopen' | 'engine' | 'signin' | 'fail' | 'none'; exclude?: boolean; scar?: boolean; summary?: string }): Run {
+  const fault = o.job === 'engine' || o.job === 'signin';
+  st.run = { ...st.run, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: !!o.scar, summary: st.summary, ...(fault ? { engineFault: true as const } : {}) };
   saveRun(st.run);
   record('run.ended', { runId: st.run.id, jobId: st.run.jobId, outcome, reason, summary: st.summary, run: st.run });
   emit('run.ended', { runId: st.run.id, outcome, reason });
   if (!st.agentHome) sendHome(st.run);
   updateSite(st, o.scar ? 'scar' : outcome === 'merged' ? 'curing' : 'teardown');
-  if (o.job !== 'none') settleJob(st, o.job, !!o.exclude, o.summary);
+  if (o.job !== 'none') settleJob(st, o.job === 'signin' ? 'reopen' : o.job, !!o.exclude, o.summary);
   engineLog(st, `run ended ${outcome}${reason ? `: ${reason}` : ''}`);
   return st.run;
 }
@@ -690,6 +708,7 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
   const maxMinutes = maxMinutesOf(a);
   const maxCredits = round(st.bid.price * CREDIT_CAP_FACTOR);
   const examples = firmExamples(a.firmId, a.memory?.examples ?? 0);
+  const lessons = lessonTexts(st.job.repo);
   const t0 = Date.now();
   const input = (j: Job, plan: string | null, caps: WorkInput['caps'], offset: RunProgress | null): WorkInput => ({
     job: j,
@@ -700,13 +719,14 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
     branch: st.run.branch,
     plan,
     examples,
+    lessons,
     log: logTo(st),
     onProgress: onProgress(st, offset),
     signal: st.lease.signal,
     caps,
   });
 
-  const first = await guarded(st, provider.work(input(st.job, shape === 'plan-then-answer' ? st.bid.plan : null, { maxTurns: a.maxTurns, maxMinutes, maxCredits }, null)));
+  const first = await pass(st, () => provider.work(input(st.job, shape === 'plan-then-answer' ? st.bid.plan : null, { maxTurns: a.maxTurns, maxMinutes, maxCredits }, null)));
   const spent = chargeRun(st, provider, first.usage);
   if (first.ended !== 'finished' || shape !== 'self-check') return first;
   checkpoint(st);
@@ -725,7 +745,7 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
     return first;
   }
   engineLog(st, '[palimpsest] self-check: a second pass reviews the change against the acceptance list');
-  const second = await guarded(st, provider.work(input({ ...st.job, body: selfCheckBody(st.job, sofar.patch) }, null, caps, { ...st.run.progress })));
+  const second = await pass(st, () => provider.work(input({ ...st.job, body: selfCheckBody(st.job, sofar.patch) }, null, caps, { ...st.run.progress })));
   chargeRun(st, provider, second.usage);
   if (second.ended === 'finished') return { ...second, summary: second.summary || first.summary };
   if (second.ended === 'capped') {
@@ -733,6 +753,30 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
     return first;
   }
   return second;
+}
+
+/**
+ * One pass of the agent's work. However the pass ends (finished, capped at
+ * its turns, minutes or credits, crashed or killed), every command it left
+ * running through the broker is stopped, with every process it started,
+ * before the run goes on: an orphaned test suite must never keep writing into
+ * the run's tmp while the engine commits, diffs or wipes it for the checks.
+ */
+async function pass(st: LiveRun, work: () => Promise<WorkOut>): Promise<WorkOut> {
+  try {
+    return await guarded(st, work());
+  } finally {
+    await stopAgentCommands(st);
+  }
+}
+
+async function stopAgentCommands(st: LiveRun): Promise<void> {
+  try {
+    const n = (await st.broker?.stopCommands()) ?? 0;
+    if (n) engineLog(st, `[palimpsest] the agent's pass ended with ${n} command(s) still running: stopped with every process they started`);
+  } catch (err) {
+    engineLog(st, `[palimpsest] stopping the agent's commands failed: ${errText(err)}`);
+  }
 }
 
 /**
@@ -871,7 +915,7 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     if (out.ended === 'capped') return end(st, 'capped', out.reason ?? 'The run reached a cap.', { job: 'fail', exclude: true });
     if (out.ended === 'crashed' || out.ended === 'aborted') {
       const reason = out.reason ?? (out.ended === 'aborted' ? 'The provider stopped on its own.' : 'The provider crashed.');
-      if (out.spendsAttempt === false) return end(st, 'crashed', reason, { job: 'engine' });
+      if (out.spendsAttempt === false) return end(st, 'crashed', reason, { job: out.authFailed ? 'signin' : 'engine' });
       return end(st, 'crashed', reason, { job: 'fail', exclude: true });
     }
 
@@ -934,12 +978,19 @@ async function closeRun(st: LiveRun): Promise<void> {
   }
   forgetRun(st.run.id);
   // A run parked for a reviewer keeps its clone and its change: the review is taken up from them.
-  if (st.run.stage !== AWAITING_REVIEWER) removeRunDir(st.run.id);
+  if (st.run.stage !== AWAITING_REVIEWER) removeRunDir(st.run.id, (t) => engineLog(st, `[palimpsest] ${t}`));
   // The slot and the lease go only once the proxy, the broker and the run's processes are gone.
   live.delete(st.run.id);
   st.lease.release();
   syncWatcher();
   updateKeepAwake();
+  // What the reap could not tie to the run (a nested test's child with its own HOME and TMPDIR, in its own group) is
+  // found by its working directory, under this run's dir or any other ended run's.
+  try {
+    await config.sweep();
+  } catch (err) {
+    console.warn(`palimpsest: sweeping ended runs' dirs failed: ${errText(err)}`);
+  }
 }
 
 /**
@@ -1056,6 +1107,8 @@ function park(st: LiveRun, inspection: Inspection, diff: RunDiff): Run {
     checks: inspection.checks,
     diff: { files: diff.files, lines: diff.lines, sha256: diff.sha256, patchPath: diff.patchPath },
     reviewChars: wait.reviewChars,
+    // Waiting for a Claude second opinion on a refusal: only a Claude reviewer is waited for.
+    ...(wait.secondOpinion ? { secondOpinion: wait.secondOpinion } : {}),
     // A review taken up and turned away again: the next try waits REVIEW_RETRY_MS.
     ...(st.run.reviewWait ? { lastTriedAt: iso() } : {}),
   };
@@ -1083,7 +1136,7 @@ export function parkedRuns(): Run[] {
  * down and its run dir removed (its log, diff and inspection kept).
  */
 function endParked(r: Run, outcome: Exclude<RunOutcome, null>, reason: string, how: 'reopen' | 'engine' | 'none'): Run {
-  const ended: Run = { ...r, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: false };
+  const ended: Run = { ...r, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: false, ...(how === 'engine' ? { engineFault: true as const } : {}) };
   saveRun(ended);
   record('run.ended', { runId: r.id, jobId: r.jobId, outcome, reason, summary: ended.summary ?? null, run: ended });
   emit('run.ended', { runId: r.id, outcome, reason });
@@ -1099,9 +1152,15 @@ function endParked(r: Run, outcome: Exclude<RunOutcome, null>, reason: string, h
   return ended;
 }
 
-/** A parked run whose wait ran out: an inconclusive verdict on the checks it had, ended as a review nobody gave always was. */
+/**
+ * A parked run whose wait ran out: an inconclusive verdict on the checks it had, ended as a review nobody gave
+ * always was. A wait for a Claude second opinion ends so too: the local refusal it was for is no verdict alone,
+ * and is kept on the review check for the school.
+ */
 function waitedOut(r: Run, j: Job, wait: ReviewWait): Run {
-  const insp = recordWaitedOut(r, j, wait.checks, waitedOutDetail(WAIT_HOURS, wait.reason));
+  const first = wait.secondOpinion ?? null;
+  const detail = waitedOutDetail(WAIT_HOURS, first ? `${wait.reason} The wait was for a Claude second opinion on ${first.name}'s (${first.model}) refusal.` : wait.reason);
+  const insp = recordWaitedOut(r, j, wait.checks, detail, first ? { first, claude: null, why: wait.reason } : undefined);
   const withVerdict: Run = { ...r, inspectionId: insp.id };
   saveRun(withVerdict);
   const reason = `The inspection could not reach a verdict: ${insp.inconclusive}`;
@@ -1117,7 +1176,7 @@ function waitedOut(r: Run, j: Job, wait: ReviewWait): Run {
  */
 async function reviewLease(r: Run, repo: Repo, wait: ReviewWait, now: number): Promise<Lease | null> {
   const tried = new Set<string>();
-  for (const a of reviewOrder(r, wait.reviewChars, repo.pushMode)) {
+  for (const a of reviewOrder(r, wait.reviewChars, repo.pushMode, wait.secondOpinion)) {
     if (tried.has(a.model)) continue;
     tried.add(a.model);
     if (callPaused(a.model, REVIEW_ESTIMATE, now)) continue;
@@ -1172,7 +1231,7 @@ async function resumeLifecycle(st: LiveRun, wait: ReviewWait): Promise<Run> {
     }
     const diff: RunDiff = { ...wait.diff, patch };
     const mayWait = config.now() - Date.parse(wait.since) < MAX_REVIEW_WAIT_MS;
-    const inspection = await guarded(st, config.inspect(st.run, st.job, st.repo, diff, st.lease, { log, egress: st.egress, resume: { checks: wait.checks }, mayWait }));
+    const inspection = await guarded(st, config.inspect(st.run, st.job, st.repo, diff, st.lease, { log, egress: st.egress, resume: { checks: wait.checks, secondOpinion: wait.secondOpinion ?? null }, mayWait }));
     return await settleInspection(st, inspection, diff, log);
   } catch (err) {
     return endOnError(st, err, 'after');
@@ -1343,7 +1402,7 @@ export async function failInterruptedRuns(opts: { reap?: (runRoot: string) => Pr
   const out: Run[] = [];
   for (const r of listRuns()) {
     if (r.outcome !== null || !LIVE_STAGES.includes(r.stage)) continue;
-    const ended: Run = { ...r, outcome: 'crashed', endedReason: INTERRUPTED_RUN, endedAt: new Date().toISOString(), stage: 'done' };
+    const ended: Run = { ...r, outcome: 'crashed', endedReason: INTERRUPTED_RUN, endedAt: new Date().toISOString(), stage: 'done', engineFault: true };
     saveRun(ended);
     record('run.ended', { runId: r.id, jobId: r.jobId, outcome: 'crashed', reason: INTERRUPTED_RUN, summary: r.summary ?? null, run: ended });
     emit('run.ended', { runId: r.id, outcome: 'crashed', reason: INTERRUPTED_RUN });
@@ -1363,8 +1422,48 @@ export async function failInterruptedRuns(opts: { reap?: (runRoot: string) => Pr
   await failInterruptedAudits({ reap });
   // And the school's test checks (verify-* run roots): their result is simply not recorded, so a later night retries.
   await reapVerifyRuns({ reap });
+  // What earlier cleanups had to leave (a tree set aside, a folder a straggler kept writing into) goes now.
+  try {
+    sweepRunDirs({
+      now: Date.now(),
+      runOf: (id) => {
+        const r = run(id);
+        return r ? { endedAt: r.endedAt, keep: r.stage === AWAITING_REVIEWER } : null;
+      },
+    });
+  } catch (err) {
+    console.warn(`palimpsest: sweeping the runs dir failed: ${errText(err)}`);
+  }
   return out;
 }
+
+/**
+ * Whether a run's dir is one the ended-run sweep may clear: a run of the
+ * market that has an outcome, is not live in this engine and is not parked
+ * for a reviewer. Any other name under the runs dir (a live run, a waiting
+ * one, a baseline, a verify or arena root, a name no run has) is never swept.
+ */
+function sweepable(id: string): boolean {
+  if (live.has(id)) return false;
+  const r = run(id);
+  return !!r && r.outcome !== null && r.outcome !== undefined && r.stage !== AWAITING_REVIEWER;
+}
+
+/**
+ * Kills what a run that has ended left running in its run dir, found by
+ * working directory (reapEndedRunDirs): at each run's close, every 10
+ * minutes and at engine start. The backstop for a process every in-run reap
+ * missed (run-de751bdd0eac: a nested test's arena grade, in its own group,
+ * outlived the run, the engine restart and every reap for 10 hours).
+ */
+export async function sweepEndedRuns(o: { reap?: typeof reapEndedRunDirs } = {}): Promise<number[]> {
+  const hits = await (o.reap ?? reapEndedRunDirs)({ runsDir: paths().runs, ended: sweepable });
+  if (hits.length) console.warn(`palimpsest: killed ${hits.length} process(es) left running in ended runs' dirs: ${hits.map((h) => `${h.pid} (${h.runId})`).join(', ')}`);
+  return hits.map((h) => h.pid);
+}
+
+/** How often the engine sweeps ended runs' dirs. */
+export const SWEEP_ENDED_MS = 10 * 60_000;
 
 /** Run roots of the school's test checks are named `verify-<owner>__<repo>-<sha12>` (school/history.ts verifyRunId). */
 export const VERIFY_RUN_PREFIX = 'verify-';
@@ -1391,7 +1490,7 @@ export async function reapVerifyRuns(opts: { reap?: (runRoot: string) => Promise
     } catch (err) {
       console.warn(`palimpsest: reaping leftover verify run ${name} failed: ${errText(err)}`);
     }
-    rmSync(runRoot, { recursive: true, force: true });
+    removeTree(runRoot);
     out.push(name);
   }
   return out;
@@ -1635,11 +1734,14 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
     // A change waiting for a reviewer is taken up before new runs take the slots; one whose wait ran out ends.
     await resumeParked(now, eligible);
-    await startRuns(now, eligible);
+    // While the engine drains for a restart (engine/drain.ts) no new run or audit starts: awarded jobs wait in
+    // the queue, and everything already under way (runs, parked reviews, PR polls, deploy watches) goes on.
+    const drained = draining(now);
+    if (!drained) await startRuns(now, eligible);
     // The README audits (Phase 3) start outside the market-on filter, so an on-demand audit on a market-off repo runs.
-    track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));
+    if (!drained) track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));
 
-    for (const step of [config.pollPRs, config.watchReverts]) {
+    for (const step of [config.pollPRs, config.watchDeploys, config.watchReverts, config.pollFixPRs, config.pollDependencies]) {
       try {
         await step?.(now);
       } catch (err) {

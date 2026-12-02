@@ -19,7 +19,11 @@
  * 2. every configured check (test, typecheck, lint, build) after the
  *    change, compared with the baseline at the base commit (ruling 12): a
  *    check failing before and after is `preexisting`; a missing command is
- *    `skipped`, never a pass; fewer tests than the baseline ran is a fail;
+ *    `skipped`, never a pass; fewer tests than the baseline ran is a fail,
+ *    a test that now skips with a reason counting as still there;
+ *    then, on a repo that deploys to Vercel and a change that touches how it
+ *    builds there, the `deploy` check: the build Vercel runs, in a scratch
+ *    copy of the head without the files .vercelignore leaves out (deploy.ts);
  * 3. scope: every changed file matches one of the job's globs and none
  *    matches DENY_SCOPE; a lockfile rides along only with its manifest; a
  *    gitlink (a nested repo) and any `.gitattributes` are always out;
@@ -36,13 +40,12 @@
  * which the treasury pays from, Task 17). Three failed inspections in a
  * row halt the repo (`repo.halted`); a pass resets the strikes.
  */
-import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { DENY_SCOPE, denied, globRegex } from '../../shared/market-rules.js';
-import type { CheckName, CheckResult, Inspection, Job, ModelRef, Repo, Run } from '../../shared/types.js';
+import { claudeReviewed, DENY_SCOPE, denied, globRegex } from '../../shared/market-rules.js';
+import type { CheckName, CheckResult, Inspection, Job, ModelRef, Repo, ReviewVerdict, Run, SecondOpinion, SkipReason } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { paths } from '../home.js';
@@ -54,11 +57,13 @@ import { installDeps as defaultInstallDeps, needsReinstall, type InstallDeps, ty
 import type { RunLogLine } from '../market/provider.js';
 import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
-import { createShipDir, engineGit } from '../market/worktree.js';
+import { CleanupError, clearTree, createShipDir, engineGit, removeOwned } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
-import { CHECK_ORDER, checkCapMs, MAX_RERUN, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
+import { cachedCiSteps, ciCapMs, compareCiStep, compareLoggedCheck, runCiStep } from './ci.js';
+import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseFailedCount, parseFailingTests, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
+import { compileIgnore, deployBuild, deploysViaGitHub, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
-import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
+import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, reviewChange, type Unfound } from './review.js';
 
 export { DENY_SCOPE, denied, globRegex } from '../../shared/market-rules.js';
 
@@ -86,7 +91,7 @@ export const HALT_REASON = 'Three inspections in a row failed.';
 const MAX_JUDGE_DIFF = 100_000;
 
 /** The checks whose failure skips the review call. */
-const CHECK_NAMES: ReadonlySet<CheckName> = new Set(['install', 'test', 'typecheck', 'lint', 'build']);
+const CHECK_NAMES: ReadonlySet<CheckName> = new Set(['install', 'test', 'typecheck', 'lint', 'build', 'deploy', 'ci']);
 
 /** The run's scratch dirs: its fake home, caches and tmp, emptied before each clean install. */
 const SCRATCH = ['home', 'cache', 'tmp'] as const;
@@ -195,7 +200,7 @@ export interface InspectContext {
    * fresh clone at the engine's commit as always; the install runs again only
    * when the design check needs the head built.
    */
-  resume?: { checks: CheckResult[] };
+  resume?: { checks: CheckResult[]; secondOpinion?: ReviewVerdict | null };
 }
 
 class Stopped extends Error {
@@ -220,20 +225,31 @@ function fileLog(runRoot: string): (line: RunLogLine) => void {
  * Empties the run's fake home, caches and tmp (after the reap, so nothing
  * of the run is alive to write there), so what one side's code left there
  * (the agent's work, the head's checks) never reaches the next install.
+ * Never throws: a folder a straggler still writes into is logged and set
+ * aside (clearTree), and the install gets a fresh one. False when a folder
+ * could be neither removed nor set aside, or not made again: the caller must
+ * not install over it (an engine problem, never the change's).
  */
-export function wipeScratch(runRoot: string): void {
+export function wipeScratch(runRoot: string, warn?: (text: string) => void): boolean {
+  let ok = true;
   for (const d of SCRATCH) {
     const p = join(runRoot, d);
-    try {
-      rmSync(p, { recursive: true, force: true });
-    } catch {
-      // A folder the code made unwritable: make it writable, then remove it.
-      spawnSync('/bin/chmod', ['-R', 'u+rwx', p]);
-      rmSync(p, { recursive: true, force: true });
+    if (!clearTree(p, warn)) {
+      ok = false;
+      continue;
     }
-    mkdirSync(p, { recursive: true });
+    try {
+      mkdirSync(p, { recursive: true });
+    } catch (err) {
+      (warn ?? console.warn)(`palimpsest: ${p} could not be made again: ${err instanceof Error ? err.message : String(err)}`);
+      ok = false;
+    }
   }
+  return ok;
 }
+
+/** Why an inspection could not start for want of clean scratch folders. */
+export const SCRATCH_STUCK = "Not judged: the run's scratch folders (its home, caches or tmp, or its last clone) could not be emptied before the clean install, so nothing was installed over them";
 
 /** Attributes come from the base commit (never the head's .gitattributes), and no driver, textconv or binary flag hides a line. */
 function diffArgs(base: string): string[] {
@@ -327,26 +343,145 @@ function named(names: string[]): string {
   return names.length > MAX_NAMED ? `${shown}; and ${names.length - MAX_NAMED} more` : shown;
 }
 
+/** Characters the note of the tests that now skip may take in a check's detail. */
+const MAX_NEW_SKIP_NOTE = 1200;
+
+/**
+ * The reasons tests skip for at head that they did not skip for at the
+ * baseline (`reasons`, each with how many more skip for it), and how many of
+ * those count as tests still there (`credit`): only for a runner whose test
+ * count leaves its skips out (pytest), never more than the skips added since
+ * the baseline in all, and none when the baseline's skips are not known (a
+ * baseline cached before they were counted, whose log says nothing). A skip
+ * with no reason never counts.
+ */
+export function newSkips(r: CheckResult, was: CheckResult | undefined): { reasons: SkipReason[]; credit: number; xfails: SkipReason[] } {
+  const head = r.testSkips;
+  const base = was?.testSkips;
+  // Without the baseline's skips, no skip is known to be new.
+  if (!head || !base || !was) return { reasons: [], credit: 0, xfails: [] };
+  const reasons = added(head.reasons, base.reasons).map((s) => ({ ...s, hides: hides(s, was) }));
+  // An xfail is named only: pytest counts it among the tests that ran.
+  const xfails = (head.xfailed ?? 0) > (base.xfailed ?? 0) ? added(head.xfails ?? [], base.xfails ?? []) : [];
+  if (base.total === null || head.total === null || head.inRun || base.inRun) return { reasons, credit: 0, xfails };
+  const named = reasons.reduce((n, s) => n + s.count, 0);
+  return { reasons, credit: Math.max(0, Math.min(named, head.total - base.total)), xfails };
+}
+
+/** The reasons of `now` with how many more each holds than in `before`, those that hold more. */
+function added(now: SkipReason[], before: SkipReason[]): SkipReason[] {
+  const had = new Map(before.map((s) => [s.why, s.count]));
+  const out: SkipReason[] = [];
+  for (const s of now) {
+    const more = s.count - (had.get(s.why) ?? 0);
+    if (more > 0) out.push({ ...s, count: more });
+  }
+  return out;
+}
+
+/**
+ * Whether a new skip hides a test that failed at the baseline `was`: by the
+ * test's name (node), or by its file when pytest names only where the skip
+ * was called. `unknown` when the baseline failed without naming what.
+ */
+function hides(s: SkipReason, was: CheckResult): NonNullable<SkipReason['hides']> {
+  if (was.status !== 'fail') return 'passed';
+  const failedAt = was.testSkips?.failedAt;
+  const known = failedAt?.length ? failedAt : was.failingTests?.length ? was.failingTests : null;
+  if (!known) return 'unknown';
+  const failed = new Set(known);
+  const files = new Set(known.map((n) => n.split('::')[0]));
+  const hit = s.where.some((w) => failed.has(w) || files.has(w.replace(/:\d+$/, '').split('::')[0]));
+  return hit ? 'failed' : 'passed';
+}
+
+const HIDES: Record<NonNullable<SkipReason['hides']>, string> = {
+  failed: 'hides a test that failed before',
+  passed: 'hides a test that passed before',
+  unknown: 'may hide a test that failed before',
+};
+
+/** What a new skip hides, in words, or nothing for an untagged one (an xfail). */
+export function hidesText(s: SkipReason): string {
+  return s.hides ? HIDES[s.hides] : '';
+}
+
+/** "N tests now skip (reasons named)" (or xfail), then each reason with how many, where and what it hides, in a bounded line. */
+function skipNote(reasons: SkipReason[], verb: 'skip' | 'xfail'): string {
+  const n = reasons.reduce((s, x) => s + x.count, 0);
+  let text = `${n === 1 ? `1 test now ${verb}s` : `${n} tests now ${verb}`} (reasons named):`;
+  let shown = 0;
+  for (const s of reasons) {
+    const tail = [s.where.join(', '), hidesText(s)].filter(Boolean).join('; ');
+    const part = ` ${s.why} (${s.count}${tail ? `: ${tail}` : ''});`;
+    if (text.length + part.length > MAX_NEW_SKIP_NOTE) break;
+    text += part;
+    shown++;
+  }
+  text = text.replace(/;$/, '.');
+  return shown < reasons.length ? `${text.replace(/[:.;]$/, '')}; and ${reasons.length - shown} more reasons, in the test log.` : text;
+}
+
+/**
+ * Fewer tests at head than ran at the baseline, once each test that now
+ * skips with a reason (newSkips' credit) is counted as still there. A test
+ * deleted, renamed away, or skipped with no reason still disappears.
+ */
+export function testsDisappeared(r: CheckResult, was: CheckResult | undefined): boolean {
+  if (r.testsRun === null || typeof was?.testsRun !== 'number') return false;
+  return r.testsRun + newSkips(r, was).credit < was.testsRun;
+}
+
+/** Bytes of a baseline's test log read for its skips at most. */
+const MAX_SKIP_LOG_BYTES = 8 * 1024 * 1024;
+
+/**
+ * A baseline test check cached before skips were counted, with its skips
+ * read from the test log it left (`logPath`, the engine's own file). Left as
+ * it was when it has them, or when the log is gone or names no runner.
+ */
+export function withLoggedSkips(was: CheckResult): CheckResult {
+  if (was.name !== 'test' || was.testSkips || !was.logPath) return was;
+  try {
+    if (statSync(was.logPath).size > MAX_SKIP_LOG_BYTES) return was;
+    const skips = parseTestSkips(readFileSync(was.logPath, 'utf8'));
+    return skips.total === null ? was : { ...was, testSkips: skips };
+  } catch {
+    return was;
+  }
+}
+
 /**
  * The test check at head read against the baseline's (`was`, absent when
  * there is no baseline). Tests that ran before and no longer run fail it,
- * whatever the exit code says. A test that fails at head and not at base
+ * whatever the exit code says; a test that now skips with a reason still
+ * runs for this count, and the detail and `newSkips` name each such reason
+ * for the reviewer. A test that fails at head and not at base
  * fails it and is named, even when the base failed too. When every test
  * failing at head failed at base, it is `preexisting`. A baseline cached
  * before failing tests were named cannot be compared by name: a failure at
  * both is read as preexisting, as it was, and the detail says so.
  */
-export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): CheckResult {
+export function compareTestCheck(head: CheckResult, was: CheckResult | undefined): CheckResult {
   const cut = (detail: string) => detail.slice(0, 4000);
-  const disappeared = r.testsRun !== null && typeof was?.testsRun === 'number' && r.testsRun < was.testsRun;
-  if (disappeared) {
-    return { ...r, status: 'fail', detail: cut(`${was!.testsRun} tests ran before the change, ${r.testsRun} after: tests disappeared. ${r.detail}`) };
+  const skips = newSkips(head, was);
+  const notes = [...(skips.reasons.length ? [skipNote(skips.reasons, 'skip')] : []), ...(skips.xfails.length ? [skipNote(skips.xfails, 'xfail')] : [])];
+  let r: CheckResult = notes.length
+    ? { ...head, ...(skips.reasons.length ? { newSkips: skips.reasons } : {}), ...(skips.xfails.length ? { newXfails: skips.xfails } : {}), detail: cut(`${notes.join(' ')} ${head.detail}`) }
+    : head;
+  if (testsDisappeared(head, was)) {
+    const now = skips.credit ? `${r.testsRun} after, and ${skips.credit} now skip` : `${r.testsRun} after`;
+    return { ...r, status: 'fail', detail: cut(`${was!.testsRun} tests ran before the change, ${now}: tests disappeared. ${r.detail}`) };
   }
+  // Fewer ran, made up by skips with a reason: only a Claude review may let it ship (skipsReviewed).
+  const short = typeof was?.testsRun === 'number' && r.testsRun !== null ? was.testsRun - r.testsRun : 0;
+  if (short > 0) r = { ...r, coveredBySkips: short };
   if (r.status !== 'fail') return r;
   if (!was) return sandboxRefusedOnly(r, r.failingTests ?? []);
-  const baseNames = was.failingTests;
-  const headNames = r.failingTests;
-  // Names on both sides, and a head that names what failed: compare them.
+  const baseNames = failingIds(was);
+  const headNames = failingIds(r);
+  // Names on both sides, and a head that names what failed: compare them. The head passes as
+  // preexisting only when every test failing at head failed at the baseline too.
   if (baseNames && headNames && headNames.length) {
     const old = new Set(baseNames);
     const fresh = headNames.filter((n) => !old.has(n));
@@ -360,10 +495,71 @@ export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): 
     return { ...r, status: 'preexisting', detail: cut(`No new failures: the same ${headNames.length} tests fail before the change, ${fixed} now pass. ${r.detail}`) };
   }
   if (was.status !== 'fail') return sandboxRefusedOnly(r, headNames ?? []);
+  // No names to compare: more failures by the runners' own counts is still a new failure.
+  const headCount = failedCountOf(r);
+  const baseCount = failedCountOf(was);
+  if (headCount !== null && baseCount !== null && headCount > baseCount) {
+    const side = !baseNames && !headNames?.length ? 'either side' : !baseNames ? 'the baseline' : 'the change';
+    return { ...r, status: 'fail', detail: cut(`${headCount} tests fail after the change, ${baseCount} before. The failing tests could not be named on ${side}, so the counts decide. ${r.detail}`) };
+  }
   const why = !baseNames
-    ? 'The baseline names no failing tests (it was cached before they were kept), so a new failure cannot be told from an old one. '
-    : 'The run named no failing tests, so a new failure cannot be told from an old one. ';
+    ? 'The baseline names no failing tests, so a new failure cannot be told from an old one: the check is read by its exit code alone. '
+    : 'The run named no failing tests, so a new failure cannot be told from an old one: the check is read by its exit code alone. ';
   return { ...r, status: 'preexisting', detail: cut(`Failing before the change too. ${why}${r.detail}`) };
+}
+
+/** Bytes of a test log read again for its failing tests at most. */
+const MAX_FAIL_LOG_BYTES = 8 * 1024 * 1024;
+
+/** The output a test check left in its own log file (the engine's), or null when it is gone or too big. */
+function loggedOutput(c: CheckResult): string | null {
+  if (!c.logPath) return null;
+  try {
+    if (statSync(c.logPath).size > MAX_FAIL_LOG_BYTES) return null;
+    return readFileSync(c.logPath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The ids of the tests a test check saw fail, or null when they cannot be
+ * read. A check that passed failed none. A failed one names them in
+ * `failingTests` (node --test, pytest, vitest, jest, go, cargo); a baseline
+ * cached before pytest's were kept there has them in its skips' `failedAt`,
+ * or in the log it left. A failed check that names none cannot be read.
+ */
+export function failingIds(c: CheckResult): string[] | null {
+  if (c.status !== 'fail') return c.failingTests ?? [];
+  if (c.failingTests?.length) return c.failingTests;
+  if (c.testSkips?.failedAt?.length) return c.testSkips.failedAt;
+  const log = loggedOutput(c);
+  if (log !== null) {
+    const ids = parseFailingTests(log);
+    if (ids.length) return ids;
+  }
+  return null;
+}
+
+/** How many tests a test check's runner said failed: kept on the check, else read from its log; null when neither says. */
+function failedCountOf(c: CheckResult): number | null {
+  if (typeof c.failedCount === 'number') return c.failedCount;
+  const log = loggedOutput(c);
+  return log === null ? null : parseFailedCount(log);
+}
+
+/**
+ * The review check once the test check's skips are weighed: a test check
+ * that met the baseline's count only by tests that now skip with a reason
+ * (`coveredBySkips`) ships only past a Claude review, so an approval by a
+ * local model fails it, saying so. Any other review stands as it was.
+ */
+export function skipsReviewed(review: CheckResult, checks: CheckResult[], model: ModelRef | null): CheckResult {
+  const t = checks.find((c) => c.name === 'test');
+  if (review.status !== 'pass' || !t?.coveredBySkips || claudeReviewed(model)) return review;
+  const n = t.coveredBySkips;
+  const lead = `Skips need a Claude review: the test check reaches the baseline's count only because ${n === 1 ? '1 test now skips' : `${n} tests now skip`} with a reason, and a local model reviewed it.`;
+  return { ...review, status: 'fail', detail: `${lead} ${review.detail}`.slice(0, 4000) };
 }
 
 /**
@@ -373,10 +569,13 @@ export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): 
  * no failure) or when tests disappeared, which no re-run can excuse.
  */
 export function newFailures(r: CheckResult, was: CheckResult | undefined): string[] {
-  if (r.status !== 'fail' || !was?.failingTests || !r.failingTests?.length) return [];
-  if (r.testsRun !== null && typeof was.testsRun === 'number' && r.testsRun < was.testsRun) return [];
-  const old = new Set(was.failingTests);
-  return r.failingTests.filter((n) => !old.has(n));
+  if (r.status !== 'fail' || !was) return [];
+  const base = failingIds(was);
+  const head = failingIds(r);
+  if (!base || !head?.length) return [];
+  if (testsDisappeared(r, was)) return [];
+  const old = new Set(base);
+  return head.filter((n) => !old.has(n));
 }
 
 /**
@@ -393,7 +592,7 @@ const PATH_NAME = /[\\/]|\.(?:[cm]?[jt]sx?|py)$/;
  */
 export function notClearable(fresh: string[], was: CheckResult): string | null {
   if (!fresh.length) return 'no new failure is named';
-  if (fresh.some((n) => PATH_NAME.test(n))) return 'a test file failed as a whole';
+  if (fresh.some((n) => PATH_NAME.test(n) && !/::| > /.test(n))) return 'a test file failed as a whole';
   if (!was.passingTests) return 'the baseline does not name the tests that passed';
   const passed = new Set(was.passingTests);
   if (!fresh.every((n) => passed.has(n))) return 'a failing test did not pass before the change';
@@ -470,7 +669,7 @@ export function rerunClears(fresh: string[], was: CheckResult, r: CheckResult, r
   if (rerun.testsRun === null || r.testsRun === null || rerun.testsRun < r.testsRun) return false;
   const failing = rerun.failingTests ?? [];
   if (rerun.status !== 'pass' && !failing.length) return false;
-  const old = new Set(was.failingTests ?? []);
+  const old = new Set(failingIds(was) ?? []);
   if (!failing.every((n) => old.has(n))) return false;
   const out = new Set(fresh);
   const othersFailed = (r.failingTests ?? []).some((n) => !out.has(n));
@@ -589,17 +788,20 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   let files: ChangedFile[] = [];
   let moved: string | null = null;
   let ship = '';
+  // Scratch the engine could not empty: the inspection is inconclusive (the engine's problem), never run over it.
+  let stuck: string | null = null;
   if (!base || !head) moved = 'The run has no committed change to inspect.';
   else {
     // The agent's processes are gone and its scratch dirs (fake home, caches, tmp) are emptied before the clean install.
     await (ictx.reap ?? reapRun)(runRoot);
     halt();
-    wipeScratch(runRoot);
+    if (!wipeScratch(runRoot, note)) stuck = SCRATCH_STUCK;
     try {
-      ship = await createShipDir(repo, run.id, dir, run.branch, head);
+      if (!stuck) ship = await createShipDir(repo, run.id, dir, run.branch, head);
     } catch (err) {
       halt();
-      moved = `The change could not be taken from the engine's commit: ${err instanceof Error ? err.message : String(err)}`;
+      if (err instanceof CleanupError) stuck = `${SCRATCH_STUCK} (${err.message})`;
+      else moved = `The change could not be taken from the engine's commit: ${err instanceof Error ? err.message : String(err)}`;
     }
     if (ship) {
       files = await changedFiles(ship, base, head);
@@ -615,6 +817,10 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   if (moved) {
     // Nothing that does not match the commit is run or reviewed.
     done(check('scope', 'fail', moved));
+  } else if (stuck) {
+    // No verdict either way: nothing is installed, run or reviewed over the old scratch.
+    note(stuck);
+    done({ ...check('install', 'fail', `${stuck}.`), inconclusive: 'refused' });
   } else if (resumed) {
     // The checks ran before the wait for a reviewer: kept as they were, never run or recorded again.
     checks.push(...resumed.checks);
@@ -650,12 +856,56 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
       halt();
       const was = before?.find((b) => b.name === name);
       if (name === 'test') {
-        const t = await testCheckWithRerun(headCtx, command, r, was, capMs, files.filter((f) => !f.gitlink).map((f) => f.path), log, note);
+        // A baseline cached before skips were counted reads them from its own test log.
+        const t = await testCheckWithRerun(headCtx, command, r, was && withLoggedSkips(was), capMs, files.filter((f) => !f.gitlink).map((f) => f.path), log, note);
         halt();
         done(t);
       }
+      // A lint or type check failing at both is told apart by its findings (ci.ts compareLoggedCheck).
+      else if (r.status === 'fail' && was?.status === 'fail' && !r.inconclusive && (name === 'lint' || name === 'typecheck')) done(compareLoggedCheck(r, was, headCtx.dir));
       else if (r.status === 'fail' && was?.status === 'fail') done({ ...r, status: 'preexisting', detail: `Failing before the change too. ${r.detail}`.slice(0, 4000) });
       else done(r);
+    }
+
+    // 2b. The build Vercel runs, when the repo deploys there and the change touches how it builds.
+    let plan: DeployPlan | null = null;
+    try {
+      plan = await deployPlan(ship, base as string, head as string, files.filter((f) => !f.gitlink).map((f) => f.path), repo.fullName);
+    } catch (err) {
+      halt();
+      note(`the deploy check could not tell whether it was needed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    halt();
+    if (plan) {
+      if (installFailed) done(check('deploy', 'fail', 'Not run: the install failed.'));
+      else {
+        note(`the change touches ${plan.why}, and the repo deploys to Vercel: its build runs as Vercel runs it`);
+        done(await deployCheck(headCtx, run, repo, plan, checkCapMs('build', sizer), ictx, egress));
+        halt();
+      }
+    }
+
+    // 2c. The lint, format and test steps of the repo's CI workflows at the base (ci.ts), each against the
+    //     same step at the baseline. Only a new failure fails one.
+    const steps = cachedCiSteps(repo.fullName, base as string);
+    if (steps === null) note('the CI workflows at the base were not read: no CI step is run');
+    for (const [i, step] of (steps ?? []).entries()) {
+      const was = before?.find((b) => b.name === 'ci' && b.ciStep?.id === step.id);
+      if (!was) {
+        note(`CI step ${step.id} is not run: the baseline has no result for it`);
+        continue;
+      }
+      if (was.ciStep?.missing) {
+        done({ ...check('ci', 'skipped', `CI step ${step.id} (${step.workflow}) is not run: ${step.tool} is not installed where the checks run.`), ciStep: was.ciStep });
+        continue;
+      }
+      if (installFailed) {
+        done({ ...check('ci', 'fail', `CI step ${step.id} not run: the install failed.`), ciStep: was.ciStep });
+        continue;
+      }
+      const r = await runCiStep(headCtx, step, i, ciCapMs(was), log);
+      halt();
+      done(compareCiStep(r, was));
     }
 
     // 3. Scope.
@@ -666,12 +916,17 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   // 4. The review, by another firm, of the committed diff. A failed check already fails the
   //    inspection, so no review call is spent on it; scope and design alone still get one.
   const checkFailed = checks.some((c) => CHECK_NAMES.has(c.name) && c.status === 'fail');
-  if (!moved && !checkFailed) {
+  if (!moved && !stuck && !checkFailed) {
     const unfound = await namesPrecheck(ship, base as string, head as string, patch, note);
     halt();
     // A push-mode repo merges only past a Claude review, so it asks for one first (ship.ts).
     // The reviewer may read the head checkout the checks ran in (a Claude reviewer does, read-only; claude.ts).
-    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode, dir: ship });
+    // A test check that passes on its skips needs a Claude review too (skipsReviewed).
+    const onSkips = checks.some((c) => c.name === 'test' && !!c.coveredBySkips);
+    // A local reviewer's refusal of an otherwise green change goes to a Claude reviewer first (review.ts reviewChange);
+    // a review taken up after waiting for that second opinion asks only the Claude reviewer.
+    const second = resumed?.secondOpinion ?? null;
+    const rv = await reviewChange(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode || onSkips, dir: ship, second });
     halt();
     // Every reviewer who could read it was busy or paused for now, and nothing else failed: no verdict yet.
     // The runner parks the run with these checks and takes the review up once a reviewer is free.
@@ -692,16 +947,16 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
         cost: Math.round((cost + rv.credits) * 1e6) / 1e6,
         at: new Date().toISOString(),
         inconclusive: null,
-        awaitingReviewer: { reason: rv.waitFor, reviewChars: patch.length },
+        awaitingReviewer: { reason: rv.waitFor, reviewChars: patch.length, ...(rv.secondOpinion ? { secondOpinion: rv.secondOpinion } : {}) },
       };
     }
     cost += rv.credits;
     reviewer = { agentId: rv.reviewerAgentId, firmId: rv.reviewerFirmId, model: rv.reviewerModel };
-    done(rv.result);
+    done(skipsReviewed(rv.result, checks, rv.reviewerModel));
   } else if (checkFailed) note('a check failed: no review call is made');
 
   // 5. The design check, for a UI change. A head that did not build cannot be shown, so it is not judged.
-  if (!moved && files.some((f) => !f.gitlink && UI_FILES.test(f.path))) {
+  if (!moved && !stuck && files.some((f) => !f.gitlink && UI_FILES.test(f.path))) {
     if (statusOf(checks, 'build') === 'fail') {
       design = { before: null, after: 0, diffOnly: false, shots: [] };
       done(check('design', 'fail', 'Not judged: the change does not build, so it cannot be shown.'));
@@ -755,6 +1010,220 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   return inspection;
 }
 
+// ---------------------------------------------------------------- the deploy check (Dec 1)
+
+/** What the deploy check runs, and what in the change asked for it. */
+export interface DeployPlan {
+  build: DeployBuild;
+  why: string;
+}
+
+/** A file of `rev` in the clone as text, or null when it is not there (or too big to be a manifest). */
+async function showAt(dir: string, rev: string, path: string): Promise<string | null> {
+  const r = await engineGit(dir, ['show', `${rev}:${path}`]);
+  return r.code === 0 && r.stdout.length <= 1024 * 1024 ? r.stdout : null;
+}
+
+/** The root entries of `rev` in the clone. */
+async function rootNames(dir: string, rev: string): Promise<string[]> {
+  const r = await engineGit(dir, ['ls-tree', '-z', '--name-only', rev]);
+  if (r.code !== 0) throw new Error(`git ls-tree failed: ${r.stderr.trim()}`);
+  return r.stdout.split('\0').filter(Boolean);
+}
+
+/**
+ * Whether the change needs the deploy check, and what it runs: the repo
+ * deploys to Vercel (its head has vercel.json, .vercel/ or .vercelignore, or
+ * GitHub lists Vercel deployments on it), Vercel builds something (a
+ * buildCommand in vercel.json, or a build script in package.json), and the
+ * change touches package.json's scripts, vercel.json, .vercelignore or a
+ * file the build names (deploy.ts touchesDeploy). Null otherwise.
+ */
+export async function deployPlan(dir: string, base: string, head: string, changed: string[], fullName: string): Promise<DeployPlan | null> {
+  if (!changed.length) return null;
+  const names = await rootNames(dir, head);
+  const headPkg = names.includes('package.json') ? await showAt(dir, head, 'package.json') : null;
+  const headVercel = names.includes('vercel.json') ? await showAt(dir, head, 'vercel.json') : null;
+  const build = deployBuild(names, headPkg, headVercel);
+  if (!build) return null;
+  const baseNames = await rootNames(dir, base);
+  const basePkg = baseNames.includes('package.json') ? await showAt(dir, base, 'package.json') : null;
+  const baseVercel = baseNames.includes('vercel.json') ? await showAt(dir, base, 'vercel.json') : null;
+  const baseBuild = deployBuild(baseNames, basePkg, baseVercel);
+  const headScripts = scriptsOf(headPkg);
+  const baseScripts = scriptsOf(basePkg);
+  const why = touchesDeploy(
+    changed,
+    { scripts: baseScripts, named: baseBuild ? namedPaths(baseBuild.command, baseScripts) : [] },
+    { scripts: headScripts, named: namedPaths(build.command, headScripts) },
+  );
+  if (!why) return null;
+  // GitHub is asked last, and only about a change that touches how the repo builds.
+  if (!vercelSignals(names) && !(await deploysViaGitHub(fullName))) return null;
+  return { build, why };
+}
+
+/** The most time matching a .vercelignore against a repo's files may take in all; past it the deploy check is not judged. */
+export const IGNORE_BUDGET_MS = 2000;
+/** The match hands the event loop back after this many files, or this long, whichever comes first. */
+const YIELD_FILES = 200;
+const YIELD_MS = 20;
+/** Why the deploy check was not judged when the match ran past its budget. */
+export const TOO_SLOW = '.vercelignore takes too long to read';
+
+/**
+ * The paths .vercelignore's `patterns` leave out, read once (compileIgnore)
+ * and matched in slices: the engine's event loop is handed back every
+ * YIELD_FILES files or YIELD_MS, so it is never held long, and the match
+ * time in all is held to `budgetMs`. Throws TOO_SLOW past the budget, or the
+ * bounds' reason for patterns past them.
+ */
+export async function ignoredPaths(paths: readonly string[], patterns: readonly string[], o: { budgetMs?: number } = {}): Promise<string[]> {
+  const ignored = compileIgnore(patterns);
+  const budget = o.budgetMs ?? IGNORE_BUDGET_MS;
+  const out: string[] = [];
+  let spent = 0;
+  let since = 0;
+  let sliceStart = performance.now();
+  for (const p of paths) {
+    if (++since >= YIELD_FILES || performance.now() - sliceStart >= YIELD_MS) {
+      spent += performance.now() - sliceStart;
+      if (spent > budget) throw new Error(TOO_SLOW);
+      await new Promise<void>((r) => setImmediate(r));
+      since = 0;
+      sliceStart = performance.now();
+    }
+    if (ignored(p)) out.push(p);
+  }
+  if (spent + performance.now() - sliceStart > budget) throw new Error(TOO_SLOW);
+  return out;
+}
+
+/**
+ * Removes from the scratch copy at `dir` every tracked file the head's
+ * .vercelignore leaves out of an upload, as Vercel never sees them. Returns
+ * the paths removed. A .vercelignore that is not a regular file is not read.
+ * A nested repo (a gitlink) and anything that is not a plain file or link
+ * are left as they are, and a file that cannot be removed is passed over.
+ * Throws when the patterns are past what the city reads (deploy.ts
+ * ignoreProblem), the match runs past its budget (ignoredPaths) or git
+ * cannot list the files; the check is then not judged.
+ */
+export async function dropIgnored(dir: string, o: { budgetMs?: number } = {}): Promise<string[]> {
+  let text: string | null = null;
+  try {
+    const st = lstatSync(join(dir, '.vercelignore'));
+    if (st.isFile() && st.size <= 1024 * 1024) text = readFileSync(join(dir, '.vercelignore'), 'utf8');
+  } catch {
+    text = null;
+  }
+  const patterns = parseIgnore(text);
+  if (!patterns.length) return [];
+  // Checked before git is asked anything.
+  compileIgnore(patterns);
+  // With its mode, so a gitlink (160000) is known and left alone.
+  const ls = await engineGit(dir, ['ls-files', '-z', '-s']);
+  if (ls.code !== 0) throw new Error(`git ls-files failed: ${ls.stderr.trim()}`);
+  const files: string[] = [];
+  for (const entry of ls.stdout.split('\0').filter(Boolean)) {
+    const tab = entry.indexOf('\t');
+    if (tab < 0 || entry.slice(0, entry.indexOf(' ')) === '160000') continue;
+    files.push(entry.slice(tab + 1));
+  }
+  const gone: string[] = [];
+  for (const p of await ignoredPaths(files, patterns, o)) {
+    try {
+      const st = lstatSync(join(dir, p));
+      if (!st.isFile() && !st.isSymbolicLink()) continue;
+      rmSync(join(dir, p), { force: true });
+      gone.push(p);
+    } catch {
+      // gone already, or not removable: the build runs on what is there
+    }
+  }
+  return gone;
+}
+
+/** The first line of a check's log that names an error ("Error: Cannot find module ..."), cut short; null when none does. */
+export function firstError(logPath: string | null): string | null {
+  if (!logPath) return null;
+  let text = '';
+  try {
+    text = readFileSync(logPath, 'utf8');
+  } catch {
+    return null;
+  }
+  const line = text
+    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => /\b(?:Error|Cannot find module|ERR!|not found|failed to compile)\b/i.test(l) && !l.startsWith('$ '));
+  return line ? line.slice(0, 300) : null;
+}
+
+/** A path list for a detail line: the first few, and how many more. */
+function fewPaths(paths: string[], n = 5): string {
+  const shown = paths.slice(0, n).join(', ');
+  return paths.length > n ? `${shown} and ${paths.length - n} more` : shown;
+}
+
+/**
+ * The deploy check: a scratch clone of the head at `<runRoot>/deploy`, the
+ * files .vercelignore names removed, the repo's install when it has one,
+ * then the build Vercel runs, through runCheck under the tool sandbox and the
+ * build's time cap. A plain reason when it fails. The scratch copy is
+ * removed after; its log stays in the inspection folder.
+ */
+async function deployCheck(ctx: RunContext, run: Run, repo: Repo, plan: DeployPlan, capMs: number, ictx: InspectContext, egress: Pick<Egress, 'setStage'> | undefined): Promise<CheckResult> {
+  const started = Date.now();
+  const runDir = run.dir ?? join(ctx.runRoot, 'repo');
+  let dir = '';
+  try {
+    dir = await createShipDir(repo, run.id, runDir, run.branch, run.headSha as string, 'deploy');
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    return { ...check('deploy', 'fail', `The deploy check could not copy the change: ${err instanceof Error ? err.message : String(err)}`, Date.now() - started), inconclusive: 'refused' };
+  }
+  try {
+    return await deployBuildIn(ctx, dir, repo, plan, capMs, ictx, egress, started);
+  } catch (err) {
+    // The check never throws out of the inspection: a stop goes on up, anything else is the city's own failure, not judged.
+    if (ctx.signal.aborted) throw err;
+    return { ...check('deploy', 'fail', `Not judged: ${err instanceof Error ? err.message : String(err)}.`.replace(/\.\.$/, '.'), Date.now() - started), inconclusive: 'refused' };
+  } finally {
+    try {
+      removeOwned(dir);
+    } catch {
+      // a scratch copy left behind is replaced by the next inspection of this run, or swept at the next engine start
+    }
+  }
+}
+
+/** The deploy check's work in its scratch copy at `dir`: drop the ignored files, install, build. */
+async function deployBuildIn(ctx: RunContext, dir: string, repo: Repo, plan: DeployPlan, capMs: number, ictx: InspectContext, egress: Pick<Egress, 'setStage'> | undefined, started: number): Promise<CheckResult> {
+  {
+    const gone = await dropIgnored(dir);
+    const without = gone.length ? `without the ${gone.length} file${gone.length === 1 ? '' : 's'} .vercelignore leaves out (${fewPaths(gone)})` : 'with every file (.vercelignore leaves none out)';
+    const dctx: RunContext = { ...ctx, dir };
+    if (repo.checks?.install) {
+      const install = await (ictx.installDeps ?? defaultInstallDeps)(dctx, repo);
+      egress?.setStage('checks', []);
+      if (ctx.signal.aborted) throw new Stopped(ctx.signal);
+      if (install.status === 'fail') {
+        return check('deploy', 'fail', `Vercel would fail to deploy this: the install failed in a copy of the change ${without}. ${install.detail}`, Date.now() - started);
+      }
+    }
+    const r = await runCheck(dctx, 'deploy', plan.build.command, ctx.log, { capMs, logName: 'deploy' });
+    const from = plan.build.from === 'vercel.json' ? 'the buildCommand in vercel.json' : 'Vercel runs it because package.json has a build script';
+    if (r.status === 'fail' && !r.inconclusive) {
+      const said = firstError(r.logPath);
+      return { ...r, detail: `Vercel would fail to build this. The change touches ${plan.why}, so ${plan.build.command} ran (${from}) in a copy of the change ${without}, and failed${said ? `: ${said}` : ''}. ${r.detail}`.slice(0, 4000) };
+    }
+    if (r.status === 'fail') return r;
+    return { ...r, detail: `Vercel's build passes: ${plan.build.command} (${from}) ran in a copy of the change ${without}.`.slice(0, 4000) };
+  }
+}
+
 /** Stores an inspection and records its verdict (`inspection.done`, which the treasury pays the reviewer from). */
 function recordVerdict(inspection: Inspection, job: Pick<Job, 'value'>): void {
   openDb().prepare('INSERT OR REPLACE INTO inspections (id, run_id, json) VALUES (?, ?, ?)').run(inspection.id, inspection.runId, JSON.stringify(inspection));
@@ -786,8 +1255,8 @@ export function waitedOutDetail(hours: number, reason: string): string {
  * and recorded as an inconclusive inspection (no strike, nothing against the
  * firm), as it would have ended had it never waited.
  */
-export function recordWaitedOut(run: Pick<Run, 'id' | 'jobId' | 'repo'>, job: Pick<Job, 'value'>, checks: CheckResult[], detail: string): Inspection {
-  const rv = check('review', 'fail', detail);
+export function recordWaitedOut(run: Pick<Run, 'id' | 'jobId' | 'repo'>, job: Pick<Job, 'value'>, checks: CheckResult[], detail: string, secondOpinion?: SecondOpinion): Inspection {
+  const rv: CheckResult = { ...check('review', 'fail', detail), ...(secondOpinion ? { secondOpinion } : {}) };
   const all = [...checks, rv];
   const inspection: Inspection = {
     id: `insp-${randomUUID().replace(/-/g, '').slice(0, 12)}`,

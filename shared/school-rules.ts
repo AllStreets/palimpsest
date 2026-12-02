@@ -41,6 +41,25 @@ export const AGREE = { window: 50, rate: 0.95, repoMin: 10, repoLast: 10, actP: 
 export const NET_MIN = { train: 30, heldOut: 10 } as const;
 /** The newest share of rows held out (ruling 11). */
 export const HELD_OUT = 0.2;
+/**
+ * A source other than the market never swamps the market's own labels: in
+ * training, each such source's rows together weigh at most `ratio` times the
+ * market's own training weight, or `ratio` times `floor` while the market
+ * has less (each row at most 1). Its newest `heldOut` share per repo (or
+ * arena) is set aside by time and scored apart; the trust gate reads the
+ * market's held-out rows alone.
+ */
+export const SOURCE_CAP = { ratio: 1, floor: 30, heldOut: 0.2 } as const;
+/**
+ * Mining his repos' history for durability rows: at most `perRepo` changes
+ * per repo (the newest whose label is settled) and `perCall` new ones per
+ * pass, at most `maxRead` commits read per repo and `diffs` `git diff` reads
+ * per pass (past them a change waits for the next night), a fix counted only within
+ * `near` lines of what the change changed, read from the mirror as it is
+ * (never fetched), each git read cut at
+ * `gitMs`.
+ */
+export const HISTORY_MINE = { perRepo: 400, perCall: 2000, maxRead: 5000, near: 10, diffs: 300, gitMs: 60_000 } as const;
 /** Soft labels from the master, at this weight, while a net has fewer than `under` rows of its own (ruling 13). */
 export const DISTIL = { weight: 0.3, under: 100 } as const;
 /** The training gate (ruling 6): re-read every `pollMs`, `minFreeGB` free, "Train now" for `trainNowHours`, SIGKILL `killGraceMs` after SIGTERM. */
@@ -66,7 +85,7 @@ export const BUSY_REFUSAL = 'A train is already running; build the arena once it
  * disables its "Build an arena" with them, so the two never disagree.
  */
 export function arenaRefusal(repo: Pick<Repo, 'fullName' | 'connected' | 'market'> & { checks: { test: string | null } | null }, schoolOn: boolean): string | null {
-  if (!schoolOn) return 'The school is off';
+  if (!schoolOn) return 'The Institute is off';
   if (!repo.connected) return `${repo.fullName} is not connected`;
   if (!repo.market) return `The market is off on ${repo.fullName}; an arena is built only from a market-on repo`;
   if (!repo.checks?.test) return `${repo.fullName} has no test command, so its tests cannot judge a planted bug`;

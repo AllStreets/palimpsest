@@ -214,7 +214,7 @@ export async function gateNow(kind: GateKind, now: number): Promise<GateState> {
   const trainNowUntil = trainNowLive(s.trainNowUntil, now);
 
   const reasons: Array<() => string | null> = [
-    () => (s.enabled ? null : 'the school is off'),
+    () => (s.enabled ? null : 'the Institute is off'),
     () => (existsSync(paths().stop) ? 'the city is stopped' : null),
     () => (power === 'ac' ? null : power === 'battery' ? 'on battery' : 'could not read the power source'),
     () => (powerMode === null ? 'could not read the power mode' : powerMode === 1 && !s.allowLowPower ? 'in Low Power mode' : null),
@@ -233,7 +233,7 @@ export async function gateNow(kind: GateKind, now: number): Promise<GateState> {
       () => (thermal === 'nominal' ? null : thermal === 'limited' ? 'the Mac is running warm' : 'could not read the thermal state'),
       () => {
         if (freeGB === null) return 'could not read the free disk space';
-        return freeGB >= GATE.minFreeGB ? null : `only ${Math.floor(freeGB)} GB free, the school needs ${GATE.minFreeGB}`;
+        return freeGB >= GATE.minFreeGB ? null : `only ${Math.floor(freeGB)} GB free, the Institute needs ${GATE.minFreeGB}`;
       },
     );
   }

@@ -20,6 +20,7 @@ import { entries } from '../engine/ledger.js';
 import { protectedPidsOf } from '../engine/market/reaper.js';
 import { AUDIT_SCHEMA } from '../engine/audit/schema.js';
 import { SANDBOX_EXEC } from '../engine/market/sandbox.js';
+import { AUTH_FAILED, claudeAuthHold, noteAuthFailure, resetClaudeAuth } from '../engine/market/claude-auth.js';
 import { weightedTokens, claudeCredits } from '../shared/credits.js';
 import type { Agent, Job, Repo, RunProgress, UsageReading } from '../shared/types.js';
 
@@ -41,10 +42,12 @@ beforeEach(() => {
   claudeBin = join(tempDir, 'bin', 'claude');
   writeFileSync(claudeBin, '#!/bin/sh\nexit 1\n');
   chmodSync(claudeBin, 0o755);
+  resetClaudeAuth();
 });
 
 afterEach(() => {
   setSpawner(realSpawner);
+  resetClaudeAuth();
   for (const k of ENV_KEYS) {
     if (previousEnv[k] === undefined) delete process.env[k];
     else process.env[k] = previousEnv[k];
@@ -462,6 +465,53 @@ describe('work', () => {
     }
   });
 
+  /** run-07818832c569 (Dec 2): its OAuth token expired mid-session; the stream as claude 2.1 wrote it. */
+  function expiredLogin(): unknown[] {
+    const text = 'Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.';
+    return [
+      init(),
+      assistant('m1', [toolUse('t1', 'Read', { file_path: 'smadp/autopilot/planners/triage_order.py' })]),
+      toolResult('t1', '1\t"""Shared triage-urgency helper"""'),
+      assistant('m2', [{ type: 'text', text: 'Need a valid profile dict.' }]),
+      { type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 511, error_status: 401, error: 'authentication_failed', session_id: 's-1', uuid: 'u-r1' },
+      { type: 'system', subtype: 'api_retry', attempt: 2, max_retries: 10, retry_delay_ms: 1098, error_status: 401, error: 'authentication_failed', session_id: 's-1', uuid: 'u-r2' },
+      assistant('m3', [{ type: 'text', text }]),
+      result({ subtype: 'success', is_error: true, num_turns: 6, duration_ms: 7583, result: text }),
+    ];
+  }
+
+  test('a session that cannot sign in is the engine\'s failure: it is stopped at the first 401, spends no attempt, and holds Claude work', async () => {
+    const { calls } = fake(expiredLogin());
+    const { input, logs } = workInput({ runId: 'run-auth-1' });
+    const out = await provider().p.work(input);
+    assert.equal(out.ended, 'crashed');
+    assert.equal(out.reason, AUTH_FAILED);
+    assert.equal(out.spendsAttempt, false);
+    assert.equal((out as { authFailed?: boolean }).authFailed, true);
+    assert.ok(calls[0].kills.includes('SIGTERM'), 'stopped at the first retry, not left to retry ten times');
+    assert.ok(logs.some((l) => l.kind === 'engine' && l.text.includes(AUTH_FAILED)), logs.map((l) => l.text).join('\n'));
+    const hold = claudeAuthHold(Date.now());
+    assert.ok(hold && !hold.signIn, 'new Claude work waits two minutes');
+  });
+
+  test('a result alone that says the login failed is the engine\'s failure too', async () => {
+    const lines = expiredLogin().filter((e) => (e as { subtype?: string }).subtype !== 'api_retry');
+    fake(lines);
+    const out = await provider().p.work(workInput({ runId: 'run-auth-2' }).input);
+    assert.equal(out.ended, 'crashed');
+    assert.equal(out.reason, AUTH_FAILED);
+    assert.equal(out.spendsAttempt, false);
+    assert.ok(claudeAuthHold(Date.now()));
+  });
+
+  test('a session that signs in and finishes clears the sign-in record', async () => {
+    noteAuthFailure(Date.now());
+    fake(happyWork());
+    const out = await provider().p.work(workInput({ runId: 'run-auth-3' }).input);
+    assert.equal(out.ended, 'finished');
+    assert.equal(claudeAuthHold(Date.now()), null);
+  });
+
   test('a refused host that is not Anthropic, or a run that finishes, leaves the result as it was', async () => {
     const { input, run } = workInput();
     const egress = await startEgress(run.runId, () => {});
@@ -854,6 +904,16 @@ describe('plan and review', () => {
     const env = calls[0].opts.env ?? {};
     assert.equal(calls[0].opts.clearEnv, true);
     for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK']) assert.equal(env[k], undefined, k);
+  });
+
+  test('a plan call that cannot sign in throws the plain reason and holds Claude work', async () => {
+    fake([
+      callInit(),
+      { type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 511, error_status: 401, error: 'authentication_failed', session_id: 's-1', uuid: 'u-r1' },
+      result({ is_error: true, result: 'Failed to authenticate. API Error: 401 OAuth access token has expired. Re-authenticate to continue.' }),
+    ]);
+    await assert.rejects(provider().p.plan(planInput, new AbortController().signal), /claude plan crashed: Claude could not sign in/);
+    assert.ok(claudeAuthHold(Date.now()));
   });
 
   test('a plan call hands on its rate_limit_event as a reading too', async () => {

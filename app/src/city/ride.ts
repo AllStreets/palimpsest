@@ -29,12 +29,21 @@ export interface RideFloor {
   ry: number;
 }
 
+/** The crew's hoist on a site, as the ride rides it. */
+export interface SiteHoist {
+  object: THREE.Object3D;
+  height: number;
+  setCar(y: number): void;
+}
+
 /** What the ride needs of the city (scene.ts gives all of it). */
 export interface RideHost {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   rideTower(key: string): RideFloor[] | null;
-  siteHoist(repo: string): { object: THREE.Object3D; height: number; setCar(y: number): void } | null;
+  siteHoist(repo: string): SiteHoist | null;
+  /** Bumped whenever a tower or a site may have been rebuilt: the ride reads its tower again then, so the lift grows with it. */
+  towerRevision(): number;
   /** Hands the camera to a path; `focus` is the close mode the lens holds while it does (post.ts). */
   script(path: (dt: number) => ScriptPose | null, onRelease?: (why: 'user' | 'end') => void, focus?: 'ride' | 'tour'): void;
   unscript(): void;
@@ -213,23 +222,27 @@ interface Face {
 }
 
 /** The rail up a tower, sampled every quarter metre: where it stands and which way the face it is bolted to looks. */
-interface Rail {
+export interface Rail {
   ax: number;
   az: number;
   top: number;
+  /** The face it is bolted to, in the root's frame: kept when the tower grows, so the rail stays on the same face. */
+  local: { x: number; z: number };
   faces: Face[];
   at(y: number): { x: number; z: number; nx: number; nz: number };
   /** The face behind the rail at a height (the floor's own, before any blend). */
   faceAt(y: number): Face;
 }
 
-function railFor(floors: RideFloor[], camera: THREE.Vector3, forced: { nx: number; nz: number } | null): Rail {
+function railFor(floors: RideFloor[], camera: THREE.Vector3, forced: { nx: number; nz: number } | null, keep: { x: number; z: number } | null = null): Rail {
   const root = floors.find((f) => f.id === null) ?? floors[0];
   const ax = root.x;
   const az = root.z;
   // The face toward the eye, in the root's frame; the floors above turn it with them.
   let local = { x: 0, z: 1 };
-  if (forced) {
+  if (keep) {
+    local = { ...keep };
+  } else if (forced) {
     const c = Math.cos(-root.ry);
     const s = Math.sin(-root.ry);
     local = { x: forced.nx * c + forced.nz * s, z: -forced.nx * s + forced.nz * c };
@@ -263,7 +276,7 @@ function railFor(floors: RideFloor[], camera: THREE.Vector3, forced: { nx: numbe
     const half = f.id === null ? f.half - 3 + ROOT_BASE : f.half;
     return { y0: f.y0, y1: f.y0 + f.h, nx, nz, dist: (f.x - ax) * nx + (f.z - az) * nz + half, id: f.id };
   });
-  const top = faces[faces.length - 1].y1;
+  const top = Math.max(...faces.map((f) => f.y1));
   const faceAt = (y: number): Face => {
     for (let i = faces.length - 1; i >= 0; i--) if (y >= faces[i].y0 - 1e-6) return faces[i];
     return faces[0];
@@ -318,6 +331,7 @@ function railFor(floors: RideFloor[], camera: THREE.Vector3, forced: { nx: numbe
     ax,
     az,
     top,
+    local,
     faces,
     faceAt,
     at(y) {
@@ -334,7 +348,7 @@ function railFor(floors: RideFloor[], camera: THREE.Vector3, forced: { nx: numbe
 
 // ---------------------------------------------------------------- the car and its rail
 
-interface Rig {
+export interface Rig {
   group: THREE.Group;
   car: THREE.Group;
   ropes: THREE.Mesh;
@@ -554,6 +568,122 @@ function buildCar(rail: Rail): Rig {
   };
 }
 
+// ---------------------------------------------------------------- the track: the rail, and what rides it, kept to the tower
+
+/**
+ * The lift up a tower as the ride holds it: the rail, and the glass car's rig
+ * on it or the site's hoist. A floor laid while the ride is under way (or a
+ * site moved onto a new roof) rebuilds the tower and its site; `sync` reads
+ * the tower again when the city says something may have changed, and lays
+ * the rail and the car again to the tower's new height, on the same face.
+ */
+export interface RideTrack {
+  readonly rail: Rail;
+  readonly rig: Rig | null;
+  readonly hoist: SiteHoist | null;
+  /** The highest the hoist's car goes (Infinity for the glass car). */
+  readonly hoistTop: number;
+  readonly floors: RideFloor[];
+  /** Reads the tower again if the city's towers changed; true when the rail was laid again. Allocates nothing when nothing changed. */
+  sync(): boolean;
+  dispose(): void;
+}
+
+/** What a floor list draws as: a change in any floor's place or size lays the rail again. */
+function floorsKey(floors: RideFloor[]): string {
+  return floors.map((f) => `${f.id}|${f.x.toFixed(3)}|${f.z.toFixed(3)}|${f.y0.toFixed(3)}|${f.h.toFixed(3)}|${f.half.toFixed(3)}|${f.ry.toFixed(4)}`).join(';');
+}
+
+/** The hoist's mast as a rail: it stands on the tower's +x face, so the ride rides that face, its rail the mast. */
+function hoistRail(floors: RideFloor[], camera: THREE.Vector3, hoist: SiteHoist): Rail {
+  hoist.object.updateWorldMatrix(true, false);
+  const mast = hoist.object.getWorldPosition(new THREE.Vector3());
+  const faces = railFor(floors, camera, { nx: 1, nz: 0 });
+  const ax = faces.ax;
+  const dist = mast.x - ax - 0.68;
+  return {
+    ...faces,
+    at: () => ({ x: ax + dist + RAIL_GAP, z: mast.z, nx: 1, nz: 0 }),
+    faceAt: (y) => ({ ...faces.faceAt(y), nx: 1, nz: 0, dist }),
+  };
+}
+
+/** Lays the track up the tower `key`: a glass car's rail, or the site's hoist on `hoistRepo`. Null when the tower or the hoist is not up. */
+export function rideTrack(city: Pick<RideHost, 'scene' | 'camera' | 'rideTower' | 'siteHoist' | 'towerRevision'>, key: string, hoistRepo: string | null): RideTrack | null {
+  const floors = city.rideTower(key);
+  if (!floors || floors.length === 0) return null;
+  let hoist = hoistRepo ? city.siteHoist(hoistRepo) : null;
+  if (hoistRepo && !hoist) return null;
+  let seen = city.towerRevision();
+  let shape = floorsKey(floors);
+  let rail: Rail;
+  let rig: Rig | null = null;
+  let hoistTop = Infinity;
+  if (hoist) {
+    rail = hoistRail(floors, city.camera.position, hoist);
+    hoistTop = hoist.height - 2.4;
+  } else {
+    rail = railFor(floors, city.camera.position, null);
+    rig = buildCar(rail);
+    city.scene.add(rig.group);
+  }
+  let standing: RideFloor[] = floors;
+  return {
+    get rail() {
+      return rail;
+    },
+    get rig() {
+      return rig;
+    },
+    get hoist() {
+      return hoist;
+    },
+    get hoistTop() {
+      return hoistTop;
+    },
+    get floors() {
+      return standing;
+    },
+    sync() {
+      const rev = city.towerRevision();
+      if (rev === seen) return false;
+      seen = rev;
+      const now = city.rideTower(key);
+      // The tower is gone for a moment (mid-swap): the track stands as it was until it is back.
+      if (!now || now.length === 0) return false;
+      const next = hoist ? city.siteHoist(hoistRepo ?? '') : null;
+      const nextShape = floorsKey(now);
+      // The site's hoist taken down under the ride (the crane struck): the ride goes on in a glass car on the tower.
+      const gone = !!hoist && !next;
+      const moved = !!next && !!hoist && (next.object !== hoist.object || next.height !== hoist.height);
+      if (nextShape === shape && !moved && !gone) return false;
+      if (gone) {
+        hoist = null;
+        hoistTop = Infinity;
+      }
+      standing = now;
+      shape = nextShape;
+      if (next) {
+        // The site was built again over the new roof: the ride rides its new hoist, the old one went with the old site.
+        hoist = next;
+        rail = hoistRail(standing, city.camera.position, next);
+        hoistTop = next.height - 2.4;
+      } else {
+        rail = railFor(standing, city.camera.position, null, rail.local);
+        rig?.dispose();
+        rig = buildCar(rail);
+        city.scene.add(rig.group);
+      }
+      return true;
+    },
+    dispose() {
+      rig?.dispose();
+      rig = null;
+      hoist?.setCar(0);
+    },
+  };
+}
+
 // ---------------------------------------------------------------- the captions
 
 /**
@@ -686,38 +816,19 @@ function captions(parent: HTMLElement, dossier: RideOptions['dossier'], act: { o
  * Null when the tower does not stand, or the hoist asked for is not up.
  */
 export function startRide(city: RideHost, key: string, plan: RideKey[], opts: RideOptions): Ride | null {
-  const floors = city.rideTower(key);
-  if (!floors || floors.length === 0 || plan.length === 0) return null;
-  const hoist = opts.hoist ? city.siteHoist(opts.hoist) : null;
-  if (opts.hoist && !hoist) return null;
+  if (plan.length === 0) return null;
   const camera = city.camera;
   // Where the view stood: Escape and the ride's end glide back to it.
   const fromEye = camera.position.clone();
   const fromTarget = city.viewTarget();
 
-  let rail: Rail;
-  let rig: Rig | null = null;
-  let hoistTop = Infinity;
-  if (hoist) {
-    // The hoist's mast stands on the tower's +x face: the ride rides that face, its rail the mast.
-    hoist.object.updateWorldMatrix(true, false);
-    const mast = hoist.object.getWorldPosition(new THREE.Vector3());
-    const faces = railFor(floors, camera.position, { nx: 1, nz: 0 });
-    const ax = faces.ax;
-    const dist = mast.x - ax - 0.68;
-    rail = {
-      ...faces,
-      at: () => ({ x: ax + dist + RAIL_GAP, z: mast.z, nx: 1, nz: 0 }),
-      faceAt: (y) => ({ ...faces.faceAt(y), nx: 1, nz: 0, dist }),
-    };
-    hoistTop = hoist.height - 2.4;
-  } else {
-    rail = railFor(floors, camera.position, null);
-    rig = buildCar(rail);
-    city.scene.add(rig.group);
-  }
-  const numbered = floors.filter((f) => f.id !== null);
-  const total = numbered.length;
+  // The rail up the tower (or the hoist's mast), laid again to the tower's height whenever a floor is laid under the ride.
+  const track = rideTrack(city, key, opts.hoist ?? null);
+  if (!track) return null;
+  let rail = track.rail;
+  let hoistTop = track.hoistTop;
+  let numbered = track.floors.filter((f) => f.id !== null);
+  let total = numbered.length;
   const length = rideLength(plan);
   const last = plan[plan.length - 1];
   const orbit = last.caption?.mark !== 'live';
@@ -817,9 +928,8 @@ export function startRide(city: RideHost, key: string, plan: RideKey[], opts: Ri
     city.highlightFloor(key, null);
     city.highlightLook(null);
     cap.dispose();
-    rig?.dispose();
+    track.dispose();
     city.redrawShadows();
-    if (hoist) hoist.setCar(0);
     // With reduced motion the view cuts straight back; otherwise it glides.
     if (why !== 'user') {
       if (still) city.view(fromEye, fromTarget);
@@ -863,6 +973,14 @@ export function startRide(city: RideHost, key: string, plan: RideKey[], opts: Ri
   const step = (dt: number): ScriptPose | null => {
     if (ended) return null;
     if (!held) t += dt;
+    if (track.sync()) {
+      // A floor was laid under the ride: the rail reaches the tower's new top, and the count of floors with it.
+      rail = track.rail;
+      hoistTop = track.hoistTop;
+      numbered = track.floors.filter((f) => f.id !== null);
+      total = numbered.length;
+      city.redrawShadows();
+    }
     const over = still ? t >= stillLength : t >= length;
     if (over) {
       reason = 'end';
@@ -880,9 +998,11 @@ export function startRide(city: RideHost, key: string, plan: RideKey[], opts: Ri
       eye.copy(pose.eye);
       target.copy(pose.target);
     }
+    const rig = track.rig;
+    const lift = track.hoist;
     if (rig) rig.place(carY, pose.roll, pose.bounce);
-    else if (hoist) {
-      hoist.setCar(carY + pose.bounce);
+    else if (lift) {
+      lift.setCar(carY + pose.bounce);
       // The hoist casts its shadow (it is the site's steel): the shadow map follows it in half metres, ten times a second at most.
       shadowClock += dt;
       if (Math.abs(carY - shadowAt) > 0.5 && shadowClock >= 0.1) {
@@ -936,7 +1056,7 @@ export function startRide(city: RideHost, key: string, plan: RideKey[], opts: Ri
       floorId: floorNow ?? null,
       caption: captionTitle,
       held,
-      hoist: !!hoist,
+      hoist: !!track.hoist,
       stops: plan.filter((k) => k.dwell > 0).map((k) => ({ t: k.t, dwell: k.dwell, mark: k.caption?.mark ?? null, title: k.caption?.title ?? null, floorId: k.floorId, dossier: !!k.caption?.dossier })),
     }),
     hold(on) {

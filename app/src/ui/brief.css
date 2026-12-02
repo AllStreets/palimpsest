@@ -530,6 +530,15 @@
   color: var(--os-red);
   box-shadow: inset 0 0 0 1px rgba(var(--os-red-rgb), 0.6);
 }
+/* A maintenance fix PR's tag: a quiet outline, so the row never reads as a firm's work and never as an ask. */
+.brief-fix-tag {
+  margin-left: auto;
+  padding: 1px 7px;
+  font-size: 10px;
+  color: var(--os-ice);
+  box-shadow: inset 0 0 0 1px currentColor;
+  opacity: 0.85;
+}
 .brief-item.is-ask .brief-head {
   font-size: 27px;
   line-height: 1.06;

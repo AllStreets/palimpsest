@@ -6,6 +6,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { Repo, RepoChecks, RootStyle, Settings } from '../shared/types.js';
+import { clearDrain, draining, setDraining } from './drain.js';
 import type { Event } from './events.js';
 import { emit, subscribe } from './events.js';
 import { HttpError, readJsonBody, sendJson } from './http.js';
@@ -26,7 +27,7 @@ import './school/tick.js';
 import { schoolPatch, schoolRefusal, schoolScrub, setTrainerProbe } from './school/api.js';
 import { realRunner, getRunner, setRunner, getSpawner, realSpawner, setSpawner } from './exec.js';
 import { isSampleHome, sampleGh, sampleSpawner, useSampleFolders } from './sample.js';
-import { claudeSettingsTarget, installHook, isStale, latestReading, NO_CLAUDE_SETTINGS, uninstallHook } from './usage.js';
+import { claudeSettingsTarget, installHook, isStale, latestReading, NO_CLAUDE_SETTINGS, uninstallHook, usageCalibration, windowRates } from './usage.js';
 
 const engineDir = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(engineDir, '..', 'package.json'), 'utf8')) as { version: string };
@@ -263,7 +264,7 @@ function validateRepoPatch(body: unknown): RepoPatch | null {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
   const patch: RepoPatch = {};
-  if (Object.keys(b).some((k) => !['pushMode', 'root', 'market', 'label', 'checks'].includes(k))) return null;
+  if (Object.keys(b).some((k) => !['pushMode', 'root', 'market', 'label', 'checks', 'dependencyJobs'].includes(k))) return null;
 
   if ('pushMode' in b) {
     if (typeof b.pushMode !== 'boolean') return null;
@@ -276,6 +277,10 @@ function validateRepoPatch(body: unknown): RepoPatch | null {
   if ('market' in b) {
     if (typeof b.market !== 'boolean') return null;
     patch.market = b.market;
+  }
+  if ('dependencyJobs' in b) {
+    if (typeof b.dependencyJobs !== 'boolean') return null;
+    patch.dependencyJobs = b.dependencyJobs;
   }
   if ('label' in b) {
     if (typeof b.label !== 'string' || !LABEL.test(b.label)) return null;
@@ -388,7 +393,7 @@ async function handleApi(
     if (await handleMarketApi(req, res, pathname, method, search, { keychain })) return;
 
     if (pathname === '/api/health' && method === 'GET') {
-      sendJson(res, 200, { ok: true, version: VERSION, stopped: existsSync(paths().stop) });
+      sendJson(res, 200, { ok: true, version: VERSION, stopped: existsSync(paths().stop), draining: draining() });
       return;
     }
 
@@ -397,6 +402,15 @@ async function handleApi(
       const on = (body as { on?: unknown } | null)?.on;
       if (typeof on !== 'boolean') throw new HttpError(400, { error: 'expected { on: boolean }' });
       sendJson(res, 200, { stopped: setStopped(on) });
+      return;
+    }
+
+    // The drain (engine/drain.ts): tools/restart-engine.sh sets it so no new run or audit starts while it waits.
+    if (pathname === '/api/drain' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const on = (body as { on?: unknown } | null)?.on;
+      if (typeof on !== 'boolean') throw new HttpError(400, { error: 'expected { on: boolean }' });
+      sendJson(res, 200, { draining: setDraining(on) });
       return;
     }
 
@@ -430,6 +444,8 @@ async function handleApi(
         stale: reading ? isStale(reading) : false,
         hookInstalled: getSettings().hookInstalled,
         now,
+        // Read only (Dec 2): what the readings measured a percent of each window to be, and the rates the treasury uses.
+        calibration: { measured: usageCalibration(), rates: windowRates() },
       });
       return;
     }
@@ -630,6 +646,8 @@ function enterSampleMode(): () => void {
 export async function startServer(opts: StartServerOptions = {}): Promise<StartedServer> {
   const requestedPort = opts.port ?? enginePort();
   const claudeSettingsPath = opts.claudeSettingsPath;
+  // A fresh engine never starts drained: the restart the drain was set for has happened (or its script died).
+  clearDrain();
   const stopSample = isSampleHome() ? enterSampleMode() : () => {};
   const sseClients = new Set<ServerResponse>();
 

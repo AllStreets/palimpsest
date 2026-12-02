@@ -173,6 +173,8 @@ test('its proposals and jobs as Jobs’ groups: waiting on you, under way, done'
   assert.deepEqual(r.map((x) => x.v), ['waiting on you', 'normal', '60', 'harness']);
   assert.equal(r[0].tone, 'warn');
   assert.deepEqual(jobReadouts(job({ status: 'merged', issue: 214 })).map((x) => x.v), ['merged', 'normal', '60', '#214']);
+  assert.equal(jobReadouts(job({ status: 'proposed', source: 'deploy-fix', issue: null })).at(-1)?.v, 'deploy fix');
+  assert.equal(jobReadouts(job({ status: 'proposed', source: 'dependency', issue: null })).at(-1)?.v, 'Dependabot');
   broken(r.map((x) => x.v));
 });
 

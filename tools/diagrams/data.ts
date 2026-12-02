@@ -88,7 +88,7 @@ export const RUN_STAGE_UNDER: Record<RunStage, JobStatus> = {
 };
 
 /** Inspection's checks, in the order they run. */
-export const CHECKS = ['install', 'test', 'typecheck', 'lint', 'build', 'scope', 'review', 'design'] as const satisfies readonly CheckName[];
+export const CHECKS = ['install', 'test', 'typecheck', 'lint', 'build', 'deploy', 'ci', 'scope', 'review', 'design'] as const satisfies readonly CheckName[];
 const checksComplete: Complete<Exclude<CheckName, (typeof CHECKS)[number]>> = true;
 
 export const CHECK_LABEL: Record<CheckName, string> = {
@@ -97,6 +97,8 @@ export const CHECK_LABEL: Record<CheckName, string> = {
   typecheck: 'Type check',
   lint: 'Lint',
   build: 'Build',
+  deploy: 'The deploy build, as the host runs it',
+  ci: 'The repo’s own lint and test steps, no new failures',
   scope: 'The diff inside the job’s scope',
   review: 'A reviewer from another firm',
   design: 'Before and after against the design bar',

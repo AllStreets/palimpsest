@@ -16,7 +16,8 @@ import { charge } from '../engine/market/budget.js';
 import { hire, seedFirms } from '../engine/market/firms.js';
 import { postManualJob, postProposal, proposeHarnessJob, transition } from '../engine/market/jobs.js';
 import { backfillReports, ensureDailyReport, latestReport, latestReportDay, writeDailyReport } from '../engine/market/report.js';
-import { createScheduler, haltRepo } from '../engine/market/runs.js';
+import { haltRepo } from '../engine/market/runs.js';
+import { createScheduler } from './quiet-scheduler.js';
 import { installTreasury, payCommission } from '../engine/market/treasury.js';
 import { patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
@@ -391,7 +392,7 @@ test("the daily report counts the school's calls and its training under the city
   const md = writeDailyReport(day);
   const credits = md.slice(md.indexOf('## Credits'), md.indexOf('## Halts'));
   assert.match(credits, /Model calls cost 8 credits/);
-  assert.match(credits, /3 on the school's model calls/);
+  assert.match(credits, /3 on the Institute's model calls/);
   assert.match(credits, /5 on training/);
   assert.match(credits, /\| mlx:grad-qwen-1 \| 5 \| local \|/);
   const data = latestReport()!.data;

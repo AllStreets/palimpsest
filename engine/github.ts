@@ -5,7 +5,11 @@ import { mirrorDir, syncMirror, type Commit } from './mirror.js';
 
 const TIMEOUT_MS = 120_000;
 
-export type GhErrorKind = 'missing' | 'auth' | 'notfound' | 'other';
+export type GhErrorKind = 'missing' | 'auth' | 'notfound' | 'network' | 'other';
+
+/** What gh, git and Go's net package print when GitHub cannot be reached at all. */
+const NETWORK_FAILURE =
+  /no route to host|network is unreachable|no such host|could not resolve host|temporary failure in name resolution|dial tcp.*lookup|error connecting to|timed? ?out|i\/o timeout|connection refused|connection reset|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i;
 
 /** A gh CLI failure, classified so callers can show a readable, specific error. */
 export class GhError extends Error {
@@ -77,6 +81,9 @@ export async function classifyGhFailure(
     () => ({ stdout: '', stderr: '', code: 1 }),
   );
   if (auth.code !== 0) {
+    if (NETWORK_FAILURE.test(`${auth.stderr}\n${auth.stdout}\n${result.stderr}`)) {
+      return new GhError('network', 'Cannot reach GitHub: the network appears to be down. Check your connection, then try again.');
+    }
     return new GhError('auth', 'Not logged in to the GitHub CLI. Run `gh auth login`, then try again.');
   }
 
@@ -313,7 +320,10 @@ function checkBranch(name: string, re: RegExp): void {
 
 /** The title exactly as the city sends it to `gh pr create` (the revert watch matches against it). */
 export function prTitle(title: string): string {
-  return title.replace(/\s+/g, ' ').trim().slice(0, 240) || 'Palimpsest change';
+  let cut = title.replace(/\s+/g, ' ').trim().slice(0, 240);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return cut || 'Palimpsest change';
 }
 
 /**
@@ -465,6 +475,64 @@ export async function mergeCityPR(
   return { merged: false, detail: detail || 'gh gave no reason' };
 }
 
+/** What a commit's checks say, read from GitHub (headChecks). */
+export interface HeadChecks {
+  /** `red`: one failed; `pending`: none failed and one still runs; `green`: all done and none failed; `none`: there are none. */
+  state: 'red' | 'pending' | 'green' | 'none';
+  /** The names of the check runs and status contexts that failed. */
+  failing: string[];
+  /** The names of those still running. */
+  pending: string[];
+}
+
+/** A check run's conclusion that is not a pass: the city never merges past one (a cancelled or timed out run included). */
+const RUN_FAILED = new Set(['failure', 'action_required', 'timed_out', 'cancelled', 'startup_failure', 'stale']);
+/** A commit status that failed. */
+const STATUS_FAILED = new Set(['failure', 'error']);
+
+/**
+ * The check runs and commit statuses on `sha` (a PR head, or the city's
+ * pushed branch), read with `gh api` and never written. A run whose
+ * conclusion is failure, action_required, timed out, cancelled, a failed
+ * start or stale, or a status that is failure or error, is red; a run not
+ * completed or a pending status is pending. Throws a GhError when GitHub
+ * cannot be read: a caller that cannot read the checks never merges.
+ */
+/** The latest commit of `branch` on GitHub, read with `gh api`. Throws a GhError when it cannot be read. */
+export async function branchTip(fullName: string, branch: string): Promise<string> {
+  checkName(fullName);
+  checkBranch(branch, BRANCH);
+  const r = await runGh(['api', `repos/${fullName}/commits/${branch}`, '--jq', '.sha']);
+  const sha = r.stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new GhError('other', `GitHub named no commit for ${branch}`);
+  return sha;
+}
+
+export async function headChecks(fullName: string, sha: string): Promise<HeadChecks> {
+  checkName(fullName);
+  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new GhError('other', `Bad sha ${JSON.stringify(sha)}: expected 40 hex characters`);
+  const runs = await runGh(['api', `repos/${fullName}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--jq', '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv']);
+  const statuses = await runGh(['api', `repos/${fullName}/commits/${sha}/status`, '--jq', '.statuses[] | [.context, .state] | @tsv']);
+  const failing: string[] = [];
+  const pending: string[] = [];
+  let seen = 0;
+  const rows = (text: string) => text.split('\n').filter((l) => l.trim()).map((l) => l.split('\t').map((c) => c.trim()));
+  for (const [name = '', status = '', conclusion = ''] of rows(runs.stdout)) {
+    seen++;
+    const label = name.slice(0, 100) || 'a check run';
+    if (status !== 'completed') pending.push(label);
+    else if (RUN_FAILED.has(conclusion)) failing.push(label);
+  }
+  for (const [context = '', state = ''] of rows(statuses.stdout)) {
+    seen++;
+    const label = context.slice(0, 100) || 'a status';
+    if (STATUS_FAILED.has(state)) failing.push(label);
+    else if (state !== 'success') pending.push(label);
+  }
+  const state = failing.length ? 'red' : pending.length ? 'pending' : seen ? 'green' : 'none';
+  return { state, failing, pending };
+}
+
 export interface PRState {
   state: 'OPEN' | 'MERGED' | 'CLOSED';
   mergedAt: string | null;
@@ -498,6 +566,130 @@ export async function prState(fullName: string, number: number): Promise<PRState
     headRefOid: typeof row.headRefOid === 'string' && /^[0-9a-f]{40}$/.test(row.headRefOid) ? row.headRefOid : null,
     baseRefName: typeof row.baseRefName === 'string' ? row.baseRefName : null,
   };
+}
+
+/** The head branch prefix of the fix PRs his maintenance sessions open outside the market. */
+export const FIX_HEAD_PREFIX = 'fix/palimpsest-';
+
+/** A fix PR a maintenance session opened (head `fix/palimpsest-*`): read only, never acted on by the city. */
+export interface FixPR {
+  number: number;
+  /** Untrusted: whoever opened the PR wrote it. */
+  title: string;
+  url: string;
+  headRefName: string;
+  state: 'OPEN' | 'MERGED' | 'CLOSED';
+  createdAt: string;
+  mergedAt: string | null;
+  closedAt: string | null;
+}
+
+/**
+ * The repo's fix PRs from maintenance sessions, newest first: one `gh pr list`
+ * over every state, so the same call that finds an open one also sees it
+ * merged or closed. GitHub's `head:` search matches the prefix; the head is
+ * checked here again, so nothing else slips in.
+ */
+export async function fixPRs(fullName: string): Promise<FixPR[]> {
+  checkName(fullName);
+  const result = await runGh([
+    'pr',
+    'list',
+    '-R',
+    fullName,
+    '--state',
+    'all',
+    '--search',
+    `head:${FIX_HEAD_PREFIX}`,
+    '--limit',
+    '50',
+    '--json',
+    'number,title,url,headRefName,state,createdAt,mergedAt,closedAt',
+  ]);
+  const rows = JSON.parse(result.stdout || '[]') as Array<Partial<Record<keyof FixPR, unknown>>>;
+  // Every time as the ledger writes one (2026-12-01T14:49:00.000Z), so the Brief compares and sorts them as text.
+  const time = (v: unknown): string | null => (typeof v === 'string' && v && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : null);
+  const out: FixPR[] = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (typeof r.headRefName !== 'string' || !r.headRefName.startsWith(FIX_HEAD_PREFIX)) continue;
+    if (typeof r.number !== 'number' || !Number.isInteger(r.number) || r.number <= 0) continue;
+    const createdAt = time(r.createdAt);
+    if (!createdAt) continue;
+    const mergedAt = time(r.mergedAt);
+    out.push({
+      number: r.number,
+      title: typeof r.title === 'string' ? r.title : '',
+      url: typeof r.url === 'string' ? r.url : '',
+      headRefName: r.headRefName,
+      state: r.state === 'MERGED' || mergedAt ? 'MERGED' : r.state === 'CLOSED' ? 'CLOSED' : 'OPEN',
+      createdAt,
+      mergedAt,
+      closedAt: time(r.closedAt),
+    });
+  }
+  return out;
+}
+
+/** An open pull request Dependabot opened. Its title and body are untrusted: whoever wrote the package's release notes wrote part of them. */
+export interface DependabotPR {
+  number: number;
+  title: string;
+  url: string;
+  body: string;
+  headRefName: string;
+  createdAt: string;
+}
+
+/** The most open Dependabot PRs one read takes (gh pages past GitHub's 100 a page). */
+export const DEPENDABOT_LIST_MAX = 1000;
+
+/** Dependabot's branches start with this. */
+export const DEPENDABOT_HEAD_PREFIX = 'dependabot/';
+
+/** The logins gh reports for Dependabot (`app/dependabot` from `gh pr list`, `dependabot[bot]` from the REST API). */
+const DEPENDABOT_LOGINS = new Set(['app/dependabot', 'dependabot[bot]', 'dependabot']);
+
+/**
+ * The repo's open Dependabot PRs (author dependabot[bot]), oldest first: one
+ * `gh pr list`, read only. The author and the `dependabot/` head are checked
+ * here again, so a PR anyone else opened never slips in.
+ */
+export async function dependabotPRs(fullName: string): Promise<DependabotPR[]> {
+  checkName(fullName);
+  const result = await runGh([
+    'pr',
+    'list',
+    '-R',
+    fullName,
+    '--state',
+    'open',
+    '--author',
+    'app/dependabot',
+    // gh pages through GitHub's 100-a-page answers itself up to this limit, so a long pile is read whole.
+    '--limit',
+    String(DEPENDABOT_LIST_MAX),
+    '--json',
+    'number,title,url,body,headRefName,createdAt,author',
+  ]);
+  const rows = JSON.parse(result.stdout || '[]') as Array<Record<string, unknown>>;
+  const out: DependabotPR[] = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const login = (r.author as { login?: unknown } | undefined)?.login;
+    if (typeof login !== 'string' || !DEPENDABOT_LOGINS.has(login)) continue;
+    if (typeof r.headRefName !== 'string' || !r.headRefName.startsWith(DEPENDABOT_HEAD_PREFIX)) continue;
+    if (typeof r.number !== 'number' || !Number.isInteger(r.number) || r.number <= 0) continue;
+    const created = typeof r.createdAt === 'string' ? Date.parse(r.createdAt) : NaN;
+    if (!Number.isFinite(created)) continue;
+    out.push({
+      number: r.number,
+      title: typeof r.title === 'string' ? r.title : '',
+      url: typeof r.url === 'string' ? r.url : '',
+      body: typeof r.body === 'string' ? r.body : '',
+      headRefName: r.headRefName,
+      createdAt: new Date(created).toISOString(),
+    });
+  }
+  return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.number - b.number);
 }
 
 /** The numbers of open pull requests whose head is the city's branch `head`. */
@@ -567,4 +759,125 @@ export async function recentCommits(fullName: string, branch: string, since: str
       const [sha, parents, at2, author, subject, body] = chunk.split(US);
       return { sha: (sha ?? '').trim(), parents: (parents ?? '').split(' ').filter(Boolean), at: at2 ?? '', author: author ?? '', subject: subject ?? '', body: (body ?? '').trim(), lines: 0 };
     });
+}
+
+// ---------------------------------------------------------------- deployments (Dec 1)
+
+/** One GitHub deployment and its newest status, as Vercel's GitHub app writes them. */
+export interface DeployStatus {
+  deploymentId: number;
+  sha: string;
+  /** `Production` or `Preview` for Vercel (sometimes with the project's name after it). */
+  environment: string;
+  /** The newest status's state (`success`, `failure`, `error`, `pending`, `in_progress`, ...), or `pending` with none yet. */
+  state: string;
+  /** The newest status's description: for a Vercel failure, it names the `vercel inspect` command for the build log. */
+  description: string;
+  /** The deployment's page (the status's target or log URL), or null. */
+  url: string | null;
+  createdAt: string;
+  creator: string | null;
+}
+
+/** A deployment as GitHub lists it, before its statuses are read. */
+export interface Deployment {
+  id: number;
+  sha: string;
+  environment: string;
+  createdAt: string;
+  creator: string | null;
+}
+
+interface DeploymentRow {
+  id?: unknown;
+  sha?: unknown;
+  environment?: unknown;
+  created_at?: unknown;
+  creator?: { login?: unknown } | null;
+}
+
+interface DeploymentStatusRow {
+  state?: unknown;
+  description?: unknown;
+  target_url?: unknown;
+  log_url?: unknown;
+  environment_url?: unknown;
+}
+
+const text = (x: unknown): string => (typeof x === 'string' ? x : '');
+const SHA40 = /^[0-9a-f]{40}$/;
+
+/** The statuses a deployment ends in. */
+export const TERMINAL_STATES: ReadonlySet<string> = new Set(['success', 'failure', 'error']);
+
+/** The logins Vercel's own GitHub app makes deployments as. A collaborator whose login merely holds "vercel" is not one. */
+export const VERCEL_LOGINS: ReadonlySet<string> = new Set(['vercel[bot]', 'vercel']);
+
+/** A deployment Vercel's own GitHub app made: its creator's login is exactly one of VERCEL_LOGINS. */
+export function isVercelDeployment(d: { creator?: string | null }): boolean {
+  return VERCEL_LOGINS.has((d.creator ?? '').toLowerCase());
+}
+
+/** A Production deployment, as Vercel names its environment (`Production`, or `Production, a dash, then the project`). */
+export function isProduction(d: { environment: string }): boolean {
+  return /^production\b/i.test(d.environment.trim());
+}
+
+/** A Production deployment that Vercel made: the only kind the deploy watch reads. */
+export function isVercelProduction(d: { environment: string; creator?: string | null }): boolean {
+  return isProduction(d) && isVercelDeployment(d);
+}
+
+/** Deployments GitHub lists for the repo (on `sha` when given), newest first. One gh call. */
+export async function listDeployments(fullName: string, o: { sha?: string; perPage?: number } = {}): Promise<Deployment[]> {
+  checkName(fullName);
+  if (o.sha !== undefined && !SHA40.test(o.sha)) throw new GhError('other', `Bad commit sha ${JSON.stringify(o.sha)}`);
+  const per = Math.min(100, Math.max(1, o.perPage ?? 20));
+  const list = await runGh(['api', `repos/${fullName}/deployments?${o.sha ? `sha=${o.sha}&` : ''}per_page=${per}`]);
+  return (JSON.parse(list.stdout || '[]') as DeploymentRow[])
+    .filter((d) => typeof d.id === 'number')
+    .map((d) => ({ id: d.id as number, sha: text(d.sha), environment: text(d.environment), createdAt: text(d.created_at), creator: text(d.creator?.login) || null }))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id - a.id);
+}
+
+/** A deployment's newest status. One gh call. */
+export async function deploymentStatus(fullName: string, d: Deployment): Promise<DeployStatus> {
+  checkName(fullName);
+  const st = await runGh(['api', `repos/${fullName}/deployments/${d.id}/statuses?per_page=1`]);
+  const [newest] = JSON.parse(st.stdout || '[]') as DeploymentStatusRow[];
+  return {
+    deploymentId: d.id,
+    sha: d.sha,
+    environment: d.environment,
+    state: newest ? text(newest.state) || 'pending' : 'pending',
+    description: newest ? text(newest.description) : '',
+    url: (newest && (text(newest.target_url) || text(newest.log_url) || text(newest.environment_url))) || null,
+    createdAt: d.createdAt,
+    creator: d.creator,
+  };
+}
+
+/**
+ * The newest Vercel Production deployment of commit `sha` with its newest
+ * status, or null when there is none. The list is filtered before any status
+ * is read, and only the newest one's status is read: two gh calls at most.
+ */
+export async function latestProduction(fullName: string, sha: string): Promise<DeployStatus | null> {
+  const [d] = (await listDeployments(fullName, { sha })).filter(isVercelProduction);
+  return d ? deploymentStatus(fullName, d) : null;
+}
+
+/**
+ * The repo's newest Vercel Production deployment made before `before` (an
+ * ISO time) of a commit other than `except`, with its status, or null. The
+ * deploy before a merge, when its parent commit has none of its own.
+ */
+export async function productionBefore(fullName: string, before: string, except: string): Promise<DeployStatus | null> {
+  const [d] = (await listDeployments(fullName, { perPage: 30 })).filter((x) => isVercelProduction(x) && x.sha !== except && x.createdAt < before);
+  return d ? deploymentStatus(fullName, d) : null;
+}
+
+/** Whether GitHub lists any deployment Vercel made on the repo (its newest few). Throws a GhError when gh cannot say. */
+export async function hasVercelDeployments(fullName: string): Promise<boolean> {
+  return (await listDeployments(fullName, { perPage: 10 })).some(isVercelDeployment);
 }

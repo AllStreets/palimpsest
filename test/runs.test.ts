@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -16,12 +17,14 @@ import { openDb } from '../engine/db.js';
 import { subscribe, type Event } from '../engine/events.js';
 import { realSpawner, setSpawner, type Spawned } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
+import { setDraining } from '../engine/drain.js';
 import { entries, record } from '../engine/ledger.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { acquire, claimLocalForSchool, noteSseClients, resetBudget, treasury } from '../engine/market/budget.js';
 import { resolvedBids } from '../engine/market/reputation.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
-import { bidList, openBidding } from '../engine/market/bids.js';
+import { bidList, openBidding, tierRecord } from '../engine/market/bids.js';
+import { AUTH_FAILED } from '../engine/market/claude-auth.js';
 import { job, postManualJob, postProposal, settleJobEffects, transition } from '../engine/market/jobs.js';
 import type { RunContext } from '../engine/market/install.js';
 import type { WorkInput } from '../engine/market/provider.js';
@@ -29,7 +32,6 @@ import { resetProviders, setProvider } from '../engine/market/providers.js';
 import { loopWorkPrompt } from '../engine/market/toolloop.js';
 import {
   checkSlackMs,
-  createScheduler,
   failInterruptedRuns,
   liveRunIds,
   shutdownHandler,
@@ -46,13 +48,15 @@ import {
   MAX_ENGINE_FAILURES,
   run as storedRun,
   sites,
+  sweepEndedRuns,
   WATCH_MS,
   type SchedulerDeps,
 } from '../engine/market/runs.js';
+import { createScheduler } from './quiet-scheduler.js';
 import { emptyChecks } from '../engine/guild/checks.js';
 import { engineFault } from '../engine/market/treasury.js';
 import { patchSettings } from '../engine/settings.js';
-import { CHECKS_UNKNOWN, getRepo, updateRepoMarket } from '../engine/repos.js';
+import { addRepoLesson, CHECKS_UNKNOWN, getRepo, updateRepoMarket } from '../engine/repos.js';
 import { AWAITING_REVIEWER, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS, repoMarketDefaults } from '../shared/market-rules.js';
 import type { Agent, Bid, CheckResult, Firm, Inspection, Job, ModelRef, Repo, Run } from '../shared/types.js';
 import type { InspectContext } from '../engine/guild/inspect.js';
@@ -421,6 +425,28 @@ test('concurrency holds two claude and one local runs with a fourth waiting', as
   await s.idle();
 });
 
+test("a run's close sweeps ended runs' dirs once the run is no longer live", async () => {
+  const held = heldWork();
+  useScript({ work: held.work });
+  makeRepo();
+  const a = awarded(FULL, addAgent('c1', 'alpha', 'claude:sonnet'));
+  const seen: Array<{ live: string[]; outcome: Run['outcome'] | undefined }> = [];
+  const s = createScheduler(
+    deps({
+      sweep: async () => {
+        seen.push({ live: liveRunIds(), outcome: listRuns({ jobId: a.job.id })[0]?.outcome });
+      },
+    }).deps,
+  );
+  await s.tick();
+  await until(() => held.started.length === 1);
+  assert.equal(seen.length, 0, 'no sweep while the run works');
+  held.release(held.started[0].runId);
+  await s.idle();
+  assert.equal(seen.length, 1);
+  assert.deepEqual(seen[0].live, [], 'the run is no longer live when the sweep runs');
+});
+
 test('a second awarded job on the same repo waits while the first runs', async () => {
   const held = heldWork();
   useScript({ work: held.work });
@@ -558,6 +584,65 @@ test('clearing the stop file resumes the next tick without a restart', async () 
   await s.idle();
 });
 
+test('while the engine drains for a restart jobs are bid on and awarded but no run starts, and clearing it starts the run', async () => {
+  makeRepo();
+  addAgent('a1', 'alpha', 'claude:sonnet');
+  useScript({ plan: (i) => ({ ...fakeDefaults.plan(i), price: 10, confidence: 0.8 }) });
+  const posted = postJob();
+  setDraining(true, clock);
+  const { deps: d, calls } = deps();
+  const s = createScheduler(d);
+  await s.tick();
+  assert.equal(job(posted.id)?.status, 'bidding', 'bidding goes on');
+  await s.idle();
+  await s.tick();
+  await s.idle();
+  assert.equal(job(posted.id)?.status, 'awarded', 'the award goes on');
+  assert.deepEqual(runsOf(posted.id), [], 'no run starts while draining');
+  assert.deepEqual(calls.polled, [FULL], 'the poll goes on');
+  clock += 10 * MIN;
+  await s.tick();
+  await s.idle();
+  assert.deepEqual(runsOf(posted.id), []);
+
+  setDraining(false, clock);
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(posted.id);
+  assert.ok(r, 'the run starts once the drain is cleared');
+  assert.equal(storedRun(r.id)?.stage, 'waiting');
+});
+
+test('a drain lets a run under way finish and ship, and lifts itself after 3 hours', async () => {
+  const held = heldWork();
+  useScript({ work: held.work });
+  makeRepo();
+  const { job: j } = awarded(FULL, addAgent('c1', 'alpha', 'claude:sonnet'));
+  const { deps: d, calls } = deps({ watchMs: 20 });
+  const s = createScheduler(d);
+  await s.tick();
+  await until(() => held.started.length === 1);
+  const runId = held.started[0].runId;
+  setDraining(true, clock);
+  const second = awarded(makeRepo('acme/two').fullName, addAgent('c2', 'beta', 'claude:sonnet')).job;
+  await s.tick();
+  assert.equal(storedRun(runId)?.outcome, null, 'the drain kills nothing');
+  held.release(runId);
+  await until(() => storedRun(runId)?.stage === 'waiting' && !liveRunIds().includes(runId));
+  assert.equal(calls.shipped.length, 1, 'the run under way shipped');
+  assert.equal(job(j.id)?.status, 'waiting');
+  await s.tick();
+  await s.idle();
+  assert.equal(job(second.id)?.status, 'awarded', 'the second job waits for the drain');
+
+  clock += 3 * HOUR;
+  await s.tick();
+  await until(() => held.started.length === 2);
+  assert.equal(existsSync(paths().drain), false, 'the drain lifted itself');
+  held.release(held.started[1].runId);
+  await s.idle();
+});
+
 test('a hard stop aborts claude runs and leaves local runs going', async () => {
   const held = heldWork();
   useScript({ work: held.work });
@@ -578,6 +663,24 @@ test('a hard stop aborts claude runs and leaves local runs going', async () => {
   await s.idle();
   assert.equal(storedRun(localRun.runId)?.stage, 'waiting');
   assert.equal(job(claudeRun.job.id)?.attempts, 0);
+});
+
+test("the work is handed the repo's lessons", async () => {
+  const started: WorkInput[] = [];
+  useScript({
+    work: async (i) => {
+      started.push(i);
+      return fakeDefaults.work(i);
+    },
+  });
+  const repo = makeRepo();
+  addRepoLesson(repo.fullName, 'Run the build Vercel runs before changing package.json scripts.');
+  awarded(repo.fullName, addAgent('c1', 'alpha', 'claude:sonnet'));
+  const s = createScheduler(deps().deps);
+  await s.tick();
+  await until(() => started.length === 1);
+  await s.idle();
+  assert.deepEqual(started[0].lessons, ['Run the build Vercel runs before changing package.json scripts.']);
 });
 
 for (const ended of ['crashed', 'capped'] as const) {
@@ -759,6 +862,37 @@ test("a test check that ran out of the inspection's time is the engine's failure
   const ended = entries().filter((e) => e.kind === 'run.ended' && (e.data as { jobId?: string }).jobId === j.id);
   assert.equal(ended.length, MAX_ENGINE_FAILURES);
   assert.ok(ended.every((e) => (e.data as { outcome: string }).outcome === 'crashed'));
+  assert.ok(!entries().some((e) => e.kind === 'floor.scarred' && (e.data as { jobId?: string }).jobId === j.id));
+});
+
+test("a run whose Claude could not sign in (run-07818832c569) is the engine's failure: no attempt, no scar, no strike, nothing on the record, and the job goes back to open", async () => {
+  useScript({
+    work: async () => ({ summary: 'Failed to authenticate.', usage: { weightedTokens: 7524, seconds: 7.6, usd: 0, credits: 1.25 }, ended: 'crashed', reason: AUTH_FAILED, spendsAttempt: false, authFailed: true }),
+  });
+  makeRepo();
+  const a = addAgent('c1', 'alpha', 'claude:sonnet');
+  const { job: j } = awarded(FULL, a);
+  const s = createScheduler(deps().deps);
+  // Even past the engine's own limit of failures in a row, a sign-in failure never holds the job.
+  for (let round = 1; round <= MAX_ENGINE_FAILURES; round++) {
+    if (round > 1) reaward(j, a);
+    await s.tick();
+    await s.idle();
+    const r = runsOf(j.id).at(-1) as Run;
+    assert.equal(r.outcome, 'crashed');
+    assert.equal(r.endedReason, 'Claude could not sign in; the city will try again');
+    assert.equal(r.engineFault, true);
+    assert.equal(r.scar, false);
+    assert.ok(engineFault(r));
+    const after = job(j.id) as Job;
+    assert.equal(after.status, 'open', `round ${round}: the job goes back on the board`);
+    assert.equal(after.attempts, 0, 'no attempt spent');
+    assert.deepEqual(after.excludedFirms, [], 'the firm may bid again');
+    assert.equal(after.engineFailures ?? 0, 0, 'not counted toward holding the job');
+  }
+  assert.equal(getRepo(FULL)!.strikes, 0, 'no strike against the repo');
+  assert.equal(resolvedBids().filter((x) => x.jobId === j.id).length, 0, 'the school learns no label from it');
+  assert.deepEqual(tierRecord(a.id, j.tier), { runs: 0, merges: 0 }, "nothing on the agent's record");
   assert.ok(!entries().some((e) => e.kind === 'floor.scarred' && (e.data as { jobId?: string }).jobId === j.id));
 });
 
@@ -1203,6 +1337,49 @@ test('a self-check agent makes a second work call', async () => {
   assert.equal(runsOf(j.id)[0].stage, 'waiting');
 });
 
+test('a command the self-check left running when it reached its cap is stopped before the inspection wipes its tmp', async () => {
+  // run-4d053ecf346b: the self-check's `npm test` went on writing under the run's TMPDIR after the pass was capped,
+  // the inspection's wipe of tmp failed with ENOTEMPTY, and the finished change ended crashed.
+  const beatOf = (runId: string) => join(paths().runs, runId, 'tmp', 'beat');
+  let passes = 0;
+  useScript({
+    work: async (i) => {
+      passes += 1;
+      if (passes === 1) return fakeDefaults.work(i);
+      const ctl = join(paths().runs, i.runId, 'ctl');
+      const { port } = JSON.parse(readFileSync(join(ctl, 'broker.json'), 'utf8')) as { port: number };
+      const token = readFileSync(join(ctl, 'broker.token'), 'utf8').trim();
+      const body = JSON.stringify({ command: 'while :; do date +%s%N > "$TMPDIR/beat"; sleep 0.05; done', timeoutMs: 60_000 });
+      const req = httpRequest({ host: '127.0.0.1', port, path: '/run', method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } });
+      req.on('error', () => {});
+      req.end(body);
+      await until(() => existsSync(beatOf(i.runId)), 10_000);
+      return { ended: 'capped' as const, reason: 'time cap of 3 minutes', summary: '', usage: { weightedTokens: 0, seconds: 0, usd: 0, credits: 0 } };
+    },
+  });
+  makeRepo();
+  const { job: j } = awarded(FULL, addAgent('k1', 'alpha', 'claude:sonnet', { workflow: { shape: 'self-check' } }));
+  let stillWriting: boolean | null = null;
+  const s = createScheduler(
+    deps({
+      inspect: async (r) => {
+        const beat = beatOf(r.id);
+        const last = readFileSync(beat, 'utf8');
+        await new Promise((res) => setTimeout(res, 400));
+        stillWriting = readFileSync(beat, 'utf8') !== last;
+        return inspection(r, true);
+      },
+    }).deps,
+  );
+  await s.tick();
+  await s.idle();
+  assert.equal(passes, 2);
+  assert.equal(stillWriting, false, 'the capped pass\'s command was still writing when the inspection began');
+  const [r] = runsOf(j.id);
+  assert.equal(r.outcome, null);
+  assert.equal(r.stage, 'waiting');
+});
+
 test('interrupted runs crash at startup and reopen their jobs', async () => {
   makeRepo();
   const a = addAgent('c1', 'alpha', 'claude:sonnet');
@@ -1273,6 +1450,27 @@ test('interrupted runs crash at startup and reopen their jobs', async () => {
   assert.equal(job(preparing.j.id)?.attempts, 0);
   assert.ok(jobMoves(preparing.j.id).includes('awarded>open'));
   assert.equal(job(waiting.j.id)?.status, 'waiting');
+});
+
+test('the ended-run sweep looks under the runs dir and counts only runs that ended and are not parked or live', async () => {
+  const row = (id: string, outcome: Run['outcome'], stage: Run['stage']) =>
+    openDb().prepare('INSERT INTO runs (id, job_id, repo, stage, json) VALUES (?, ?, ?, ?, ?)').run(id, 'job-x', FULL, stage, JSON.stringify({ id, jobId: 'job-x', repo: FULL, stage, outcome }));
+  row('run-crashed', 'crashed', 'done');
+  row('run-working', null, 'working');
+  row('run-waiting', null, 'waiting');
+  row('run-parked', null, AWAITING_REVIEWER);
+  let seen: { runsDir: string; ended: (id: string) => boolean } | null = null;
+  await sweepEndedRuns({
+    reap: async (o) => {
+      seen = o;
+      return [];
+    },
+  });
+  assert.ok(seen);
+  const s = seen as { runsDir: string; ended: (id: string) => boolean };
+  assert.equal(s.runsDir, paths().runs);
+  assert.equal(s.ended('run-crashed'), true);
+  for (const id of ['run-working', 'run-waiting', 'run-parked', 'run-unknown', 'baseline-x', 'verify-y', '..']) assert.equal(s.ended(id), false, id);
 });
 
 test('run.log events are throttled and the file holds every line', async () => {
@@ -1779,7 +1977,7 @@ test('a slow fetch before bidding is cut short so the bid window stays whole', a
 
 // ---------------------------------------------------------------- a change that waits for a reviewer
 
-const WAIT_REASON = 'Every reviewer who could read the change was busy or paused. Agent g1 (beta): The school holds the local slot in its training window, so this local run waits its turn.';
+const WAIT_REASON = 'Every reviewer who could read the change was busy or paused. Agent g1 (beta): The Institute holds the local slot in its training window, so this local run waits its turn.';
 const passedTest: CheckResult = { name: 'test', status: 'pass', detail: 'node --test', durationMs: 1_000, logPath: null, testsRun: 2 };
 
 /** An inspection that stops before its review because every reviewer is busy for now, then passes once the review is taken up. */
@@ -1871,7 +2069,7 @@ test('a change that waited 24 hours for a reviewer ends inconclusive as before: 
     assert.equal(ended.stage, 'done');
     assert.equal(ended.scar, false);
     assert.match(ended.endedReason ?? '', /in 24 hours of waiting/);
-    assert.match(ended.endedReason ?? '', /school holds the local slot/);
+    assert.match(ended.endedReason ?? '', /Institute holds the local slot/);
     assert.doesNotMatch(ended.endedReason ?? '', /\u2014|--/);
     assert.equal(engineFault(ended), true, 'refunded as the engine\'s fault');
     assert.ok(ended.inspectionId);
@@ -1950,6 +2148,17 @@ test("the restart script's live count leaves out a change waiting for a reviewer
     // A run under way still counts.
     openDb().prepare('UPDATE runs SET json = json_set(json, \'$.stage\', \'working\') WHERE id = ?').run(r.id);
     assert.equal(count(sql!), 1);
+    // An audit in the queue survives a restart and never starts while the engine drains, so it never blocks one;
+    // an audit preparing, installing or reading would die in a restart, so it counts.
+    const audit = (id: string, status: string) =>
+      openDb().prepare('INSERT INTO audits (id, repo, status, started_at, json) VALUES (?, ?, ?, ?, ?)').run(id, FULL, status, new Date(clock).toISOString(), JSON.stringify({ id, repo: FULL, status }));
+    audit('au-waiting', 'waiting');
+    audit('au-done', 'done');
+    assert.equal(count(sql!), 1, 'a waiting audit and a finished one do not count');
+    for (const [i, st] of ['preparing', 'installing', 'reading'].entries()) {
+      audit(`au-${st}`, st);
+      assert.equal(count(sql!), 2 + i, `an audit ${st} counts`);
+    }
   } finally {
     letGo();
   }
@@ -1969,7 +2178,7 @@ test('with the real inspection, a change parked for a reviewer is reviewed from 
     await s.idle();
     const [r] = runsOf(j.id);
     assert.equal(r.stage, AWAITING_REVIEWER, r.endedReason ?? '');
-    assert.match(r.reviewWait?.reason ?? '', /school holds the local slot/);
+    assert.match(r.reviewWait?.reason ?? '', /Institute holds the local slot/);
     assert.ok(r.reviewWait!.checks.some((c) => c.name === 'test' && c.status === 'pass'));
     assert.ok(!r.reviewWait!.checks.some((c) => c.name === 'review'));
     assert.equal(entries().filter((e) => e.kind === 'inspection.done').length, 0);

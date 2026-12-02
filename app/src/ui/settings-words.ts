@@ -69,7 +69,7 @@ export function qualityNote(o: { stored: 'high' | 'medium'; drawn: 'high' | 'med
     return {
       text: `Drawing at medium now: the city stepped down by itself${at}.`,
       button: 'Reopen at high',
-      line: 'Runs, bids and the school keep going while it reopens.',
+      line: 'Runs, bids and the Institute keep going while it reopens.',
     };
   }
   return { text: 'Takes effect when the city reopens.', button: 'Reopen now', line: null };
@@ -124,15 +124,15 @@ export const SETTINGS_LINES = {
   auditNote: 'A repo is audited by itself only once, the first time its market opens; any repo can be audited from its district page at any time.',
   auditModelNote: 'auto is Claude Sonnet when your plan has room, else the largest local coder; or name a model as ollama:<name> or claude:<name>.',
   analysisFoot: 'What the README audit may use. Its spend counts in the caps above, and the treasury shows it.',
-  autonomyFoot: 'The school asks for one kind of work on one repo at a time, once the master has agreed with you on 50 of that kind at 95%, its last ten there too; beside each pair stands the agreement on that kind across all repos, with its count. A grant lets the city act only where the master is at least 90% sure; it is suspended when the agreement falls short and revoked by your revert. Taking one back keeps it quiet for 30 days; you can grant it again here.',
-  autonomyNone: 'No autonomy has been asked for yet. The school asks only once the master is trusted and has agreed with you on 50 decisions of a kind at 95%.',
-  autonomyOff: 'No autonomy has been asked for. The school is off, so it asks for none.',
+  autonomyFoot: 'The Institute asks for one kind of work on one repo at a time, once the master has agreed with you on 50 of that kind at 95%, its last ten there too; beside each pair stands the agreement on that kind across all repos, with its count. A grant lets the city act only where the master is at least 90% sure; it is suspended when the agreement falls short and revoked by your revert. Taking one back keeps it quiet for 30 days; you can grant it again here.',
+  autonomyNone: 'No autonomy has been asked for yet. The Institute asks only once the master is trusted and has agreed with you on 50 decisions of a kind at 95%.',
+  autonomyOff: 'No autonomy has been asked for. The Institute is off, so it asks for none.',
   killNote: 'Stops new runs at once, and running ones within five seconds; nothing starts again until you turn it off. It writes a stop file in the data folder, and off removes it.',
 } as const;
 
 /** Settings' School section, its rows' labels and lines, word for word (settings-school.ts). */
 export const SCHOOL_LINES = {
-  run: 'Run the school',
+  run: 'Run the Institute',
   runText: 'Off by default. While on, the city trains its nets at night, races agents on arenas you build, and trains coders on this Mac.',
   window: 'Train between',
   windowOf: 'local time, nightly; it may cross midnight',
@@ -142,7 +142,7 @@ export const SCHOOL_LINES = {
   lowPowerOff: 'Off by default: training waits while the Mac is in Low Power mode.',
   now: 'Train now',
   nowNote: 'For three hours it trains outside the window and without the idle wait; never on battery, warm or short of disk.',
-  credits: 'The school may spend on Claude each day',
+  credits: 'The Institute may spend on Claude each day',
   creditsNote: "It takes one of the city's Claude slots and waits while you are using Claude.",
   designer: 'Design agents with',
   designerNote: "The model that writes a voyage's children from their parents; on Claude it spends the allowance above.",
@@ -154,7 +154,7 @@ export const SCHOOL_LINES = {
   baseNote: 'Your Hugging Face login is not sent.',
   trainer: 'Trainer',
   trainerNote: 'MLX in its own environment, beside the app; it runs offline in a sandbox.',
-  foot: 'The school trains only when the gate holds: on power, idle, inside the window, cool, with disk, and no local job waiting. Its Claude spend counts in the caps above, and the treasury shows it with its training.',
+  foot: 'The Institute trains only when the gate holds: on power, idle, inside the window, cool, with disk, and no local job waiting. Its Claude spend counts in the caps above, and the treasury shows it with its training.',
 } as const;
 
 /** Every Settings control that sends a write. */

@@ -272,11 +272,11 @@ test('the data stays under paths().school', async () => {
   const school = realpathSync(paths().school);
   for (const p of [got.path, got.validPath]) {
     assert.ok(existsSync(p));
-    assert.ok(realpathSync(p).startsWith(`${school}/lora/`), `${p} is under the school`);
+    assert.ok(realpathSync(p).startsWith(`${school}/lora/`), `${p} is under the Institute`);
   }
   assert.equal(dirname(got.path), dirname(got.validPath));
   assert.deepEqual(readdirSync(dirname(got.path)).sort(), ['train.jsonl', 'valid.jsonl']);
-  assert.ok(school.startsWith(realpathSync(tempDir)), 'the school is the temp home');
+  assert.ok(school.startsWith(realpathSync(tempDir)), 'the Institute is the temp home');
 });
 
 test('a token in a test diff or a commit message, or a .env change, is skipped as secret', async () => {

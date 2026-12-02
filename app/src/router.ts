@@ -61,7 +61,7 @@ export const SCREENS: ReadonlyArray<{ route: Route; name: string }> = [
   { route: 'brief', name: 'Brief' },
   { route: 'jobs', name: 'Jobs' },
   { route: 'firms', name: 'Firms' },
-  { route: 'school', name: 'School' },
+  { route: 'school', name: 'IMJ' },
   { route: 'treasury', name: 'Treasury' },
   { route: 'repos', name: 'Repos' },
   { route: 'settings', name: 'Settings' },

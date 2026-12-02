@@ -4,13 +4,18 @@
  * with their seeded intervals, trust, promotion, the current version and
  * the card the school screen shows.
  *
- * - The split: real rows by `at`, the newest 20% (at least 10) held out;
- *   distilled rows are only ever trained on (ruling 13). Only the training
- *   rows are written to `rows.json` for the trainer.
+ * - The split: the market's real rows by `at`, the newest 20% (at least 10)
+ *   held out; distilled rows are only ever trained on (ruling 13). Rows of
+ *   another source (his repos' history, the voyages) never reach the trust
+ *   gate: each repo's or arena's newest 20% is set aside by time and scored
+ *   apart (`aside`), the rest trained on with the source's weight capped
+ *   (`capSources`). Only the training rows are written to `rows.json` for
+ *   the trainer, each with its origin.
  * - The score: Brier for every sigmoid head, the master included; mean
  *   absolute error for the cost head; each a mean over the held-out rows
- *   with its 95% interval (stats.ts, seed 1). The baseline is the training
- *   rows' base rate (their median, for cost, since MAE is least there); for `appraiser-pass` it is the
+ *   with its 95% interval (stats.ts, seed 1). The baseline is the market's
+ *   training rows' base rate (their median, for cost, since MAE is least
+ *   there; every real training row's only while the market has none); for `appraiser-pass` it is the
  *   firm's pass rate as of the award, where the firm had one. `vsBaseline`
  *   is the paired interval of the per-row differences, and a head is
  *   trusted only when its `hi` is below zero.
@@ -28,8 +33,8 @@ import { join, resolve, sep } from 'node:path';
 
 import { FEATURES } from '../../shared/net-features.js';
 import { forward, MAX_NET_BYTES, outFor, parseNet, type NetWeights } from '../../shared/nets.js';
-import { AGREE, HELD_OUT, NET_MIN, WORK_KINDS } from '../../shared/school-rules.js';
-import type { NetCard, NetName, NetVersion, TrainState, WorkKind } from '../../shared/types.js';
+import { AGREE, HELD_OUT, NET_MIN, SOURCE_CAP, WORK_KINDS } from '../../shared/school-rules.js';
+import type { AsideScore, NetCard, NetName, NetVersion, RowOrigin, TrainState, WorkKind } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { paths } from '../home.js';
@@ -62,12 +67,52 @@ export function heldOutCount(n: number): number {
   return Math.min(n, Math.max(NET_MIN.heldOut, Math.ceil(n * HELD_OUT)));
 }
 
-/** The rows by `at`: the newest real rows held out, everything else (distilled rows included) to train on. */
-export function split(rows: readonly Row[]): { train: Row[]; heldOut: Row[] } {
+const originOf = (r: Row): RowOrigin => r.origin ?? 'market';
+const fromMarket = (r: Row): boolean => originOf(r) === 'market';
+
+/**
+ * The rows by `at`. The market's newest real rows are held out for the
+ * trust gate, as ever. A source other than the market (his repos' history,
+ * the voyages) never reaches the gate: each of its groups (a repo, an
+ * arena) has its newest `SOURCE_CAP.heldOut` share set aside by time, scored
+ * apart, and never trained on, so no row of a repo trains on what comes
+ * after the rows it is scored on. Everything else (distilled rows included)
+ * is trained on.
+ */
+export function split(rows: readonly Row[]): { train: Row[]; heldOut: Row[]; aside: Row[] } {
   const sorted = [...rows].sort(byAt);
-  const reals = sorted.filter(real);
+  const reals = sorted.filter((r) => real(r) && fromMarket(r));
   const held = new Set(reals.slice(reals.length - heldOutCount(reals.length)));
-  return { train: sorted.filter((r) => !held.has(r)), heldOut: sorted.filter((r) => held.has(r)) };
+  const groups = new Map<string, Row[]>();
+  for (const r of sorted) {
+    if (!real(r) || fromMarket(r)) continue;
+    const key = `${originOf(r)}\n${r.group ?? ''}`;
+    const list = groups.get(key) ?? [];
+    list.push(r);
+    groups.set(key, list);
+  }
+  const aside = new Set<Row>();
+  for (const list of groups.values()) for (const r of list.slice(list.length - Math.floor(list.length * SOURCE_CAP.heldOut))) aside.add(r);
+  return { train: sorted.filter((r) => !held.has(r) && !aside.has(r)), heldOut: sorted.filter((r) => held.has(r)), aside: sorted.filter((r) => aside.has(r)) };
+}
+
+/**
+ * The training rows with each source other than the market weighed down so
+ * that, together, its rows weigh at most `SOURCE_CAP.ratio` times the
+ * market's own training weight (or times `SOURCE_CAP.floor`, while the
+ * market weighs less): a source of thousands of rows informs the net without
+ * swamping his own labels. The market's rows are never changed.
+ */
+export function capSources(train: readonly Row[]): Row[] {
+  const weigh = (rows: readonly Row[]) => rows.reduce((s, r) => s + r.weight, 0);
+  const limit = SOURCE_CAP.ratio * Math.max(weigh(train.filter(fromMarket)), SOURCE_CAP.floor);
+  const scale = new Map<RowOrigin, number>();
+  for (const o of new Set(train.map(originOf))) {
+    if (o === 'market') continue;
+    const total = weigh(train.filter((r) => originOf(r) === o));
+    scale.set(o, total > limit ? limit / total : 1);
+  }
+  return train.map((r) => (fromMarket(r) ? r : { ...r, weight: Math.min(1, r.weight * (scale.get(originOf(r)) ?? 1)) }));
 }
 
 // ---------------------------------------------------------------- the baseline and the score
@@ -81,7 +126,9 @@ export function split(rows: readonly Row[]): { train: Row[]; heldOut: Row[] } {
  * labels, the constant with the least absolute error.
  */
 export function baselineFor(net: NetName, train: readonly Row[], heldOut: readonly Row[]): number[] {
-  const reals = train.filter(real);
+  // the market's own training rows, as before other sources were read; their real rows alone only while the market has none
+  const own = train.filter((r) => real(r) && fromMarket(r));
+  const reals = own.length ? own : train.filter(real);
   const ys = (reals.length ? reals : train).map((r) => r.y);
   // MAE is minimised by the median, so the cost head is held to it: beating the mean alone is no skill
   if (net === 'appraiser-cost') return heldOut.map(() => median(ys));
@@ -103,10 +150,13 @@ const lossOf =
  * The net scored on `heldOut` against `baseline` (one prediction per row):
  * Brier for a sigmoid head, MAE for the cost head, each with its interval;
  * the paired interval of net minus baseline; trusted only when that
- * interval's `hi` is below zero on at least `NET_MIN.heldOut` rows. The
- * master's agreement at 0.5 rides beside its Brier.
+ * interval's `hi` is below zero on at least `NET_MIN.heldOut` rows, and
+ * the market had at least `NET_MIN.train` real rows to train on
+ * (`marketTrain`), the rows the baseline is read from: the 40 labels a net
+ * needs once meant both, and rows of other sources never stand in for them.
+ * The master's agreement at 0.5 rides beside its Brier.
  */
-export function evaluate(net: NetName, weights: NetWeights, heldOut: readonly Row[], baseline: readonly number[]): Evaluation {
+export function evaluate(net: NetName, weights: NetWeights, heldOut: readonly Row[], baseline: readonly number[], o: { marketTrain: number }): Evaluation {
   if (baseline.length !== heldOut.length) throw new Error('the baseline names one prediction per held-out row');
   const preds = heldOut.map((r) => forward(weights, r.x));
   if (preds.some((p) => !Number.isFinite(p))) throw new Error('the net gave a value that is not a number');
@@ -121,7 +171,8 @@ export function evaluate(net: NetName, weights: NetWeights, heldOut: readonly Ro
     baseline: ci(baseLoss, NET_SEED),
     vsBaseline,
     agreement: net === 'master' ? ci(preds.map((p, i) => ((p >= 0.5) === (heldOut[i].y >= 0.5) ? 1 : 0)), NET_SEED) : null,
-    trusted: heldOut.length >= NET_MIN.heldOut && vsBaseline.hi < 0,
+    // the baseline is the market's training rows' rate: on fewer than NET_MIN.train of them it is no baseline to beat
+    trusted: heldOut.length >= NET_MIN.heldOut && o.marketTrain >= NET_MIN.train && vsBaseline.hi < 0,
   };
 }
 
@@ -238,7 +289,7 @@ export function loadCurrent(net: NetName): { current: Current | null; reason: st
   if (!version) return { current: null, reason: `v${n} is promoted but was never recorded` };
   const file = weightsPath(version);
   if (file === 'missing') return { current: null, reason: `v${n}'s weights are missing` };
-  if (!file) return { current: null, reason: `v${n}'s weights could not be read: its path is outside the school` };
+  if (!file) return { current: null, reason: `v${n}'s weights could not be read: its path is outside the Institute` };
   let size: number;
   try {
     size = statSync(file).size;
@@ -288,7 +339,15 @@ export function netCard(net: NetName, now: number, deps: DatasetDeps = {}): NetC
   if (labels < NEEDS) return { ...base, status: 'thin', reason: `${labels} of ${NEEDS} labels`, cause: thinCause(net, now, deps) };
   if (cur) {
     const v = cur.version;
-    return { ...base, status: v.trusted ? 'trusted' : 'trained', reason: v.trusted ? null : `v${v.version} does not beat its baseline on held-out rows`, cause: null };
+    // a version from before other sources were read trained on market rows alone
+    const marketTrain = v.rows.bySource ? (v.rows.bySource.market ?? 0) - v.rows.heldOut : v.rows.train;
+    const why =
+      v.rows.heldOut < NET_MIN.heldOut
+        ? `v${v.version} has ${v.rows.heldOut} of the ${NET_MIN.heldOut} market rows it is judged on`
+        : marketTrain < NET_MIN.train
+          ? `v${v.version} has ${marketTrain} of the ${NET_MIN.train} market rows its baseline is read from`
+          : `v${v.version} does not beat its baseline on held-out rows`;
+    return { ...base, status: v.trusted ? 'trusted' : 'trained', reason: v.trusted ? null : why, cause: null };
   }
   return { ...base, status: 'untrained', reason: refused ?? 'Enough labels; not trained yet', cause: null };
 }
@@ -310,6 +369,13 @@ export interface TrainNetResult {
   train: TrainState | null;
 }
 
+/** How many real rows came from each source. */
+export function bySource(rows: readonly Row[]): Partial<Record<RowOrigin, number>> {
+  const out: Partial<Record<RowOrigin, number>> = {};
+  for (const r of rows) if (real(r)) out[originOf(r)] = (out[originOf(r)] ?? 0) + 1;
+  return out;
+}
+
 function nextVersion(net: NetName): number {
   return trainedOf(net).reduce((m, t) => Math.max(m, t.version.version), 0) + 1;
 }
@@ -326,13 +392,14 @@ export async function trainNet(net: NetName, now: number, deps: DatasetDeps = {}
   const rows = rowsFor(net, now, deps);
   const labels = rows.filter(real).length;
   if (labels < NEEDS) return result('thin', `${labels} of ${NEEDS} labels`);
-  const { train, heldOut } = split(rows);
+  const { train, heldOut, aside } = split(rows);
 
   const version = nextVersion(net);
   const dir = join(paths().school, 'nets', net);
   mkdirSync(dir, { recursive: true });
   const rowsPath = join(dir, 'rows.json');
-  writeFileSync(rowsPath, train.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  // every row keeps its origin in the file; other sources go in weighed down to their cap
+  writeFileSync(rowsPath, capSources(train).map((r) => JSON.stringify({ ...r, origin: r.origin ?? 'market' })).join('\n') + '\n');
   const rel = join('nets', net, `v${version}.json`);
   const outPath = join(paths().school, rel);
   // a stopped train may have left partial weights here: never read them as this train's
@@ -375,11 +442,27 @@ export async function trainNet(net: NetName, now: number, deps: DatasetDeps = {}
 
   let e: Evaluation;
   let preds: number[];
+  let asideScore: AsideScore | null = null;
   try {
     preds = heldOut.map((r) => forward(weights!, r.x));
-    e = evaluate(net, weights, heldOut, baselineFor(net, train, heldOut));
+    e = evaluate(net, weights, heldOut, baselineFor(net, train, heldOut), { marketTrain: train.filter((r) => real(r) && fromMarket(r)).length });
   } catch (err) {
     return result('failed', `v${version} could not be scored: ${err instanceof Error ? err.message : String(err)}`, state);
+  }
+  if (aside.length) {
+    // other sources are scored on their own set-aside rows against their own training base rate: reported, never the gate,
+    // and a failure here only drops that report
+    try {
+      const rates = new Map<RowOrigin | undefined, number>();
+      for (const o of new Set(aside.map((r) => r.origin))) {
+        const ys = train.filter((t) => real(t) && t.origin === o).map((t) => t.y);
+        rates.set(o, net === 'appraiser-cost' ? median(ys) : mean(ys));
+      }
+      const x = evaluate(net, weights, aside, aside.map((r) => rates.get(r.origin) ?? 0), { marketTrain: 0 });
+      asideScore = { rows: aside.length, score: x.score, baseline: x.baseline, vsBaseline: x.vsBaseline };
+    } catch (err) {
+      console.warn(`palimpsest: ${net} v${version}'s set-aside rows could not be scored: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   const was = loadCurrent(net).current;
@@ -389,8 +472,9 @@ export async function trainNet(net: NetName, now: number, deps: DatasetDeps = {}
     net,
     version,
     at: state.endedAt ?? new Date(now).toISOString(),
-    rows: { train: train.filter(real).length, heldOut: heldOut.length, distilled: train.filter((r) => !real(r)).length },
+    rows: { train: train.filter(real).length, heldOut: heldOut.length, distilled: train.filter((r) => !real(r)).length, aside: aside.length, bySource: bySource(rows) },
     ...e,
+    aside: asideScore,
     current: promote,
     seconds: state.seconds,
     path: rel,

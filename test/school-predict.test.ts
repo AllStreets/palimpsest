@@ -138,7 +138,7 @@ test('with the school off it abstains with "the school is off"', () => {
   school(false);
   const [row] = predicted(propose().id);
   assert.equal(row.p, null);
-  assert.equal(row.reason, 'the school is off');
+  assert.equal(row.reason, 'the Institute is off');
   assert.equal(predict('master', { kind: 'propose:readme-gap' }), null);
   // predict reads the switch on every call
   school(true);

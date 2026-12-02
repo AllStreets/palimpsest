@@ -16,6 +16,9 @@ import {
   isRoute,
   jobGroups,
   jobReadouts,
+  lessonLines,
+  LESSONS_NOTE,
+  LESSONS_TITLE,
   protectedMain,
   pushHeld,
   RECHECK_LINE,
@@ -252,6 +255,8 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
   const swMarket = osSwitch('market', 'Market', 'decide', (on) => marketSync.set(on));
   // Push mode lets the city merge to main by itself: authority, so the grant's weight, red only while on.
   const swPush = osSwitch('push', 'Push mode', 'grant', (on) => pushSync.set(on));
+  // Dependency jobs are only proposed: he accepts and merges each, so a decision's weight.
+  const swDeps = osSwitch('deps', 'Dependabot', 'decide', (on) => depsSync.set(on));
   const connectSync = latestWins<boolean>(
     async (on) => {
       if (!fullName) return;
@@ -273,6 +278,10 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
   const marketSync = latestWins<boolean>((on) => (repo?.market === on ? Promise.resolve() : patch({ market: on }, 'market')), (busy) => {
       markBusy(swMarket.el, busy);
       // Settled, the switch shows what the engine holds (a refusal leaves it where it was).
+      if (!busy) render();
+    });
+  const depsSync = latestWins<boolean>((on) => ((repo?.dependencyJobs === true) === on ? Promise.resolve() : patch({ dependencyJobs: on }, 'deps')), (busy) => {
+      markBusy(swDeps.el, busy);
       if (!busy) render();
     });
   const pushSync = latestWins<boolean>(
@@ -320,6 +329,7 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
   const marketRow = switchLine(swMarket, 'Market', 'market');
   const pushRow = switchLine(swPush, 'Push mode', 'push');
   pushRow.note.classList.add('rp-protected');
+  const depsRow = switchLine(swDeps, 'Dependabot', 'deps');
 
   // The label: its three tiers, set as it will be typed on an issue.
   const labelRow = el('div', 'rp-sw district-label-row');
@@ -383,7 +393,7 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
 
   const switchesCount = el('span', '');
   const column = el('div', 'rp-switches');
-  column.append(connectRow.row, marketRow.row, pushRow.row, labelRow);
+  column.append(connectRow.row, marketRow.row, pushRow.row, depsRow.row, labelRow);
   const switchesSec = pageSection(
     {
       sec: 'switches',
@@ -395,6 +405,7 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
         'Market on posts its labelled issues as jobs for the firms to bid on, at the tier its label names.',
         `Push mode ${PUSH_NOTE}. It lets the city merge by itself, so it is the grant, red while it stands.`,
         RECHECK_LINE,
+        "Dependabot on proposes its open npm PRs here as jobs, one per package, at most two at a time. You accept and merge each, and close Dependabot's.",
       ],
       lead: [column],
     },
@@ -406,7 +417,7 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
     connectRow.what.textContent = r.connected ? `${r.joinedAt ? `since ${longDate(r.joinedAt)}` : 'standing'}${district ? `, ${plural(floors, 'floor')}` : ''}` : 'not in the city';
     connectRow.why.textContent = why.get('connect') ?? '';
     const on = r.connected;
-    for (const row of [marketRow.row, pushRow.row, labelRow]) row.hidden = !on;
+    for (const row of [marketRow.row, pushRow.row, depsRow.row, labelRow]) row.hidden = !on;
     swMarket.set(marketSync.want ?? r.market);
     marketRow.what.textContent = r.market ? `${marketNote(r.label)}, and the firms bid on them` : `issues labelled ${r.label} wait`;
     marketRow.why.textContent = why.get('market') ?? '';
@@ -423,6 +434,9 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
     pushRow.note.textContent = prot?.line ?? '';
     pushRow.note.title = prot?.detail ?? '';
     pushRow.note.dataset.stale = String(!!prot?.stale);
+    swDeps.set(depsSync.want ?? r.dependencyJobs === true);
+    depsRow.what.textContent = r.dependencyJobs ? "Dependabot's open npm PRs are proposed as jobs, one per package" : "Dependabot's PRs are left to you";
+    depsRow.why.textContent = why.get('deps') ?? '';
     switchesCount.textContent = on ? [r.market ? 'market on' : 'market off', r.pushMode ? 'push on' : 'push off'].join(', ') : 'not in the city';
     if (document.activeElement !== labelInput) {
       labelInput.value = r.label;
@@ -706,6 +720,13 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
     return pageSection({ sec: 'halt', cls: 'district-halt', name: 'Standing', count: r.halted ? 'halted' : 'running', key: ['Three failed inspections in a row halt the repo: its jobs wait, and no new ones open, until you resume. A passing inspection clears the strikes.'], lead: [row] }, open);
   }
 
+  /** The repo's lessons as a plain list (Dec 1): what it taught the city, read into every plan and run on it. */
+  function lessonsSection(lines: string[]): HTMLElement {
+    const list = el('ul', 'district-lessons-list');
+    for (const t of lines) list.append(el('li', 'district-lesson', t));
+    return pageSection({ sec: 'lessons', cls: 'district-lessons', name: LESSONS_TITLE, count: String(lines.length), key: [LESSONS_NOTE], lead: [list] }, open);
+  }
+
   async function resume(b: HTMLButtonElement): Promise<void> {
     if (!fullName) return;
     b.disabled = true;
@@ -964,7 +985,7 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
   const autonomyCount = el('span', '');
   const grants = grantsBlock({ where: 'district', changed: () => read() });
   const autonomySec = pageSection(
-    { sec: 'autonomy', cls: 'district-autonomy', name: 'Autonomy', count: autonomyCount, key: ['What the school asks to do here by itself, kind by kind, once its master agrees with you. A grant lets it act without asking; Settings holds every pair.'], lead: [grants.el] },
+    { sec: 'autonomy', cls: 'district-autonomy', name: 'Autonomy', count: autonomyCount, key: ['What the Institute asks to do here by itself, kind by kind, once its master agrees with you. A grant lets it act without asking; Settings holds every pair.'], lead: [grants.el] },
     open,
   );
   autonomySec.hidden = true;
@@ -972,12 +993,12 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
   /** Why the school has asked nothing here, in the engine's terms (ruling 17). */
   function noAsk(r: Repo, v: SchoolView): string {
     if (isBeagle(r.fullName)) return `${r.fullName} is never asked about: Palimpsest imports it as a library.`;
-    if (!v.settings.enabled) return 'The school is off, so it asks for no autonomy here.';
-    if (!r.market) return 'Nothing asked. The school asks for autonomy only on a market-on repo, and the market here is off.';
+    if (!v.settings.enabled) return 'The Institute is off, so it asks for no autonomy here.';
+    if (!r.market) return 'Nothing asked. The Institute asks for autonomy only on a market-on repo, and the market here is off.';
     const missing = [r.checks?.test ? null : 'test', r.checks?.build ? null : 'build'].filter(Boolean);
-    if (missing.length) return `Nothing asked. The school asks for autonomy only on a repo with a test and a build command, and this one has no ${missing.join(' or ')} command.`;
+    if (missing.length) return `Nothing asked. The Institute asks for autonomy only on a repo with a test and a build command, and this one has no ${missing.join(' or ')} command.`;
     if (r.halted) return 'Nothing asked while the repo is halted.';
-    return 'Nothing asked yet. The school asks once the master has agreed with you on 50 decisions of a kind at 95%, and on its last ten here.';
+    return 'Nothing asked yet. The Institute asks once the master has agreed with you on 50 decisions of a kind at 95%, and on its last ten here.';
   }
 
   function fillAutonomy(r: Repo): void {
@@ -1026,7 +1047,7 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
   buildBtn.setAttribute('aria-describedby', buildWhy.id);
   buildRow.append(buildMain, buildBtn);
   const arenaSec = pageSection(
-    { sec: 'arenas', cls: 'district-arena', name: 'Arenas', count: arenaCountEl, key: ['The school races its graduates and voyages on an arena built from this repo; its sealed tasks are held out of every training set. Building one spends the city’s local hours.'], lead: [arenaList, buildRow] },
+    { sec: 'arenas', cls: 'district-arena', name: 'Arenas', count: arenaCountEl, key: ['The Institute races its graduates and voyages on an arena built from this repo; its sealed tasks are held out of every training set. Building one spends the city’s local hours.'], lead: [arenaList, buildRow] },
     open,
   );
   arenaSec.hidden = true;
@@ -1092,7 +1113,7 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
       buildWhy.textContent = `${held.replace(/\.?$/, '.')}`;
     } else {
       buildBtn.removeAttribute('aria-disabled');
-      buildWhy.textContent = arenaError || (pending ? `Asked ${ago(arenaAsked!.at)}: an arena ${ARENA_WORD[arenaAsked!.kind]} is being built. The school's page follows it.` : refused ? `Refused ${ago(Date.parse(refused.at))}: ${cleanText(refused.reason, 300).replace(/\.?$/, '.')}` : '');
+      buildWhy.textContent = arenaError || (pending ? `Asked ${ago(arenaAsked!.at)}: an arena ${ARENA_WORD[arenaAsked!.kind]} is being built. The Institute's page follows it.` : refused ? `Refused ${ago(Date.parse(refused.at))}: ${cleanText(refused.reason, 300).replace(/\.?$/, '.')}` : '');
     }
     buildRow.classList.toggle('held', held !== null);
     buildBtn.disabled = arenaBusy;
@@ -1103,12 +1124,13 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
 
   const parts = {
     halt: el('div', 'fp-slot'),
+    lessons: el('div', 'fp-slot'),
     audit: el('div', 'fp-slot'),
     jobs: el('div', 'fp-slot'),
     floors: el('div', 'fp-slot'),
     network: el('div', 'fp-slot'),
   };
-  body.append(trouble, switchesSec, parts.halt, checksSec, parts.audit, parts.jobs, parts.floors, autonomySec, arenaSec, parts.network);
+  body.append(trouble, switchesSec, parts.halt, parts.lessons, checksSec, parts.audit, parts.jobs, parts.floors, autonomySec, arenaSec, parts.network);
   switchesSec.hidden = true;
   checksSec.hidden = true;
 
@@ -1160,6 +1182,8 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
     const on = r.connected;
     drawIn(parts.network, on ? JSON.stringify(r.checks?.ecosystems ?? []) : 'off', () => (on ? [networkSection(r)] : []));
     drawIn(parts.halt, on ? JSON.stringify([r.halted, r.strikes, Math.floor(now / 60_000)]) : 'off', () => (on ? [haltSection(r)] : []));
+    const lessons = lessonLines(r);
+    drawIn(parts.lessons, lessons.length ? JSON.stringify(lessons) : 'none', () => (lessons.length ? [lessonsSection(lessons)] : []));
     drawIn(parts.audit, on ? JSON.stringify([audits.map((a) => [a.id, a.status, a.waitingReason]), shownAudit, liveAudit, jobs.map((j) => [j.id, j.status, j.key]), [...auditBusy], [...auditErrors], firms.length]) : 'off', () => (on ? [auditSection()] : []));
     drawIn(parts.jobs, on ? JSON.stringify([jobs.map((j) => [j.id, j.status, j.title, j.tier, j.value]), r.market, r.label, [...auditErrors]]) : 'off', () => (on ? [jobsSection(r)] : []));
     const shown = [...earnedOf()].sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, FLOORS_SHOWN);

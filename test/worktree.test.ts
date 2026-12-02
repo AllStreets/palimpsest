@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, chmodSync, cpSync, existsSync, realpathSync, renameSync, symlinkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import type { RmOptions } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -9,7 +10,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import type { Repo } from '../shared/types.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { childEnv } from '../engine/market/sandbox.js';
-import { commitAll, controlFiles, createRunDir, diffOf, engineGit, removeRunDir } from '../engine/market/worktree.js';
+import { CleanupError, clearTree, commitAll, controlFiles, createRunDir, createShipDir, diffOf, engineGit, removeOwned, removeRunDir, removeTree, setTreeRemoverForTests, setTreeRenamerForTests, sweepRunDirs } from '../engine/market/worktree.js';
 
 let tempDir: string;
 let previousHome: string | undefined;
@@ -264,4 +265,142 @@ test('removeRunDir keeps the log and the patch', async () => {
   assert.deepEqual(readdirSync(runRoot).sort(), ['diff.patch', 'inspection', 'log.jsonl']);
   assert.equal(readFileSync(join(runRoot, 'inspection', 'after.png'), 'utf8'), 'png');
   removeRunDir('missing-run');
+});
+
+/** A remover that fails as a live writer makes rmdir fail: ENOTEMPTY, `fails` times for paths matching `hit`. */
+function failingRemover(hit: (p: string) => boolean, fails: number) {
+  const calls: Array<{ path: string; opts: RmOptions }> = [];
+  let left = fails;
+  const fn = (path: string, opts: RmOptions) => {
+    calls.push({ path, opts: { ...opts } });
+    if (hit(path) && left > 0) {
+      left -= 1;
+      throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${path}/home'`), { code: 'ENOTEMPTY' });
+    }
+    rmSync(path, opts);
+  };
+  return { fn, calls };
+}
+
+test('removeTree logs a failed removal and retries with rmSync retries, never throwing', () => {
+  const dir = join(tempDir, 'gone');
+  mkdirSync(join(dir, 'home'), { recursive: true });
+  const r = failingRemover((p) => p === dir, 1);
+  setTreeRemoverForTests(r.fn);
+  try {
+    const warned: string[] = [];
+    assert.equal(removeTree(dir, (t) => warned.push(t)), true);
+    assert.equal(existsSync(dir), false);
+    assert.equal(r.calls.length, 2);
+    assert.deepEqual(r.calls[1].opts, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    assert.ok(warned.some((w) => /ENOTEMPTY/.test(w)), 'the first failure is logged');
+  } finally {
+    setTreeRemoverForTests(null);
+  }
+});
+
+test('removeTree leaves a tree it cannot remove for the reaper and carries on', () => {
+  const dir = join(tempDir, 'stuck');
+  mkdirSync(join(dir, 'home'), { recursive: true });
+  setTreeRemoverForTests(failingRemover((p) => p === dir, 99).fn);
+  try {
+    const warned: string[] = [];
+    assert.doesNotThrow(() => assert.equal(removeTree(dir, (t) => warned.push(t)), false));
+    assert.ok(existsSync(dir));
+    assert.ok(warned.some((w) => /left in place/.test(w)));
+  } finally {
+    setTreeRemoverForTests(null);
+  }
+});
+
+test('removeRunDir never throws on an entry it cannot remove and removes the rest', async () => {
+  const { runRoot } = await createRunDir(repo, 'run2', 'palimpsest/job2');
+  writeFileSync(join(runRoot, 'log.jsonl'), '{}\n');
+  setTreeRemoverForTests(failingRemover((p) => p === join(runRoot, 'tmp'), 99).fn);
+  try {
+    assert.doesNotThrow(() => removeRunDir('run2', () => {}));
+  } finally {
+    setTreeRemoverForTests(null);
+  }
+  assert.deepEqual(readdirSync(runRoot).sort(), ['log.jsonl', 'tmp']);
+});
+
+test('removeOwned never sets a tree aside: a .git it cannot remove stays where it is and it says so', () => {
+  const work = join(tempDir, 'task');
+  const dir = join(work, '.git');
+  mkdirSync(join(dir, 'objects'), { recursive: true });
+  setTreeRemoverForTests(failingRemover((p) => p === dir, 99).fn);
+  let gone: boolean | null = null;
+  try {
+    assert.doesNotThrow(() => (gone = removeOwned(dir, () => {})));
+  } finally {
+    setTreeRemoverForTests(null);
+  }
+  assert.equal(gone, false);
+  assert.ok(existsSync(dir));
+  assert.deepEqual(readdirSync(work), ['.git'], 'nothing stale lands in the working tree');
+  assert.equal(removeOwned(dir, () => {}), true);
+  assert.equal(removeOwned(dir, () => {}), true, 'a path already gone is removed');
+});
+
+test('clearTree sets aside a scratch dir it cannot remove, so a fresh one can take its place, and says when it can do neither', () => {
+  const dir = join(tempDir, 'tmp');
+  mkdirSync(join(dir, 'x'), { recursive: true });
+  setTreeRemoverForTests(failingRemover((p) => p === dir, 99).fn);
+  try {
+    assert.equal(clearTree(dir, () => {}), true);
+  } finally {
+    setTreeRemoverForTests(null);
+  }
+  assert.equal(existsSync(dir), false, 'the path is free for a fresh dir');
+  assert.ok(readdirSync(tempDir).some((e) => e.startsWith('tmp.stale-')), 'the old tree is left beside it');
+
+  mkdirSync(join(dir, 'x'), { recursive: true });
+  setTreeRemoverForTests(failingRemover((p) => p === dir, 99).fn);
+  setTreeRenamerForTests(() => {
+    throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+  });
+  try {
+    assert.equal(clearTree(dir, () => {}), false);
+  } finally {
+    setTreeRemoverForTests(null);
+    setTreeRenamerForTests(null);
+  }
+  assert.ok(existsSync(join(dir, 'x')));
+});
+
+test('createShipDir throws a CleanupError when the last ship clone cannot be cleared', async () => {
+  const { runRoot, dir } = await createRunDir(repo, 'run3', 'palimpsest/job3');
+  const ship = join(runRoot, 'ship');
+  mkdirSync(join(ship, 'x'), { recursive: true });
+  setTreeRemoverForTests(failingRemover((p) => p === ship, 99).fn);
+  setTreeRenamerForTests(() => {
+    throw new Error('EPERM');
+  });
+  try {
+    await assert.rejects(createShipDir(repo, 'run3', dir, 'palimpsest/job3', 'a'.repeat(40)), (e) => e instanceof CleanupError);
+  } finally {
+    setTreeRemoverForTests(null);
+    setTreeRenamerForTests(null);
+  }
+});
+
+test('sweepRunDirs removes stale trees and what runs ended over a day ago left, keeping logs, patches and live runs', () => {
+  const runs = join(process.env.PALIMPSEST_HOME as string, 'runs');
+  const mk = (...p: string[]) => mkdirSync(join(runs, ...p), { recursive: true });
+  mk('run-old', 'tmp', 'x');
+  writeFileSync(join(runs, 'run-old', 'log.jsonl'), '{}\n');
+  writeFileSync(join(runs, 'run-old', 'diff.patch'), 'p\n');
+  mk('run-new', 'tmp');
+  mk('run-new', 'tmp.stale-abc', 'y');
+  mk('run-live', 'tmp');
+  mk('run-gone.stale-k1', 'z');
+  const now = Date.parse('2026-12-02T12:00:00Z');
+  const ended: Record<string, string | null> = { 'run-old': '2026-12-01T09:00:00Z', 'run-new': '2026-12-02T09:00:00Z', 'run-live': null };
+  const swept = sweepRunDirs({ now, runOf: (id) => (id in ended ? { endedAt: ended[id], keep: false } : null), warn: () => {} });
+  assert.deepEqual(readdirSync(join(runs, 'run-old')).sort(), ['diff.patch', 'log.jsonl']);
+  assert.deepEqual(readdirSync(join(runs, 'run-new')).sort(), ['tmp']);
+  assert.ok(existsSync(join(runs, 'run-live', 'tmp')));
+  assert.equal(existsSync(join(runs, 'run-gone.stale-k1')), false);
+  assert.ok(swept >= 3);
 });

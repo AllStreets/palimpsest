@@ -11,7 +11,7 @@
  *   pass rate and Brier are its reputation from the ledger before the award.
  *   An unawarded bid is never a row.
  * - Durability: one row per merged city run, `survived` 0 at a
- *   `merge.reverted` or `merge.followup` within 30 days of the merge, else 1
+ *   `merge.reverted`, `merge.followup` or `deploy.failed` within 30 days of the merge, else 1
  *   once 30 days have passed.
  * - Triage: one row per item of each finished day's first `brief.opened`;
  *   `acted` is 1 when he took any action but dismiss on it that day.
@@ -22,7 +22,16 @@
  *
  * Ledger kinds later tasks add (`merge.followup`, `decision.resolved`) are
  * read by name, so they are simply empty until those tasks record them.
- * Every real row is `source: 'real'` at weight 1.
+ * Every real row is `source: 'real'` at weight 1, and names where it came
+ * from (`origin`): `market` for every row above. Two more sources add real
+ * rows (Dec 1):
+ * - Durability: his repos' own history (`history-rows.ts`), each change of
+ *   his labelled by the market's own rule, `origin: 'history'`, its repo as
+ *   `group`.
+ * - Router: each run of a school voyage on an arena's race or breeding task
+ *   (never a sealed one), `pass` 1 when its answer fixed the task, `origin:
+ *   'voyage'`, its arena as `group`. The appraiser reads a bid's price,
+ *   confidence and plan, which a voyage run never has, so it gets none.
  *
  * Distillation (Task 13, ruling 13), only where the targets mean the same:
  * while triage or taste has fewer than `DISTIL.under` real rows, each of its
@@ -38,7 +47,11 @@
 import { localDay } from '../../shared/day.js';
 import { encode, LANGUAGE_VALUES, type RawRow } from '../../shared/net-features.js';
 import { DISTIL, NET_MIN, SURVIVE_DAYS } from '../../shared/school-rules.js';
-import type { Agent, Bid, Inspection, Job, NetName, Repo, Run, WorkKind } from '../../shared/types.js';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+import type { Agent, Bid, Inspection, Job, NetName, Repo, RowOrigin, Run, WorkKind } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { paths } from '../home.js';
 import { query, type LedgerEntry } from '../ledger.js';
@@ -50,6 +63,7 @@ import { listRuns } from '../market/runs.js';
 import { PR_CLOSED_REASON } from '../market/ship.js';
 import { getRepo, listRepos } from '../repos.js';
 import { getSettings } from '../settings.js';
+import { historyRows, historyStamp } from './history-rows.js';
 import { understudyCounts, understudyPairs } from './understudy.js';
 
 /** One labelled row as the trainer reads it. */
@@ -60,6 +74,24 @@ export interface Row {
   y: number;
   weight: number;
   source: 'real' | 'distilled';
+  /** Where the row came from; absent means `market`. */
+  origin?: RowOrigin;
+  /** For a source other than the market, what its rows are set aside by: the repo, or the arena. */
+  group?: string;
+}
+
+/** One run of a school voyage, as Beagle's store keeps it: `score` 1 when its answer fixed the task. */
+export interface VoyageRun {
+  id: string;
+  voyage: string;
+  arena: string;
+  task: string;
+  genome: string;
+  model: string;
+  workflow: string | null;
+  score: number | null;
+  status: string;
+  at: string;
 }
 
 /** An Understudy pair he answered, as Task 10's `understudyPairs()` gives it; `scores` from the local vision judge, null until scored. */
@@ -111,6 +143,8 @@ export interface DatasetDeps {
   understudyPairs?: () => UnderstudyPair[];
   understudyCounts?: () => UnderstudyCounts | null;
   predict?: DistilPredict;
+  /** The school's voyage runs; by default read from Beagle's store. */
+  voyageRuns?: () => VoyageRun[];
 }
 
 const NETS: readonly NetName[] = ['appraiser-pass', 'appraiser-cost', 'router', 'durability', 'triage', 'taste', 'master'];
@@ -126,7 +160,7 @@ const ms = (s: string | null | undefined): number => (s ? Date.parse(s) : Number
 const iso = (t: number): string => new Date(t).toISOString();
 
 function real(id: string, at: string, x: number[], y: number): Row {
-  return { id, at, x, y, weight: 1, source: 'real' };
+  return { id, at, x, y, weight: 1, source: 'real', origin: 'market' };
 }
 
 function byAt(rows: Row[]): Row[] {
@@ -273,6 +307,115 @@ export function bidRaw(job: Job, bid: (Pick<Bid, 'price' | 'confidence' | 'plan'
   };
 }
 
+// ---------------------------------------------------------------- voyages, for the router
+
+/**
+ * The school's voyage runs from Beagle's store (`paths().school/beagle`),
+ * read only, each with its genome's model and workflow; none when the store
+ * is missing or cannot be read.
+ */
+export function readVoyageRuns(): VoyageRun[] {
+  const file = join(paths().school, 'beagle', 'beagle.db');
+  if (!existsSync(file)) return [];
+  let db: DatabaseSync | null = null;
+  try {
+    db = new DatabaseSync(file, { readOnly: true });
+    const rows = db
+      .prepare(
+        `SELECT r.id, r.voyage, r.genome, r.task, r.score, r.status, r.at, g.body
+         FROM runs r LEFT JOIN genomes g ON g.id = r.genome AND g.voyage = r.voyage AND g.generation = r.generation`,
+      )
+      .all() as Array<{ id: string; voyage: string; genome: string; task: string; score: number | null; status: string; at: string; body: string | null }>;
+    return rows.map((r) => {
+      let body: { model?: unknown; workflow?: { shape?: unknown } } = {};
+      try {
+        body = r.body ? (JSON.parse(r.body) as typeof body) : {};
+      } catch {
+        body = {};
+      }
+      const colon = r.task.lastIndexOf(':');
+      return {
+        id: r.id,
+        voyage: r.voyage,
+        arena: colon > 0 ? r.task.slice(0, colon) : '',
+        task: r.task,
+        genome: r.genome,
+        model: typeof body.model === 'string' ? body.model : '',
+        workflow: typeof body.workflow?.shape === 'string' ? body.workflow.shape : null,
+        score: typeof r.score === 'number' ? r.score : null,
+        status: r.status,
+        at: r.at,
+      };
+    });
+  } catch (err) {
+    // never silent: a read-only open of a store in WAL mode fails without its shared-memory file, and the router would quietly lose these rows
+    const wal = existsSync(`${file}-wal`) && !existsSync(`${file}-shm`) ? ' (its write-ahead log has no -shm file, which a read-only open needs)' : '';
+    warnOnce(`palimpsest: the voyages' store could not be read${wal}: ${err instanceof Error ? err.message : String(err)}`);
+    return [];
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // best effort
+    }
+  }
+}
+
+const warned = new Set<string>();
+/** Logs a warning once per process: the school screen reads the rows often. */
+function warnOnce(message: string): void {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.warn(message);
+}
+
+/**
+ * The router's rows from voyage runs: one per run on a task the arena keeps
+ * in its race or breeding split (never sealed, never a task the arena no
+ * longer has), `pass` 1 when the run's answer fixed it (a run with no answer
+ * failed it). The job half is the arena's: no tier, scope, acceptance or
+ * source, the repo's language and checks; the agent half is the genome's
+ * model and workflow, with the city agent's era when it is one of the
+ * city's, and no firm standing (a voyage is not the market).
+ */
+function voyageRows(now: number, runs: VoyageRun[]): Row[] {
+  if (runs.length === 0) return [];
+  const db = openDb();
+  const splits = new Map((db.prepare("SELECT id, split FROM arena_tasks WHERE split IN ('race', 'breeding')").all() as Array<{ id: string; split: string }>).map((t) => [t.id, t.split]));
+  const arenaRepo = new Map((db.prepare('SELECT id, repo FROM arenas').all() as Array<{ id: string; repo: string }>).map((a) => [a.id, a.repo]));
+  const repos = new Map<string, Repo | null>();
+  const rows: Row[] = [];
+  for (const r of runs) {
+    if (!splits.has(r.task) || !Number.isFinite(ms(r.at)) || ms(r.at) > now) continue;
+    const full = arenaRepo.get(r.arena);
+    if (!full) continue;
+    if (!repos.has(full)) repos.set(full, getRepo(full));
+    const repo = repos.get(full) ?? null;
+    const c = repo?.checks ?? null;
+    const a = agent(r.genome);
+    const raw: RawRow = {
+      tier: null,
+      scope_globs: 0,
+      acceptance_lines: 0,
+      source: null,
+      language: languageOf(repo?.language),
+      checks_known: c ? 1 : 0,
+      check_test: Boolean(c?.test),
+      check_typecheck: Boolean(c?.typecheck),
+      check_lint: Boolean(c?.lint),
+      check_build: Boolean(c?.build),
+      check_screenshot: Boolean(c?.screenshot),
+      workflow: r.workflow ?? a?.workflow.shape ?? null,
+      model_family: familyOf(r.model || a?.model || ''),
+      era: a?.capability ?? null,
+      firm_pass_rate: null,
+      firm_brier: null,
+    };
+    rows.push({ id: `voyage:${r.id}`, at: new Date(ms(r.at)).toISOString(), x: encode('router', raw), y: r.status === 'done' && (r.score ?? 0) >= 1 ? 1 : 0, weight: 1, source: 'real', origin: 'voyage', group: r.arena });
+  }
+  return rows;
+}
+
 function runCredits(runId: string): number {
   return creditEntries(runId).reduce((s, c) => s + c.credits, 0);
 }
@@ -289,8 +432,11 @@ function durabilityRows(now: number): Row[] {
   // A revert or follow-up is about its run; only one that names no run falls back to its job.
   const badByRun = new Map<string, number[]>();
   const badByJob = new Map<string, number[]>();
-  for (const e of query({ kind: ['merge.reverted', 'merge.followup'] })) {
+  // A failed production deploy (Dec 1) broke the merge as surely as a revert.
+  for (const e of query({ kind: ['merge.reverted', 'merge.followup', 'deploy.failed'] })) {
     const d = e.data as Data;
+    // A deploy already failing before the merge did not break it.
+    if (e.kind === 'deploy.failed' && d.blamed === false) continue;
     const runId = str(d.runId);
     const jobId = str(d.jobId);
     const [map, id] = runId ? [badByRun, runId] : [badByJob, jobId];
@@ -318,7 +464,7 @@ function durabilityRows(now: number): Row[] {
     const raw = durabilityRaw(run, jobs.get(run.jobId) ?? null, inspections.get(run.id) ?? null, diffs.get(run.id) ?? null);
     rows.push(real(run.id, iso(t0), encode('durability', raw), broke ? 0 : 1));
   }
-  return byAt(rows);
+  return byAt([...rows, ...historyRows(now)]);
 }
 
 /** Durability's raw row for a run: its diff (`run.diff`), the job's tier, its inspection, and whether he changed it. */
@@ -351,6 +497,47 @@ export function latestInspection(runId: string): Inspection | null {
   const [e] = query({ kind: 'inspection.done', runId, last: true });
   const i = e ? ((e.data as Data).inspection as Inspection | undefined) : undefined;
   return i && i.runId === runId ? i : null;
+}
+
+/**
+ * A reviewer's refusal that a Claude reviewer was asked about (review.ts
+ * reviewChange): the first reviewer and its model, both verdicts, and
+ * whether the first was right (the Claude verdict agrees with it). A label
+ * for the local reviewer: the school reads how often its refusals stand.
+ */
+export interface ReviewerLabel {
+  runId: string;
+  at: string;
+  agentId: string;
+  firmId: string;
+  model: string;
+  localApprove: boolean;
+  claudeApprove: boolean;
+  /** The refusal said only that the reviewer could not see output. */
+  unseen: boolean;
+  right: boolean;
+}
+
+/** Every second opinion a Claude reviewer gave, oldest first, from `inspection.done`. One with no Claude verdict is no label. */
+export function reviewerLabels(): ReviewerLabel[] {
+  const out: ReviewerLabel[] = [];
+  for (const e of query({ kind: 'inspection.done' })) {
+    const i = (e.data as Data).inspection as Inspection | undefined;
+    const so = i?.checks?.find((c) => c.name === 'review')?.secondOpinion;
+    if (!i || !so?.claude) continue;
+    out.push({
+      runId: i.runId,
+      at: e.at,
+      agentId: so.first.agentId,
+      firmId: so.first.firmId,
+      model: so.first.model,
+      localApprove: so.first.approve,
+      claudeApprove: so.claude.approve,
+      unseen: !!so.first.unseen,
+      right: so.first.approve === so.claude.approve,
+    });
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- distillation
@@ -429,6 +616,9 @@ function itemFacts(id: string, jobs: Map<string, Job>, runs: Map<string, Run>, e
 
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
+/** A brief item for a fix PR his maintenance sessions opened (engine/fix-prs.ts): never school data. */
+const isFixItem = (itemId: string): boolean => itemId.startsWith('fixpr:');
+
 /** Each day's first `brief.opened`, oldest first. */
 function briefDays(): Array<{ day: string; at: string; items: string[] }> {
   const seen = new Set<string>();
@@ -450,7 +640,8 @@ function finishedDays(now: number) {
 
 /** The work kind a proposal job is decided as (ruling 14's `workKind`). */
 function proposalKind(j: Job | undefined): WorkKind | null {
-  if (!j) return null;
+  // A deploy fix or a dependency update is no README or harness proposal: the master is never asked to teach on it.
+  if (!j || j.source === 'deploy-fix' || j.source === 'dependency') return null;
   return j.source === 'harness' ? 'propose:harness' : 'propose:readme-gap';
 }
 
@@ -509,7 +700,8 @@ function triageRows(now: number, teach: DistilPredict | null): Row[] {
     for (; next < acceptDays.length && acceptDays[next] < b.day; next++) {
       for (const itemId of acceptsByDay.get(acceptDays[next]) ?? []) pastRepos.push(facts(itemId).repo);
     }
-    b.items.forEach((itemId, position) => {
+    // A maintenance fix PR (fixpr:) is no decision of the city's to learn from: left out, and out of the positions too.
+    b.items.filter((itemId) => !isFixItem(itemId)).forEach((itemId, position) => {
       const f = facts(itemId);
       const acted = actedOn.has(`${b.day}\n${itemId}`);
       const at = ms(f.at);
@@ -673,11 +865,14 @@ export function rowsFor(net: NetName, now: number, deps: DatasetDeps = {}): Row[
   if (Object.keys(deps).length > 0) return buildRows(net, now, deps);
   // Understudy is read once per call: its pairs key the memo and build the rows.
   const pairs = net === 'taste' ? understudyPairs() : [];
+  // Beagle's store and the mined history change outside the ledger too: the voyage runs are read once per call, like the pairs.
+  const voyages = net === 'router' ? readVoyageRuns() : [];
   const distils = DISTILS.has(net) ? `${teacherGen}\n${getSettings().school.enabled}\n` : '';
-  const key = memoKey(net, now, distils + (net === 'taste' ? JSON.stringify(pairs) : ''));
+  const outside = net === 'taste' ? JSON.stringify(pairs) : net === 'router' ? voyages.map((v) => `${v.id}:${v.status}:${v.score}`).join(',') : net === 'durability' ? historyStamp() : '';
+  const key = memoKey(net, now, distils + outside);
   const hit = memo.get(key);
   if (hit) return hit.map((r) => ({ ...r, x: [...r.x] }));
-  const rows = buildRows(net, now, net === 'taste' ? { understudyPairs: () => pairs } : deps);
+  const rows = buildRows(net, now, net === 'taste' ? { understudyPairs: () => pairs } : net === 'router' ? { voyageRuns: () => voyages } : deps);
   if (memo.size >= MEMO_MAX) memo.clear();
   memo.set(key, rows);
   return rows.map((r) => ({ ...r, x: [...r.x] }));
@@ -697,7 +892,7 @@ function buildRows(net: NetName, now: number, deps: DatasetDeps): Row[] {
         const y = net === 'appraiser-cost' ? Math.log1p(runCredits(a.run.id)) : a.pass;
         return real(a.bid.id, a.awardAt, x, y);
       });
-      return byAt(rows);
+      return byAt(net === 'router' ? [...rows, ...voyageRows(now, (deps.voyageRuns ?? readVoyageRuns)())] : rows);
     }
     case 'durability':
       return durabilityRows(now);
@@ -715,7 +910,8 @@ const realCount = (rows: readonly Row[]): number => rows.filter((r) => r.source 
 /** Every net's label count as of `now`: his own rows alone, never a distilled one. */
 export function labelCounts(now: number, deps: DatasetDeps = {}): Record<NetName, number> {
   const pass = realCount(rowsFor('appraiser-pass', now, deps));
-  const out = { 'appraiser-pass': pass, 'appraiser-cost': pass, router: pass } as Record<NetName, number>;
+  // the router has the appraiser's rows and the voyages' too
+  const out = { 'appraiser-pass': pass, 'appraiser-cost': pass } as Record<NetName, number>;
   for (const net of NETS) if (out[net] === undefined) out[net] = realCount(rowsFor(net, now, deps));
   return out;
 }
@@ -726,16 +922,20 @@ function plural(n: number, one: string, many = `${one}s`): string {
 
 /** Why the net has too few labels, in his words, from live counts (ruling 29). */
 export function thinCause(net: NetName, now: number, deps: DatasetDeps = {}): string {
-  const n = realCount(rowsFor(net, now, deps));
+  const rows = rowsFor(net, now, deps);
+  const n = realCount(rows);
+  const others = rows.filter((r) => r.source === 'real' && (r.origin ?? 'market') !== 'market').length;
+  const m = n - others;
   switch (net) {
     case 'appraiser-pass':
     case 'appraiser-cost':
     case 'router': {
       const marketOn = listRepos().some((r) => r.connected && r.market);
       if (n === 0 && !marketOn) return 'No bid has been run: the market is off on every repo';
-      return `${n} of ${NEEDS} awarded runs ended`;
+      return others ? `${n} of ${NEEDS} labels: ${plural(m, 'awarded run')} ended and ${plural(others, 'voyage run')}` : `${n} of ${NEEDS} awarded runs ended`;
     }
     case 'durability':
+      if (others) return `${n} of ${NEEDS} labels: ${plural(m, 'city merge')} and ${plural(others, 'change')} from your repos' history have had ${SURVIVE_DAYS} days or a revert`;
       return n === 0 ? `No city merge has had ${SURVIVE_DAYS} days yet` : `${n} of ${NEEDS} city merges have had ${SURVIVE_DAYS} days or a revert`;
     case 'triage':
       return `${plural(finishedDays(now).length, 'finished brief day')} so far`;

@@ -12,7 +12,7 @@ import { setClusterCulling } from './city/batch';
 import { homeKey } from './city/camera';
 import { api } from './api';
 import { coalesced } from './coalesce';
-import { bandKey, type Plate } from './city/labels';
+import { bandKey, campusPlate, type Plate } from './city/labels';
 import { dropText } from './city/governor';
 import { boardLabel, type BoardJob, type BoardSlot, JOBS_ROUTE, makeExchange } from './city/exchange';
 import { EMPTY_LIFE, foldLifeEvent, lifeAfter, lifeVoyage, type CampusLifeView, type LifeState } from './city/campus/life';
@@ -55,6 +55,7 @@ import { createFirmPage } from './ui/firm';
 import { createFirms } from './ui/firms';
 import { createTreasury } from './ui/treasury';
 import { createSchool, type SchoolRoute } from './ui/school';
+import { campusPlateLine } from './ui/school-words';
 import { createInspectionPage } from './ui/inspection';
 import { createJobPage } from './ui/job';
 import { createJobs } from './ui/jobs';
@@ -91,6 +92,12 @@ interface DebugHandle {
   /** Districts built since load: a refresh rebuilds only what changed. */
   builds: number;
   lastPick: PickHit | null;
+  /** What the last double-click travelled to: a pick's kind, or 'ground'. */
+  lastTravel: string | null;
+  /** What the view looks at now (the orbit's centre). */
+  cameraTarget(): number[];
+  /** Whether the keys are moving the view, or a double-click's travel is under way. */
+  moving(): { keys: boolean; travel: boolean };
   /** Opens the inspector on a repo's tower, as clicking its plate does. */
   inspect(repo: string): void;
   /** Opens an agent's page and comes to its tower, as clicking the tower does. */
@@ -600,6 +607,9 @@ async function main(): Promise<void> {
     sites: 0,
     builds: 0,
     lastPick: null,
+    lastTravel: null,
+    cameraTarget: () => city.viewTarget().toArray(),
+    moving: () => city.moving(),
     inspect: (repo) => inspect(repo, null),
     openAgent: (agentId) => openAgent(agentId),
     highlight: null,
@@ -767,6 +777,7 @@ async function main(): Promise<void> {
       heldLife = s;
       city.setLife(heldLife ?? life);
       showCampusInspector();
+      setPlates();
     },
     campusLife: () => city.campusLife(),
     inspectCampus: () => inspectCampus(),
@@ -894,7 +905,10 @@ async function main(): Promise<void> {
   const settings = createSettings(document.body, { listen, onDismiss: toCity, onStopped: setStopped, drawn: () => ({ quality: city.quality(), drop: droppedAt }), city: osCity });
   // The job board on the screens' shell (stage 4 Task 6): each job in flight pinned over its floor in the city.
   const jobBoard = createJobs(document.body, { listen, onDismiss: toCity, city: osCity });
-  void api.health().then((h) => setStopped(h.stopped), () => {});
+  void api.health().then((h) => {
+    setStopped(h.stopped);
+    runhead.setDraining(h.draining === true);
+  }, () => {});
 
   // ---------------------------------------------------------------- the inspector
   const inspector = createInspector(document.body, {
@@ -1035,6 +1049,8 @@ async function main(): Promise<void> {
     api.campus().then(
       (c) => {
         city.setCampus(c.origin);
+        // The campus stands: its plate with it.
+        setPlates();
         // The voyage sailing when the page opened (events before it are not replayed): the library lights by it.
         const v = c.voyage ?? null;
         const next: LifeState = v && (v.status === 'sailing' || v.status === 'paused') ? { ...life, voyage: lifeVoyage(v, c.voyageRepo ?? null, life.voyage?.id === v.id ? life.voyage : null) } : life.voyage && !v ? { ...life, voyage: null } : life;
@@ -1143,6 +1159,23 @@ async function main(): Promise<void> {
     else openFirm(hit.firmId);
   });
 
+  // A double-click travels there (city/locomotion.ts): a tower, an agent's tower, a firm's quarter or the university
+  // framed as the inspector's flights frame them, a figure from close by, anything else (the ground, a wall) from the
+  // angle the eye has now. The clicks before it still pick, so a tower's double-click opens its inspector too.
+  city.onTravel((hit, point) => {
+    debug.lastTravel = hit ? hit.kind : 'ground';
+    const tower = hit?.kind === 'tower' ? city.towerFrame(hit.repo) : null;
+    if (tower) return city.travel(tower.center, Math.max(160, tower.height * 2.3));
+    const agent = hit?.kind === 'agent' ? city.agentFrame(hit.agentId) : null;
+    if (agent) return city.travel(agent.center, Math.max(120, agent.height * 2.4));
+    const quarter = hit?.kind === 'firm' ? quarterFrame(hit.firmId) : null;
+    if (quarter) return city.travel(quarter.center, Math.max(160, quarter.size * 2.6));
+    const campus = hit?.kind === 'campus' ? city.campusFrame('library') : null;
+    if (campus) return city.travel(campus.center, Math.max(140, campus.height * 2.4));
+    if (hit?.kind === 'person') return city.travel(point, 40);
+    city.travelPoint(point);
+  });
+
   // ---------------------------------------------------------------- the school (Phase 4 Task 36)
   /**
    * The school as the ledger's stream tells it: a nets train starting opens the observatory and its end shuts it;
@@ -1175,6 +1208,8 @@ async function main(): Promise<void> {
     life = next;
     if (!heldLife) city.setLife(life);
     showCampusInspector();
+    // The campus's plate says the school's figures: a net trained or trusted, or a graduate, changes its line.
+    setPlates();
   };
   const foldLife = (e: EngineEvent): void => setLife(foldLifeEvent(life, e));
   /**
@@ -1301,7 +1336,7 @@ async function main(): Promise<void> {
   function describeTrip(trip: Trip, agent: Agent): string {
     const title = titleOf(trip.jobId);
     const place = placeOf(trip.to);
-    if (trip.reason === 'school') return 'to the university, a parent in the voyage';
+    if (trip.reason === 'school') return 'to the Institute, a parent in the voyage';
     if (trip.reason === 'home') return `home to ${firmViews.get(agent.firmId)?.name ?? place}`;
     if (trip.reason === 'bid') return title ? `to the exchange to bid on ${title}` : 'to the exchange to bid';
     if (trip.reason === 'inspect') return title ? `to ${place} to inspect ${title}` : `to ${place} to inspect`;
@@ -1352,6 +1387,17 @@ async function main(): Promise<void> {
     city.whenBuilt(() => shown(occ));
   }
 
+  /** The districts', sites', quarters' and exchange's plates as last shown; the campus's is added to them by setPlates. */
+  let standingPlates: Plate[] = [];
+  /**
+   * Sets the city's plates: the standing ones, and the school's on its campus once the campus stands, its second
+   * line from the school's own figures (the nets trained and trusted, the graduates), so it follows them as they change.
+   */
+  function setPlates(): void {
+    const c = city.campus();
+    city.setPlates(c ? [...standingPlates, campusPlate(c, campusPlateLine(heldLife ?? life), () => openSchool('#/school'))] : standingPlates);
+  }
+
   /** The plates, the inspector and the district list for the occupancy now drawn. */
   function shown(occ: ReturnType<typeof occupancy>): void {
     districts = occ.districts;
@@ -1400,7 +1446,8 @@ async function main(): Promise<void> {
       sub: posted.length === 0 ? 'No jobs posted' : `${plural(posted.length, 'job')} posted, ${taking} taking bids`,
       onActivate: openJobs,
     });
-    city.setPlates(plates);
+    standingPlates = plates;
+    setPlates();
 
     const open = inspector.repo ? byRepo(inspector.repo) : undefined;
     if (inspector.repo && !open) inspector.close();
@@ -1482,7 +1529,10 @@ async function main(): Promise<void> {
         takeRepos(list);
         place();
       }, () => {});
-      void api.health().then((h) => setStopped(h.stopped), () => {});
+      void api.health().then((h) => {
+        setStopped(h.stopped);
+        runhead.setDraining(h.draining === true);
+      }, () => {});
       refresh();
       readBoard();
       readLive();
@@ -1505,6 +1555,7 @@ async function main(): Promise<void> {
       place();
     }
     if (e.type === 'engine.stopped' || e.type === 'engine.resumed') setStopped(e.type === 'engine.stopped');
+    if (e.type === 'engine.drain') runhead.setDraining((e.data as { draining?: boolean } | null)?.draining === true);
     if (BOARD_ON.has(e.type)) readBoard();
     if (e.type === 'site.changed') {
       const s = (e.data as { site?: SiteState } | null)?.site;

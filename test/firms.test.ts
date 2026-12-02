@@ -378,7 +378,7 @@ test("a graduate of the school joins a firm on the collegiate root, with school 
   };
   openDb().prepare('INSERT INTO graduates (id, json) VALUES (?, ?)').run(made.id, JSON.stringify(made));
   const seed = schoolRoster().find((s) => s.id === 'grad-qwen25c7-1')!;
-  assert.ok(seed, 'the graduate is on the school roster under its own id');
+  assert.ok(seed, 'the graduate is on the Institute roster under its own id');
   const g = hireSeed('ashlar-vane', seed);
   assert.ok(g);
   assert.equal(g.id, 'grad-qwen25c7-1');
@@ -394,7 +394,7 @@ test("a graduate of the school joins a firm on the collegiate root, with school 
   assert.deepEqual(hiredRows[0].data, { agent: agent(g.id) });
   const q = quarters().find((x) => x.firmId === 'ashlar-vane')!;
   const t = q.towers.find((x) => x.agentId === g.id)!;
-  assert.equal(t.root, 'collegiate', "a graduate's tower stands on the school's root, not the firm's");
+  assert.equal(t.root, 'collegiate', "a graduate's tower stands on the Institute's root, not the firm's");
   assert.equal(t.school, true);
   assert.equal(q.root, 'gothic', "the quarter itself keeps the firm's root");
   assert.ok(q.towers.filter((x) => x.agentId !== g.id).every((x) => x.root === 'gothic'));

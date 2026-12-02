@@ -286,7 +286,7 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
 
   const creditsRow = row(SCHOOL_LINES.credits);
   creditsRow.row.classList.add('set-school', 'school-credits-row');
-  const credits = field('school-credits', 'Credits the school may spend on Claude each day, 0 to 100', 'credits a day', 'schoolCredits', { maxLength: 3, numeric: true });
+  const credits = field('school-credits', 'Credits the Institute may spend on Claude each day, 0 to 100', 'credits a day', 'schoolCredits', { maxLength: 3, numeric: true });
   const creditsOf = el('span', 'set-state school-credits-of os-figs');
   const creditsWhy = whyLine('school-credits-why');
   creditsRow.side.append(credits.wrap);

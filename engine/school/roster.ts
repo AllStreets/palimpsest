@@ -139,7 +139,7 @@ function bredSeed(v: VoyageView): RosterSeed {
     workflow: body.workflow.shape === 'vote' ? { shape: 'vote', n: body.workflow.n } : { shape: body.workflow.shape },
     origin: 'school',
     persona: {
-      line: `Bred by the school on ${repo} in generation ${c.generation}; beat every seeded local agent on its sealed tasks.`,
+      line: `Bred by the Institute on ${repo} in generation ${c.generation}; beat every seeded local agent on its sealed tasks.`,
       body: body.instructions.trim() + '\n',
     },
     parents: [...c.parents],
@@ -162,7 +162,7 @@ function graduateSeed(g: Graduate, ordinal: number): RosterSeed {
     workflow: { shape: 'single' },
     origin: 'school',
     persona: {
-      line: `Graduated from the school: ${g.base} taught on ${g.examples} examples of his verified work; beat its base on a sealed race by ${two(g.vsBase.diff)} [${two(g.vsBase.lo)}, ${two(g.vsBase.hi)}].`,
+      line: `Graduated from the Institute: ${g.base} taught on ${g.examples} examples of his verified work; beat its base on a sealed race by ${two(g.vsBase.diff)} [${two(g.vsBase.lo)}, ${two(g.vsBase.hi)}].`,
       body: GRADUATE_INSTRUCTIONS,
     },
     parents: [],
@@ -282,7 +282,7 @@ export function commission(firmId: string, arenaId: string, now: number): Voyage
   const f = firm(firmId);
   if (!f) throw new CommissionRefused(`There is no firm ${firmId}`);
   if (f.status !== 'active') throw new CommissionRefused(`${f.name} is bankrupt`);
-  if (!getSettings().school.enabled) throw new CommissionRefused('The school is off');
+  if (!getSettings().school.enabled) throw new CommissionRefused('The Institute is off');
   const info = arenaInfo(arenaId);
   if (!info) throw new CommissionRefused(`There is no arena ${arenaId}`);
   if (info.status !== 'ready') throw new CommissionRefused(`The arena ${arenaId} is ${info.status}, not ready`);
@@ -313,7 +313,7 @@ export function commission(firmId: string, arenaId: string, now: number): Voyage
     startedAt: iso(now),
     endedAt: null,
     repo: info.repo,
-    reason: `Commissioned by ${f.name}; it sails first on the school's next night`,
+    reason: `Commissioned by ${f.name}; it sails first on the Institute's next night`,
     pausedAt: null,
     champion: null,
     vsLocal: [],

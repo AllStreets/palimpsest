@@ -11,6 +11,12 @@ import {
   AUDIT_TEXT_CAPS,
   calibrated,
   canHire,
+  COUNTER_MIN_P,
+  COUNTER_MIN_RECORD,
+  COUNTER_MIN_RUNS,
+  counterOffer,
+  counterRecordOk,
+  smoothedPassRate,
   CREDITS_PER_USD,
   eraForScore,
   expectedValue,
@@ -439,6 +445,45 @@ test('a benched firm is never bankrupt, and its clock stands where the bench beg
   assert.equal(isBankrupt(since, now), true);
   assert.equal(isBankrupt(since, now, new Date(now - 50 * H).toISOString()), false, 'benched: the clock is paused');
   assert.equal(isBankrupt(since, now, null), true);
+});
+
+test('counterOffer: with no bid worth its price, the city offers the break-even price less the margin, and the firm takes it only at or above its expected cost', () => {
+  assert.equal(COUNTER_MIN_P, 0.5);
+  // job-bed23020ef82 of Dec 2: Oskar Kiln asked 45 at a calibrated 0.646 on a 60 credit job, EV -6.24.
+  // 0.646 x 60 - 0.5 is 38.26, so the city offers 38 (EV 0.76); his normal runs cost 1.96, so Kiln takes it.
+  assert.deepEqual(counterOffer(0.646, 60, 45, () => 1.96), { kind: 'accepted', price: 38, cost: 1.96 });
+  assert.ok(expectedValue(0.646, 60, 38) >= SHADE_MARGIN);
+  // Exactly at its cost it still takes it: the firm is never paid below its cost, and at cost it loses nothing.
+  assert.deepEqual(counterOffer(0.646, 60, 45, () => 38), { kind: 'accepted', price: 38, cost: 38 });
+  // Below its cost the firm declines, by its own number and no model call.
+  assert.deepEqual(counterOffer(0.646, 60, 45, () => 38.01), { kind: 'declined', price: 38, cost: 38.01 });
+  // A bid more likely to fail than pass is never offered anything (Bruno Kiln at 0.43, Sabine Okoro and Anselm Rook at 0.38); its cost is not read.
+  let read = 0;
+  assert.deepEqual(counterOffer(0.43, 60, 40, () => ++read), { kind: 'chance' });
+  assert.deepEqual(counterOffer(0.38, 60, 35, () => ++read), { kind: 'chance' });
+  assert.equal(read, 0);
+  // A bid already worth its price needs no offer, and one whose break-even is under 1 gets none.
+  assert.deepEqual(counterOffer(0.646, 60, 30, () => 0), { kind: 'positive' });
+  assert.deepEqual(counterOffer(0.5, 2, 5, () => 0), { kind: 'hopeless' });
+  // Never above what it asked: a near-miss is offered the same price shading reaches.
+  assert.deepEqual(counterOffer(0.6, 20, 12, () => 0), { kind: 'accepted', price: 11, cost: 0 });
+});
+
+test('counterRecordOk: an agent with 3 or more finished runs on the tier needs a smoothed pass rate of 0.4 to be offered a price', () => {
+  assert.equal(COUNTER_MIN_RUNS, 3);
+  assert.equal(COUNTER_MIN_RECORD, 0.4);
+  // Wren Sparrow of Dec 2: 0 merged of 3 low runs, (0 + 1) / (3 + 2) = 0.2.
+  assert.equal(smoothedPassRate(0, 3), 0.2);
+  assert.equal(counterRecordOk(0, 3), false);
+  // Oskar Kiln: 1 of 3 normal runs is exactly 0.4, and that is enough.
+  assert.equal(smoothedPassRate(1, 3), 0.4);
+  assert.equal(counterRecordOk(1, 3), true);
+  // Under 3 runs the record is not judged: the chance bar alone holds.
+  assert.equal(counterRecordOk(0, 2), true);
+  assert.equal(counterRecordOk(0, 0), true);
+  // Sabine Okoro's low record, 16 of 37, is 0.436.
+  assert.equal(counterRecordOk(16, 37), true);
+  assert.equal(counterRecordOk(1, 5), false);
 });
 
 test('shadedPrice shades a bid just short of break-even to the largest whole price that keeps the margin, never below cost', () => {

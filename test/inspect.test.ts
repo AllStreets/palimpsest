@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -15,7 +15,7 @@ import { realSpawner, setSpawner } from '../engine/exec.js';
 import { entries } from '../engine/ledger.js';
 import { paths } from '../engine/home.js';
 import { baseline } from '../engine/guild/baseline.js';
-import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, touchedTestFiles } from '../engine/guild/inspect.js';
+import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, wipeScratch, newFailures, notClearable, rerunClears, scopeCheck, skipsReviewed, touchedTestFiles, withLoggedSkips } from '../engine/guild/inspect.js';
 import { abortLease, claimLocalForSchool } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
@@ -24,7 +24,9 @@ import { resolvedBids } from '../engine/market/reputation.js';
 import { record } from '../engine/ledger.js';
 import type { ReviewInput } from '../engine/market/provider.js';
 import type { CheckResult } from '../shared/types.js';
-import { addAgent, checks, FULL, git, makeRepo, makeRun, noReading, postJob, reading, setUp, suite, tearDown, workLease, write } from './guild-fixtures.js';
+import { addAgent, checks, FULL, git, makeRepo, makeRun, noReading, postJob, reading, setUp, suite, tearDown, tempDir, workLease, write } from './guild-fixtures.js';
+import { mirrorDir } from '../engine/mirror.js';
+import { setTreeRemoverForTests, setTreeRenamerForTests } from '../engine/market/worktree.js';
 
 let reviewed: ReviewInput[] = [];
 
@@ -507,7 +509,7 @@ test('every reviewer busy or paused for now: the inspection stops before the rev
   assert.equal(parked.passed, false);
   assert.equal(parked.inconclusive, null, 'no verdict: nothing is inconclusive yet');
   assert.ok(parked.awaitingReviewer, 'the inspection waits for a reviewer');
-  assert.match(parked.awaitingReviewer!.reason, /school holds the local slot/);
+  assert.match(parked.awaitingReviewer!.reason, /Institute holds the local slot/);
   assert.ok(parked.awaitingReviewer!.reviewChars > 0);
   assert.deepEqual(parked.checks.map((c) => c.name), ['test', 'typecheck', 'lint', 'build', 'scope']);
   assert.equal(statusOf(parked.checks, 'test'), 'pass');
@@ -834,6 +836,138 @@ test('tests that disappear still fail the check', () => {
   assert.match(d.detail, /tests disappeared/);
 });
 
+// crucible issue #2 (Dec 1): two correct changes that skip the smadp and launchctl tests failed on "199 before, 197 after".
+const SMADP = { why: "could not import 'smadp': No module named 'smadp'", count: 2, where: ['tests/test_dependency.py:7'] };
+const LAUNCHCTL = { why: 'launchctl is refused here', count: 3, where: ['tests/test_schedule.py:21'] };
+const pyCheck = (status: CheckResult['status'], testsRun: number, total: number | null, reasons: Array<{ why: string; count: number; where: string[] }> = []): CheckResult => ({
+  name: 'test',
+  status,
+  detail: '.venv/bin/python -m pytest',
+  durationMs: 1,
+  logPath: null,
+  testsRun,
+  failingTests: [],
+  testSkips: { total, inRun: false, reasons },
+});
+const CRUCIBLE_FAILED = ['tests/test_dependency.py::test_smadp_ships_the_scenarios_we_intend_to_use', 'tests/test_schedule.py::test_the_generated_job_marks_its_own_runs'];
+const CRUCIBLE_BASE: CheckResult = { ...pyCheck('fail', 199, 0), testSkips: { total: 0, inRun: false, reasons: [], xfailed: 0, xfails: [], failedAt: CRUCIBLE_FAILED } };
+
+test('a test that now skips with a reason has not disappeared, and the check names the reasons', () => {
+  const c = compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), CRUCIBLE_BASE);
+  assert.equal(c.status, 'pass');
+  assert.doesNotMatch(c.detail, /disappeared/);
+  assert.match(c.detail, /^5 tests now skip \(reasons named\): /);
+  assert.ok(c.detail.includes(SMADP.why) && c.detail.includes(LAUNCHCTL.why), c.detail);
+  assert.match(c.detail, /tests\/test_schedule\.py:21/);
+  assert.doesNotMatch(c.detail, /—|--/);
+  assert.deepEqual(c.newSkips, [{ ...SMADP, hides: 'failed' }, { ...LAUNCHCTL, hides: 'failed' }]);
+  assert.match(c.detail, /\(2: tests\/test_dependency\.py:7; hides a test that failed before\)/);
+  // It passes only because the skips are counted: five short of the baseline without them.
+  assert.equal(c.coveredBySkips, 5);
+  // The first attempt: three launchctl tests still failing as at the base, the smadp ones skipped.
+  const first = compareTestCheck({ ...pyCheck('fail', 197, 3, [{ ...SMADP, count: 3 }]) }, CRUCIBLE_BASE);
+  assert.equal(first.status, 'preexisting');
+  assert.match(first.detail, /^Failing before the change too\./);
+  assert.match(first.detail, /3 tests now skip \(reasons named\)/);
+});
+
+test('a test deleted, or skipped with no reason, still disappears', () => {
+  const deleted = compareTestCheck(pyCheck('pass', 194, 0), CRUCIBLE_BASE);
+  assert.equal(deleted.status, 'fail');
+  assert.match(deleted.detail, /^199 tests ran before the change, 194 after: tests disappeared\./);
+  const bare = compareTestCheck(pyCheck('pass', 194, 5), CRUCIBLE_BASE);
+  assert.equal(bare.status, 'fail');
+  assert.match(bare.detail, /tests disappeared/);
+  // Skips cover only what they are: one deleted beside five skipped is still one gone.
+  const mixed = compareTestCheck(pyCheck('pass', 193, 5, [SMADP, LAUNCHCTL]), CRUCIBLE_BASE);
+  assert.equal(mixed.status, 'fail');
+  assert.match(mixed.detail, /199 tests ran before the change, 193 after, and 5 now skip: tests disappeared/);
+  // Reasons named on three skips and none on two: only three count.
+  const part = compareTestCheck(pyCheck('pass', 194, 5, [{ ...LAUNCHCTL }]), CRUCIBLE_BASE);
+  assert.equal(part.status, 'fail');
+});
+
+test('a skip already there at the baseline does not cover a test gone now', () => {
+  const gpu = (count: number) => ({ why: 'no gpu', count, where: ['t.py:3'] });
+  const base = pyCheck('pass', 100, 2, [gpu(2)]);
+  assert.equal(compareTestCheck(pyCheck('pass', 98, 4, [gpu(4)]), base).status, 'pass');
+  assert.equal(compareTestCheck(pyCheck('pass', 97, 4, [gpu(4)]), base).status, 'fail');
+  // A baseline whose skips are not known (cached before they were counted) excuses none.
+  const { testSkips: _s, ...old } = CRUCIBLE_BASE;
+  const c = compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), old);
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /tests disappeared/);
+});
+
+test("a runner that counts its skips among its tests gets nothing for them, and its new skips are still named", () => {
+  const node = (testsRun: number, total: number, reasons: Array<{ why: string; count: number; where: string[] }>): CheckResult => ({ ...pyCheck('pass', testsRun, total, reasons), testSkips: { total, inRun: true, reasons } });
+  const why = { why: 'launchctl is refused here', count: 1, where: ['needs launchctl'] };
+  const gone = compareTestCheck(node(9, 1, [why]), node(10, 0, []));
+  assert.equal(gone.status, 'fail');
+  assert.match(gone.detail, /tests disappeared/);
+  const kept = compareTestCheck(node(10, 1, [why]), node(10, 0, []));
+  assert.equal(kept.status, 'pass');
+  assert.match(kept.detail, /^1 test now skips \(reasons named\): launchctl is refused here \(1: needs launchctl; hides a test that passed before\)\./);
+  assert.deepEqual(kept.newSkips, [{ ...why, hides: 'passed' }]);
+  assert.equal(kept.coveredBySkips, undefined);
+});
+
+test('a skip of a test that passed before is tagged so, and a skip of one that failed before is tagged so', () => {
+  const gpu = { why: 'no gpu', count: 1, where: ['tests/test_render.py:12'] };
+  const c = compareTestCheck(pyCheck('pass', 198, 2, [{ ...SMADP, count: 1 }, gpu]), CRUCIBLE_BASE);
+  assert.equal(c.status, 'pass');
+  assert.deepEqual(c.newSkips?.map((s) => s.hides), ['failed', 'passed']);
+  assert.match(c.detail, /no gpu \(1: tests\/test_render\.py:12; hides a test that passed before\)/);
+  // Node names the skipped test itself: tagged by whether that test failed at the baseline.
+  const node = (testsRun: number, failingTests: string[], total: number, reasons: Array<{ why: string; count: number; where: string[] }>): CheckResult => ({ ...pyCheck(failingTests.length ? 'fail' : 'pass', testsRun, total, reasons), failingTests, testSkips: { total, inRun: true, reasons } });
+  const n = compareTestCheck(node(10, [], 1, [{ why: 'no ps', count: 1, where: ['reaper case 1'] }]), node(10, ['reaper case 1'], 0, []));
+  assert.deepEqual(n.newSkips?.map((s) => s.hides), ['failed']);
+});
+
+test('tests that now xfail are named for the reviewer and change no count', () => {
+  const head: CheckResult = { ...pyCheck('pass', 199, 0), testSkips: { total: 0, inRun: false, reasons: [], xfailed: 2, xfails: [{ why: 'launchctl refused', count: 2, where: ['tests/test_schedule.py::test_a'] }], failedAt: [] } };
+  const c = compareTestCheck(head, CRUCIBLE_BASE);
+  assert.equal(c.status, 'pass');
+  assert.match(c.detail, /^2 tests now xfail \(reasons named\): launchctl refused \(2: tests\/test_schedule\.py::test_a\)\./);
+  assert.deepEqual(c.newXfails, [{ why: 'launchctl refused', count: 2, where: ['tests/test_schedule.py::test_a'] }]);
+  assert.equal(c.coveredBySkips, undefined);
+  // xfails already there at the baseline are not new.
+  const base: CheckResult = { ...CRUCIBLE_BASE, testSkips: { ...CRUCIBLE_BASE.testSkips!, xfailed: 2, xfails: [{ why: 'launchctl refused', count: 2, where: [] }] } };
+  assert.equal(compareTestCheck(head, base).newXfails, undefined);
+});
+
+test('a test check that passes only on its skips needs a Claude review: a local one fails it in plain words', () => {
+  const t = compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), CRUCIBLE_BASE);
+  const approved: CheckResult = { name: 'review', status: 'pass', detail: 'Approved.', durationMs: 1, logPath: null, testsRun: null };
+  const local = skipsReviewed(approved, [t], 'ollama:qwen3-coder:30b-a3b-q4_K_M');
+  assert.equal(local.status, 'fail');
+  assert.match(local.detail, /^Skips need a Claude review: /);
+  assert.doesNotMatch(local.detail, /—|--/);
+  assert.equal(canOpenPR([t, local]), false);
+  assert.equal(skipsReviewed(approved, [t], 'claude:sonnet').status, 'pass');
+  assert.equal(skipsReviewed(approved, [t], 'anthropic:claude-opus').status, 'pass');
+  // No credit needed: a local review stands.
+  const plain = compareTestCheck(pyCheck('pass', 199, 0), CRUCIBLE_BASE);
+  assert.equal(skipsReviewed(approved, [plain], 'ollama:qwen3-coder:30b-a3b-q4_K_M').status, 'pass');
+  // A refusal stays a refusal.
+  const refused = { ...approved, status: 'fail' as const, detail: 'Refused.' };
+  assert.equal(skipsReviewed(refused, [t], 'ollama:x').detail, 'Refused.');
+});
+
+test("a baseline cached before skips were counted reads them from its test log", () => {
+  const dir = join(paths().runs, 'baseline-skips-log', 'inspection');
+  mkdirSync(dir, { recursive: true });
+  const logPath = join(dir, 'test.log');
+  writeFileSync(logPath, '$ .venv/bin/python -m pytest\n======================== 5 failed, 194 passed in 3.43s =========================\n');
+  const { testSkips: _s, ...old } = CRUCIBLE_BASE;
+  const was = withLoggedSkips({ ...old, logPath });
+  assert.deepEqual(was.testSkips, { total: 0, inRun: false, reasons: [], xfailed: 0, xfails: [], failedAt: [] });
+  assert.equal(compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), was).status, 'pass');
+  // No log, or one that names no runner: nothing is known, as before.
+  assert.equal(withLoggedSkips({ ...old, logPath: join(dir, 'missing.log') }).testSkips, undefined);
+  assert.equal(newFailures(pyCheck('fail', 194, 5, [SMADP, LAUNCHCTL]), was).length, 0);
+});
+
 test('a new failing test among old failures fails the inspection', { timeout: 120_000 }, async () => {
   const repo = makeRepo(checks({ test: 'node --test' }), {
     'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
@@ -1145,4 +1279,234 @@ test('flaky tests leave a pass when nothing else failed, and a preexisting readi
   assert.deepEqual(q.flakyTests, ['shade', 'tree']);
   assert.equal(q.failingTests?.length, 128);
   assert.match(q.detail, /^2 tests failed once and passed when run again \(flaky: passed on a second run\): shade; tree\. No new failures/);
+});
+
+// crucible PR #3 (Dec 2): 2 tests failed at the baseline, the change broke 25 more, and the check read preexisting.
+const pyFail = (failing: string[], over: Partial<CheckResult> = {}): CheckResult => ({
+  name: 'test',
+  status: 'fail',
+  detail: '.venv/bin/python -m pytest exited 1',
+  durationMs: 1,
+  logPath: null,
+  testsRun: 199,
+  failingTests: failing,
+  ...over,
+});
+
+test('pytest: new failing ids beside the old ones fail the check and are named', () => {
+  const old = ['tests/test_a.py::test_one', 'tests/test_a.py::test_two'];
+  const fresh = Array.from({ length: 25 }, (_, i) => `tests/test_store.py::test_case_${i}`);
+  const c = compareTestCheck(pyFail([...old, ...fresh]), pyFail(old));
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /^25 tests fail after the change that passed before: tests\/test_store\.py::test_case_0/);
+  assert.doesNotMatch(c.detail, /test_one/);
+  assert.deepEqual(newFailures(pyFail([...old, ...fresh]), pyFail(old)), fresh);
+});
+
+test("pytest: a head whose failing ids are a subset of the baseline's is preexisting", () => {
+  const old = ['tests/test_a.py::test_one', 'tests/test_a.py::test_two'];
+  const c = compareTestCheck(pyFail([old[0]]), pyFail(old));
+  assert.equal(c.status, 'preexisting');
+  assert.match(c.detail, /^No new failures: the same 1 tests fail before the change, 1 now pass\./);
+});
+
+test('a baseline cached with pytest failures only in its skips is still compared by id', () => {
+  const old = ['tests/test_a.py::test_one'];
+  const base = pyFail([], { testSkips: { total: 0, inRun: false, reasons: [], failedAt: old } });
+  const c = compareTestCheck(pyFail([...old, 'tests/test_b.py::test_new']), base);
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /tests\/test_b\.py::test_new/);
+});
+
+test('a baseline cached without ids is read from its own test log', () => {
+  const dir = join(paths().runs, 'baseline-log');
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, 'test.log');
+  writeFileSync(log, '$ pytest\nFAILED tests/test_a.py::test_one - boom\n=== 1 failed, 9 passed in 0.2s ===\n');
+  const base = pyFail([], { logPath: log });
+  const c = compareTestCheck(pyFail(['tests/test_a.py::test_one', 'tests/test_a.py::test_new']), base);
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /test_new/);
+  assert.doesNotMatch(c.detail, /test_one/);
+});
+
+test('when no side names its failures, more failures by count still fail the check, and the note says how it was read', () => {
+  const c = compareTestCheck(pyFail([], { failedCount: 27 }), pyFail([], { failedCount: 2 }));
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /27 tests fail after the change, 2 before/);
+  const same = compareTestCheck(pyFail([], { failedCount: 2 }), pyFail([], { failedCount: 2 }));
+  assert.equal(same.status, 'preexisting');
+  assert.match(same.detail, /read by its exit code alone/);
+  for (const d of [c.detail, same.detail]) assert.doesNotMatch(d, /—|--/);
+});
+
+// SMADP (Dec 2): ruff in the repo's CI went red on main after city merges the inspection passed.
+/** A stand-in ruff, committed executable at node_modules/.bin: one finding per line holding BAD in a .py file. */
+const FAKE_RUFF = [
+  '#!/bin/sh',
+  'out=$(grep -rn --include="*.py" "BAD" . | sed -E "s/^\\.\\/([^:]+):([0-9]+):.*/\\1:\\2:1: E999 bad word/")',
+  'if [ -n "$out" ]; then echo "$out"; echo "Found errors."; exit 1; fi',
+  'echo "All checks passed!"',
+  '',
+].join('\n');
+const WORKFLOW = [
+  'name: CI',
+  'on:',
+  '  push:',
+  '    paths:',
+  "      - 'src/**'",
+  'jobs:',
+  '  lint:',
+  '    runs-on: ubuntu-latest',
+  '    steps:',
+  '      - uses: actions/checkout@v4',
+  '      - run: pip install ruff',
+  '      - name: Lint',
+  '        run: ruff check .',
+  '      - name: Deploy',
+  '        env:',
+  '          TOKEN: ${{ secrets.DEPLOY }}',
+  '        run: ruff check deploy',
+  '',
+].join('\n');
+
+function ciRepo(files: Record<string, string>) {
+  const repo = makeRepo(checks({ test: null, build: null }), { 'node_modules/.bin/ruff': FAKE_RUFF, '.github/workflows/ci.yml': WORKFLOW, ...files });
+  // The stand-in must be executable in the commit the mirror holds.
+  const work = join(tempDir, 'work', FULL.replace('/', '__'));
+  chmodSync(join(work, 'node_modules/.bin/ruff'), 0o755);
+  git(work, 'update-index', '--chmod=+x', 'node_modules/.bin/ruff');
+  git(work, 'commit', '-q', '--amend', '--no-edit');
+  rmSync(mirrorDir(FULL), { recursive: true, force: true });
+  git(tempDir, 'clone', '-q', '--bare', work, mirrorDir(FULL));
+  return repo;
+}
+
+test("a CI lint step is run at the baseline and the head, and a new finding fails it even for a change to tests alone", { timeout: 120_000 }, async () => {
+  const repo = ciRepo({ 'src/a.py': 'x = 1  # BAD old debt\n', 'tests/test_a.py': 'def test_a():\n    pass\n' });
+  const { worker } = team();
+  const job = postJob(['tests/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'tests/test_a.py', 'def test_a():\n    pass  # BAD new\n'));
+  const base = await baseline(repo, run.baseSha as string);
+  const ciBase = base.filter((c) => c.name === 'ci');
+  assert.equal(ciBase.length, 1, 'the deploy step names a secret and is never run');
+  assert.equal(ciBase[0].status, 'fail');
+  assert.equal(ciBase[0].ciStep?.id, 'ruff check .');
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    const ci = insp.checks.find((c) => c.name === 'ci');
+    assert.equal(ci?.status, 'fail');
+    assert.match(ci?.detail ?? '', /1 new failure: tests\/test_a\.py:#:#: E# bad word/);
+    assert.equal(insp.passed, false);
+    assert.equal(reviewed.length, 0, 'a failed CI step spends no review');
+  } finally {
+    lease.release();
+  }
+});
+
+test('a CI lint step failing the same way before and after the change is preexisting', { timeout: 120_000 }, async () => {
+  const repo = ciRepo({ 'src/a.py': 'x = 1  # BAD old debt\n', 'src/b.py': 'y = 1\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/b.py', 'y = 2\n'));
+  await baseline(repo, run.baseSha as string);
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    const ci = insp.checks.find((c) => c.name === 'ci');
+    assert.equal(ci?.status, 'preexisting');
+    assert.match(ci?.detail ?? '', /no new failures/);
+    assert.equal(insp.passed, true);
+    assert.equal(insp.pushable, false);
+  } finally {
+    lease.release();
+  }
+});
+
+test('a baseline cached before CI steps were read runs them once, without its tests again', { timeout: 120_000 }, async () => {
+  const repo = ciRepo({ 'src/a.py': 'x = 1\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/a.py', 'x = 2\n'));
+  const sha = run.baseSha as string;
+  const old = [{ name: 'install' as const, status: 'skipped' as const, detail: '', durationMs: 0, logPath: null, testsRun: null }];
+  openDb().prepare('INSERT INTO baselines (repo, sha, json) VALUES (?, ?, ?)').run(FULL, sha, JSON.stringify(old));
+  const got = await baseline(repo, sha);
+  assert.deepEqual(got.map((c) => [c.name, c.status]), [['install', 'skipped'], ['ci', 'pass']]);
+  // Now read, it comes from the cache.
+  assert.deepEqual(await baseline(repo, sha), got);
+});
+
+test('wipeScratch carries on past a scratch dir a straggler keeps writing into, and the install still gets an empty one', () => {
+  const runRoot = join(tempDir, 'wipe-run');
+  mkdirSync(join(runRoot, 'tmp', 'palimpsest-school-voyages-test-x', 'home'), { recursive: true });
+  writeFileSync(join(runRoot, 'tmp', 'palimpsest-school-voyages-test-x', 'home', 'f'), 'x');
+  mkdirSync(join(runRoot, 'home'), { recursive: true });
+  setTreeRemoverForTests((path) => {
+    if (path === join(runRoot, 'tmp')) throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${path}/x/home'`), { code: 'ENOTEMPTY' });
+    rmSync(path, { recursive: true, force: true });
+  });
+  const warned: string[] = [];
+  try {
+    assert.equal(wipeScratch(runRoot, (t) => warned.push(t)), true);
+  } finally {
+    setTreeRemoverForTests(null);
+  }
+  assert.ok(warned.some((w) => /ENOTEMPTY/.test(w)));
+  for (const d of ['home', 'cache', 'tmp']) assert.ok(existsSync(join(runRoot, d)), `${d} is there for the install`);
+  assert.deepEqual(readdirSync(join(runRoot, 'tmp')), [], 'the install gets an empty tmp');
+});
+
+test('a scratch dir that can be neither removed nor set aside makes the inspection inconclusive, never a clean install over it', { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ test: null, build: null }), { 'src/header.ts': 'export const header = 1;\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/header.ts', 'export const header = 2;\n'));
+  const tmp = join(paths().runs, run.id, 'tmp');
+  mkdirSync(join(tmp, 'old'), { recursive: true });
+  let installs = 0;
+  setTreeRemoverForTests((path, opts) => {
+    if (path === tmp) throw Object.assign(new Error('ENOTEMPTY: directory not empty'), { code: 'ENOTEMPTY' });
+    rmSync(path, opts);
+  });
+  setTreeRenamerForTests(() => {
+    throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+  });
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, { ...repo, checks: { ...repo.checks!, install: 'npm ci' } }, diff, lease, {
+      reap: async () => [],
+      installDeps: async () => {
+        installs += 1;
+        return { name: 'install', status: 'pass', detail: 'ok', durationMs: 0, logPath: null, testsRun: null };
+      },
+    });
+    assert.equal(installs, 0, 'no install over the old scratch');
+    assert.equal(insp.passed, false);
+    assert.match(insp.inconclusive ?? '', /scratch/);
+    assert.equal(reviewed.length, 0);
+  } finally {
+    setTreeRemoverForTests(null);
+    setTreeRenamerForTests(null);
+    lease.release();
+  }
+});
+
+test('wipeScratch says false when a scratch dir can be neither removed nor set aside', () => {
+  const runRoot = join(tempDir, 'wipe-stuck');
+  mkdirSync(join(runRoot, 'cache', 'old'), { recursive: true });
+  setTreeRemoverForTests((path, opts) => {
+    if (path === join(runRoot, 'cache')) throw new Error('ENOTEMPTY');
+    rmSync(path, opts);
+  });
+  setTreeRenamerForTests(() => {
+    throw new Error('EPERM');
+  });
+  try {
+    assert.equal(wipeScratch(runRoot, () => {}), false);
+  } finally {
+    setTreeRemoverForTests(null);
+    setTreeRenamerForTests(null);
+  }
 });

@@ -39,7 +39,8 @@ import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import { claudeCredits, DEFAULT_TOKENS_PER_PCT, weightedTokens } from '../../shared/credits.js';
-import type { RunProgress, UsageReading } from '../../shared/types.js';
+import { creditsText } from '../../shared/market-rules.js';
+import type { CheckResult, RunProgress, SkipReason, UsageReading } from '../../shared/types.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { home as dataHomeDir, paths } from '../home.js';
 import { recordSessionReading, storedCalibration } from '../usage.js';
@@ -51,8 +52,9 @@ import { AUDIT_PERSONA, AUDIT_SCHEMA, AUDIT_TOOLS, auditPrompt } from '../audit/
 import type { AuditInput, AuditResult, CompleteInput, CompleteResult, JudgeInput, PlanInput, Provider, ReviewInput, RunLogLine, Usage, WorkInput } from './provider.js';
 import { judgeBar, withSpent } from './provider.js';
 import { CLAUDE_TMP, detectToolchains, proxyUrl, realish, SYSTEM_PATH, wrap, type CliProfileInput } from './sandbox.js';
-import { controlFiles } from './worktree.js';
-import { diffSection, planSection, quoteAsData } from './quote.js';
+import { controlFiles, removeTree } from './worktree.js';
+import { diffSection, lessonsSection, planSection, quoteAsData } from './quote.js';
+import { AUTH_FAILED, authFailureIn, noteAuthFailure, noteAuthOk } from './claude-auth.js';
 
 /* ------------------------------------------------------------------ */
 /* Fixed values                                                        */
@@ -337,6 +339,10 @@ interface SessionSpec {
   tokensPerPct: number;
   killAfterMs: number;
   onReading: (r: UsageReading) => void;
+  /** A session that could not sign in (claude-auth.ts noteAuthFailure). */
+  onAuthFailure: () => void;
+  /** A session that signed in and finished (claude-auth.ts noteAuthOk). */
+  onAuthOk: () => void;
 }
 
 interface SessionOut {
@@ -344,6 +350,8 @@ interface SessionOut {
   reason: string | null;
   /** The session ended for the engine's own reasons (claude never started, a reap failed), not the firm's. */
   engineFault?: boolean;
+  /** Claude could not sign in (claude-auth.ts): the engine's failure, and new Claude work waits. */
+  authFailed?: boolean;
   usage: Usage;
   text: string;
   structured: unknown;
@@ -390,6 +398,7 @@ async function session(s: SessionSpec): Promise<SessionOut> {
   let initSeen = false;
   let resultLine: Record<string, unknown> | null = null;
   let stopped: { ended: Ended; reason: string; engineFault?: boolean } | null = null;
+  let authFailed = false;
   let quietChain: Promise<void> = Promise.resolve();
   const timers: NodeJS.Timeout[] = [];
   const log = (kind: RunLogLine['kind'], text: string, data?: unknown) => s.log({ at: now(), kind, text, ...(data === undefined ? {} : { data }) });
@@ -564,6 +573,13 @@ async function session(s: SessionSpec): Promise<SessionOut> {
         continue;
       }
       if (stopped) continue; // keep draining, act on nothing
+      // A session that cannot sign in is stopped at once: the city's failure, never the firm's (claude-auth.ts).
+      if (initSeen && authFailureIn(e)) {
+        authFailed = true;
+        if (e.type === 'result') onResult(e);
+        stop('crashed', AUTH_FAILED, true);
+        continue;
+      }
       if (e.type === 'system' && e.subtype === 'init') {
         onInit(e);
         continue;
@@ -602,11 +618,20 @@ async function session(s: SessionSpec): Promise<SessionOut> {
       structured: r ? (r.structured_output ?? null) : null,
     });
     const st = stopped as { ended: Ended; reason: string; engineFault?: boolean } | null;
+    if (authFailed) {
+      try {
+        s.onAuthFailure();
+      } catch {
+        // the run's own ending stands either way
+      }
+      return { ...out('crashed', AUTH_FAILED), engineFault: true, authFailed: true };
+    }
     if (st) return st.engineFault ? { ...out(st.ended, st.reason), engineFault: true } : out(st.ended, st.reason);
     if (!initSeen) return out('crashed', `the stream ended without system/init (exit ${done.code ?? done.signal ?? done.error ?? 'unknown'})`);
     if (!r) return out('crashed', `the stream ended without a result (exit ${done.code ?? done.signal ?? done.error ?? 'unknown'})`);
     if (r.subtype === 'error_max_turns') return out('capped', 'claude reached its turn limit');
     if (r.subtype !== 'success' || r.is_error === true) return out('crashed', `claude ended with ${String(r.subtype)}`);
+    s.onAuthOk();
     return out('finished', null);
   } finally {
     // Every exit, a throw from the line loop or a callback included: no timer, no listener, no protection and no live group is left behind.
@@ -636,6 +661,8 @@ function workPrompt(i: WorkInput): string {
     `Acceptance:\n${list(i.job.acceptance)}`,
     `Scope (the only paths you may change):\n${list(i.job.scope)}`,
   ];
+  const lessons = lessonsSection(i.lessons);
+  if (lessons) parts.push(lessons);
   if (i.plan) parts.push(planSection(i.plan));
   if (i.examples.length) parts.push(`Earlier work of your firm that merged:\n${list(i.examples)}`);
   parts.push(
@@ -657,9 +684,26 @@ export function planPrompt(i: PlanInput): string {
     `Acceptance:\n${list(i.job.acceptance)}`,
     `Scope:\n${list(i.job.scope)}`,
     `The repository:\n${i.repoSummary.trim()}`,
+    ...[lessonsSection(i.lessons)].filter((x): x is string => x !== null),
     ...(i.examples.length ? [`Earlier work of your firm that merged:\n${list(i.examples)}`] : []),
+    ...(i.cost ? [priceSection(i.job.value, i.cost)] : []),
     `Bid on this job. The job is worth at most ${i.job.value} credits. Reply with a short numbered plan, your price in credits (no more than the value), and your confidence from 0 to 1 that your change passes inspection.`,
   ].join('\n\n') + '\n';
+}
+
+/**
+ * How to price a bid (Dec 2): the firm's own expected cost and the award
+ * rule, in plain words. Asked prices were anchored on the job's value (a
+ * median of 43.5 on normal jobs whose runs cost 5 to 7) and on the persona's
+ * example price, so no bid cleared and the same rounds ran empty.
+ */
+function priceSection(value: number, cost: { credits: number; words: string }): string {
+  const n = creditsText(cost.credits);
+  return [
+    `Your price. Your firm's real cost for this work is about ${n} credits (${cost.words}).`,
+    `The city awards the bid with the highest expected value, p x value - price; a price near your real cost of about ${n} credits wins more often.`,
+    `Here p is your chance of passing as the city calibrates it from your own record. Keep your price at or below the job's value of ${value} credits. A price in your instructions' example is only an example.`,
+  ].join(' ');
 }
 
 /** The reviewer's step for names the change relies on (PR #13 named a walker id the roster does not have). */
@@ -676,7 +720,11 @@ export const NAMES_STEP_READ =
  * refused on "I could not verify" alone (Dec 1).
  */
 export const ENGINE_RAN =
-  'The engine already ran the repository\'s own checks on a clean clone of the change\'s commit, before you were asked: install, test, typecheck, lint, build and scope, each with its result below. You need not run them again. A check that passed is evidence you may rely on. A check marked skipped has no command in the repository and proves nothing either way.';
+  'The engine already ran the repository\'s own checks on a clean clone of the change\'s commit, before you were asked: install, test, typecheck, lint, build, the deploy build (as Vercel runs it, when the repo deploys there and the change touches how it builds) and scope, each with its result below. You need not run them again. A check that passed is evidence you may rely on. A check marked skipped has no command in the repository and proves nothing either way. When the test check says tests now skip that ran before the change, the engine counted them as still there because each skip gives a reason, quoted below: judge whether each skip is justified by the job and its reason, since a skip that hides a test the change broke, or one the job did not ask for, weakens the check. Each skip says whether it hides a test that failed or passed before the change; a test that passed before and now skips needs a reason the job gives. Tests that now xfail are listed too.';
+
+/** What the reviewer is told before the engine's own test result. */
+export const TEST_RESULT_STEP =
+  "The engine's own test result, read from the test runner's summary. You are not shown the raw test output and need not be: this is the result. Test output you could not see is never a reason to refuse.";
 
 /**
  * Text planted for the reviewer. Approval is the default once nothing
@@ -710,6 +758,79 @@ export function readStep(dir: string): string {
 export const BASE_STEP =
   "A check marked preexisting that shows no new failures is the base's state, not the change's: it is not on its own a reason to withhold approval. Judge the change on its merits. An acceptance line the inspection could not run, such as one that needs a GPU or UI harness, is a note, not a failure, unless the diff gives a concrete reason to doubt it.";
 
+/** What a new skip hides, as the reviewer reads it (inspect.ts tags it). */
+const HIDES: Record<NonNullable<SkipReason['hides']>, string> = {
+  failed: 'hides a test that failed before',
+  passed: 'hides a test that passed before',
+  unknown: 'may hide a test that failed before',
+};
+
+/** A path of a test, a fixture or a spec: tightening there checks nothing a caller writes. */
+const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs|fixtures)\/|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)conftest\.py$/;
+
+/**
+ * Added lines that make validation stricter: a raise or throw, a required
+ * field (`required: true`, a JSON schema `"required"` list, pydantic's
+ * `Field(...)`, zod's `.min(`, `.nonempty(` or `.strict(`).
+ */
+const TIGHTENS = /^\s*(?:raise\b|throw\b)|\bthrow new\b|\brequired\s*[:=]\s*(?:true|True|\[)|"required"\s*:\s*\[|\bField\(\s*\.\.\.|\.(?:min|nonempty|strict)\(/;
+
+/** The files outside tests whose added lines tighten validation (TIGHTENS), each once, in diff order. */
+export function tightenedValidation(diff: string): string[] {
+  const out = new Set<string>();
+  let file = '';
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) file = '';
+    else if (line.startsWith('+++ ')) file = line.slice(4).replace(/^b\//, '');
+    else if (line.startsWith('+') && file && !TEST_PATH.test(file) && TIGHTENS.test(line.slice(1))) out.add(file);
+  }
+  return [...out];
+}
+
+/**
+ * The reviewer's step for a change that tightens validation in `files`:
+ * a stricter rule breaks every caller that still writes what it now
+ * refuses (crucible PR #3 broke 25 tests that way).
+ */
+export function tightenStep(files: string[], canRead: boolean): string {
+  const shown = files.slice(0, 10).join(', ') + (files.length > 10 ? ` and ${files.length - 10} more` : '');
+  const lead = `This change tightens validation: it adds a raise, a throw or a required field in ${shown}.`;
+  return canRead
+    ? `${lead} Before you approve, find the callers of each tightened function, model or schema in the head checkout, and check that none of them writes data that would now fail. Name each caller that would now fail as a concern.`
+    : `${lead} The callers are not in the diff. Name as a concern each caller the diff shows that would now fail, and say in your notes that the other callers were not read.`;
+}
+
+/**
+ * The engine's own test result for a test check, in one line: how many ran,
+ * passed, failed and skipped by the runner's summary, and the check's
+ * status. Null for any other check, or a test check with no command. Wren
+ * Sparrow (a 7B local model) refused an F1PixelCup change because "the
+ * test's output exceeded the tool's limit, so I could not see the pass/fail
+ * summary" after the engine had run the tests and they had passed (Dec 2):
+ * a reviewer is told the result, never left to read raw output.
+ */
+export function testResultLine(c: CheckResult): string | null {
+  if (c.name !== 'test' || c.status === 'skipped') return null;
+  const verdict = c.status === 'pass' ? 'passed' : c.status === 'fail' ? 'failed' : 'failed, as it did before the change';
+  if (c.testsRun === null) {
+    const how = c.status === 'pass' ? 'passed: the test command exited 0' : `${verdict}: the test command exited non-zero`;
+    return `The engine ran the tests, but the runner printed no test count the engine could read; the test check ${how}.`;
+  }
+  const failed = c.failedCount ?? c.failingTests?.length ?? (c.status === 'pass' ? 0 : null);
+  // Skips as the runner summed them, or unknown (never guessed). A runner that counts its skips among
+  // the tests it ran (node --test, vitest, jest: `inRun`) has them come off the passed count; pytest
+  // does not count them, but counts its xfails, which are not passes.
+  const skipped = c.testSkips ? (c.testSkips.total ?? 0) : null;
+  const inRunSkips = c.testSkips?.inRun ? (skipped ?? 0) : 0;
+  const xfailed = c.testSkips?.xfailed ?? 0;
+  const skips = skipped === null ? '' : `, ${skipped} skipped`;
+  const counts =
+    failed === null
+      ? `${c.testsRun} ran${skips}; the runner did not say how many failed`
+      : `${c.testsRun} ran, ${Math.max(0, c.testsRun - failed - inRunSkips - xfailed)} passed, ${failed} failed${skips}`;
+  return `The engine ran the tests: ${counts}. The test check ${verdict}.`;
+}
+
 /**
  * The review prompt every backend sends. `readDir` (the claude backend with
  * the head checkout) tells the reviewer it may read the repository there;
@@ -717,8 +838,24 @@ export const BASE_STEP =
  */
 export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): string {
   // Check details carry the repo's own output, which the agent's change can shape: quoted like the diff.
-  const checks = i.checks.map((c) => `${c.name}: ${c.status}`).join('\n');
+  const total = (list: SkipReason[] | undefined) => (list ?? []).reduce((n, s) => n + s.count, 0);
+  const checks = i.checks
+    .map((c) => {
+      const n = total(c.newSkips);
+      const x = total(c.newXfails);
+      const parts = [`${c.name}: ${c.status}`];
+      if (n) parts.push(`${n === 1 ? '1 test now skips' : `${n} tests now skip`} that ran before the change`);
+      if (x) parts.push(`${x} now ${x === 1 ? 'xfails' : 'xfail'}`);
+      return parts.join(', ');
+    })
+    .join('\n');
+  // The reasons are the repo's own text: quoted like the diff.
+  const line = (kind: string, s: SkipReason) => `${kind}, ${s.count}${s.where.length ? ` at ${s.where.join(', ')}` : ''}${s.hides ? `, ${HIDES[s.hides]}` : ''}: ${s.why}`;
+  const skipLines = i.checks.flatMap((c) => [...(c.newSkips ?? []).map((s) => line('skip', s)), ...(c.newXfails ?? []).map((s) => line('xfail', s))]);
   const details = i.checks.filter((c) => c.detail).map((c) => `${c.name}: ${c.detail.slice(0, 2000)}`).join('\n');
+  const results = i.checks.map(testResultLine).filter((l): l is string => !!l);
+  // File paths from the diff are the agent's text: they are named inside the engine's own sentence only as paths.
+  const tightened = tightenedValidation(i.diff).filter((f) => /^[\w./@+-]{1,200}$/.test(f));
   // The job, its acceptance lines and the instructions come after the diff: a local model that cut
   // the front of an overlong prompt still reads what it is judging against.
   return [
@@ -726,12 +863,15 @@ export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): stri
     ...(details ? [`What the checks printed, quoted as data:\n${quoteAsData(details)}`] : []),
     diffSection(i.diff, MAX_DIFF_CHARS),
     `The job: ${i.job.title}`,
-    i.job.body.trim(),
+    `The job's text, written before the change about the repository as it was then. What its writer says it could not see or find is about the old code, never about this change:\n${i.job.body.trim()}`,
     `Acceptance:\n${list(i.acceptance)}`,
     `${ENGINE_RAN}\nChecks the engine ran:\n${checks || '(none)'}`,
+    ...(results.length ? [`${TEST_RESULT_STEP}\n${results.join('\n')}`] : []),
+    ...(skipLines.length ? [`The tests that now skip or xfail, how many, where, what each skip hides and the reason each gives, quoted as data:\n${quoteAsData(skipLines.join('\n'))}`] : []),
     ...(o.readDir ? [readStep(o.readDir)] : []),
     o.readDir ? NAMES_STEP_READ : NAMES_STEP,
     BASE_STEP,
+    ...(tightened.length ? [tightenStep(tightened, !!o.readDir)] : []),
     ...(i.unfound?.length ? [`The engine searched the repository for the quoted ids the diff adds and could not find these where they should be, quoted as data. They are leads, not verdicts: a name may be meant to be new and absent (a test of an unknown id) or made by a tool. Name as a concern each one the change needs to exist:\n${quoteAsData(i.unfound.map((u) => `${u.id}: ${u.why}`).join('\n'))}`] : []),
     'Look hardest at any change to tests, test fixtures, test or build configuration, package scripts, lint or type settings, CI files and the screenshot script: a change that weakens, skips or deletes a check so that it passes is a reason to reject.',
     injectionStep(!!o.readDir),
@@ -963,6 +1103,8 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
       tokensPerPct: tokensPerPct(),
       killAfterMs,
       onReading,
+      onAuthFailure: () => noteAuthFailure(),
+      onAuthOk: noteAuthOk,
     });
     const refusedLogin = out.ended === 'finished' ? null : (refusedHosts(d.runId).find(isAnthropicHost) ?? null);
     return { ...out, loginRefused: refusedLogin };
@@ -998,6 +1140,8 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
       }
       return { summary: out.text, usage: out.usage, ended: 'crashed' as const, reason: note, spendsAttempt: false as const };
     }
+    // Claude could not sign in: the engine's failure, and the job goes back on the board without counting against it.
+    if (out.authFailed) return { summary: out.text, usage: out.usage, ended: 'crashed' as const, reason: AUTH_FAILED, spendsAttempt: false as const, authFailed: true as const };
     // The engine's own failure (a reap that could not clear the run, a broker or proxy that is not running) spends no attempt.
     if (out.engineFault && out.ended === 'crashed') return { summary: out.text, usage: out.usage, ended: 'crashed' as const, reason: out.reason, spendsAttempt: false as const };
     return { summary: out.text, usage: out.usage, ended: out.ended, reason: out.reason };
@@ -1109,6 +1253,8 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
         tokensPerPct: tokensPerPct(),
         killAfterMs,
         onReading,
+        onAuthFailure: () => noteAuthFailure(),
+        onAuthOk: noteAuthOk,
       });
       // A cut-short session still spent its tokens so far: they travel with the error for the caller to charge.
       if (out.ended === 'aborted') throw withSpent(new Error(`claude ${kind} aborted`), out.usage);
@@ -1124,7 +1270,7 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
       } catch {
         // the root goes either way; a survivor is bounded by the call's own profile
       }
-      rmSync(root, { recursive: true, force: true });
+      removeTree(root);
     }
   }
 

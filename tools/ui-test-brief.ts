@@ -121,6 +121,74 @@ async function camera(page: Page): Promise<number[]> {
   return page.evaluate(() => (window as unknown as { __palimpsest: { camera(): number[] } }).__palimpsest.camera());
 }
 
+/** The open maintenance fix PR's title: markup in it, which must stand as text. */
+export const FIX_TITLE = 'Stop the <i>deploy</i> loop &amp; pin the store';
+
+interface FixSeed {
+  open: { id: string; repo: string; number: number; url: string } | null;
+  merged: { id: string; repo: string; number: number } | null;
+}
+
+/**
+ * Two fix PRs his maintenance sessions opened, on the first two connected repos: one open, one merged half an
+ * hour ago, read into the engine's cache through a fake list (engine/fix-prs.ts), never through gh.
+ */
+async function seedFixPRs(): Promise<FixSeed> {
+  const { listRepos } = await import('../engine/repos.js');
+  const { pollFixPRs, resetFixPRs } = await import('../engine/fix-prs.js');
+  const repos = listRepos().filter((r) => r.connected && !r.halted).map((r) => r.fullName);
+  if (repos.length < 2) return { open: null, merged: null };
+  const [a, b] = repos;
+  const now = Date.now();
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const urlOf = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
+  const prs = new Map([
+    [a, [{ number: 41, title: FIX_TITLE, url: urlOf(a, 41), headRefName: 'fix/palimpsest-deploy-loop', state: 'OPEN' as const, createdAt: iso(now - 2 * 3_600_000), mergedAt: null, closedAt: null }]],
+    [b, [{ number: 42, title: 'Pin the lockfile', url: urlOf(b, 42), headRefName: 'fix/palimpsest-lockfile', state: 'MERGED' as const, createdAt: iso(now - 3 * 3_600_000), mergedAt: iso(now - 30 * 60_000), closedAt: iso(now - 30 * 60_000) }]],
+  ]);
+  resetFixPRs();
+  // A tick reads a few repos at a time: as many passes as it takes to read every one once.
+  for (let i = 0; i < repos.length; i++) await pollFixPRs(now, { list: async (repo) => prs.get(repo) ?? [] });
+  return { open: { id: `fixpr:${a}#41`, repo: a, number: 41, url: urlOf(a, 41) }, merged: { id: `fixpr:${b}#42`, repo: b, number: 42 } };
+}
+
+/**
+ * The fix PRs in the Brief: the open one waits like a city PR but says it is a maintenance fix, with "Fix" where a
+ * firm would stand, its title as text, Open PR and Diff both links to GitHub; the merged one stands under Handled
+ * today. No key is pressed, so the act-call contract is untouched.
+ */
+async function fixChecks(page: Page, check: Check, brief: Brief, fixes: FixSeed): Promise<void> {
+  if (!fixes.open || !fixes.merged) {
+    check(false, 'two connected repos for the fix PRs');
+    return;
+  }
+  const sheet = page.locator('.sheet.brief');
+  const waiting = sheet.locator('.brief-sec[data-sec="waiting"]');
+  const open = waiting.locator(`.brief-list:not(.brief-handled) .brief-item[data-item="${fixes.open.id}"]`);
+  check((await open.count()) === 1 && (await open.getAttribute('data-kind')) === 'fix', `the open fix PR waits on him (${fixes.open.id})`);
+  const shown = await open.evaluate((li) => ({
+    head: li.querySelector('h3.brief-head')?.textContent ?? '',
+    tags: li.querySelectorAll('h3.brief-head *').length,
+    tag: li.querySelector('.brief-fix-tag')?.textContent ?? '',
+    readouts: [...li.querySelectorAll('.os-readout')].map((r) => (r.textContent ?? '').trim()),
+    pr: li.querySelector<HTMLAnchorElement>('a.brief-act[data-action="open-pr"]')?.href ?? '',
+    diff: li.querySelector<HTMLAnchorElement>('a.brief-act[data-action="diff"]')?.href ?? '',
+  }));
+  check(shown.head === FIX_TITLE && shown.tags === 0, `its title stands as text, markup and all (${shown.head})`);
+  check(shown.tag === 'Maintenance fix', `it is tagged a maintenance fix (${shown.tag})`);
+  check(JSON.stringify(shown.readouts) === JSON.stringify([`#${fixes.open.number}PR`, 'Fix']), `"Fix" stands where a firm would, and nothing asks for a review (${shown.readouts.join(' / ')})`);
+  const firms = (await api<Array<{ name: string }>>(page, '/api/firms')).map((f) => f.name);
+  check(!firms.some((n) => shown.readouts.includes(n)), 'no firm is named on it');
+  check(shown.pr === fixes.open.url && shown.diff === `${fixes.open.url}/files`, `Open PR and Diff lead to the PR on GitHub (${shown.pr}, ${shown.diff})`);
+  const item = itemsOf(brief).find((i) => i.id === fixes.open!.id);
+  check(!!item && item.kind === 'fix' && JSON.stringify(item.actions) === JSON.stringify(['open-pr', 'diff']) && !item.refs.firmId && !item.refs.jobId, 'the engine offers it Open PR and Diff alone, with no firm and no job');
+  const mergedRow = waiting.locator(`.brief-handled .brief-item[data-item="${fixes.merged.id}"]`);
+  const said = ((await mergedRow.locator('.brief-acted').first().textContent().catch(() => '')) ?? '').trim();
+  check((await mergedRow.count()) === 1 && said.startsWith(`Merged by you, PR #${fixes.merged.number}`), `the fix PR he merged stands under Handled today ("${said}")`);
+  const counted = brief.sections.waiting.filter((i) => !i.merged && !i.closed && !(i.acted && ['accept', 'dismiss', 'retry', 'resume', 'audit', 'grant', 'decline', 'revoke'].includes(i.acted.action))).length;
+  check(brief.counts.waiting === counted && counted >= 1, `the waiting count holds the open fix PR (${brief.counts.waiting})`);
+}
+
 /**
  * The brief on the economy: it opens before the city on the day's first
  * open, records that once, and every action works in place, by mouse and
@@ -151,6 +219,9 @@ export async function briefChecks(page: Page, check: Check, shots: string): Prom
       record('milestone.reached', { milestone: ribbon });
       emit('milestone.reached', { milestone: ribbon });
     }
+    // Dec 1: two maintenance fix PRs (fix/palimpsest-*) on the economy's repos, read through a fake list: one open,
+    // with markup in its title, and one he merged half an hour ago. Nothing reaches GitHub.
+    const fixes = await seedFixPRs();
     openDb().prepare("DELETE FROM ledger WHERE kind = 'brief.opened' AND json_extract(json, '$.day') = ?").run(today);
     // Review Focus 5: the first PR waiting for review takes a 240-character title with markup in it, set as text.
     const longPr = briefData(Date.now()).sections.waiting.find((i: BriefItem) => i.kind === 'pr' && i.refs.jobId);
@@ -258,6 +329,14 @@ export async function briefChecks(page: Page, check: Check, shots: string): Prom
       const long = await sheet.locator(`.brief-item[data-item="${longPr.id}"]`).evaluate((r) => ({ head: r.querySelector('h3.brief-head')?.textContent ?? '', tags: r.querySelectorAll('b').length }));
       check(long.head.includes('<b>') && long.head.includes('&amp;') && long.tags === 0, `a title with markup in it stands as text, no <b> element made (${long.head.slice(0, 50)})`);
     }
+    // A city PR he merged on GitHub (Dec 1): out of what waits, settled under Handled today, saying so.
+    const mergedPr = itemsOf(brief).find((i) => i.kind === 'pr' && i.merged);
+    if (mergedPr) {
+      const handledRow = await sheet.locator(`.brief-sec[data-sec="waiting"] .brief-handled .brief-item[data-item="${mergedPr.id}"]`).count();
+      const said = ((await sheet.locator(`.brief-item[data-item="${mergedPr.id}"] .brief-acted`).first().textContent()) ?? '').trim();
+      check(handledRow === 1 && said.startsWith(`Merged by you, PR #${mergedPr.merged!.pr}`), `a PR he merged stands under Handled today (${handledRow ? 'there' : 'not there'}, "${said}")`);
+    } else console.log('info  no PR merged by him in this brief');
+    await fixChecks(page, check, brief, fixes);
     // A proposal's pin names what posting it would cost, the sum on its Post key (ruling: the cost, not the tier):
     // aimed at, its row puts the lock on its tower, and the lock's tag carries the pin's figure.
     const post = sheet.locator('.brief-sec[data-sec="waiting"] .brief-list:not(.brief-handled) .brief-item[data-kind="proposal"]:has(.brief-act[data-action="accept"])').first();

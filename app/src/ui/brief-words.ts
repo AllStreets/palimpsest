@@ -88,7 +88,7 @@ const shortRepo = (repo: string): string => cleanText(repo.split('/').pop() ?? r
  * none; a recommendation to audit is about the repo, not when it connected.
  */
 export function briefMeta(item: BriefItem, now: number = Date.now()): { where: string; when: string } {
-  if (item.kind === 'usage' || item.kind === 'stale' || item.kind === 'tour') return { where: '', when: '' };
+  if (item.kind === 'usage' || item.kind === 'stale' || item.kind === 'signin' || item.kind === 'tour') return { where: '', when: '' };
   if (item.kind === 'audit-due') return { where: item.repo ? shortRepo(item.repo) : '', when: '' };
   const at = Date.parse(item.at);
   return { where: item.repo ? shortRepo(item.repo) : 'the city', when: Number.isFinite(at) ? `${dayWords(at, localDay(now))}${clock(at)}` : '' };
@@ -98,6 +98,12 @@ export function briefMeta(item: BriefItem, now: number = Date.now()): { where: s
 
 /** A count or a percent as a figure, or null when it is no number. */
 const num = (n: number | null | undefined): string | null => (typeof n === 'number' && Number.isFinite(n) ? String(Math.round(n)) : null);
+
+/** What a maintenance fix PR's row shows in place of a firm. */
+export const FIX_LABEL = 'Fix';
+
+/** The tag over a maintenance fix PR's headline, so it never reads as a firm's work. */
+export const FIX_TAG = 'Maintenance fix';
 
 /** The firm on the row, by name, quiet: the firm is who, not state. */
 function firmOut(item: BriefItem, names: Names): Readout[] {
@@ -126,7 +132,16 @@ export function itemReadouts(item: BriefItem, names: Names): Readout[] {
     case 'pr': {
       const n = f?.kind === 'pr' ? num(f.pr) : null;
       if (n) out.push({ v: `#${n}`, k: 'PR' });
-      out.push(...firmOut(item, names), { v: 'review', tone: 'warn' });
+      out.push(...firmOut(item, names), item.merged ? { v: 'merged', tone: 'ok' } : { v: 'review', tone: 'warn' });
+      break;
+    }
+    case 'fix': {
+      // A maintenance fix PR, no firm's work: "Fix" stands where the firm would, and nothing asks for a review.
+      const n = f?.kind === 'pr' ? num(f.pr) : null;
+      if (n) out.push({ v: `#${n}`, k: 'PR' });
+      if (item.merged) out.push({ v: FIX_LABEL, tone: 'quiet' }, { v: 'merged', tone: 'ok' });
+      else if (item.closed) out.push({ v: FIX_LABEL, tone: 'quiet' }, { v: 'closed', tone: 'quiet' });
+      else out.push({ v: FIX_LABEL, tone: 'warn' });
       break;
     }
     case 'failed': {
@@ -226,10 +241,12 @@ const TONE: Partial<Record<BriefItemKind, Tone | 'ask' | 'grant'>> = {
   halt: 'fail',
   revert: 'fail',
   pr: 'warn',
+  fix: 'warn',
   proposal: 'ask',
   'audit-due': 'warn',
   usage: 'warn',
   stale: 'warn',
+  signin: 'fail',
   autonomy: 'grant',
 };
 
@@ -301,6 +318,16 @@ export function itemSentence(item: BriefItem, names: Names): string {
  * set, when given.
  */
 export function actedLine(item: BriefItem, capPct?: number | null): string {
+  // A city PR (or a maintenance fix PR) he merged on GitHub says so, whatever he looked at on the row before it merged.
+  if (item.merged) {
+    const at = clock(Date.parse(item.merged.at));
+    return `Merged by you, PR #${item.merged.pr}${at ? ` ${at}` : ''}`;
+  }
+  // A fix PR closed on GitHub without a merge.
+  if (item.closed) {
+    const at = clock(Date.parse(item.closed.at));
+    return `Closed, PR #${item.closed.pr}${at ? ` ${at}` : ''}`;
+  }
   const a = item.acted;
   if (!a) return '';
   const at = clock(Date.parse(a.at));
@@ -419,7 +446,7 @@ export function grantState(g: Grant, now: number = Date.now()): string {
     case 'granted':
       return `granted ${dayMonth(at)}, ${actedSince(g)} since`;
     case 'suspended': {
-      if (!g.reason) return 'suspended by the school';
+      if (!g.reason) return 'suspended by the Institute';
       if (g.reason.trim() === UNDO_REASON) return `suspended: ${g.kind.startsWith('propose:') ? 'you undid an accepted proposal' : 'you undid a merge it made'}`;
       return `suspended: ${lowerFirst(sayKinds(cleanText(g.reason, 400)).replace(/\.$/, ''))}`;
     }

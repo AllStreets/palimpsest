@@ -1,6 +1,7 @@
 /**
  * The district page's words (Task 40), kept apart from its DOM so they can be
- * tested: where a check came from, and which screenshot routes it accepts.
+ * tested: where a check came from, which screenshot routes it accepts, and
+ * the lessons the repo taught the city.
  * Since stage 5 Task 17, the page's figures, its push mode and protected main,
  * its checks' cap, its halt, its jobs' groups and its tower's ticks too.
  */
@@ -148,7 +149,7 @@ export function jobGroups(jobs: Job[]): Array<{ key: 'you' | 'live' | 'done'; na
 
 /** A job's row as figures: its state, its tier, its worth and where it came from. */
 export function jobReadouts(j: Job): Readout[] {
-  const from = j.issue !== null && j.issue !== undefined ? `#${j.issue}` : j.source === 'harness' ? 'harness' : j.source === 'proposal' ? 'audit' : '';
+  const from = j.issue !== null && j.issue !== undefined ? `#${j.issue}` : j.source === 'harness' ? 'harness' : j.source === 'proposal' ? 'audit' : j.source === 'deploy-fix' ? 'deploy fix' : j.source === 'dependency' ? 'Dependabot' : '';
   return [ro(JOB_WORDS[j.status] ?? j.status, JOB_TONE[j.status]), ro(j.tier), { v: money(j.value), k: 'cr' }, ...(from ? [ro(from)] : [])];
 }
 
@@ -177,4 +178,18 @@ export function towerTicks(floors: Floor[], max: number): TowerTick[] {
 /** The stream behind the list: the repo's short name, then its figures. */
 export function districtStream(r: Repo, floors: number | null, now: number = Date.now()): string[] {
   return [cleanText(r.fullName.split('/')[1] ?? r.fullName, 60), ...districtReadouts(r, floors, now).map((x) => x.v)].filter((w) => /\w/.test(w)).slice(0, 24);
+}
+
+/** The lessons section's title. */
+export const LESSONS_TITLE = 'Lessons';
+
+/** What the lessons section says under its title: where they come from and who reads them. */
+export const LESSONS_NOTE = 'What this repo taught the city. Every plan and every run on it reads these.';
+
+/** The repo's lessons as plain lines, oldest first, each ending in a full stop; empty when it has none. */
+export function lessonLines(r: Pick<Repo, 'lessons'>): string[] {
+  return (r.lessons ?? [])
+    .map((l) => String(l?.text ?? '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .map((t) => (/[.!?]$/.test(t) ? t : `${t}.`));
 }

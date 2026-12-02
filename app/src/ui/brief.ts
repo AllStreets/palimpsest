@@ -25,7 +25,7 @@ import { evidenceRef, tierPicker, verdictOf } from './audit';
 import { leadOf, VERDICT_MEANING } from './audit-words';
 import { cleanText } from './board';
 import { EFFECT } from './brief-actions';
-import { actedLine, actionLabel, briefMeta, briefTitle, capBounds, emptyMorning, grantState, HANDLED_HEAD, headFigures, itemReadouts, itemSentence, keyAria, keySum, kindWords, pinToneOf, sinceLine, streamWords, toneOf, usageLine, waitingGroups, weightOf } from './brief-words';
+import { actedLine, actionLabel, briefMeta, FIX_TAG, briefTitle, capBounds, emptyMorning, grantState, HANDLED_HEAD, headFigures, itemReadouts, itemSentence, keyAria, keySum, kindWords, pinToneOf, sinceLine, streamWords, toneOf, usageLine, waitingGroups, weightOf } from './brief-words';
 import { agreementLine } from './school-words';
 import { WORK_KINDS } from '../../../shared/school-rules';
 import { el, textButton } from './controls';
@@ -69,7 +69,7 @@ const SECTIONS: Array<[keyof Brief['sections'], string]> = [
   ['city', 'In the city'],
 ];
 /** The engine events after which the brief is read again: anything that moves an item or adds one. */
-const READ_ON = /^(brief\.action|job\.(changed|proposed|posted)|audit\.(ended|started)|milestone\.reached|repo\.(halted|resumed|connected|disconnected)|run\.ended|merge\.(detected|reverted)|report\.written|autonomy\.(asked|granted|declined|suspended|revoked|acted))$/;
+const READ_ON = /^(brief\.(action|fixprs)|job\.(changed|proposed|posted)|audit\.(ended|started)|milestone\.reached|repo\.(halted|resumed|connected|disconnected)|run\.ended|merge\.(detected|reverted)|report\.written|autonomy\.(asked|granted|declined|suspended|revoked|acted))$/;
 /** The words for a week with fewer than two things to walk through. */
 export const NO_TOUR = 'Not enough happened this week for a walk through it.';
 
@@ -412,6 +412,15 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
       link.setAttribute('aria-label', `${keyAria(item, a, head)}, on GitHub`);
       return weighKey(link, weightOf(a), keySum(item, a) ?? undefined);
     }
+    // A maintenance fix PR has no run: its Diff is the PR's own files on GitHub, a link like Open PR.
+    if (effect === 'diff' && item.kind === 'fix') {
+      if (!isGithub(item.refs.prUrl)) return null;
+      const link = externalLink(el('a', 'brief-act'), `${item.refs.prUrl}/files`, () => look(item, 'diff'));
+      link.append(words);
+      link.dataset.action = a;
+      link.setAttribute('aria-label', `${keyAria(item, a, head)}, on GitHub`);
+      return weighKey(link, weightOf(a), keySum(item, a) ?? undefined);
+    }
     if (effect === 'diff' && !item.refs.runId) return null;
     const b = el('button', 'brief-act');
     b.type = 'button';
@@ -571,11 +580,14 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
     const ask = item.kind === 'autonomy' && item.actions.includes('grant');
     // Only an open ask is raised in red; an answered one (granted, declined) is an ordinary row.
     li.classList.toggle('is-ask', ask);
-    if (where || when || ask) {
+    // A maintenance fix PR says what it is over its headline: never a firm's work.
+    const fix = item.kind === 'fix';
+    if (where || when || ask || fix) {
       const meta = el('p', 'brief-meta os-figs');
       if (where) meta.append(el('span', 'brief-where', where));
       if (when) meta.append(el('span', 'brief-when', when));
       if (ask) meta.append(el('span', 'brief-grant-tag', 'Grant'));
+      if (fix) meta.append(el('span', 'brief-fix-tag', FIX_TAG));
       li.append(meta);
     }
     li.append(el('h3', 'brief-head', headOf(item)));

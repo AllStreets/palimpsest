@@ -129,7 +129,8 @@ function clamp01(x: number): number {
  * with no plan call and pays nothing for it; its calibrated pass probability
  * and EV are worked out fresh each round. It is the job's repo, title, body,
  * scope, acceptance, tier and value, the repo summary, and the agent's model,
- * persona, instructions, workflow and how many firm examples it reads. If the
+ * persona, instructions, workflow and how many firm examples it reads, and
+ * the repo's lessons when it has any (a new lesson buys a new plan). If the
  * budget holds its model, a kept plan sits out as a fresh one would. His edit of the job or the school
  * changing the agent buys a new plan. The firm's merged examples are left
  * out, so one merge elsewhere does not buy every open job a new plan.
@@ -138,8 +139,11 @@ export function planInput(
   job: Pick<Job, 'repo' | 'title' | 'body' | 'scope' | 'acceptance' | 'tier' | 'value'>,
   agent: Pick<Agent, 'model' | 'persona' | 'instructions' | 'workflow' | 'memory'>,
   repoSummary: string,
+  lessons: readonly string[] = [],
 ): string {
-  return JSON.stringify([job.repo, job.title, job.body, job.scope, job.acceptance, job.tier, job.value, repoSummary, agent.model, agent.persona, agent.instructions ?? null, agent.workflow, agent.memory?.examples ?? 0]);
+  const read = [job.repo, job.title, job.body, job.scope, job.acceptance, job.tier, job.value, repoSummary, agent.model, agent.persona, agent.instructions ?? null, agent.workflow, agent.memory?.examples ?? 0];
+  // The repo's lessons only when it has any, so a plan kept on a repo with none still matches.
+  return JSON.stringify(lessons.length ? [...read, [...lessons]] : read);
 }
 
 /** The calibrated pass probability: stated confidence discounted by the bidding agent's overclaim. */
@@ -206,6 +210,63 @@ export function shadeCheck(p: number, value: number, asked: number, cost: () => 
   if (asked - reach > tidy(SHADE_MAX_CUT * asked)) return { kind: 'cut', reach };
   if (reach < cost()) return { kind: 'cost', reach };
   return { kind: 'shaded', price: reach };
+}
+
+/**
+ * The counteroffer (Dec 2): the least pass probability a bidder must have to
+ * be offered a price when no bid is worth its own. The same bar as shading:
+ * the city does not buy work more likely to fail than pass, however cheap.
+ */
+export const COUNTER_MIN_P = SHADE_MIN_P;
+
+/** The counteroffer's record guard (Dec 2): how many finished runs on the tier an agent needs before its own pass rate there can keep it from an offer. */
+export const COUNTER_MIN_RUNS = 3;
+/** The least Laplace-smoothed pass rate on the tier, (merges + 1) / (runs + 2), an agent with COUNTER_MIN_RUNS or more needs to be offered a price. */
+export const COUNTER_MIN_RECORD = 0.4;
+
+/** An agent's pass rate on a tier, Laplace-smoothed: (merges + 1) / (runs + 2). */
+export function smoothedPassRate(merges: number, runs: number): number {
+  return tidy((merges + 1) / (runs + 2));
+}
+
+/**
+ * Whether an agent's own record on the job's tier lets the city make it a
+ * counteroffer (Dec 2): with fewer than COUNTER_MIN_RUNS finished runs there
+ * it is not judged by its record (the chance bar alone holds); with more, its
+ * smoothed pass rate must be at least COUNTER_MIN_RECORD. Wren at 0 merged of
+ * 3 is at 0.2 and is not offered; Oskar at 1 of 3 is at 0.4 and is.
+ */
+export function counterRecordOk(merges: number, runs: number): boolean {
+  return runs < COUNTER_MIN_RUNS || smoothedPassRate(merges, runs) >= COUNTER_MIN_RECORD;
+}
+
+/** What became of a counteroffer to one bid (Dec 2): `accepted` or `declined` at `price` against the firm's `cost`; else why none was made. */
+export type CounterOffer =
+  | { kind: 'positive' }
+  | { kind: 'hopeless' }
+  | { kind: 'chance' }
+  | { kind: 'declined'; price: number; cost: number }
+  | { kind: 'accepted'; price: number; cost: number };
+
+/**
+ * The counteroffer (Dec 2). When a round ends with no bid worth its asked
+ * price, even after shading, the city offers a bidder the largest whole price
+ * that keeps SHADE_MARGIN of expected value at its chance `p` (the same reach
+ * as shadeCheck, with no limit on the cut). None is made to a bid already
+ * above zero (`positive`), one whose reach is under 1 (`hopeless`), or one
+ * under COUNTER_MIN_P (`chance`; its cost is not read). The firm answers by a
+ * fixed rule, with no model call: it takes the offer when it covers `cost()`,
+ * its expected cost for the work, and declines it otherwise. So the city's
+ * expected value at the agreed price is above zero, and the firm is never
+ * paid below its cost.
+ */
+export function counterOffer(p: number, value: number, asked: number, cost: () => number): CounterOffer {
+  if (expectedValue(p, value, asked) > 0) return { kind: 'positive' };
+  const reach = Math.floor(tidy(p * value - SHADE_MARGIN));
+  if (!Number.isFinite(reach) || reach < 1 || reach >= asked) return { kind: 'hopeless' };
+  if (p < COUNTER_MIN_P) return { kind: 'chance' };
+  const c = cost();
+  return reach >= c ? { kind: 'accepted', price: reach, cost: c } : { kind: 'declined', price: reach, cost: c };
 }
 
 /** The price a bid is shaded to at the award, or null when it is not shaded (shadeCheck). */

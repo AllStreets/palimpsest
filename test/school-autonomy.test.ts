@@ -42,6 +42,9 @@ let prStates: Map<number, { state: string; headRefOid: string | null }>;
 /** What happens in the world while gh answers `pr view` (the recheck tests). */
 let whileGh: (() => void) | null = null;
 
+/** GitHub's check runs on the PR head, as `--jq` prints them. */
+let ciRuns = '';
+
 const fakeGh: Runner = async (cmd, args, opts) => {
   if (cmd === 'gh') {
     if (args[0] === 'pr' && args[1] === 'view') {
@@ -49,6 +52,8 @@ const fakeGh: Runner = async (cmd, args, opts) => {
       const s = prStates.get(Number(args[2])) ?? { state: 'OPEN', headRefOid: HEAD };
       return { stdout: JSON.stringify({ ...s, mergedAt: null, mergeCommit: null, closedAt: null, baseRefName: 'main' }), stderr: '', code: 0 };
     }
+    if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/check-runs/.test(args[1] ?? '')) return { stdout: ciRuns, stderr: '', code: 0 };
+    if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/status$/.test(args[1] ?? '')) return { stdout: '', stderr: '', code: 0 };
     return { stdout: '', stderr: `unexpected gh ${args.join(' ')}`, code: 1 };
   }
   return realRunner(cmd, args, opts);
@@ -58,6 +63,7 @@ beforeEach(() => {
   setUp('school-autonomy');
   clock = T0;
   prStates = new Map();
+  ciRuns = '';
   whileGh = null;
   setRunner(fakeGh);
   putRepo(FULL);
@@ -271,7 +277,7 @@ test('the school tick asks, and not when the school is off', async () => {
     openDb().exec('DELETE FROM grants');
     school(false);
     const off = await s.tick(clock);
-    assert.equal(off.reason, 'the school is off');
+    assert.equal(off.reason, 'the Institute is off');
     assert.deepEqual(off.asked, []);
     assert.equal(grantOf('propose:readme-gap', FULL), null);
   } finally {
@@ -395,7 +401,7 @@ test('mayAct refuses with the school off, Beagle even with a grant row written b
   granted('propose:readme-gap');
   const j = proposal('p');
   school(false);
-  await refused('propose:readme-gap', FULL, j.id, 'The school is off.');
+  await refused('propose:readme-gap', FULL, j.id, 'The Institute is off.');
   school(true);
   const at = new Date(clock).toISOString();
   openDb()
@@ -502,7 +508,7 @@ test('mayAct refuses with the master missing, untrusted or old, no prediction, 0
   school(false);
   const a = proposal('abstain');
   school(true);
-  await refused('propose:readme-gap', FULL, a.id, 'The master abstained on propose:readme-gap:job-abstain: the school is off.');
+  await refused('propose:readme-gap', FULL, a.id, 'The master abstained on propose:readme-gap:job-abstain: the Institute is off.');
   // 0.89
   installNet(constant('master', 6, 0.89), { at: new Date(clock).toISOString() });
   const low = proposal('low');
@@ -575,7 +581,7 @@ test('mayAct reads the switch, the stop file and the grant again after the last 
   await refused('merge:normal', FULL, a.job.id, 'The grant for merge:normal on acme/widgets was revoked by you.');
   grant('merge:normal', FULL, clock, { fromSettings: true });
   whileGh = () => school(false);
-  await refused('merge:normal', FULL, a.job.id, 'The school is off.');
+  await refused('merge:normal', FULL, a.job.id, 'The Institute is off.');
   school(true);
   whileGh = () => patchRepo(FULL, { market: false });
   await refused('merge:normal', FULL, a.job.id, 'The market on acme/widgets is off.');

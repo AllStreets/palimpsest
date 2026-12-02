@@ -231,7 +231,7 @@ function contextProblem(runRoot: string, dir: string, side: 'head' | 'base' = 'h
   const root = realish(runRoot);
   if (dirname(root).toLowerCase() !== runs.toLowerCase()) return 'the run context is not a run root';
   const d = realish(dir);
-  if (dirname(d) !== root || !['repo', 'ship', 'base'].includes(basename(d))) return 'the run context names no clone of this run';
+  if (dirname(d) !== root || !['repo', 'ship', 'deploy', 'base'].includes(basename(d))) return 'the run context names no clone of this run';
   // Each side runs only in its own clones: the base side in the base clone, the head side never there.
   if ((side === 'base') !== (basename(d) === 'base')) return `the ${side} side does not run in the ${basename(d)} clone`;
   if (!existsSync(d)) return 'the run directory does not exist';
@@ -470,6 +470,14 @@ export interface BrokerContext {
 
 export interface Broker {
   port: number;
+  /**
+   * Stops every command still running for the agent (one it started before
+   * its pass was capped or ended) and resolves once each has returned, its
+   * process group killed and reaped. Resolves to how many it stopped. The
+   * broker keeps serving: a later pass may run commands again.
+   */
+  stopCommands(): Promise<number>;
+  /** Stops the commands (stopCommands), then closes the server. */
   close(): Promise<void>;
 }
 
@@ -511,6 +519,8 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
 
   const note = (text: string) => ctx.log({ at: now(), kind: 'refused', text: `broker: ${text}` });
   let inFlight = 0;
+  // Each command in flight, with its own stop: the run's signal ends them all with the run, this ends them with a pass.
+  const running = new Set<{ stop: AbortController; done: Promise<unknown> }>();
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     if (req.headers.origin !== undefined) {
@@ -564,14 +574,17 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
         return;
       }
       inFlight += 1;
-      execTool({
+      const stop = new AbortController();
+      const entry = { stop, done: Promise.resolve() as Promise<unknown> };
+      running.add(entry);
+      entry.done = execTool({
         runId,
         runRoot: ctx.runRoot,
         dir: ctx.dir,
         command: body.command,
         timeoutMs,
         stage: ctx.stage?.() ?? 'working',
-        signal: ctx.signal,
+        signal: AbortSignal.any([ctx.signal, stop.signal]),
         log: ctx.log,
         ...(ctx.allowedCommands ? { allowedCommands: ctx.allowedCommands } : {}),
       })
@@ -579,8 +592,12 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
           (r) => send(res, 200, r),
           (err: unknown) => send(res, 500, { error: err instanceof Error ? err.message : String(err) }),
         )
+        .catch(() => {
+          // The caller is gone (its pass ended): the reply has nowhere to go.
+        })
         .finally(() => {
           inFlight -= 1;
+          running.delete(entry);
         });
     });
   });
@@ -594,9 +611,24 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
   writeFileSync(join(ctl, 'broker.json'), JSON.stringify({ port }) + '\n');
   registerRunPorts(runId, [port]);
 
+  const stopCommands = async (): Promise<number> => {
+    // A request accepted while the stopped ones wind down is stopped too: the loop ends only once none is left.
+    let stopped = 0;
+    while (running.size) {
+      const now = [...running];
+      for (const e of now) e.stop.abort(new Error('the agent\'s pass ended'));
+      await Promise.allSettled(now.map((e) => e.done));
+      stopped += now.length;
+    }
+    return stopped;
+  };
+
   return {
     port,
+    stopCommands,
     async close() {
+      // Nothing the agent started outlives the broker: each command returns with its process group reaped first.
+      await stopCommands();
       unregisterRunPorts(runId, [port]);
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));

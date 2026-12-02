@@ -290,7 +290,7 @@ async function districtShell(page: Page, check: Check, shots: string): Promise<v
       panel: root.classList.contains('os-panel') && root.classList.contains('os-page'),
       trail: (root.querySelector('.os-trail')?.textContent ?? '').replace(/\s+/g, ''),
       faces,
-      weights: [...root.querySelectorAll<HTMLElement>('.district-switches [role="switch"]')].map((b) => `${[...b.classList].find((c) => ['connect', 'market', 'push'].includes(c))}=${b.dataset.weight}`).join(','),
+      weights: [...root.querySelectorAll<HTMLElement>('.district-switches [role="switch"]')].map((b) => `${[...b.classList].find((c) => ['connect', 'market', 'push', 'deps'].includes(c))}=${b.dataset.weight}`).join(','),
       pushInk: push ? getComputedStyle(push.querySelector('.os-switch-word')!).color : '',
       column: new Set(sws).size,
       ticks: root.querySelectorAll('.rp-tower .rp-floor').length,
@@ -300,7 +300,7 @@ async function districtShell(page: Page, check: Check, shots: string): Promise<v
   const city = await api<Array<{ repo: string; tower: { floors: unknown[] } }>>(page, '/api/city');
   const floors = city.find((d) => d.repo === harbor)?.tower.floors.length ?? 0;
   check(shell.panel && /^Repos\/harbor-ledger$/.test(shell.trail) && shell.faces.length === 0, `the district page is on the page shell, its trail back to Repos, no old face left (${JSON.stringify({ ...shell, faces: shell.faces.slice(0, 4) })})`);
-  check(shell.weights === 'connect=decide,market=decide,push=grant' && shell.column === 1, `its switches stand in one column, Push mode the grant (${shell.weights}; ${shell.column} column)`);
+  check(shell.weights === 'connect=decide,market=decide,push=grant,deps=decide' && shell.column === 1, `its switches stand in one column, Push mode the grant, Dependabot a decision (${shell.weights}; ${shell.column} column)`);
   check(!GRANT_RED.test(shell.pushInk), `push mode off is not red (${shell.pushInk})`);
   check(shell.ticks === Math.min(floors, 160) && floors > 0, `the tower runs down the page's edge, a tick a floor (${shell.ticks} of ${floors})`);
   check(/2\.5 times/.test(shell.cap), `the checks say their cap is sized from the baseline (${shell.cap})`);
@@ -625,7 +625,7 @@ async function settingsSteps(
   {
     // MLX says where the school's graduates stand (Phase 4 Task 32), never that it arrives later.
     const mlx = ((await sheet.locator('.prov[data-provider="mlx"]').textContent()) ?? '').trim();
-    check(/(graduates? of the school runs? on it|No graduate yet|Off while the school is off)/.test(mlx) && !/arrive/i.test(mlx), `MLX says where the school's graduates stand (${mlx.slice(0, 120)})`);
+    check(/(graduates? of the Institute runs? on it|No graduate yet|Off while the Institute is off)/.test(mlx) && !/arrive/i.test(mlx), `MLX says where the school's graduates stand (${mlx.slice(0, 120)})`);
   }
   const apiProv = sheet.locator('.prov[data-provider="anthropic-api"]');
   check(((await apiProv.locator('.prov-line').textContent()) ?? '').trim() === "Spends your API key's dollars, not your Claude plan.", 'the API key says whose dollars it spends');

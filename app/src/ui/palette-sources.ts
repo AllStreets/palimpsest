@@ -13,6 +13,7 @@ import { cleanText, money } from './board.js';
 import { subjectKey } from './os/subject.js';
 import { plural } from './controls.js';
 import type { PaletteEntry } from './palette-rank.js';
+import { briefHandled } from '../../../shared/brief-rules.js';
 import { fixed, KIND_LABEL, NET_LABEL, signed, STATUS_WORD } from './school-words.js';
 
 /** The reads the sources make: the client's, so a test can stand in for the engine. */
@@ -77,7 +78,7 @@ function repoState(r: Repo, d: District | undefined): string {
 const GRANT_STATE: Record<Grant['state'], string> = {
   asked: 'Asked, waiting on you',
   granted: 'Granted',
-  suspended: 'Suspended by the school',
+  suspended: 'Suspended by the Institute',
   revoked: 'Revoked',
   declined: 'Declined',
 };
@@ -108,11 +109,11 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
     label: 'Page',
     stale: () => false,
     async read() {
-      const pages: PaletteEntry[] = SCREENS.map((s) => ({ key: `screen:${s.route}`, kind: 'screen', name: s.name, state: '', go: () => ways.navigate(s.route) }));
+      const pages: PaletteEntry[] = SCREENS.map((s) => ({ key: `screen:${s.route}`, kind: 'screen', name: s.route === 'school' ? 'Institute for Machine Judgment' : s.name, state: '', ...(s.route === 'school' ? { keys: ['school', 'institute', 'IMJ'] } : {}), go: () => ways.navigate(s.route) }));
       // The master is a net, read live by the nets' source; the other sections are pages of the school.
       for (const section of SCHOOL_SECTIONS) {
         if (section === 'master') continue;
-        pages.push({ key: `screen:school/${section}`, kind: 'screen', name: cap(section), state: 'In the school', keys: ['school'], go: () => ways.navigate('school', section) });
+        pages.push({ key: `screen:school/${section}`, kind: 'screen', name: cap(section), state: 'In the Institute', keys: ['school', 'institute', 'IMJ'], go: () => ways.navigate('school', section) });
       }
       return pages;
     },
@@ -318,10 +319,11 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
     kind: 'brief',
     mark: 'BR',
     label: 'Brief',
-    stale: startsWithAny(['brief.', 'job.changed', 'inspection.done', 'engine.reconnected']),
+    stale: startsWithAny(['brief.', 'job.changed', 'inspection.done', 'merge.detected', 'engine.reconnected']),
     async read() {
       const b: Brief = await api.brief();
-      return b.sections.waiting.map((item): PaletteEntry => ({
+      // Only what still waits: a row he settled (posted, dismissed...) or a PR he merged is Handled today, not waiting.
+      return b.sections.waiting.filter((item) => !briefHandled(item)).map((item): PaletteEntry => ({
         key: `brief:${item.id}`,
         kind: 'brief',
         name: cleanText(item.title, 120) || 'An item of the brief',

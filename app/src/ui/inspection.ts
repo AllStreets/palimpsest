@@ -31,7 +31,7 @@ export interface InspectionPageOptions {
 }
 
 /** The order the guild runs its checks in. */
-const ORDER = ['install', 'test', 'typecheck', 'lint', 'build', 'scope', 'review', 'design'];
+const ORDER = ['install', 'test', 'typecheck', 'lint', 'build', 'deploy', 'ci', 'scope', 'review', 'design'];
 
 /** A link to another page, dressed as a look key. */
 function lookLink(cls: string, label: string, route: Parameters<typeof placeHref>[0], id: string): HTMLAnchorElement {
@@ -162,7 +162,7 @@ export function createInspectionPage(parent: HTMLElement, opts: InspectionPageOp
     const more = !!c.log || (c.name !== 'review' && full.replace(/\s+/g, ' ') !== first);
     if (more) {
       const k = osKey(c.log ? RUN_WORDS.readLog : 'Read it all', 'look', () => openLog(c), { className: 'check-log-btn' });
-      k.dataset.focus = `log:${c.name}`;
+      k.dataset.focus = `log:${c.name}${c.ciStep ? `:${c.ciStep.id}` : ''}`;
       k.setAttribute('aria-label', `Read the ${words.name.toLowerCase()} ${c.log ? 'log' : 'detail'}`);
       inst.append(k);
     }
@@ -170,7 +170,8 @@ export function createInspectionPage(parent: HTMLElement, opts: InspectionPageOp
       cls: `check-row s-${c.status}`,
       data: { check: c.name },
       meta: [statusMark(c.status)],
-      title: words.name,
+      // A CI check names the step of the repo's own CI it ran; a repo may have several.
+      title: c.name === 'ci' && c.ciStep ? `${words.name}: ${cleanText(c.ciStep.tool, 40)} (${cleanText(c.ciStep.workflow, 80)})` : words.name,
       reads: checkReadouts(c),
       inst,
       why: words.what ? [para('ip-what', words.what)] : [],
@@ -194,7 +195,7 @@ export function createInspectionPage(parent: HTMLElement, opts: InspectionPageOp
     const who = i.reviewerAgentId ? `${names.agent(i.reviewerAgentId)} of ${names.firm(i.reviewerFirmId ?? '')}` : '';
     const lead: Array<Node | null> = [];
     if (!c) {
-      const failedCheck = i.checks.some((x) => ['install', 'test', 'typecheck', 'lint', 'build'].includes(x.name) && x.status === 'fail');
+      const failedCheck = i.checks.some((x) => ['install', 'test', 'typecheck', 'lint', 'build', 'deploy', 'ci'].includes(x.name) && x.status === 'fail');
       lead.push(empty(failedCheck ? 'No review: a check had already failed, so no reviewer’s time was spent on it.' : 'No review was made.'));
     } else {
       const rw = reviewerWords(i);
@@ -214,6 +215,25 @@ export function createInspectionPage(parent: HTMLElement, opts: InspectionPageOp
         lead.push(ol);
       }
       if (!notes && !concerns.length) lead.push(el('pre', 'check-detail-full insp-prose', cleanLog(redactLog(c.detail ?? '')) || 'No notes.'));
+      // A local refusal that went to a Claude reviewer for a second opinion (review.ts): both verdicts, the Claude one deciding.
+      const so = c.secondOpinion;
+      if (so) {
+        const firstWho = `${cleanText(so.first.name, 80) || 'The first reviewer'} on ${cleanText(so.first.model, 60)}`;
+        const firstSaid = so.first.unseen ? 'could not see a check’s output, so it gave no verdict on the change' : so.first.approve ? 'approved it' : 'refused it';
+        const second = so.claude
+          ? `${cleanText(so.claude.name, 80) || 'A Claude reviewer'} on ${cleanText(so.claude.model, 60)} was asked for a second opinion and ${so.claude.approve ? 'approved it' : 'asked for changes'}; its verdict decides.`
+          : `No Claude second opinion could be had${so.why ? `: ${cleanText(redactLog(so.why), 300).replace(/\.?$/, '')}` : ''}.`;
+        const p = para('insp-second-opinion', `Second opinion. ${firstWho} ${firstSaid}. ${second}`);
+        p.dataset.tone = so.claude ? (so.claude.approve ? 'ok' : 'fail') : 'warn';
+        lead.push(p);
+        const firstConcerns = (so.first.concerns ?? []).map((x) => cleanText(redactLog(x), 500)).filter(Boolean);
+        if (firstConcerns.length) {
+          lead.push(para('insp-note-lead', `The first reviewer’s ${firstConcerns.length === 1 ? 'concern' : 'concerns'}`));
+          const ol = el('ol', 'insp-concerns insp-first-concerns');
+          for (const x of firstConcerns) ol.append(el('li', '', cap(x)));
+          lead.push(ol);
+        }
+      }
     }
     return pageSection({ sec: 'review', cls: 'insp-review', name: RUN_WORDS.reviewer, count: who, key: [RUN_WORDS.reviewerKey], lead }, open);
   }

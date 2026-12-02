@@ -9,10 +9,13 @@ import { inspect } from './guild/inspect.js';
 import { installDeps } from './market/install.js';
 import { backfillMilestones, installMilestones } from './market/milestones.js';
 import { pollPRs, ship, watchReverts } from './market/ship.js';
+import { pollFixPRs } from './fix-prs.js';
+import { pollDependencies } from './dependencies.js';
+import { watchDeploys } from './market/deploy-watch.js';
 import { bankruptcyTick, dailyTick, DAY_MS, HOUR_MS, installTreasury } from './market/treasury.js';
 import { backfillReports, ensureDailyReport, latestReportDay } from './market/report.js';
-import { createScheduler, failInterruptedRuns, shutdownHandler } from './market/runs.js';
-import { failInterruptedAnalyses } from './repos.js';
+import { createScheduler, failInterruptedRuns, shutdownHandler, sweepEndedRuns, SWEEP_ENDED_MS } from './market/runs.js';
+import { failInterruptedAnalyses, seedLessons } from './repos.js';
 import { pauseStrandedBuilds, registerArenas } from './school/arenas.js';
 import { ensureCampus } from './school/campus.js';
 import { closeOrphanedActs } from './school/autonomy.js';
@@ -26,6 +29,7 @@ import { ENGINE_STOPPED_REASON, failInterruptedTrains, pauseAll } from './school
 import { isSampleHome } from './sample.js';
 import { bootSampleEngine } from './sample-boot.js';
 import { startServer } from './server.js';
+import { refreshUsageCalibration } from './usage.js';
 
 async function main(): Promise<void> {
   // A sample home (tools/sample.ts) reaches nothing real, from the first call on: `ollama list` and gh go to the
@@ -61,6 +65,12 @@ async function main(): Promise<void> {
   // Task 17: the treasury books every payment and cost from the event bus. Every hour it checks
   // for bankruptcy (72 hours below zero); once a day it sells dark towers and hires (ruling 6).
   installTreasury();
+  // Dec 1: the lessons seeded by hand (F1PixelCup's Vercel build), once; idempotent on every start.
+  try {
+    seedLessons();
+  } catch (err) {
+    console.error('palimpsest: the seeded lessons could not be added:', err);
+  }
   // Phase 3 Task 5: every verified gap a done audit found becomes a proposed job that waits for his click.
   installProposals();
   // Phase 3 Task 7: the spire, the finial, revivals and ribbons from the floors as they go up, backfilled once from the towers.
@@ -85,8 +95,13 @@ async function main(): Promise<void> {
     once();
     setInterval(once, ms).unref();
   };
+  // Dec 2 (run-de751bdd0eac): what an ended run left running in its dir, found by working directory, now and every 10 minutes.
+  every('ended-run sweep', () => void sweepEndedRuns().catch((err) => console.error('palimpsest: the ended-run sweep failed:', err)), SWEEP_ENDED_MS);
   every('bankruptcy check', bankruptcyTick, HOUR_MS);
   every('daily treasury tick', dailyTick, DAY_MS);
+  // Dec 2: a percent of each window measured from his readings, again once a day (checked hourly, so a restart neither
+  // measures it twice nor skips a day): what a blind window is estimated at, in place of the assumed 60,000 a percent.
+  every('usage calibration', (now) => void refreshUsageCalibration(now), HOUR_MS);
   // Phase 4 Task 17: a proposal accept the engine died in the middle of gets its result row now, from what the store
   // shows, before anything can move (a merge's waits for the PR poll, which alone can say whether gh merged).
   try {
@@ -118,7 +133,13 @@ async function main(): Promise<void> {
     ship,
     // Task 16: every waiting PR every five minutes, every repo with lit floors every thirty for a revert.
     pollPRs,
+    // Dec 1: his maintenance fix PRs (fix/palimpsest-*) for the Brief, one read per repo every 10 minutes at most.
+    pollFixPRs,
+    // Dec 2: Dependabot's open PRs on the repos he opted in (dependencyJobs), one read per repo an hour at most, made into jobs.
+    pollDependencies: (now) => pollDependencies(now),
     watchReverts,
+    // Dec 1: a city merge's production deploy, read from GitHub's deployment statuses for 20 minutes after it.
+    watchDeploys,
     // Task 18: once a local day has ended, its report (reports/<day>.md) says what the market did and what waits on him.
     daily: async (day) => {
       ensureDailyReport(day);

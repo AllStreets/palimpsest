@@ -50,10 +50,10 @@ function refuseHome(dir: string, school: string): void {
   const at = canonical(dir);
   const real = canonical(beaglesRealHome());
   if (at === real || at.startsWith(real + sep)) {
-    throw new Error(`refused: Beagle's home ${dir} resolves to Beagle's real home (${beaglesRealHome()}), never the school's`);
+    throw new Error(`refused: Beagle's home ${dir} resolves to Beagle's real home (${beaglesRealHome()}), never the Institute's`);
   }
   if (!at.startsWith(canonical(school) + sep)) {
-    throw new Error(`refused: Beagle's home ${dir} resolves outside the school (${school})`);
+    throw new Error(`refused: Beagle's home ${dir} resolves outside the Institute (${school})`);
   }
 }
 
@@ -155,7 +155,7 @@ function unlessStopped<T>(p: Promise<T>, stop: AbortSignal, late: (v: T) => void
 
 /** The error a stopped call throws: the signal's own reason, or an AbortError. */
 function stopError(s: AbortSignal): Error {
-  return s.reason instanceof Error ? s.reason : new DOMException('The school stopped this call.', 'AbortError');
+  return s.reason instanceof Error ? s.reason : new DOMException('The Institute stopped this call.', 'AbortError');
 }
 
 /**

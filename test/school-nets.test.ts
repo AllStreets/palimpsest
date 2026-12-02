@@ -217,7 +217,9 @@ test('held-out rows are the newest 20% and never in rows.json', async () => {
   const ids = sent.map((x) => x.id);
   for (let i = 0; i < 48; i++) assert.ok(ids.includes(`merge:low:job-${i}`));
   for (let i = 48; i < 60; i++) assert.ok(!ids.includes(`merge:low:job-${i}`), `held-out row ${i} reached the trainer`);
-  assert.deepEqual(r.version?.rows, { train: 48, heldOut: 12, distilled: 0 });
+  assert.deepEqual(r.version?.rows, { train: 48, heldOut: 12, distilled: 0, aside: 0, bySource: { market: 60 } });
+  assert.equal(r.version?.aside, null, 'no other source, nothing set aside');
+  assert.ok(sent.every((x) => x.origin === 'market'), 'every row the trainer reads names its source');
   assert.equal(r.version?.score.n, 12);
 });
 
@@ -353,7 +355,7 @@ test('a weights file linked to outside the school is refused, read through the l
   rmSync(file);
   symlinkSync(outside, file);
   assert.equal(current('master'), null);
-  assert.match(netCard('master', NOW).reason ?? '', /outside the school/);
+  assert.match(netCard('master', NOW).reason ?? '', /outside the Institute/);
   // a link that stays inside the school is followed
   const inside = join(paths().school, 'nets', 'master', 'kept.json');
   writeFileSync(inside, readFileSync(outside));
@@ -412,7 +414,7 @@ test("the appraiser's baseline is the firm's pass rate as of the award", () => {
     ],
     out: 'sigmoid',
   };
-  const e = evaluate('appraiser-pass', constant, heldOut, baselineFor('appraiser-pass', train, heldOut));
+  const e = evaluate('appraiser-pass', constant, heldOut, baselineFor('appraiser-pass', train, heldOut), { marketTrain: train.length });
   const want = [0.01, 0.04, 0.0625, 0.16, 0.5625].reduce((a, b) => a + b, 0) / 5;
   assert.ok(Math.abs(e.baseline.value - want) < 1e-12, `${e.baseline.value} against ${want}`);
   assert.equal(e.score.value, 0.25);
@@ -435,7 +437,7 @@ test('the cost head is scored by mean absolute error', () => {
     out: 'linear',
   };
   const rows: Row[] = [1, 2, 4].map((y, i) => ({ id: `c${i}`, at: new Date(NOW).toISOString(), x: new Array<number>(d).fill(0), y, weight: 1, source: 'real' }));
-  const e = evaluate('appraiser-cost', w, rows, [3, 3, 3]);
+  const e = evaluate('appraiser-cost', w, rows, [3, 3, 3], { marketTrain: 30 });
   assert.equal(e.metric, 'mae');
   assert.equal(e.score.value, (1 + 0 + 2) / 3);
   assert.equal(e.baseline.value, (2 + 1 + 1) / 3);
@@ -462,8 +464,8 @@ test('the cost baseline is the median of the training labels, so a head that onl
     out: 'linear',
   };
   // against the mean (3) this head is better on every row; against the median it is not
-  assert.equal(evaluate('appraiser-cost', two, heldOut, new Array(10).fill(3)).trusted, true);
-  const e = evaluate('appraiser-cost', two, heldOut, baselineFor('appraiser-cost', train, heldOut));
+  assert.equal(evaluate('appraiser-cost', two, heldOut, new Array(10).fill(3), { marketTrain: 40 }).trusted, true);
+  const e = evaluate('appraiser-cost', two, heldOut, baselineFor('appraiser-cost', train, heldOut), { marketTrain: 40 });
   assert.equal(e.trusted, false);
 });
 

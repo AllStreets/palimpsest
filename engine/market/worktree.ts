@@ -7,7 +7,7 @@
  */
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type RmOptions } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 import type { Repo } from '../../shared/types.js';
@@ -251,25 +251,103 @@ export async function createBaseDir(repo: Repo, runId: string, sha: string): Pro
   return dir;
 }
 
+type Remover = (path: string, opts: RmOptions) => void;
+type Renamer = (from: string, to: string) => void;
+let remover: Remover = rmSync;
+let renamer: Renamer = renameSync;
+
+/** For tests: replaces the rmSync removeTree uses (null restores it). */
+export function setTreeRemoverForTests(r: Remover | null): void {
+  remover = r ?? rmSync;
+}
+
+/** For tests: replaces the renameSync clearTree uses (null restores it). */
+export function setTreeRenamerForTests(r: Renamer | null): void {
+  renamer = r ?? renameSync;
+}
+
+/** A folder the engine had to empty or remove before a step could not be: the engine's problem, never the change's. */
+export class CleanupError extends Error {}
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function warnConsole(text: string): void {
+  console.warn(`palimpsest: ${text}`);
+}
+
+/** The longest the chmod before a retried removal may take. */
+const CHMOD_MS = 30_000;
+
 /**
- * Removes a directory the engine made in a run root (a clone or scratch dir
- * an earlier inspection left), never following a symlink: a symlink at the
- * path is unlinked, not its target. A tree its code made unwritable is made
- * writable first.
+ * Removes a tree the engine made in a run root (its clone, home, caches,
+ * tmp), and never throws: a process of the run that outlived its step may
+ * still be writing there, which makes rmdir fail (ENOTEMPTY). The failure is
+ * logged and the removal retried with rmSync's own retries, the tree made
+ * writable first. A tree still there after that is left in place and the
+ * caller told (false); a run dir's leftovers go at the next engine start
+ * (sweepRunDirs). True when the tree is gone.
  */
-export function removeOwned(path: string): void {
-  const st = lstatOrNull(path);
-  if (!st) return;
-  if (st.isSymbolicLink() || !st.isDirectory()) {
-    rmSync(path, { force: true });
-    return;
+export function removeTree(path: string, warn: (text: string) => void = warnConsole): boolean {
+  try {
+    remover(path, { recursive: true, force: true });
+    return true;
+  } catch (err) {
+    warn(`removing ${path} failed (${errText(err)}); retrying`);
   }
   try {
-    rmSync(path, { recursive: true, force: true });
-  } catch {
-    spawnSync('/bin/chmod', ['-R', 'u+rwx', path]);
-    rmSync(path, { recursive: true, force: true });
+    spawnSync('/bin/chmod', ['-R', 'u+rwx', path], { timeout: CHMOD_MS });
+    remover(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    return true;
+  } catch (err) {
+    warn(`${path} could not be removed (${errText(err)}); it is left in place for the sweep at the next engine start`);
+    return false;
   }
+}
+
+/** The mark of a tree clearTree set aside: `<path>.stale-<stamp>`. */
+export const STALE_MARK = '.stale-';
+
+/**
+ * Frees one of a run's own scratch dirs (its home, caches, tmp, its ship,
+ * deploy or base clone) for a fresh one: removes it (removeTree), else moves
+ * what is left aside to `<path>.stale-<stamp>` in the run root, where
+ * removeRunDir or the boot sweep takes it. Never for a folder inside a
+ * working tree (a task's `.git`) or a whole run dir: those use removeOwned.
+ * True when `path` is free.
+ */
+export function clearTree(path: string, warn: (text: string) => void = warnConsole): boolean {
+  if (removeTree(path, warn)) return true;
+  try {
+    renamer(path, `${path}${STALE_MARK}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
+    return true;
+  } catch (err) {
+    warn(`${path} could not be set aside either (${errText(err)})`);
+    return false;
+  }
+}
+
+/**
+ * Removes a directory the engine made (a clone, a task's `.git`, a scratch
+ * root), never following a symlink: a symlink at the path is unlinked, not
+ * its target. A tree its code made unwritable is made writable first. Never
+ * throws and never sets anything aside: false when the path is still there,
+ * which the caller must handle (skip the task, report the failure).
+ */
+export function removeOwned(path: string, warn: (text: string) => void = warnConsole): boolean {
+  const st = lstatOrNull(path);
+  if (!st) return true;
+  if (st.isSymbolicLink() || !st.isDirectory()) {
+    try {
+      rmSync(path, { force: true });
+      return true;
+    } catch (err) {
+      warn(`${path} could not be removed (${errText(err)})`);
+      return false;
+    }
+  }
+  return removeTree(path, warn);
 }
 
 /**
@@ -279,14 +357,17 @@ export function removeOwned(path: string): void {
  * commit), and checks out exactly that sha. The inspection runs its checks
  * and the head preview here, so nothing the agent left in its run dir
  * (ignored files, build output, installed tools) is ever run or served,
- * and Task 16 ships from the same clone.
+ * and Task 16 ships from the same clone. With `name` `deploy` it makes
+ * `<runRoot>/deploy` the same way: the deploy check's scratch copy of the
+ * head, which loses the files .vercelignore names (guild/deploy.ts).
  */
-export async function createShipDir(repo: Repo, runId: string, runDir: string, branch: string, headSha: string): Promise<string> {
+export async function createShipDir(repo: Repo, runId: string, runDir: string, branch: string, headSha: string, name: 'ship' | 'deploy' = 'ship'): Promise<string> {
   const runRoot = join(paths().runs, runId);
-  const dir = join(runRoot, 'ship');
-  // A ship clone left by an earlier inspection of this run is replaced, never reused.
-  removeOwned(dir);
-  rmSync(join(runRoot, 'ctl', 'git-config.ship.sha'), { force: true });
+  const dir = join(runRoot, name);
+  // A ship clone left by an earlier inspection of this run is replaced, never reused; one that cannot be cleared is
+  // the engine's problem, never the change's.
+  if (!clearTree(dir)) throw new CleanupError(`the last ${name} clone of this run could not be cleared`);
+  rmSync(join(runRoot, 'ctl', `git-config.${name}.sha`), { force: true });
   mkdirSync(join(runRoot, 'ctl'), { recursive: true });
   const ctl = controlFiles(runId);
   if (!existsSync(ctl.gitconfig)) writeFileSync(ctl.gitconfig, '', { mode: 0o444 });
@@ -342,8 +423,13 @@ export async function commitAll(dir: string, message: string, jobId: string): Pr
 /** What removeRunDir keeps in a run root. */
 export const KEPT = ['log.jsonl', 'diff.patch', 'inspection'] as const;
 
-/** Removes a run's clones, home, caches and control files, keeping its log, its patch and its inspection. */
-export function removeRunDir(runId: string): void {
+/**
+ * Removes a run's clones, home, caches and control files, keeping its log,
+ * its patch and its inspection. Never throws: an entry that cannot be removed
+ * (a straggler still writing into it) is logged and left for the boot sweep
+ * (sweepRunDirs).
+ */
+export function removeRunDir(runId: string, warn: (text: string) => void = warnConsole): void {
   const runRoot = join(paths().runs, runId);
   let entries: string[];
   try {
@@ -353,6 +439,55 @@ export function removeRunDir(runId: string): void {
   }
   for (const e of entries) {
     if ((KEPT as readonly string[]).includes(e)) continue;
-    rmSync(join(runRoot, e), { recursive: true, force: true });
+    removeTree(join(runRoot, e), warn);
   }
+}
+
+/** How long after a run ended the boot sweep takes what its removal left. */
+export const SWEEP_AFTER_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * At engine start: removes what earlier cleanups had to leave. Every
+ * `*.stale-*` tree clearTree set aside (in the runs dir or in a run root),
+ * and the run dir (all but its log, patch and inspection) of each run that
+ * ended more than SWEEP_AFTER_MS ago. `runOf` says when a run ended (null
+ * while live) and whether its dir must be kept (a run parked for a
+ * reviewer); a dir it does not know (a verify, audit or school root) is left
+ * to its own sweep. Returns how many trees it removed.
+ */
+export function sweepRunDirs(o: { now: number; runOf: (id: string) => { endedAt: string | null; keep: boolean } | null; warn?: (text: string) => void }): number {
+  const warn = o.warn ?? warnConsole;
+  const runs = paths().runs;
+  let names: string[];
+  try {
+    names = readdirSync(runs);
+  } catch {
+    return 0;
+  }
+  let n = 0;
+  const sweep = (p: string) => {
+    if (removeTree(p, warn)) n += 1;
+  };
+  for (const name of names) {
+    const root = join(runs, name);
+    if (name.includes(STALE_MARK)) {
+      sweep(root);
+      continue;
+    }
+    const st = lstatOrNull(root);
+    if (!st?.isDirectory() || st.isSymbolicLink()) continue;
+    const r = o.runOf(name);
+    const old = !!r && !r.keep && r.endedAt !== null && o.now - Date.parse(r.endedAt) > SWEEP_AFTER_MS;
+    let entries: string[];
+    try {
+      entries = readdirSync(root);
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      if ((KEPT as readonly string[]).includes(e)) continue;
+      if (old || e.includes(STALE_MARK)) sweep(join(root, e));
+    }
+  }
+  return n;
 }

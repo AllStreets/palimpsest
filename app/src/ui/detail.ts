@@ -551,7 +551,13 @@ function awardProse(chosen: Bid | null, bids: Bid[], names: Names, worth: number
   const firm = names.firm(chosen.firmId);
   // In the table's own units, percentages, so the prose and the columns read alike.
   const stated = pct(chosen.calibrated) === pct(chosen.confidence) ? '(as it stated)' : `(it stated ${pct(chosen.confidence)}; its record trims that)`;
-  const parts = [`${firm} won at ${money(chosen.price)} credits, an expected value of ${money(chosen.ev)}: the ${worth} credit job, times the ${pct(chosen.calibrated)} chance the city gives its work of passing ${stated}, less ${chosen.askedPrice !== undefined ? `the ${money(chosen.price)} it is paid. It asked ${money(chosen.askedPrice)}, a little more than the work was worth at that chance, so the city shaded it to the highest whole price still worth awarding, which still covers what the work is expected to cost` : `the ${money(chosen.price)} it asked`}.`];
+  const parts = [`${firm} won at ${money(chosen.price)} credits, an expected value of ${money(chosen.ev)}: the ${worth} credit job, times the ${pct(chosen.calibrated)} chance the city gives its work of passing ${stated}, less ${
+      chosen.askedPrice === undefined
+        ? `the ${money(chosen.price)} it asked`
+        : chosen.countered
+          ? `the ${money(chosen.price)} it is paid. It asked ${money(chosen.askedPrice)}, and no bid was worth its price, so the city offered it the highest whole price still worth awarding at that chance, and the firm took it because it covers what the work is expected to cost`
+          : `the ${money(chosen.price)} it is paid. It asked ${money(chosen.askedPrice)}, a little more than the work was worth at that chance, so the city shaded it to the highest whole price still worth awarding, which still covers what the work is expected to cost`
+    }.`];
   parts.push(`${names.agent(chosen.agentId)} ${current ? 'does' : 'did'} the work.`);
   // The next best is another firm's best bid. A firm can bid more than once (one bid per agent),
   // so the winner's own other bids are told apart by agent, never named as its rival.
@@ -617,10 +623,12 @@ function sentence(row: LedgerRow, names: Names): string {
     case 'job.posted': {
       const j = d.job ?? {};
       if (j.source === 'issue' && typeof j.issue === 'number') return `Posted from issue #${j.issue}.`;
+      if (j.source === 'deploy-fix') return 'Proposed by the city after a failed deploy.';
+      if (j.source === 'dependency') return "Posted by the city from Dependabot's open PRs.";
       return j.source === 'harness' ? 'Proposed by the city.' : 'Posted by you.';
     }
     case 'job.proposed':
-      return 'Proposed by the city.';
+      return d.job?.source === 'dependency' ? "Proposed by the city from Dependabot's open PRs." : 'Proposed by the city.';
     case 'job.changed': {
       if (d.from === d.to) return d.job?.tier ? `Tier set to ${t(d.job.tier)}, worth ${money(Number(d.job.value) || 0)} credits.` : 'Changed.';
       if (d.to === 'open') return d.from === 'failed' ? 'Reposted.' : d.from === 'proposed' ? 'Accepted.' : d.from === 'halted' ? 'Resumed.' : 'Back on the board.';
@@ -660,10 +668,12 @@ function sentence(row: LedgerRow, names: Names): string {
       if (d.kind === 'pay') return `${names.firm(String(d.to))} was paid ${amount} credits.`;
       if (d.kind === 'advance') return `${names.firm(String(d.to))} was paid ${amount} credits in advance, half its price: the work passed inspection.`;
       if (d.kind === 'clawback') {
+        if (d.reason === 'deploy failed') return `${names.firm(String(d.from))} gave back ${amount} credits, its advance and pay: the production deploy failed after the merge.`;
         const why = d.reason === 'reverted' ? 'the merge was reverted' : d.reason === 'withdrawn' ? 'the job was withdrawn' : 'the PR closed without a merge';
         return `${names.firm(String(d.from))} gave back its ${amount} credit advance: ${why}.`;
       }
       if (d.kind === 'review-pay') return `${names.firm(String(d.to))} was paid ${amount} credits for the review.`;
+      if (d.kind === 'correction' && d.reason === 'local-refusal') return `${names.firm(String(d.to))} got back the ${amount} credits the work cost: only a local reviewer refused it, before such a refusal went to a Claude second opinion.`;
       if (d.kind === 'correction' && d.reason === 'toolless-review') return `${names.firm(String(d.to))} got back the ${amount} credits the work cost: the reviewer that failed it had no tools to read the repo.`;
       if (d.kind === 'correction') return `${names.firm(String(d.to))} got back ${amount} credits when the city restated last week’s books under the new rules.`;
       if (d.kind === 'stipend') return `${names.firm(String(d.to))} was paid its ${amount} credit stipend: it is benched, so the city pays it once a day.`;
@@ -678,6 +688,10 @@ function sentence(row: LedgerRow, names: Names): string {
       return `Merged${d.pr ? ` as pull request #${Number(d.pr)}` : ''}.`;
     case 'merge.reverted':
       return 'The merge was reverted.';
+    case 'deploy.ok':
+      return 'The production deploy on Vercel went through.';
+    case 'deploy.failed':
+      return 'The production deploy on Vercel failed after the merge.';
     case 'floor.laid':
       return String(d.towerId ?? '').startsWith('agent:') ? `A floor laid on ${names.agent(String(d.towerId).slice(6))}'s tower.` : 'A floor laid on the job site.';
     case 'floor.lit':
@@ -769,6 +783,8 @@ export const CHECK_WORDS: Record<CheckName, { name: string; what: string }> = {
   typecheck: { name: 'Type check', what: 'The types check.' },
   lint: { name: 'Lint', what: "The repo's linter is clean." },
   build: { name: 'Build', what: 'The project builds.' },
+  deploy: { name: 'Deploy', what: 'The build Vercel runs passes, without the files .vercelignore leaves out.' },
+  ci: { name: 'CI', what: "A lint, format or test step of the repo's own CI, with no new failures." },
   scope: { name: 'Scope', what: "Every changed file is inside the job's scope." },
   review: { name: 'Review', what: 'An agent from another firm read the change against the issue.' },
   design: { name: 'Design', what: 'A vision judge scored the screens before and after.' },
@@ -794,6 +810,8 @@ const CHECK_IN_TEXT: Record<CheckName, string> = {
   typecheck: 'the type check',
   lint: 'the lint',
   build: 'the build',
+  deploy: 'the deploy build',
+  ci: 'a CI step',
   scope: 'the scope',
   review: 'the review',
   design: 'the design',

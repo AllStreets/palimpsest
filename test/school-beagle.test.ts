@@ -137,7 +137,7 @@ test('loadBeagle sets BEAGLE_HOME under the temp school and throws when it point
   mkdirSync(elsewhere);
   rmSync(want);
   symlinkSync(elsewhere, want);
-  await assert.rejects(loadBeagle(), /outside the school/);
+  await assert.rejects(loadBeagle(), /outside the Institute/);
   assert.deepEqual(readdirSync(elsewhere), []);
 });
 
@@ -181,7 +181,7 @@ test('a designer call goes to the designer setting and is charged as school', as
   const r = await api.models.complete(api.designer.DESIGNER, ASK, { schema: { type: 'object' } });
   assert.deepEqual(r.json, { ok: true });
   assert.equal(seen.length, 1);
-  assert.equal(seen[0].model, 'claude:sonnet', 'Beagle\'s designer is the school\'s designer setting');
+  assert.equal(seen[0].model, 'claude:sonnet', 'Beagle\'s designer is the Institute\'s designer setting');
   assert.equal(seen[0].system, 'You design agents.');
   assert.deepEqual(seen[0].turns, [{ role: 'user', content: 'Design the next generation.' }]);
   assert.deepEqual(seen[0].schema, { type: 'object' });

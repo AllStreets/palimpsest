@@ -109,6 +109,8 @@ export function noteRevert(data: Record<string, unknown>): void {
 /** A decision became pending (a job posted `proposed`, a PR opened): the master's guess is written down, and nothing it throws escapes. */
 export function notePending(job: Job, run: Run | null, now: number = Date.now(), inspection: Inspection | null = null): void {
   if (!pending) return;
+  // A dependency update (Dec 2) is his alone: the master never guesses on it, so nothing about it is decision data.
+  if (job.source === 'dependency') return;
   try {
     pending(job, run, now, inspection);
   } catch (err) {

@@ -872,7 +872,7 @@ test('the sample school replays clean', async () => {
   const { schoolView, setTrainerProbe } = await import('../engine/school/api.js');
   const { SAMPLE_TRAINER } = await import('../engine/market/sample-economy.js');
   const s = await schoolNow();
-  assert.equal(getSettings().school.enabled, true, 'the school is on');
+  assert.equal(getSettings().school.enabled, true, 'the Institute is on');
   assert.equal(query({ kind: 'school.enabled' }).length, 1, 'he turned it on once, early in the story');
 
   // The nets, with the capture's numbers.
@@ -1111,7 +1111,7 @@ test('seedEconomy on a seedSample home with no other step succeeds', async () =>
   assert.equal(isSampleHome(), true, 'seedSample marked the home');
   await seedEconomy(NOW);
   assert.ok(listJobs().length > 0);
-  assert.ok(query({ kind: 'net.trained' }).length > 0, 'and the school');
+  assert.ok(query({ kind: 'net.trained' }).length > 0, 'and the Institute');
 });
 
 test('the sample seeds the same ledger twice at SEED_AT', async () => {

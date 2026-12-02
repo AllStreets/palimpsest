@@ -1,5 +1,5 @@
 /**
- * The school screen's words (Phase 4 Task 30), kept free of the page so the
+ * The Institute screen's words (Phase 4 Task 30), kept free of the page so the
  * tests can read them. Every claim carries its number with its interval and
  * n; every empty state says why, in the engine's own words where it has
  * them (a thin net's cause, a gate's reason, a grant's sentence).
@@ -98,8 +98,8 @@ const NOT_TRAINED = 'Enough labels; not trained yet';
 export function untrainedWhen(card: NetCard, school: { enabled: boolean; window: { from: string; to: string }; idleMinutes: number }, light: GateState): string {
   if (card.status !== 'untrained' || (card.reason !== null && card.reason !== NOT_TRAINED)) return netRowLine(card);
   const enough = `${card.labels} labels, enough to train.`;
-  if (!school.enabled) return `${enough} The school is off, so nothing trains until you turn it on in Settings.`;
-  if (light.ok) return `${enough} The gate is open, so it trains on the school's next pass.`;
+  if (!school.enabled) return `${enough} The Institute is off, so nothing trains until you turn it on in Settings.`;
+  if (light.ok) return `${enough} The gate is open, so it trains on the Institute's next pass.`;
   const when = `It trains in the next window, ${hour(school.window.from)} to ${hour(school.window.to)}, once the Mac is on power and idle ${plural(school.idleMinutes, 'minute')}`;
   return `${enough} ${when}; now training waits: ${light.reason ?? 'the gate did not say why'}.`;
 }
@@ -139,6 +139,19 @@ export function netLine(card: NetCard): string {
       return `Trusted at v${v.version}: ${intervalText(v.score, v.metric)}, against a baseline of ${fixed(v.baseline.value)}.`;
     }
   }
+}
+
+/**
+ * The campus's plate in the city, its second line: the nets the school has
+ * trained and how many of them are trusted, and its graduates ("4 nets
+ * trained, 2 trusted, 1 graduate"); "No net trained yet" before any.
+ */
+export function campusPlateLine(life: { nets: ReadonlyArray<{ trusted: boolean }>; graduates: ReadonlyArray<unknown> }): string {
+  const trained = life.nets.length;
+  const trusted = life.nets.filter((n) => n.trusted).length;
+  const graduates = life.graduates.length;
+  const nets = trained === 0 ? 'No net trained yet' : `${plural(trained, 'net')} trained${trusted ? `, ${trusted} trusted` : ''}`;
+  return graduates ? `${nets}, ${plural(graduates, 'graduate')}` : nets;
 }
 
 // ---------------------------------------------------------------- the gate
@@ -210,7 +223,7 @@ export function grantLine(g: Grant, now = Date.now()): string {
       return `Granted by you on ${when}; the city has ${g.acted > 0 ? `acted on it ${times(g.acted)}` : 'not acted on it yet'}.`;
     case 'suspended': {
       const why = g.reason ? `: ${lower(stop(g.reason))}` : '.';
-      return `Suspended by the school${why}${g.acted > 0 ? ` The city acted on it ${times(g.acted)} before.` : ''}`;
+      return `Suspended by the Institute${why}${g.acted > 0 ? ` The city acted on it ${times(g.acted)} before.` : ''}`;
     }
     case 'revoked':
       if (g.by === 'revert') return `Revoked by your revert on ${when}${g.reason ? `: ${lower(stop(g.reason))}` : '.'}`;
@@ -432,9 +445,9 @@ export function arenaWords(a: { repo: string; kind: 'planted' | 'past' }): strin
 
 /** Where a bred specialist came from: its generation, the voyage's arena, and who commissioned it. */
 export function bredLine(v: { generation: number; commissionedBy: string | null }, arena: { repo: string; kind: 'planted' | 'past' } | null, firm: (id: string) => string): string {
-  if (!arena && !v.commissionedBy) return `Bred in generation ${v.generation} of one of the school’s own voyages.`;
+  if (!arena && !v.commissionedBy) return `Bred in generation ${v.generation} of one of the Institute’s own voyages.`;
   const on = arena ? ` on ${arenaWords(arena)}` : '';
-  return `Bred in generation ${v.generation} of a voyage${on}, ${v.commissionedBy ? `commissioned by ${firm(v.commissionedBy)}` : 'the school’s own'}.`;
+  return `Bred in generation ${v.generation} of a voyage${on}, ${v.commissionedBy ? `commissioned by ${firm(v.commissionedBy)}` : 'the Institute’s own'}.`;
 }
 
 /** What a graduate was taught on, and the arenas of its sealed race. */
@@ -485,7 +498,7 @@ export function schoolFigures(v: SchoolView, now = Date.now()): Array<{ value: s
     agreement === null ? { value: 'none', label: "master's agreement", tone: 'quiet' } : { value: fixed(agreement), label: "master's agreement" },
     { value: String(sailing), label: sailing === 1 ? 'voyage sailing' : 'voyages sailing', ...(sailing ? {} : { tone: 'quiet' as const }) },
     { value: String(grads), label: grads === 1 ? 'graduate' : 'graduates', ...(grads ? {} : { tone: 'quiet' as const }) },
-    v.settings.enabled ? { value: hoursText(weekSeconds(v)), label: 'trained this week' } : { value: 'off', label: 'school', tone: 'quiet' },
+    v.settings.enabled ? { value: hoursText(weekSeconds(v)), label: 'trained this week' } : { value: 'off', label: 'IMJ', tone: 'quiet' },
   ];
 }
 
@@ -569,7 +582,7 @@ export function schoolPinFigure(part: CampusPart, v: SchoolView, now = Date.now(
       return [sailing && `${sailing} sailing`, grads && plural(grads, 'graduate')].filter(Boolean).join(', ');
     }
     case 'clock':
-      return v.settings.enabled ? `${hoursText(weekSeconds(v))} this week` : 'school off';
+      return v.settings.enabled ? `${hoursText(weekSeconds(v))} this week` : 'IMJ off';
   }
 }
 
@@ -583,7 +596,7 @@ export function streamWords(v: SchoolView, now = Date.now()): string[] {
     const full = cleanText(x.repo ?? x.arena, 120);
     return [cleanText(full.split('/')[1] ?? full, 60), `gen ${x.generation}/${x.of}`];
   });
-  const hours = v.settings.enabled ? ['Trained', hoursText(weekSeconds(v))] : ['School', 'off'];
+  const hours = v.settings.enabled ? ['Trained', hoursText(weekSeconds(v))] : ['IMJ', 'off'];
   return ['Nets', `${trustedOf(v)} of ${v.nets.length} trusted`, 'Master', agreement === null ? 'none' : fixed(agreement), ...voyages, 'Graduates', String(v.graduates.length), ...hours].filter((w) => /\w/.test(w)).slice(0, STREAM_MAX);
 }
 

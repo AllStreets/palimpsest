@@ -19,6 +19,14 @@ export interface PlanInput {
   persona: string;
   repoSummary: string;
   examples: string[];
+  /** What the repo taught the city (Repo.lessons), read into the prompt; absent or empty when it has none. */
+  lessons?: string[];
+  /**
+   * The firm's expected cost for this work (Dec 2): the same figure shading
+   * and the counteroffer read (bids.ts expectedCost), and where it came from,
+   * so the plan prices near it. Absent from callers that do not know it.
+   */
+  cost?: { credits: number; words: string };
 }
 
 export interface WorkInput {
@@ -30,6 +38,8 @@ export interface WorkInput {
   branch: string;
   plan: string | null;
   examples: string[];
+  /** What the repo taught the city (Repo.lessons), read into the prompt; absent or empty when it has none. */
+  lessons?: string[];
   log: (line: RunLogLine) => void;
   onProgress: (p: Partial<RunProgress>) => void;
   signal: AbortSignal;
@@ -156,9 +166,11 @@ export interface Provider {
    * `spendsAttempt: false` marks a run that failed for the city's reasons
    * (a login refresh host the egress refused), so the job returns to the
    * board without consuming an attempt (ruling 16; Task 11). Absent means
-   * the usual rule.
+   * the usual rule. `authFailed` marks one that failed because Claude
+   * could not sign in (claude-auth.ts): the job reopens without counting
+   * toward the engine's own failures on it, as a run the city held back.
    */
-  work(i: WorkInput): Promise<{ summary: string; usage: Usage; ended: 'finished' | 'capped' | 'aborted' | 'crashed'; reason: string | null; spendsAttempt?: false }>;
+  work(i: WorkInput): Promise<{ summary: string; usage: Usage; ended: 'finished' | 'capped' | 'aborted' | 'crashed'; reason: string | null; spendsAttempt?: false; authFailed?: true }>;
   review(i: ReviewInput, signal: AbortSignal): Promise<{ approve: boolean; notes: string; concerns: string[]; usage: Usage }>;
   judge(i: JudgeInput, signal: AbortSignal): Promise<{ before: number | null; after: number; notes: string; usage: Usage }>;
   /** The README audit (Phase 3). Every backend implements it in Phase 3 Task 3; until then each throws `not implemented`. */

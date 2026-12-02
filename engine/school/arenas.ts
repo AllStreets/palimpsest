@@ -71,7 +71,7 @@ import { paths } from '../home.js';
 import { record } from '../ledger.js';
 import { mirrorDir, mirrorReadEnv, syncMirror } from '../mirror.js';
 import { charge, unattended } from '../market/budget.js';
-import { CHECK_MS, parseFailingTests } from '../guild/checks.js';
+import { CHECK_MS, parseNodeFailingTests } from '../guild/checks.js';
 import { execFileTool, execTool, forgetRun, MAX_RETURN_BYTES, reapRun, type FileOp } from '../market/broker.js';
 import { listAgents, toGenome } from '../market/firms.js';
 import { startEgress, type Egress } from '../market/egress.js';
@@ -79,7 +79,7 @@ import { DEPENDENCY_FILES, installDeps, type RunContext } from '../market/instal
 import { redact } from '../market/jobs.js';
 import type { RunLogLine } from '../market/provider.js';
 import { BASE_SCRATCH } from '../market/sandbox.js';
-import { controlFiles, createBaseDir, engineGit, ENGINE_GIT_FLAGS, recordGitConfig, removeOwned } from '../market/worktree.js';
+import { controlFiles, createBaseDir, engineGit, ENGINE_GIT_FLAGS, recordGitConfig, removeOwned, STALE_MARK } from '../market/worktree.js';
 import { getRepo, listRepos } from '../repos.js';
 import { getSettings } from '../settings.js';
 import type { BeagleApi, BeagleArena, BeagleGenome, BeagleSplit, BeagleToolSpec } from './beagle-api.js';
@@ -386,7 +386,7 @@ function controlFilesFor(runId: string): void {
 
 /**
  * The names of the tests that failed, at most 50, each once in the order first seen.
- * Node's TAP and spec output go through the guild's parseFailingTests, so the arena
+ * Node's TAP and spec output go through the guild's parseNodeFailingTests, so the arena
  * and the test check agree on a name: no suites, no TODO or SKIP tests, no timings.
  * The lines of Jest (`✕`), Vitest (`×`), pytest (`FAILED path::name`) and Go
  * (`--- FAIL: name`) are read here, and node spec `✖` lines only when the output has
@@ -395,7 +395,7 @@ function controlFilesFor(runId: string): void {
 export function failingTests(output: string): string[] {
   const text = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const lines = text.split('\n');
-  const out = new Set(parseFailingTests(text));
+  const out = new Set(parseNodeFailingTests(text));
   const summary = lines.some((l) => /^✖ failing tests:\s*$/.test(l));
   const suites = new Set(lines.map((l) => /^\s*▶ (.+?)\s*$/.exec(l)?.[1]).filter((s) => s !== undefined));
   for (const line of lines) {
@@ -454,7 +454,8 @@ async function grade(id: string, repo: Repo, prepare: Prepare | null, timeoutMs:
   for (const d of ['tmp', 'ctmp', 'home', 'cache', 'ctl']) mkdirSync(join(runRoot, d), { recursive: true });
   controlFilesFor(runId);
   const dir = join(runRoot, 'repo');
-  removeOwned(dir);
+  // A clone the last grade left that cannot be removed is never copied over: this grade is skipped.
+  if (!removeOwned(dir)) return { skipped: true, failed: false, passed: false, aborted: false, ms: 0, output: 'the last grade\'s clone could not be removed' };
   // An APFS clone of each file where the disk can; links stay links, never pointed back at the base.
   cpSync(arenaBase(id), dir, { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true });
   // No code has run in this clone yet: its .git/config is the base's, recorded so engine git trusts it.
@@ -728,8 +729,9 @@ async function freshHistory(dir: string): Promise<string | null> {
   const ls = await engineGit(dir, ['ls-files', '-z']);
   if (ls.code !== 0) return `could not list the task's files: ${ls.stderr.trim()}`;
   const files = ls.stdout.split('\0').filter(Boolean);
-  removeOwned(join(dir, '.git'));
-  if (existsSync(join(dir, '.git'))) return 'the clone history could not be removed';
+  // Removed whole or not at all: nothing of the old history is ever set aside inside the task's tree.
+  if (!removeOwned(join(dir, '.git')) || existsSync(join(dir, '.git'))) return 'the clone history could not be removed';
+  if (readdirSync(dir).some((e) => e.startsWith(`.git${STALE_MARK}`))) return 'an old copy of the clone history is still in the task\'s tree';
   const init = await getRunner()('git', [...ENGINE_GIT_FLAGS, '-C', dir, 'init', '--quiet'], { timeoutMs: 60_000 });
   if (init.code !== 0) return `could not start the task's history: ${init.stderr.trim()}`;
   recordGitConfig(dir);
@@ -1635,7 +1637,7 @@ function toolsOf(info: Pick<ArenaInfo, 'id' | 'repo'>): BeagleToolSpec[] {
           if (bad) return { error: bad };
           const r = await runSuite(s, command, mutantCapMs(readState(info.id)?.headMs), ctl.signal);
           if (r.refused) return { error: noLocalPaths(`the tests could not run: ${r.refused}`) };
-          if (r.aborted) return { error: 'stopped: the school was turned off' };
+          if (r.aborted) return { error: 'stopped: the Institute was turned off' };
           if (r.tampered.length) return { passed: false, error: `the run changed ${r.tampered.join(', ')}, which the code under test may not write; such an answer scores 0` };
           return {
             passed: r.code === 0 && !r.timedOut,

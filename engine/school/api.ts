@@ -304,12 +304,12 @@ function refusing<T>(fn: () => T): T {
 // ---------------------------------------------------------------- settings
 
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/;
-const SCHOOL_FIELDS = new Set(['enabled', 'window', 'idleMinutes', 'allowLowPower', 'claudeCreditsPerDay', 'designer', 'understudy', 'commitsAsWork']);
+const SCHOOL_FIELDS = new Set(['enabled', 'window', 'idleMinutes', 'allowLowPower', 'claudeCreditsPerDay', 'designer', 'understudy', 'commitsAsWork', 'historyAuthors']);
 const wholeIn = (v: unknown, lo: number, hi: number): v is number => typeof v === 'number' && Number.isInteger(v) && v >= lo && v <= hi;
 
 /** A school setting's name as he reads it in Settings, for the engine's refusals. */
 const FIELD_WORDS: Record<string, string> = {
-  enabled: 'Run the school',
+  enabled: 'Run the Institute',
   allowLowPower: 'Train in Low Power mode on power',
   understudy: 'Read your taste from Understudy',
   commitsAsWork: 'Count my own commits as verified work',
@@ -322,10 +322,10 @@ const FIELD_WORDS: Record<string, string> = {
  */
 function checkSchool(v: unknown, current: Settings['school']): { next: Settings['school'] } | { refused: string } {
   const no = (refused: string) => ({ refused });
-  if (typeof v !== 'object' || v === null || Array.isArray(v)) return no('The school settings are sent as an object.');
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return no('The Institute settings are sent as an object.');
   const b = v as Record<string, unknown>;
   const stray = Object.keys(b).find((k) => !SCHOOL_FIELDS.has(k));
-  if (stray !== undefined) return no(stray === 'trainNowUntil' || stray === 'baseModel' || stray === 'baseModelReady' ? `${stray} is set by the school itself, not from Settings.` : `${stray} is not a school setting.`);
+  if (stray !== undefined) return no(stray === 'trainNowUntil' || stray === 'baseModel' || stray === 'baseModelReady' ? `${stray} is set by the Institute itself, not from Settings.` : `${stray} is not a school setting.`);
   const next: SchoolSettings = { ...current, window: { ...current.window } };
   for (const k of ['enabled', 'allowLowPower', 'understudy', 'commitsAsWork'] as const) {
     if (!(k in b)) continue;
@@ -337,8 +337,14 @@ function checkSchool(v: unknown, current: Settings['school']): { next: Settings[
     next.idleMinutes = b.idleMinutes;
   }
   if ('claudeCreditsPerDay' in b) {
-    if (!wholeIn(b.claudeCreditsPerDay, 0, 100)) return no('The school may spend a whole number of credits a day, 0 to 100.');
+    if (!wholeIn(b.claudeCreditsPerDay, 0, 100)) return no('The Institute may spend a whole number of credits a day, 0 to 100.');
     next.claudeCreditsPerDay = b.claudeCreditsPerDay;
+  }
+  if ('historyAuthors' in b) {
+    const list = b.historyAuthors;
+    const email = /^[^\s@]{1,64}@[^\s@]{1,190}$/;
+    if (!Array.isArray(list) || list.length > 20 || list.some((e) => typeof e !== 'string' || !email.test(e.trim()))) return no('Your author emails are a list of up to 20 email addresses.');
+    next.historyAuthors = [...new Set((list as string[]).map((e) => e.trim().toLowerCase()))];
   }
   if ('designer' in b) {
     if (typeof b.designer !== 'string' || !AUDIT_MODEL_SHAPE.test(b.designer)) return no('Name a model as ollama:<name> or claude:<name>.');

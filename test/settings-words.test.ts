@@ -51,7 +51,7 @@ test('the Quality note: nothing to reopen, a choice waiting for a reopen, and th
   assert.deepEqual(qualityNote({ stored: 'high', drawn: 'medium', drop: { fps: 43 } }), {
     text: 'Drawing at medium now: the city stepped down by itself at 43 fps.',
     button: 'Reopen at high',
-    line: 'Runs, bids and the school keep going while it reopens.',
+    line: 'Runs, bids and the Institute keep going while it reopens.',
   });
   // No measured rate (a drop asked for before any frame): the sentence leaves the figure out.
   assert.equal(qualityNote({ stored: 'high', drawn: 'medium', drop: { fps: null } }).text, 'Drawing at medium now: the city stepped down by itself.');
