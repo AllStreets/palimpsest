@@ -54,6 +54,7 @@ import { judgeBar, withSpent } from './provider.js';
 import { CLAUDE_TMP, detectToolchains, proxyUrl, realish, SYSTEM_PATH, wrap, type CliProfileInput } from './sandbox.js';
 import { controlFiles, removeTree } from './worktree.js';
 import { diffSection, lessonsSection, planSection, quoteAsData } from './quote.js';
+import { AUTH_FAILED, authFailureIn, noteAuthFailure, noteAuthOk } from './claude-auth.js';
 
 /* ------------------------------------------------------------------ */
 /* Fixed values                                                        */
@@ -338,6 +339,10 @@ interface SessionSpec {
   tokensPerPct: number;
   killAfterMs: number;
   onReading: (r: UsageReading) => void;
+  /** A session that could not sign in (claude-auth.ts noteAuthFailure). */
+  onAuthFailure: () => void;
+  /** A session that signed in and finished (claude-auth.ts noteAuthOk). */
+  onAuthOk: () => void;
 }
 
 interface SessionOut {
@@ -345,6 +350,8 @@ interface SessionOut {
   reason: string | null;
   /** The session ended for the engine's own reasons (claude never started, a reap failed), not the firm's. */
   engineFault?: boolean;
+  /** Claude could not sign in (claude-auth.ts): the engine's failure, and new Claude work waits. */
+  authFailed?: boolean;
   usage: Usage;
   text: string;
   structured: unknown;
@@ -391,6 +398,7 @@ async function session(s: SessionSpec): Promise<SessionOut> {
   let initSeen = false;
   let resultLine: Record<string, unknown> | null = null;
   let stopped: { ended: Ended; reason: string; engineFault?: boolean } | null = null;
+  let authFailed = false;
   let quietChain: Promise<void> = Promise.resolve();
   const timers: NodeJS.Timeout[] = [];
   const log = (kind: RunLogLine['kind'], text: string, data?: unknown) => s.log({ at: now(), kind, text, ...(data === undefined ? {} : { data }) });
@@ -565,6 +573,13 @@ async function session(s: SessionSpec): Promise<SessionOut> {
         continue;
       }
       if (stopped) continue; // keep draining, act on nothing
+      // A session that cannot sign in is stopped at once: the city's failure, never the firm's (claude-auth.ts).
+      if (initSeen && authFailureIn(e)) {
+        authFailed = true;
+        if (e.type === 'result') onResult(e);
+        stop('crashed', AUTH_FAILED, true);
+        continue;
+      }
       if (e.type === 'system' && e.subtype === 'init') {
         onInit(e);
         continue;
@@ -603,11 +618,20 @@ async function session(s: SessionSpec): Promise<SessionOut> {
       structured: r ? (r.structured_output ?? null) : null,
     });
     const st = stopped as { ended: Ended; reason: string; engineFault?: boolean } | null;
+    if (authFailed) {
+      try {
+        s.onAuthFailure();
+      } catch {
+        // the run's own ending stands either way
+      }
+      return { ...out('crashed', AUTH_FAILED), engineFault: true, authFailed: true };
+    }
     if (st) return st.engineFault ? { ...out(st.ended, st.reason), engineFault: true } : out(st.ended, st.reason);
     if (!initSeen) return out('crashed', `the stream ended without system/init (exit ${done.code ?? done.signal ?? done.error ?? 'unknown'})`);
     if (!r) return out('crashed', `the stream ended without a result (exit ${done.code ?? done.signal ?? done.error ?? 'unknown'})`);
     if (r.subtype === 'error_max_turns') return out('capped', 'claude reached its turn limit');
     if (r.subtype !== 'success' || r.is_error === true) return out('crashed', `claude ended with ${String(r.subtype)}`);
+    s.onAuthOk();
     return out('finished', null);
   } finally {
     // Every exit, a throw from the line loop or a callback included: no timer, no listener, no protection and no live group is left behind.
@@ -1079,6 +1103,8 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
       tokensPerPct: tokensPerPct(),
       killAfterMs,
       onReading,
+      onAuthFailure: () => noteAuthFailure(),
+      onAuthOk: noteAuthOk,
     });
     const refusedLogin = out.ended === 'finished' ? null : (refusedHosts(d.runId).find(isAnthropicHost) ?? null);
     return { ...out, loginRefused: refusedLogin };
@@ -1114,6 +1140,8 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
       }
       return { summary: out.text, usage: out.usage, ended: 'crashed' as const, reason: note, spendsAttempt: false as const };
     }
+    // Claude could not sign in: the engine's failure, and the job goes back on the board without counting against it.
+    if (out.authFailed) return { summary: out.text, usage: out.usage, ended: 'crashed' as const, reason: AUTH_FAILED, spendsAttempt: false as const, authFailed: true as const };
     // The engine's own failure (a reap that could not clear the run, a broker or proxy that is not running) spends no attempt.
     if (out.engineFault && out.ended === 'crashed') return { summary: out.text, usage: out.usage, ended: 'crashed' as const, reason: out.reason, spendsAttempt: false as const };
     return { summary: out.text, usage: out.usage, ended: out.ended, reason: out.reason };
@@ -1225,6 +1253,8 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
         tokensPerPct: tokensPerPct(),
         killAfterMs,
         onReading,
+        onAuthFailure: () => noteAuthFailure(),
+        onAuthOk: noteAuthOk,
       });
       // A cut-short session still spent its tokens so far: they travel with the error for the caller to charge.
       if (out.ended === 'aborted') throw withSpent(new Error(`claude ${kind} aborted`), out.usage);

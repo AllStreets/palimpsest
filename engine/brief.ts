@@ -25,6 +25,7 @@ import { latestAudit, listAudits } from './audit/store.js';
 import { emit } from './events.js';
 import { query, record, type LedgerEntry } from './ledger.js';
 import { treasury } from './market/budget.js';
+import { SIGN_IN_TITLE, signInNeeded } from './market/claude-auth.js';
 import { listFirms } from './market/firms.js';
 import { acceptProposed, dismissProposed, job as storedJob, listJobs, plain, redact, repost, setTier, supersededList } from './market/jobs.js';
 import { listMilestones, weekTour } from './market/milestones.js';
@@ -548,6 +549,19 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
     });
   }
 
+  // Claude could not sign in three times in half an hour: a real logout, which only he can fix (claude-auth.ts).
+  if (signInNeeded(now)) {
+    drafts.push({
+      id: 'signin',
+      kind: 'signin',
+      repo: null,
+      title: SIGN_IN_TITLE,
+      text: 'Claude could not sign in three times in half an hour, so the city holds Claude work and tries again every ten minutes. Local models carry on. Run claude in a terminal and sign in.',
+      at: iso(now),
+      actions: ['why'],
+    });
+  }
+
   // The week's tour, on a Monday morning: the week that just ended.
   let tour: Tour | null = null;
   if (new Date(now).getDay() === 1) {
@@ -589,6 +603,8 @@ const SECTION: Record<BriefItemKind, keyof Brief['sections']> = {
   graduate: 'city',
   // Dec 1: a maintenance fix PR waits on him like the city's own.
   fix: 'waiting',
+  // Dec 2: only he can sign Claude in again.
+  signin: 'waiting',
 };
 
 /** The stored report data of each day, newest written last. */

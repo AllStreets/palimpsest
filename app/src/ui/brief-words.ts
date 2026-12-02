@@ -88,7 +88,7 @@ const shortRepo = (repo: string): string => cleanText(repo.split('/').pop() ?? r
  * none; a recommendation to audit is about the repo, not when it connected.
  */
 export function briefMeta(item: BriefItem, now: number = Date.now()): { where: string; when: string } {
-  if (item.kind === 'usage' || item.kind === 'stale' || item.kind === 'tour') return { where: '', when: '' };
+  if (item.kind === 'usage' || item.kind === 'stale' || item.kind === 'signin' || item.kind === 'tour') return { where: '', when: '' };
   if (item.kind === 'audit-due') return { where: item.repo ? shortRepo(item.repo) : '', when: '' };
   const at = Date.parse(item.at);
   return { where: item.repo ? shortRepo(item.repo) : 'the city', when: Number.isFinite(at) ? `${dayWords(at, localDay(now))}${clock(at)}` : '' };
@@ -246,6 +246,7 @@ const TONE: Partial<Record<BriefItemKind, Tone | 'ask' | 'grant'>> = {
   'audit-due': 'warn',
   usage: 'warn',
   stale: 'warn',
+  signin: 'fail',
   autonomy: 'grant',
 };
 

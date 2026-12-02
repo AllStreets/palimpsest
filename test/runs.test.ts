@@ -23,7 +23,8 @@ import { mirrorDir } from '../engine/mirror.js';
 import { acquire, claimLocalForSchool, noteSseClients, resetBudget, treasury } from '../engine/market/budget.js';
 import { resolvedBids } from '../engine/market/reputation.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
-import { bidList, openBidding } from '../engine/market/bids.js';
+import { bidList, openBidding, tierRecord } from '../engine/market/bids.js';
+import { AUTH_FAILED } from '../engine/market/claude-auth.js';
 import { job, postManualJob, postProposal, settleJobEffects, transition } from '../engine/market/jobs.js';
 import type { RunContext } from '../engine/market/install.js';
 import type { WorkInput } from '../engine/market/provider.js';
@@ -861,6 +862,37 @@ test("a test check that ran out of the inspection's time is the engine's failure
   const ended = entries().filter((e) => e.kind === 'run.ended' && (e.data as { jobId?: string }).jobId === j.id);
   assert.equal(ended.length, MAX_ENGINE_FAILURES);
   assert.ok(ended.every((e) => (e.data as { outcome: string }).outcome === 'crashed'));
+  assert.ok(!entries().some((e) => e.kind === 'floor.scarred' && (e.data as { jobId?: string }).jobId === j.id));
+});
+
+test("a run whose Claude could not sign in (run-07818832c569) is the engine's failure: no attempt, no scar, no strike, nothing on the record, and the job goes back to open", async () => {
+  useScript({
+    work: async () => ({ summary: 'Failed to authenticate.', usage: { weightedTokens: 7524, seconds: 7.6, usd: 0, credits: 1.25 }, ended: 'crashed', reason: AUTH_FAILED, spendsAttempt: false, authFailed: true }),
+  });
+  makeRepo();
+  const a = addAgent('c1', 'alpha', 'claude:sonnet');
+  const { job: j } = awarded(FULL, a);
+  const s = createScheduler(deps().deps);
+  // Even past the engine's own limit of failures in a row, a sign-in failure never holds the job.
+  for (let round = 1; round <= MAX_ENGINE_FAILURES; round++) {
+    if (round > 1) reaward(j, a);
+    await s.tick();
+    await s.idle();
+    const r = runsOf(j.id).at(-1) as Run;
+    assert.equal(r.outcome, 'crashed');
+    assert.equal(r.endedReason, 'Claude could not sign in; the city will try again');
+    assert.equal(r.engineFault, true);
+    assert.equal(r.scar, false);
+    assert.ok(engineFault(r));
+    const after = job(j.id) as Job;
+    assert.equal(after.status, 'open', `round ${round}: the job goes back on the board`);
+    assert.equal(after.attempts, 0, 'no attempt spent');
+    assert.deepEqual(after.excludedFirms, [], 'the firm may bid again');
+    assert.equal(after.engineFailures ?? 0, 0, 'not counted toward holding the job');
+  }
+  assert.equal(getRepo(FULL)!.strikes, 0, 'no strike against the repo');
+  assert.equal(resolvedBids().filter((x) => x.jobId === j.id).length, 0, 'the school learns no label from it');
+  assert.deepEqual(tierRecord(a.id, j.tier), { runs: 0, merges: 0 }, "nothing on the agent's record");
   assert.ok(!entries().some((e) => e.kind === 'floor.scarred' && (e.data as { jobId?: string }).jobId === j.id));
 });
 

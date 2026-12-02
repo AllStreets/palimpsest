@@ -788,7 +788,7 @@ export interface Audit {
 export type AuditView = Omit<Audit, 'markdownPath'> & { markdown: string | null; proposals: Job[] };
 
 /** `fix`: a fix PR his maintenance sessions opened outside the market (head `fix/palimpsest-*`), no firm's work. */
-export type BriefItemKind = 'merged' | 'failed' | 'pr' | 'proposal' | 'halt' | 'revert' | 'note' | 'audit' | 'audit-due' | 'usage' | 'stale' | 'milestone' | 'tour' | 'autonomy' | 'graduate' | 'acted' | 'fix';
+export type BriefItemKind = 'merged' | 'failed' | 'pr' | 'proposal' | 'halt' | 'revert' | 'note' | 'audit' | 'audit-due' | 'usage' | 'stale' | 'milestone' | 'tour' | 'autonomy' | 'graduate' | 'acted' | 'fix' | 'signin';
 export type BriefAction = 'accept' | 'tier' | 'dismiss' | 'why' | 'diff' | 'fly' | 'retry' | 'resume' | 'open-pr' | 'cap' | 'audit' | 'tour' | 'grant' | 'decline' | 'revoke';
 
 /**

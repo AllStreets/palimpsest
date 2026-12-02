@@ -47,6 +47,7 @@ import {
   windowRates,
 } from '../usage.js';
 import type { Usage } from './provider.js';
+import { claudeAuthHold, resetClaudeAuth } from './claude-auth.js';
 
 /**
  * Credits a bid-time plan call is assumed to cost before it runs (its lease
@@ -425,6 +426,23 @@ function noteProbe(pool: Pool, c: Core, now: number): void {
 }
 
 /**
+ * Claude's sign-in hold (claude-auth.ts), as a soft pause: after a session
+ * that could not sign in, new Claude work waits; nothing under way stops.
+ * After a real logout, once the retry wait has passed, one Claude call at a
+ * time may go out to see whether he has signed in again.
+ */
+function authHeld(now: number): Paused | null {
+  const hold = claudeAuthHold(now);
+  if (!hold) return null;
+  if (hold.signIn && now >= hold.until) {
+    let out = false;
+    for (const r of live) if (r.pool === 'claude') out = true;
+    if (!out) return null;
+  }
+  return { reason: 'cap', detail: hold.detail };
+}
+
+/**
  * Why a call on `pool` costing `estimate` credits may not start now, or
  * null. `probe`: the call is a plan call, which alone may go out past a
  * stale reading (probeOpen).
@@ -447,6 +465,8 @@ function gate(pool: Pool, estimate: number, c: Core, probe = false): Paused | nu
     };
   }
   if (pool === 'local') return null;
+  const auth = authHeld(c.now);
+  if (auth) return auth;
   if (c.stale && !probeOpen(pool, estimate, c, probe)) {
     return {
       reason: 'stale',
@@ -991,4 +1011,5 @@ export function resetBudget(): void {
   keepAwakeFn = null;
   sseCount = 0;
   sseLast = null;
+  resetClaudeAuth();
 }

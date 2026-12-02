@@ -628,14 +628,22 @@ function checkpoint(st: LiveRun): void {
   if (st.lease.signal.aborted) throw new Killed(reasonOf(st));
 }
 
-function end(st: LiveRun, outcome: RunOutcome, reason: string | null, o: { job: 'reopen' | 'engine' | 'fail' | 'none'; exclude?: boolean; scar?: boolean; summary?: string }): Run {
-  st.run = { ...st.run, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: !!o.scar, summary: st.summary, ...(o.job === 'engine' ? { engineFault: true as const } : {}) };
+/**
+ * How a run ends. `job` settles its job: `reopen` puts it back as it was,
+ * `engine` reopens it as the engine's own failure (counted toward holding a
+ * job the engine keeps failing), `signin` as the engine's failure that is
+ * no one's on the job (Claude could not sign in, claude-auth.ts: the job
+ * reopens and nothing is counted), `fail` spends an attempt.
+ */
+function end(st: LiveRun, outcome: RunOutcome, reason: string | null, o: { job: 'reopen' | 'engine' | 'signin' | 'fail' | 'none'; exclude?: boolean; scar?: boolean; summary?: string }): Run {
+  const fault = o.job === 'engine' || o.job === 'signin';
+  st.run = { ...st.run, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: !!o.scar, summary: st.summary, ...(fault ? { engineFault: true as const } : {}) };
   saveRun(st.run);
   record('run.ended', { runId: st.run.id, jobId: st.run.jobId, outcome, reason, summary: st.summary, run: st.run });
   emit('run.ended', { runId: st.run.id, outcome, reason });
   if (!st.agentHome) sendHome(st.run);
   updateSite(st, o.scar ? 'scar' : outcome === 'merged' ? 'curing' : 'teardown');
-  if (o.job !== 'none') settleJob(st, o.job, !!o.exclude, o.summary);
+  if (o.job !== 'none') settleJob(st, o.job === 'signin' ? 'reopen' : o.job, !!o.exclude, o.summary);
   engineLog(st, `run ended ${outcome}${reason ? `: ${reason}` : ''}`);
   return st.run;
 }
@@ -907,7 +915,7 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     if (out.ended === 'capped') return end(st, 'capped', out.reason ?? 'The run reached a cap.', { job: 'fail', exclude: true });
     if (out.ended === 'crashed' || out.ended === 'aborted') {
       const reason = out.reason ?? (out.ended === 'aborted' ? 'The provider stopped on its own.' : 'The provider crashed.');
-      if (out.spendsAttempt === false) return end(st, 'crashed', reason, { job: 'engine' });
+      if (out.spendsAttempt === false) return end(st, 'crashed', reason, { job: out.authFailed ? 'signin' : 'engine' });
       return end(st, 'crashed', reason, { job: 'fail', exclude: true });
     }
 
