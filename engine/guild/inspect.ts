@@ -60,7 +60,7 @@ import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit, removeOwned } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
-import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
+import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseFailedCount, parseFailingTests, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
 import { compileIgnore, deployBuild, deploysViaGitHub, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
@@ -467,9 +467,10 @@ export function compareTestCheck(head: CheckResult, was: CheckResult | undefined
   if (short > 0) r = { ...r, coveredBySkips: short };
   if (r.status !== 'fail') return r;
   if (!was) return sandboxRefusedOnly(r, r.failingTests ?? []);
-  const baseNames = was.failingTests;
-  const headNames = r.failingTests;
-  // Names on both sides, and a head that names what failed: compare them.
+  const baseNames = failingIds(was);
+  const headNames = failingIds(r);
+  // Names on both sides, and a head that names what failed: compare them. The head passes as
+  // preexisting only when every test failing at head failed at the baseline too.
   if (baseNames && headNames && headNames.length) {
     const old = new Set(baseNames);
     const fresh = headNames.filter((n) => !old.has(n));
@@ -483,10 +484,57 @@ export function compareTestCheck(head: CheckResult, was: CheckResult | undefined
     return { ...r, status: 'preexisting', detail: cut(`No new failures: the same ${headNames.length} tests fail before the change, ${fixed} now pass. ${r.detail}`) };
   }
   if (was.status !== 'fail') return sandboxRefusedOnly(r, headNames ?? []);
+  // No names to compare: more failures by the runners' own counts is still a new failure.
+  const headCount = failedCountOf(r);
+  const baseCount = failedCountOf(was);
+  if (headCount !== null && baseCount !== null && headCount > baseCount) {
+    const side = !baseNames && !headNames?.length ? 'either side' : !baseNames ? 'the baseline' : 'the change';
+    return { ...r, status: 'fail', detail: cut(`${headCount} tests fail after the change, ${baseCount} before. The failing tests could not be named on ${side}, so the counts decide. ${r.detail}`) };
+  }
   const why = !baseNames
-    ? 'The baseline names no failing tests (it was cached before they were kept), so a new failure cannot be told from an old one. '
-    : 'The run named no failing tests, so a new failure cannot be told from an old one. ';
+    ? 'The baseline names no failing tests, so a new failure cannot be told from an old one: the check is read by its exit code alone. '
+    : 'The run named no failing tests, so a new failure cannot be told from an old one: the check is read by its exit code alone. ';
   return { ...r, status: 'preexisting', detail: cut(`Failing before the change too. ${why}${r.detail}`) };
+}
+
+/** Bytes of a test log read again for its failing tests at most. */
+const MAX_FAIL_LOG_BYTES = 8 * 1024 * 1024;
+
+/** The output a test check left in its own log file (the engine's), or null when it is gone or too big. */
+function loggedOutput(c: CheckResult): string | null {
+  if (!c.logPath) return null;
+  try {
+    if (statSync(c.logPath).size > MAX_FAIL_LOG_BYTES) return null;
+    return readFileSync(c.logPath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The ids of the tests a test check saw fail, or null when they cannot be
+ * read. A check that passed failed none. A failed one names them in
+ * `failingTests` (node --test, pytest, vitest, jest, go, cargo); a baseline
+ * cached before pytest's were kept there has them in its skips' `failedAt`,
+ * or in the log it left. A failed check that names none cannot be read.
+ */
+export function failingIds(c: CheckResult): string[] | null {
+  if (c.status !== 'fail') return c.failingTests ?? [];
+  if (c.failingTests?.length) return c.failingTests;
+  if (c.testSkips?.failedAt?.length) return c.testSkips.failedAt;
+  const log = loggedOutput(c);
+  if (log !== null) {
+    const ids = parseFailingTests(log);
+    if (ids.length) return ids;
+  }
+  return null;
+}
+
+/** How many tests a test check's runner said failed: kept on the check, else read from its log; null when neither says. */
+function failedCountOf(c: CheckResult): number | null {
+  if (typeof c.failedCount === 'number') return c.failedCount;
+  const log = loggedOutput(c);
+  return log === null ? null : parseFailedCount(log);
 }
 
 /**
@@ -510,10 +558,13 @@ export function skipsReviewed(review: CheckResult, checks: CheckResult[], model:
  * no failure) or when tests disappeared, which no re-run can excuse.
  */
 export function newFailures(r: CheckResult, was: CheckResult | undefined): string[] {
-  if (r.status !== 'fail' || !was?.failingTests || !r.failingTests?.length) return [];
+  if (r.status !== 'fail' || !was) return [];
+  const base = failingIds(was);
+  const head = failingIds(r);
+  if (!base || !head?.length) return [];
   if (testsDisappeared(r, was)) return [];
-  const old = new Set(was.failingTests);
-  return r.failingTests.filter((n) => !old.has(n));
+  const old = new Set(base);
+  return head.filter((n) => !old.has(n));
 }
 
 /**
@@ -530,7 +581,7 @@ const PATH_NAME = /[\\/]|\.(?:[cm]?[jt]sx?|py)$/;
  */
 export function notClearable(fresh: string[], was: CheckResult): string | null {
   if (!fresh.length) return 'no new failure is named';
-  if (fresh.some((n) => PATH_NAME.test(n))) return 'a test file failed as a whole';
+  if (fresh.some((n) => PATH_NAME.test(n) && !/::| > /.test(n))) return 'a test file failed as a whole';
   if (!was.passingTests) return 'the baseline does not name the tests that passed';
   const passed = new Set(was.passingTests);
   if (!fresh.every((n) => passed.has(n))) return 'a failing test did not pass before the change';
@@ -607,7 +658,7 @@ export function rerunClears(fresh: string[], was: CheckResult, r: CheckResult, r
   if (rerun.testsRun === null || r.testsRun === null || rerun.testsRun < r.testsRun) return false;
   const failing = rerun.failingTests ?? [];
   if (rerun.status !== 'pass' && !failing.length) return false;
-  const old = new Set(was.failingTests ?? []);
+  const old = new Set(failingIds(was) ?? []);
   if (!failing.every((n) => old.has(n))) return false;
   const out = new Set(fresh);
   const othersFailed = (r.failingTests ?? []).some((n) => !out.has(n));

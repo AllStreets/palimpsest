@@ -433,6 +433,8 @@ export interface CheckResult {
   coveredBySkips?: number;
   /** Test: the names of the tests that failed, from the runner's TAP or spec output, so a baseline can tell old failures from new ones. */
   failingTests?: string[];
+  /** Test: how many tests the runner's own summary says failed (checks.ts parseFailedCount), null when it says nothing. Read when no side names its failures. */
+  failedCount?: number | null;
   /** Test: the failing tests whose output shows the tool sandbox refused them a nested sandbox-exec or the setuid /bin/ps (checks.ts parseSandboxRefused). */
   sandboxRefused?: string[];
   /** Test, at a baseline: the names of the tests that passed, so only a test known to pass before a change can be called flaky after it. Kept off the ledger. */

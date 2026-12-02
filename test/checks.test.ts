@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { realRunner, setRunner } from '../engine/exec.js';
-import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, checkCapMs, detectChecks, detectChecksInMirror, parseFailingTests, parsePassingTests, unansweredWhy, parseSandboxRefused, parseSandboxSkips, parseTestSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
+import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, checkCapMs, detectChecks, detectChecksInMirror, parseFailedCount, parseFailingTests, parsePassingTests, unansweredWhy, parseSandboxRefused, parseSandboxSkips, parseTestSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
 import { sampleGh } from '../engine/sample.js';
 import type { CheckResult } from '../shared/types.js';
 
@@ -469,4 +469,61 @@ test("pytest's xfails are counted and named like skips, and its failures are kep
 test('vitest and jest skips are counted inside their tests and name no reason', () => {
   assert.deepEqual(parseTestSkips('      Tests  1 failed | 2 skipped | 11 passed (14)\n'), { total: 2, inRun: true, reasons: [] });
   assert.deepEqual(parseTestSkips('Tests:       1 failed, 2 skipped, 11 passed, 14 total\n'), { total: 2, inRun: true, reasons: [] });
+});
+
+// crucible PR #3 (Dec 2): a tightened rule broke 25 pytest tests, and the 2 that already failed hid them.
+test("the failing tests are named from pytest's FAILED and ERROR lines", () => {
+  const out = [
+    'tests/test_store.py F.F',
+    '=========================== short test summary info ============================',
+    'FAILED tests/test_store.py::test_pin_required - ValueError: input not pinned',
+    'FAILED tests/test_store.py::test_roundtrip[a-b] - assert 1 == 2',
+    'ERROR tests/test_cli.py - ImportError: no module',
+    '=================== 2 failed, 40 passed, 1 error in 3.21s ===================',
+  ].join('\n');
+  assert.deepEqual(parseFailingTests(out), ['tests/test_store.py::test_pin_required', 'tests/test_store.py::test_roundtrip[a-b]', 'tests/test_cli.py']);
+  assert.equal(parseFailedCount(out), 3);
+  // A line that only looks like pytest's, in a run that is not pytest, is not a failure.
+  assert.deepEqual(parseFailingTests('FAILED tests/x.py::y\nall done\n'), []);
+});
+
+test('the failing tests are named from vitest and jest output', () => {
+  const vitest = [
+    ' ❯ test/store.test.ts (3 tests | 2 failed) 5ms',
+    '   × store > pins inputs 2ms',
+    '',
+    '⎯⎯⎯ Failed Tests 2 ⎯⎯⎯',
+    '',
+    ' FAIL  test/store.test.ts > store > pins inputs',
+    'AssertionError: expected 1 to be 2',
+    ' FAIL  test/store.test.ts > store > keeps order',
+    '',
+    ' Test Files  1 failed (1)',
+    '      Tests  2 failed | 1 passed (3)',
+  ].join('\n');
+  assert.deepEqual(parseFailingTests(vitest), ['test/store.test.ts > store > pins inputs', 'test/store.test.ts > store > keeps order']);
+  assert.equal(parseFailedCount(vitest), 2);
+  const jest = [
+    ' FAIL  src/store.test.js (5.2 s)',
+    '  ● store › pins inputs',
+    '',
+    '    expect(received).toBe(expected)',
+    '',
+    '  ● store › keeps order',
+    '',
+    'Tests:       2 failed, 11 passed, 13 total',
+  ].join('\n');
+  assert.deepEqual(parseFailingTests(jest), ['src/store.test.js', 'store › pins inputs', 'store › keeps order']);
+  assert.equal(parseFailedCount(jest), 2);
+});
+
+test('the failing tests are named from go test and cargo test output', () => {
+  assert.deepEqual(parseFailingTests('=== RUN   TestPin\n--- FAIL: TestPin (0.00s)\nFAIL\nFAIL\texample.com/store\t0.01s\n'), ['TestPin', 'example.com/store']);
+  assert.deepEqual(parseFailingTests('test store::pins ... FAILED\ntest store::order ... ok\ntest result: FAILED. 1 passed; 1 failed\n'), ['store::pins']);
+});
+
+test("the failed count is read from the node test runner's summary", () => {
+  assert.equal(parseFailedCount('# tests 4\n# pass 2\n# fail 2\n'), 2);
+  assert.equal(parseFailedCount('ℹ tests 4\nℹ fail 1\n'), 1);
+  assert.equal(parseFailedCount('nothing here'), null);
 });

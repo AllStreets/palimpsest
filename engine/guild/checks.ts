@@ -406,7 +406,93 @@ export function parseFailingTests(output: string): string[] {
     }
     if (!suite) add(m[2]);
   }
+  if (out.size) return [...out];
+  otherRunnerFailures(output.replace(ANSI, ''), add);
   return [...out];
+}
+
+/** pytest's closing summary line: "=== 2 failed, 40 passed in 3.21s ===". */
+const PYTEST_SUMMARY = /^=+ (.*?) in [\d.]+s.*=+\s*$/gm;
+/** jest's summary: "Tests:       1 failed, 11 passed, 12 total". */
+const JEST_SUMMARY = /^\s*Tests:\s+(.*?)\d+\s+total/gm;
+/** vitest's summary: "Tests  1 failed | 11 passed (12)". */
+const VITEST_SUMMARY = /^\s*Tests\s+(.*)\(\d+\)\s*$/gm;
+
+function lastMatch(text: string, re: RegExp): RegExpMatchArray | null {
+  const all = [...text.matchAll(re)];
+  return all.length ? all[all.length - 1] : null;
+}
+
+/**
+ * The failures of the runners that are not node --test, each read only when
+ * the output carries that runner's own summary, so a line a test printed that
+ * merely looks like one is not taken for a failure in another runner's run:
+ * pytest's FAILED and ERROR lines (PYTEST_ADDOPTS -rsxfE asks for them), jest's
+ * `● suite › name` headings and `FAIL file` lines, vitest's `FAIL file > name`
+ * lines, go test's `--- FAIL: TestX` and `FAIL pkg` lines, and cargo test's
+ * `test name ... FAILED` lines.
+ */
+function otherRunnerFailures(text: string, add: (name: string) => void): void {
+  const lines = text.split('\n');
+  const pytest = lastMatch(text, PYTEST_SUMMARY);
+  if (pytest && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)/.test(pytest[1])) {
+    for (const l of lines) {
+      const m = /^(?:FAILED|ERROR) (\S+)/.exec(l);
+      if (m) add(m[1]);
+    }
+    return;
+  }
+  if (lastMatch(text, JEST_SUMMARY)) {
+    for (const l of lines) {
+      const file = /^\s*FAIL\s+(\S+)/.exec(l);
+      if (file) add(file[1]);
+      const m = /^\s*● (.+?)\s*$/.exec(l);
+      if (m && !/^(?:Console|Test suite failed to run)$/.test(m[1])) add(m[1]);
+    }
+    return;
+  }
+  if (lastMatch(text, VITEST_SUMMARY) || /^\s*Test Files\s+/m.test(text)) {
+    for (const l of lines) {
+      const m = /^\s*FAIL\s+(.+?)\s*$/.exec(l);
+      if (m) add(m[1]);
+    }
+    return;
+  }
+  if (/^--- FAIL: |^FAIL\t/m.test(text)) {
+    for (const l of lines) {
+      const m = /^\s*--- FAIL: (\S+)/.exec(l) ?? /^FAIL\t(\S+)/.exec(l);
+      if (m) add(m[1]);
+    }
+    return;
+  }
+  if (/^test result: /m.test(text)) {
+    for (const l of lines) {
+      const m = /^test (\S+) \.\.\. FAILED\s*$/.exec(l);
+      if (m) add(m[1]);
+    }
+  }
+}
+
+/**
+ * How many tests the runner says failed, from its own summary (node --test,
+ * jest, vitest, pytest with its errors, cargo test), or null when it says
+ * nothing. The test check falls back on it when no side names its failures.
+ */
+export function parseFailedCount(output: string): number | null {
+  const text = output.replace(ANSI, '');
+  const node = lastMatch(text, /^\s*(?:#|ℹ)\s*fail\s+(\d+)\s*$/gm);
+  if (node) return Number(node[1]);
+  const jest = lastMatch(text, JEST_SUMMARY);
+  if (jest) return Number(/(\d+) failed/.exec(jest[1])?.[1] ?? 0);
+  const vitest = lastMatch(text, VITEST_SUMMARY);
+  if (vitest) return Number(/(\d+) failed/.exec(vitest[1])?.[1] ?? 0);
+  const pytest = lastMatch(text, PYTEST_SUMMARY);
+  if (pytest && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)/.test(pytest[1])) {
+    return Number(/(\d+) failed/.exec(pytest[1])?.[1] ?? 0) + Number(/(\d+) errors?/.exec(pytest[1])?.[1] ?? 0);
+  }
+  const cargo = [...text.matchAll(/test result: \w+\. \d+ passed; (\d+) failed/g)];
+  if (cargo.length) return cargo.reduce((s, m) => s + Number(m[1]), 0);
+  return null;
 }
 
 /**
@@ -615,7 +701,7 @@ export async function runCheck(
   // And which of them the tool sandbox refused a nested sandbox-exec or /bin/ps, so compareTestCheck can excuse those alone.
   const refused = name === 'test' ? parseSandboxRefused(output) : [];
   // And which tests skipped and why, so a test that now skips with a reason is not read as gone.
-  const failing = name === 'test' ? { failingTests: parseFailingTests(output), testSkips: parseTestSkips(output), ...(refused.length ? { sandboxRefused: refused } : {}), ...(opts.keepPassing ? { passingTests: parsePassingTests(output) } : {}) } : {};
+  const failing = name === 'test' ? { failingTests: parseFailingTests(output), failedCount: parseFailedCount(output), testSkips: parseTestSkips(output), ...(refused.length ? { sandboxRefused: refused } : {}), ...(opts.keepPassing ? { passingTests: parsePassingTests(output) } : {}) } : {};
   // What the suite did not exercise in the sandbox, bounded so the cut at 4000 characters never drops it.
   const skipped = name === 'test' ? sandboxSkipNote(parseSandboxSkips(output)) : '';
   if (r.refused) return { name, status: 'fail', detail: `Refused: ${r.refused}`, durationMs, logPath, testsRun: null, inconclusive: 'refused' };

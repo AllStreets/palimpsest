@@ -1278,3 +1278,62 @@ test('flaky tests leave a pass when nothing else failed, and a preexisting readi
   assert.equal(q.failingTests?.length, 128);
   assert.match(q.detail, /^2 tests failed once and passed when run again \(flaky: passed on a second run\): shade; tree\. No new failures/);
 });
+
+// crucible PR #3 (Dec 2): 2 tests failed at the baseline, the change broke 25 more, and the check read preexisting.
+const pyFail = (failing: string[], over: Partial<CheckResult> = {}): CheckResult => ({
+  name: 'test',
+  status: 'fail',
+  detail: '.venv/bin/python -m pytest exited 1',
+  durationMs: 1,
+  logPath: null,
+  testsRun: 199,
+  failingTests: failing,
+  ...over,
+});
+
+test('pytest: new failing ids beside the old ones fail the check and are named', () => {
+  const old = ['tests/test_a.py::test_one', 'tests/test_a.py::test_two'];
+  const fresh = Array.from({ length: 25 }, (_, i) => `tests/test_store.py::test_case_${i}`);
+  const c = compareTestCheck(pyFail([...old, ...fresh]), pyFail(old));
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /^25 tests fail after the change that passed before: tests\/test_store\.py::test_case_0/);
+  assert.doesNotMatch(c.detail, /test_one/);
+  assert.deepEqual(newFailures(pyFail([...old, ...fresh]), pyFail(old)), fresh);
+});
+
+test("pytest: a head whose failing ids are a subset of the baseline's is preexisting", () => {
+  const old = ['tests/test_a.py::test_one', 'tests/test_a.py::test_two'];
+  const c = compareTestCheck(pyFail([old[0]]), pyFail(old));
+  assert.equal(c.status, 'preexisting');
+  assert.match(c.detail, /^No new failures: the same 1 tests fail before the change, 1 now pass\./);
+});
+
+test('a baseline cached with pytest failures only in its skips is still compared by id', () => {
+  const old = ['tests/test_a.py::test_one'];
+  const base = pyFail([], { testSkips: { total: 0, inRun: false, reasons: [], failedAt: old } });
+  const c = compareTestCheck(pyFail([...old, 'tests/test_b.py::test_new']), base);
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /tests\/test_b\.py::test_new/);
+});
+
+test('a baseline cached without ids is read from its own test log', () => {
+  const dir = join(paths().runs, 'baseline-log');
+  mkdirSync(dir, { recursive: true });
+  const log = join(dir, 'test.log');
+  writeFileSync(log, '$ pytest\nFAILED tests/test_a.py::test_one - boom\n=== 1 failed, 9 passed in 0.2s ===\n');
+  const base = pyFail([], { logPath: log });
+  const c = compareTestCheck(pyFail(['tests/test_a.py::test_one', 'tests/test_a.py::test_new']), base);
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /test_new/);
+  assert.doesNotMatch(c.detail, /test_one/);
+});
+
+test('when no side names its failures, more failures by count still fail the check, and the note says how it was read', () => {
+  const c = compareTestCheck(pyFail([], { failedCount: 27 }), pyFail([], { failedCount: 2 }));
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /27 tests fail after the change, 2 before/);
+  const same = compareTestCheck(pyFail([], { failedCount: 2 }), pyFail([], { failedCount: 2 }));
+  assert.equal(same.status, 'preexisting');
+  assert.match(same.detail, /read by its exit code alone/);
+  for (const d of [c.detail, same.detail]) assert.doesNotMatch(d, /—|--/);
+});
