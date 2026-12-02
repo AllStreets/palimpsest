@@ -104,6 +104,32 @@ class Fake {
   }
   focus(): void {
     doc.activeElement = this;
+    for (let x: Fake | null = this; x; x = x.parent) for (const fn of x.listeners.get('focusin') ?? []) fn({ target: this });
+  }
+  get parentElement(): Fake | null {
+    return this.parent;
+  }
+  /** Only the two selectors terminal.ts asks: [hidden], and a scrolling stop. */
+  closest(sel: string): Fake | null {
+    for (let x: Fake | null = this; x; x = x.parent) {
+      if (sel === '[hidden]' ? x.hidden : sel === '[tabindex="0"]' ? x.attrs.get('tabindex') === '0' : false) return x;
+    }
+    return null;
+  }
+  /** The Tab ring's query: buttons and scrolling stops, in document order. */
+  querySelectorAll(): Fake[] {
+    const out: Fake[] = [];
+    const walk = (n: Fake): void => {
+      for (const c of n.children) {
+        if (c.tagName === 'button' || c.attrs.get('tabindex') === '0') out.push(c);
+        walk(c);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  getClientRects(): unknown[] {
+    return [{}];
   }
   find(cls: string): Fake | null {
     if (this.classes.has(cls)) return this;
@@ -264,6 +290,30 @@ test('Tab goes round the log and Close, and never leaves the dialog', () => {
   assert.equal(doc.activeElement, body);
   press('Tab', true);
   assert.equal(doc.activeElement, close);
+});
+
+test('a fold emptied out of the log while focused: Tab goes back to the log pane, not round to the top', () => {
+  const { t, root } = setup();
+  const pane = new Fake('div');
+  pane.setAttribute('tabindex', '0');
+  const chunk = new Fake('div');
+  const fold = new Fake('button');
+  chunk.append(fold);
+  const later = new Fake('button');
+  pane.append(chunk, later);
+  t.open('Run log', [pane as unknown as Node]);
+  fold.focus();
+  // The far chunk is emptied (LogView), taking the focused fold with it; the browser drops focus to the body.
+  chunk.replaceChildren();
+  doc.activeElement = doc.body;
+  press('Tab');
+  assert.equal(doc.activeElement, pane, 'focus lands on the pane that held the fold');
+  // From there the ring goes on as before.
+  press('Tab');
+  assert.equal(doc.activeElement, later);
+  // Nothing lost: a Tab from the top of the ring still steps, and closing forgets the pane.
+  t.close();
+  assert.equal(root.hidden, true);
 });
 
 /** A city that records its hold calls and says whether it is held now. */

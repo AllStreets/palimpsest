@@ -1,8 +1,8 @@
 import { BANKRUPT_HOURS, benched } from '../../../shared/market-rules';
-import type { Firm, FirmView, Quarter, Reputation, Silhouette } from '../../../shared/types';
+import type { Firm, FirmView, Quarter, Silhouette } from '../../../shared/types';
 import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
-import { cleanText, money, pct } from './board';
+import { cleanText, money } from './board';
 import { el, plural } from './controls';
 import { balanceAria, balanceModel, balanceNote, benchReadouts, FLY_THERE, firmPinFigure, firmReadouts, firmsFigures, streamWords } from './firms-words';
 import { ROOT_NAMES } from './inspector';
@@ -43,38 +43,6 @@ function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<strin
 }
 
 export { svgEl };
-
-/**
- * A small engraved scale, as on a draughtsman's rule: a hairline with ticks
- * at the quarters, the value laid along it in bronze and a pointer above
- * it. With no record the rule is dotted and carries no pointer.
- */
-export function gauge(value: number | null, label: string, opts: { width?: number } = {}): SVGSVGElement {
-  const w = opts.width ?? 72;
-  const svg = svgEl('svg', { width: w + 2, height: 14, viewBox: `-1 0 ${w + 2} 14`, role: 'img', 'aria-label': `${label}: ${value === null ? 'no record yet' : pct(value)}` }, 'gauge');
-  const y = 10.5;
-  svg.append(svgEl('line', { x1: 0, y1: y, x2: w, y2: y }, value === null ? 'gauge-rule none' : 'gauge-rule'));
-  for (let i = 0; i <= 4; i++) {
-    const x = Math.round((w * i) / 4) + 0.5 - (i === 4 ? 1 : 0);
-    svg.append(svgEl('line', { x1: x, y1: y, x2: x, y2: y + (i % 2 === 0 ? 3.5 : 2) }, 'gauge-tick'));
-  }
-  if (value !== null && Number.isFinite(value)) {
-    const v = Math.max(0, Math.min(1, value));
-    const x = Math.max(0.75, Math.round(v * w * 2) / 2);
-    svg.append(svgEl('line', { x1: 0, y1: y, x2: x, y2: y }, 'gauge-fill'));
-    svg.append(svgEl('path', { d: `M${x - 3} 3.5H${x + 3}L${x} 9.5Z` }, 'gauge-pointer'));
-  }
-  return svg;
-}
-
-/** The three reputation measures a firm is read by, as the gauges show them. */
-export function measures(r: Reputation): Array<{ key: string; label: string; value: number | null; said: string }> {
-  return [
-    { key: 'pass', label: 'Pass rate', value: r.passRateAll, said: pct(r.passRateAll) },
-    { key: 'cal', label: 'Calibration', value: r.brier === null ? null : 1 - r.brier, said: r.brier === null ? 'no record' : pct(1 - r.brier) },
-    { key: 'dur', label: 'Durability', value: r.durability, said: pct(r.durability) },
-  ];
-}
 
 /**
  * The top of an agent's tower as the city builds it, drawn small: a lens

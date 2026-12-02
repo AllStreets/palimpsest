@@ -353,9 +353,17 @@ export function createRunPage(parent: HTMLElement, opts: RunPageOptions): RunPag
   const term = createTerminal(parent, () => closeTerm(), opts.city);
   term.el.classList.add('rn-term');
   const termBody = term.el.querySelector<HTMLElement>('.os-terminal-body')!;
-  const closeTerm = (): void => {
+  // The mark of the key that opened the terminal, so focus finds it again if a redraw replaced it while open.
+  let opener: string | null = null;
+  const closeTerm = (refocus = true): void => {
     term.close();
     delete term.el.dataset.reading;
+    const mark = opener;
+    opener = null;
+    // The terminal hands focus back to its opener when it is still in the page; when the run ended while he read and
+    // the keys were redrawn, the same key in the new draw takes it, so Escape never drops him on the body.
+    if (!refocus || !mark || !page.shown || page.sheet.root.contains(document.activeElement)) return;
+    page.sheet.root.querySelector<HTMLElement>(`[data-focus="${CSS.escape(mark)}"]`)?.focus({ preventScroll: true });
   };
 
   // The transcript, built once and fed; it lives in the terminal.
@@ -422,6 +430,7 @@ export function createRunPage(parent: HTMLElement, opts: RunPageOptions): RunPag
 
   function openLog(): void {
     if (!run) return;
+    opener = 'run-read-log';
     term.el.dataset.reading = 'log';
     const j = run.job;
     term.open(`${shortName(run.repo)}${j?.issue != null ? ` #${j.issue}` : ''}, the log`, [logBar, view.pane, logNote]);
@@ -430,7 +439,8 @@ export function createRunPage(parent: HTMLElement, opts: RunPageOptions): RunPag
     view.pane.focus({ preventScroll: true });
   }
 
-  function openFile(f: DiffFile): void {
+  function openFile(f: DiffFile, i: number): void {
+    opener = `read:${i}`;
     term.el.dataset.reading = 'diff';
     term.open(`${f.path || f.from || 'a file'}, the change`, [diffFile(f, true, termBody)]);
   }
@@ -672,7 +682,7 @@ export function createRunPage(parent: HTMLElement, opts: RunPageOptions): RunPag
     const added = files.reduce((n, f) => n + f.added, 0);
     const removed = files.reduce((n, f) => n + f.removed, 0);
     const rows: PageRow[] = files.map((f, i) => {
-      const read = key(RUN_WORDS.readFile, 'look', 'rn-read-file', () => openFile(f));
+      const read = key(RUN_WORDS.readFile, 'look', 'rn-read-file', () => openFile(f, i));
       read.dataset.focus = `read:${i}`;
       read.setAttribute('aria-label', `Read ${f.path || f.from}`);
       return {
@@ -826,7 +836,7 @@ export function createRunPage(parent: HTMLElement, opts: RunPageOptions): RunPag
       const changed = next !== id;
       id = next;
       if (changed) {
-        if (term.isOpen()) closeTerm();
+        if (term.isOpen()) closeTerm(false);
         open.clear();
         clear();
         page.setSubject(null);
@@ -846,7 +856,7 @@ export function createRunPage(parent: HTMLElement, opts: RunPageOptions): RunPag
       readLog();
     },
     hide() {
-      if (term.isOpen()) closeTerm();
+      if (term.isOpen()) closeTerm(false);
       page.hide();
       unlisten?.();
       unlisten = null;

@@ -82,6 +82,15 @@ export function createTerminal(parent: HTMLElement, onClose: () => void, city?: 
   let opener: HTMLElement | null = null;
   let cancelType: () => void = () => {};
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
+  // The scrolling stop that holds the key last focused in the body (the log pane round a tool call's fold).
+  let lastHome: HTMLElement | null = null;
+  const onFocusIn = (e: FocusEvent): void => {
+    const t = e.target as HTMLElement | null;
+    if (!t || !body.contains(t) || t === body) return;
+    lastHome = t.parentElement?.closest<HTMLElement>('[tabindex="0"]') ?? null;
+    if (lastHome && !body.contains(lastHome)) lastHome = null;
+  };
+  if (typeof root.addEventListener === 'function') root.addEventListener('focusin', onFocusIn);
 
   const onKey = (e: KeyboardEvent): void => {
     if (e.key === 'Escape') {
@@ -98,7 +107,10 @@ export function createTerminal(parent: HTMLElement, onClose: () => void, city?: 
       const stops: HTMLElement[] = [body, ...inside, close];
       const at = stops.indexOf(document.activeElement as HTMLElement);
       e.preventDefault();
-      const next = at < 0 ? 0 : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
+      // Focus was lost from the dialog (a fold whose chunk of the log was emptied): it goes back to the stop that
+      // held that key, the log pane he was reading, rather than round to the top.
+      const home = at < 0 && !root.contains(document.activeElement) && lastHome?.isConnected ? stops.indexOf(lastHome) : -1;
+      const next = home >= 0 ? home : at < 0 ? 0 : (at + (e.shiftKey ? stops.length - 1 : 1)) % stops.length;
       stops[next].focus({ preventScroll: true });
     }
   };
@@ -138,6 +150,7 @@ export function createTerminal(parent: HTMLElement, onClose: () => void, city?: 
       city?.hold(false);
       const back = opener;
       opener = null;
+      lastHome = null;
       if (back?.isConnected) back.focus({ preventScroll: true });
     },
     isOpen: () => open,

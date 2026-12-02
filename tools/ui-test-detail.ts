@@ -288,6 +288,29 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
     check((await rp.isVisible()) && (await page.evaluate(() => location.hash)) === `#/runs/${running.runId}`, 'the run page stays open under it');
     const after0 = await framesDrawn();
     check(await within(page, 2000, async () => (await framesDrawn()) > after0), 'and the city draws again');
+    // The opener redrawn while the terminal is open (the run ended as he read, and the head's keys were drawn anew):
+    // Escape still hands focus to Read the log, the new one, never to the body (final review, Important 1).
+    await rp.locator('.run-read-log').focus();
+    await page.keyboard.press('Enter');
+    check(await within(page, 3000, async () => term.isVisible()), 'Read the log opens the terminal again');
+    check(
+      await page.evaluate(() => {
+        const k = document.querySelector<HTMLElement>('.runpage .run-read-log');
+        if (!k) return false;
+        k.replaceWith(k.cloneNode(true));
+        return !k.isConnected;
+      }),
+      'the key that opened it is drawn anew while it is open',
+    );
+    await page.keyboard.press('Escape');
+    check(await within(page, 2000, async () => term.isHidden()), 'Escape closes it');
+    check(
+      await page.evaluate(() => {
+        const a = document.activeElement;
+        return !!a && a !== document.body && a.classList.contains('run-read-log') && a.isConnected && !!a.closest('.runpage');
+      }),
+      'and focus goes to the redrawn Read the log, not the body',
+    );
     // Stop the run from its own page's head: the ask, then its yes (Task 14's contract; answered in the engine's place).
     await rp.locator('.run-kill').click();
     check(await within(page, 2000, async () => (await rp.locator('.run-kill-yes').count()) === 1), 'Stop the run on the run page asks first');
@@ -491,8 +514,17 @@ export async function detailChecks(page: Page, check: Check, shots: string): Pro
       mean('job', 'PATCH', `/api/jobs/${open}`, { tier: 'high' });
       check(await answered(page, 'PATCH', new RegExp(`^/api/jobs/${open}$`), () => jp.locator('.job-tiers [data-tier="high"]').click()), 'the tier sends its change');
       check(await within(page, 4000, async () => (await jp.locator('.job-tiers [aria-checked="true"]').getAttribute('data-tier')) === 'high'), 'and shows it');
-      await jp.locator('.term-add[data-list="scope"]').fill('src/**');
-      await jp.locator('.term-add[data-list="scope"]').press('Enter');
+      // The scope editor survives a redraw: a half-typed term and its focus hold through an event and the second's tick.
+      const scopeAdd = jp.locator('.term-add[data-list="scope"]');
+      await scopeAdd.fill('src/**');
+      const held = (await api<JobDetail>(page, `/api/jobs/${open}`)).job;
+      emit('job.changed', { job: held, from: held.status });
+      await page.waitForTimeout(1500);
+      check(
+        (await scopeAdd.inputValue()) === 'src/**' && (await scopeAdd.evaluate((n) => document.activeElement === n)),
+        'a term half typed into the scope editor keeps its text and its focus through a redraw',
+      );
+      await scopeAdd.press('Enter');
       await jp.locator('.term-add[data-list="acceptance"]').fill('The page reads its terms.');
       await jp.locator('.term-add[data-list="acceptance"]').press('Enter');
       check(await within(page, 3000, async () => (await jp.locator('.terms-save').isVisible())), 'the terms changed, Save stands');

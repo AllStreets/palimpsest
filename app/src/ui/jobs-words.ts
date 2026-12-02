@@ -21,6 +21,7 @@ import type { Names } from './detail.js';
 import type { Readout } from './os/readout-model.js';
 import type { Tone } from './os/tokens.js';
 import { subjectKey } from './os/subject.js';
+import { flaky } from './run-words.js';
 import { clock } from './time-words.js';
 
 /** The section titles, as the board sets them: already a word or three each (board.ts keeps the record, which boardSections reads). */
@@ -705,11 +706,9 @@ export function roundFigures(bids: Bid[], satOut: number): Readout[] {
  * words, "flaky: passed on a second run", with the tests' names when the check lists them. Null when none did.
  */
 export function flakyNote(i: InspectionView | null | undefined): string | null {
-  const t = i?.checks.find((c) => c.name === 'test') as ({ detail?: string; flakyTests?: unknown } & object) | undefined;
-  if (!t) return null;
-  const listed = Array.isArray(t.flakyTests) ? t.flakyTests.map((x) => cleanText(x, 80)).filter(Boolean) : [];
-  if (listed.length) return `flaky: passed on a second run: ${listed.length > 3 ? `${listed.slice(0, 3).join(', ')} and ${listed.length - 3} more` : listed.join(', ')}`;
-  return /\(flaky: passed on a second run\)/.test(t.detail ?? '') ? 'flaky: passed on a second run' : null;
+  // One reader of the typed field, the run page's.
+  const t = i?.checks.find((c) => c.name === 'test');
+  return t ? flaky(t) : null;
 }
 
 const RUN_END: Record<Exclude<RunOutcome, null>, [string, Tone]> = {

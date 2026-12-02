@@ -165,7 +165,7 @@ function unanswered(c: CheckView): string | null {
 }
 
 /** The flaky tests of a test check, named (inspect.ts markFlaky's flakyTests), else the engine's words in its detail. */
-function flaky(c: CheckView): string | null {
+export function flaky(c: CheckView): string | null {
   if (c.name !== 'test') return null;
   const listed = Array.isArray(c.flakyTests) ? c.flakyTests.map((x) => cleanText(x, 80)).filter(Boolean) : [];
   if (listed.length) return `flaky: passed on a second run: ${listed.length > 3 ? `${listed.slice(0, 3).join(', ')} and ${listed.length - 3} more` : listed.join(', ')}`;
