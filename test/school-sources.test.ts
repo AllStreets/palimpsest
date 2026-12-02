@@ -263,9 +263,27 @@ test('an email he lists in his settings is his too', async () => {
   const h = history();
   await mineHistory(NOW);
   assert.equal(historyRows(NOW).find((r) => r.id.endsWith(h.work)), undefined, 'an email the school cannot tie to him is not his');
-  patchSettings({ school: { ...getSettings().school, historyAuthors: ['Connor@Work.dev'] } });
+  // a stored list with things in it that are not emails is read for its strings alone, and never throws
+  patchSettings({ school: { ...getSettings().school, historyAuthors: [42, null, 'Connor@Work.dev'] as unknown as string[] } });
   await mineHistory(NOW);
   assert.equal(historyRows(NOW).find((r) => r.id.endsWith(h.work))?.y, 1);
+  patchSettings({ school: { ...getSettings().school, historyAuthors: 'connor@work.dev' as unknown as string[] } });
+  const got = await mineHistory(NOW);
+  assert.deepEqual(got.failed, {});
+});
+
+test('a pass reads at most its budget of diffs; the changes past it wait, unlabelled, for the next night', async () => {
+  const h = history();
+  const got = await mineHistory(NOW, { diffs: 0 });
+  assert.ok(got.unlabelled > 0);
+  assert.equal(gitCalls.filter((a) => a.includes('diff')).length, 0, 'no diff read');
+  const row = (sha: string) => historyRows(NOW).find((r) => r.id.endsWith(sha));
+  assert.equal(row(h.fixed), undefined, 'a change whose fix must be placed waits');
+  assert.equal(row(h.kept)?.y, 1, 'a change with no fix to place is labelled');
+  assert.equal(row(h.reverted)?.y, 0, 'a revert needs no diff');
+  const next = await mineHistory(NOW);
+  assert.equal(next.unlabelled, 0);
+  assert.equal(row(h.fixed)?.y, 0, 'the next night labels it');
 });
 
 /** A repo of `n` commits of his, one a day back from `days` ago, each changing one of 40 files, built at once with fast-import. */

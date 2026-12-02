@@ -30,7 +30,8 @@
  *   fetched; a repo with no mirror is skipped. One `git log` per repo per
  *   pass, at most `maxRead` commits, and only since the newest stored change
  *   once the repo has its `perRepo`; a few `git diff -U0` reads for the fixes
- *   to place. A settled change never changes, so it is stored once in
+ *   to place, at most `diffs` a pass (the rest wait, unlabelled, for the
+ *   next night). A settled change never changes, so it is stored once in
  *   `history_rows`; a stored change no longer on the branch (rewritten
  *   history) is dropped, and so is one past the newest `perRepo`. A pass
  *   mines at most `perCall` new changes.
@@ -98,6 +99,8 @@ export interface MineResult {
   failed: Record<string, string>;
   /** Stored changes dropped: gone from the branch, or past the newest `perRepo`. */
   dropped: number;
+  /** Settled changes left for the next night: the pass had spent its `git diff` budget. */
+  unlabelled: number;
 }
 
 /**
@@ -171,7 +174,10 @@ async function readLine(repo: Repo, maxRead: number, since: string | null): Prom
  */
 function authorship(repo: Repo, line: readonly Change[]): (c: Change) => boolean {
   const owner = repo.fullName.split('/')[0]?.toLowerCase() ?? '';
-  const listed = new Set((getSettings().school.historyAuthors ?? []).map((e) => e.trim().toLowerCase()).filter(Boolean));
+  // a stored setting is read as it is: anything but a list of strings lists no one
+  const raw: unknown = getSettings().school.historyAuthors;
+  const list = Array.isArray(raw) ? raw.filter((e): e is string => typeof e === 'string') : [];
+  const listed = new Set(list.map((e) => e.trim().toLowerCase()).filter(Boolean));
   const noreply = new RegExp(`^(\\d+\\+)?${owner.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}@users\\.noreply\\.github\\.com$`);
   const bot = (c: Change) => /\[bot\]$/i.test(c.author) || /\[bot\]@/i.test(c.email);
   const named = (c: Change) => listed.has(c.email) || noreply.test(c.email) || (owner !== '' && c.author.trim().toLowerCase() === owner);
@@ -285,6 +291,11 @@ async function labelOf(repo: Repo, line: readonly Change[], i: number, now: numb
 
 // ---------------------------------------------------------------- mining
 
+/** The pass has spent its `git diff` budget. */
+class BudgetSpent extends Error {
+  override name = 'BudgetSpent';
+}
+
 function storedOf(fullName: string): Map<string, number> {
   const rows = openDb().prepare('SELECT sha, at FROM history_rows WHERE repo = ?').all(fullName) as Array<{ sha: string; at: string }>;
   return new Map(rows.map((r) => [r.sha, Date.parse(r.at)]));
@@ -297,11 +308,13 @@ function storedOf(fullName: string): Map<string, number> {
  * it is, never fetching; a repo with no mirror is skipped and one whose log
  * cannot be read is named in `failed`. Never throws for one repo.
  */
-export async function mineHistory(now: number, o: { perCall?: number; perRepo?: number; maxRead?: number } = {}): Promise<MineResult> {
+export async function mineHistory(now: number, o: { perCall?: number; perRepo?: number; maxRead?: number; diffs?: number } = {}): Promise<MineResult> {
   const perCall = o.perCall ?? HISTORY_MINE.perCall;
   const perRepo = o.perRepo ?? HISTORY_MINE.perRepo;
   const maxRead = o.maxRead ?? HISTORY_MINE.maxRead;
-  const out: MineResult = { mined: 0, repos: {}, skipped: {}, failed: {}, dropped: 0 };
+  const diffBudget = o.diffs ?? HISTORY_MINE.diffs;
+  let diffs = 0;
+  const out: MineResult = { mined: 0, repos: {}, skipped: {}, failed: {}, dropped: 0, unlabelled: 0 };
   const db = openDb();
   const put = db.prepare('INSERT OR REPLACE INTO history_rows (repo, sha, at, json) VALUES (?, ?, ?, ?)');
   const drop = db.prepare('DELETE FROM history_rows WHERE repo = ? AND sha = ?');
@@ -341,7 +354,11 @@ export async function mineHistory(now: number, o: { perCall?: number; perRepo?: 
     const cache = new Map<string, Hunks | null>();
     const hunks = async (c: Change, files: string[]) => {
       const key = `${c.sha}\n${files.join('\n')}`;
-      if (!cache.has(key)) cache.set(key, await hunksOf(repo, c, files));
+      if (!cache.has(key)) {
+        if (diffs >= diffBudget) throw new BudgetSpent();
+        diffs++;
+        cache.set(key, await hunksOf(repo, c, files));
+      }
       return cache.get(key) ?? null;
     };
     let kept = 0;
@@ -354,7 +371,15 @@ export async function mineHistory(now: number, o: { perCall?: number; perRepo?: 
         continue;
       }
       if (c.at > now) continue;
-      const y = await labelOf(repo, line, i, now, hunks);
+      let y: 0 | 1 | null;
+      try {
+        y = await labelOf(repo, line, i, now, hunks);
+      } catch (err) {
+        if (!(err instanceof BudgetSpent)) throw err;
+        // the pass has read its diffs: this change waits, unlabelled, for the next night
+        out.unlabelled++;
+        continue;
+      }
       if (y === null) continue;
       const s: Stored = { at: new Date(c.at).toISOString(), y, raw: historyRaw(c) };
       put.run(repo.fullName, c.sha, s.at, JSON.stringify(s));
