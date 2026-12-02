@@ -19,6 +19,7 @@ import {
   downloadBase,
   HF_HOSTS,
   loraBaseDir,
+  LORA_FAIL_CAP,
   loraRuns,
   setEgressStarter,
   setLoraDataBuilder,
@@ -283,7 +284,7 @@ test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer p
     '--data', data,
     '--fine-tune-type', 'lora',
     '--num-layers', '16',
-    '--batch-size', '2',
+    '--batch-size', '1',
     '--iters', '600',
     '--learning-rate', '1e-5',
     '--max-seq-length', '8192',
@@ -397,6 +398,32 @@ test('a paused adapter is never evaluated', async () => {
   assert.equal(failed.status, 'failed');
   assert.match(failed.reason ?? '', /MemoryError/);
   assert.equal(trainedAdapter(), null);
+});
+
+test('after two failed LoRA runs on the same data the next night trains nothing and his Brief says so; new data may try again', async () => {
+  baseReady();
+  for (let i = 0; i < LORA_FAIL_CAP; i++) {
+    const p = trainLora(NIGHT + i * 86_400_000);
+    await flush();
+    finish(spawned[i], 600, 600, { ok: false });
+    assert.equal((await p).status, 'failed');
+  }
+  assert.equal(new Set(loraRuns().map((r) => r.dataHash)).size, 1, 'both runs trained on the same data');
+  const held = await trainLora(NIGHT + LORA_FAIL_CAP * 86_400_000);
+  assert.equal(held.status, 'refused');
+  assert.match(held.reason ?? '', /failed 2 times on the same data/);
+  assert.equal(spawned.length, LORA_FAIL_CAP, 'nothing was started');
+  // the note reaches the Brief once, however many nights it is refused
+  await trainLora(NIGHT + (LORA_FAIL_CAP + 1) * 86_400_000);
+  const notes = entries().filter((e) => e.kind === 'run.note' && /LoRA/.test(String((e.data as { note?: unknown }).note)));
+  assert.equal(notes.length, 1);
+  // a new verified change is new data: one more try
+  examples = LORA.min + 1;
+  const fresh = trainLora(NIGHT + 9 * 86_400_000);
+  await flush();
+  assert.equal(spawned.length, LORA_FAIL_CAP + 1);
+  finish(spawned[LORA_FAIL_CAP], 600, 600, { ok: false });
+  assert.equal((await fresh).status, 'failed');
 });
 
 test('adapterIntact reads the header and checks every tensor against the file length', () => {

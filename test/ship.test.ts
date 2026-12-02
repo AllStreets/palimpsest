@@ -589,6 +589,16 @@ test("push mode never merges a graduate's change by itself, even past a Claude r
   assert.match(body, /a graduate of the Institute/);
 });
 
+test('push mode fails closed on a run whose worker is not on record: it goes up as a PR', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  openDb().prepare("DELETE FROM agents WHERE id = 'w1'").run();
+  const oldMain = remoteRef(ready.remote, 'refs/heads/main');
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run, { reviewerModel: 'claude:sonnet' }), ctl(), { reap: async () => [] });
+  assert.equal(out.stage, 'waiting');
+  assert.equal(remoteRef(ready.remote, 'refs/heads/main'), oldMain, 'main never moved');
+  assert.equal(ghCalls.filter((a) => a[1] === 'create').length, 1, 'a PR instead');
+});
+
 test('push mode waits for a Claude review: an inspection with no reviewer model on record goes up as a PR', async () => {
   const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
   const oldMain = remoteRef(ready.remote, 'refs/heads/main');

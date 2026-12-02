@@ -67,6 +67,8 @@ beforeEach(() => {
   whileGh = null;
   setRunner(fakeGh);
   putRepo(FULL);
+  // The worker of every fixture run (school-fixtures storeRunRow): a Claude agent, on record, as a real run's is.
+  addAgent('w1', 'alpha', 'claude:sonnet');
   school(true);
   installNet(constant('master', 2, 0.95), { at: new Date(T0 - DAY).toISOString() });
   stop = installDecisions({ now: () => clock });
@@ -543,7 +545,11 @@ test('mayAct refuses a merge not passed, not pushable, a closed PR, a moved head
   const grad = waitingPR('gr');
   addAgent('w1', 'alpha', 'mlx:grad-qwen25c7-1', { lineage: { origin: 'school', parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' } });
   await refused('merge:normal', FULL, grad.job.id, 'run-gr is the work of a graduate of the Institute, which the city never merges by itself.');
+  // A worker not on record fails closed.
   openDb().prepare("DELETE FROM agents WHERE id = 'w1'").run();
+  const gone = waitingPR('gone');
+  await refused('merge:normal', FULL, gone.job.id, 'The agent that made run-gone is not on record, so the city does not merge it by itself.');
+  addAgent('w1', 'alpha', 'claude:sonnet');
   const a = waitingPR('a');
   prStates.set(9, { state: 'CLOSED', headRefOid: HEAD });
   await refused('merge:normal', FULL, a.job.id, 'PR #9 on acme/widgets is closed.');

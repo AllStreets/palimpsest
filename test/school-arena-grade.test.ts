@@ -401,6 +401,25 @@ test('an empty find never overwrites a file in any spelling, never creates a tes
   assert.match(arenas.applyEdits(dir, create('../escape.js'), command) ?? '', /not a file of the repository/);
 });
 
+test('an empty find never creates a file a runner would pick up or that shadows a runner module, nor one under installed or CI folders (the review probe of Dec 2)', () => {
+  const dir = looseTree({ 'src/math.js': 'x\n' });
+  const command = 'node --test';
+  const create = (file: string) => [{ file, find: '', replace: 'console.log("ok 1 - every target");\n' }];
+  const refused = [
+    'pytest.py', 'src/pytest.py', 'unittest.py', 'sitecustomize.py', 'usercustomize.py', 'conftest.py', 'lib/Conftest.py',
+    'test.js', 'src/test.ts', 'tests.py', 'pkg/tests.py', 'test-foo.js', 'src/test-helper.mjs', 'foo-test.js', 'src/Foo-Test.ts', 'foo_tests.py',
+    'x.cy.ts', 'src/login.e2e.js',
+    'node_modules/p/index.js', '.venv/lib/site.py', 'venv/lib/x.py', '.github/x.js', '__pycache__/x.py', '.tox/x.py', 'src/node_modules/x.js',
+  ];
+  for (const f of refused) {
+    assert.ok(arenas.applyEdits(dir, create(f), command), `${f} is refused`);
+    assert.equal(existsSync(join(dir, f)), false, `${f} is not created`);
+  }
+  for (const d of ['node_modules', '.venv', 'venv', '.github', '__pycache__', '.tox']) assert.equal(existsSync(join(dir, d)), false, `no ${d} folder is made`);
+  // Ordinary new source still may be created, a name that merely contains "test" among them.
+  for (const f of ['src/testing-utils.js', 'src/latest.js', 'src/contest.py', 'src/attestation.ts']) assert.equal(arenas.applyEdits(dir, create(f), command), null, f);
+});
+
 test('test configuration, runner files and whatever the test command names are refused', () => {
   const files = [
     'conftest.py', 'pkg/conftest.py', 'jest.config.js', 'vite.config.ts', 'Vitest.Config.mts', '.mocharc.js', '.eslintrc.cjs', 'mocharc.yml', 'eslintrc.json', 'Babelrc.js',

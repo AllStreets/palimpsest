@@ -580,7 +580,8 @@ export interface ReviewWait {
   /** When the review was last taken up and turned away again; the next try waits REVIEW_RETRY_MS after it. Absent before the first try. */
   lastTriedAt?: string;
   /** The wait is for a Claude second opinion on this refusal: only a Claude reviewer other than its author is waited for. */
-  secondOpinion?: ReviewVerdict | null;
+  secondOpinion?: ReviewVerdict | null;  /** The change is a graduate's (Dec 2): only a Claude reviewer is waited for. */
+  claudeOnly?: boolean;
 }
 
 export interface Inspection {

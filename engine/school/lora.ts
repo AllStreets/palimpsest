@@ -54,7 +54,7 @@
  * context. Lines are oldest first. Nothing in the files names a path of
  * this Mac.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -64,7 +64,7 @@ import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { getRunner, getSpawner, type SpawnLine } from '../exec.js';
 import { paths } from '../home.js';
-import { record } from '../ledger.js';
+import { query, record } from '../ledger.js';
 import { creditEntries } from '../market/budget.js';
 import { agent as storedAgent } from '../market/firms.js';
 import { mirrorDir, mirrorReadEnv } from '../mirror.js';
@@ -75,7 +75,7 @@ import { SECRET_PATHS, wrap } from '../market/sandbox.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { ENGINE_GIT_FLAGS } from '../market/worktree.js';
 import { listRepos } from '../repos.js';
-import { arenaInfo, listArenas, protectedReason, registerArenas, sealedRefs, toBeagleArena, type ArenaEdit } from './arenas.js';
+import { arenaInfo, creationRefused, listArenas, protectedReason, registerArenas, sealedRefs, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
@@ -456,6 +456,8 @@ async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sys
   for (const f of sources) {
     // A source file the change created is answered as the arena creates one: an empty find, its whole text the replace.
     if (f.status === 'A' && f.oldMode === '000000' && f.oldBlob === ZERO && f.newBlob !== ZERO) {
+      // a name the arena never creates (a runner's shadow, a test by another convention) cannot be answered
+      if (creationRefused(f.path)) return { skip: 'not-unique' };
       const after = await blobText(repo, f.newBlob);
       if (after === null) return { error: `a file of ${c.ref} is not text or could not be read` };
       edits.push({ file: f.path, find: '', replace: after });
@@ -745,6 +747,8 @@ export interface LoraRun {
   evaluationHeld?: string | null;
   /** When he last asked for it to be raced again: only stops after this count towards the hold. */
   evaluationAskedAt?: string | null;
+  /** The sha256 of the train and valid files it was built on (Dec 2): failed runs on the same data are capped. */
+  dataHash?: string;
 }
 
 function writeRun(run: LoraRun): void {
@@ -813,6 +817,14 @@ export function loraArgs(o: { dir: string; iters: number; resume: boolean }): st
   return args;
 }
 
+/** LoRA runs that may fail on the same data before the tick stops trying it (Dec 2): a late failure must not take every night. */
+export const LORA_FAIL_CAP = 2;
+
+/** The sha256 of a dataset's train and valid files: the same verified changes give the same hash. */
+function dataHashOf(data: Pick<LoraData, 'path' | 'validPath'>): string {
+  return createHash('sha256').update(readFileSync(data.path)).update('\0').update(readFileSync(data.validPath)).digest('hex');
+}
+
 type DataBuilder = (now: number, o: { check?: boolean; signal?: AbortSignal }) => Promise<LoraData>;
 let dataBuilder: DataBuilder = buildLoraData;
 
@@ -864,6 +876,17 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
       const n = recordUsable(data, now).usable;
       // LORA.min also keeps valid.jsonl (the newest 10%) at 10 or more, never under the batch mlx-lm needs
       if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes`);
+      const dataHash = dataHashOf(data);
+      const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash);
+      if (failures.length >= LORA_FAIL_CAP) {
+        const last = failures.at(-1)!;
+        const why = `The LoRA failed ${failures.length} times on the same data, last: ${last.reason ?? 'no reason given'}. The Institute does not train it again until the data changes`;
+        // his Brief hears it once per dataset, however many nights it is refused
+        if (!query({ kind: 'run.note' }).some((e) => (e.data as { loraData?: unknown }).loraData === dataHash)) {
+          record('run.note', { note: why, loraData: dataHash, at: new Date(now).toISOString() });
+        }
+        return answer('refused', why);
+      }
       run = {
         id: `lora-${randomUUID().slice(0, 8)}`,
         base: getSettings().school.baseModel,
@@ -882,6 +905,7 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
         optimizerReset: false,
         sealedArenas,
         evaluations: [],
+        dataHash,
       };
       const dir = adapterDir(run.id);
       mkdirSync(join(dir, 'data'), { recursive: true });

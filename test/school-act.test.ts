@@ -28,7 +28,7 @@ import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { AGREE } from '../shared/school-rules.js';
 import type { Decision, Inspection, Job, Repo, RepoChecks, Run, WorkKind } from '../shared/types.js';
-import { checks, FULL, git, setUp, tearDown, tempDir } from './guild-fixtures.js';
+import { addAgent, checks, FULL, git, setUp, tearDown, tempDir } from './guild-fixtures.js';
 import { agreedDecisions, constant, installNet, storeJobRow, storeRunRow } from './school-fixtures.js';
 
 const DAY = 24 * 60 * 60_000;
@@ -78,6 +78,8 @@ beforeEach(() => {
   events = [];
   setRunner(fakeGh);
   putRepo(FULL);
+  // The worker of every fixture run (school-fixtures storeRunRow): a Claude agent, on record, as a real run's is.
+  addAgent('w1', 'alpha', 'claude:sonnet');
   school(true);
   installNet(constant('master', 2, 0.95), { at: new Date(T0 - DAY).toISOString() });
   stop = installDecisions({ now: () => clock });

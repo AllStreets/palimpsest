@@ -212,6 +212,9 @@ test('a graduate bids only in its sheltered lane: low-tier jobs whose scope is t
   assert.deepEqual(ids(bidding('low', { scope: ['vitest.config.js'] })), ['wren']);
   assert.deepEqual(ids(bidding('low', { scope: ['tests/../src/**'] })), ['wren']);
   assert.deepEqual(ids(bidding('low', { scope: [] })), ['wren']);
+  // Globs match case-sensitively (globRegex), so a folder named TEST is not a test folder to the lane either.
+  assert.deepEqual(ids(bidding('low', { scope: ['TEST/**'] })), ['wren']);
+  assert.deepEqual(ids(bidding('low', { scope: ['src/Foo.TEST.ts'] })), ['wren']);
   // Normal tier, even with a test-only scope, is outside it too.
   assert.deepEqual(ids(bidding('normal', { scope: ['tests/**'] })), ['wren']);
   assert.equal(graduateLaneRefusal({ tier: 'low', scope: ['tests/**'] }), null);

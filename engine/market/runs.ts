@@ -92,7 +92,7 @@ import {
   type Lease,
 } from './budget.js';
 import { hostsFor, startEgress, type Egress } from './egress.js';
-import { agent as storedAgent } from './firms.js';
+import { agent as storedAgent, isGraduateAgent } from './firms.js';
 import { sendHome } from './trips.js';
 import { inspect as guildInspect, inspectionSummary, recordWaitedOut, waitedOutDetail, type InspectContext } from '../guild/inspect.js';
 import { reviewOrder } from '../guild/review.js';
@@ -1109,6 +1109,8 @@ function park(st: LiveRun, inspection: Inspection, diff: RunDiff): Run {
     reviewChars: wait.reviewChars,
     // Waiting for a Claude second opinion on a refusal: only a Claude reviewer is waited for.
     ...(wait.secondOpinion ? { secondOpinion: wait.secondOpinion } : {}),
+    // A graduate's change (Dec 2): only a Claude reviewer is waited for, as the review itself asks only Claude.
+    ...(isGraduateAgent(st.agent) ? { claudeOnly: true } : {}),
     // A review taken up and turned away again: the next try waits REVIEW_RETRY_MS.
     ...(st.run.reviewWait ? { lastTriedAt: iso() } : {}),
   };
@@ -1176,7 +1178,10 @@ function waitedOut(r: Run, j: Job, wait: ReviewWait): Run {
  */
 async function reviewLease(r: Run, repo: Repo, wait: ReviewWait, now: number): Promise<Lease | null> {
   const tried = new Set<string>();
-  for (const a of reviewOrder(r, wait.reviewChars, repo.pushMode, wait.secondOpinion)) {
+  // A graduate's change is read by Claude alone; a run parked before the flag existed is read from its worker, failing closed.
+  const worker = storedAgent(r.agentId);
+  const claudeOnly = wait.claudeOnly === true || !worker || isGraduateAgent(worker);
+  for (const a of reviewOrder(r, wait.reviewChars, repo.pushMode, wait.secondOpinion, claudeOnly)) {
     if (tried.has(a.model)) continue;
     tried.add(a.model);
     if (callPaused(a.model, REVIEW_ESTIMATE, now)) continue;

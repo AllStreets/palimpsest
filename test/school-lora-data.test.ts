@@ -345,6 +345,16 @@ test('a change that creates a source file is an example whose answer creates it 
   assert.match(ex.messages[0].content, /To create a new source file, give an empty find/);
 });
 
+test('a change that created a file the arena would refuse to create (a runner shadow, a test by another convention) is not an example', async () => {
+  let shadow = '';
+  world((work) => {
+    shadow = commit(work, 78, { 'src/test-helper.js': 'export const h = 1;\n', 'src/util.ts': UTIL_AFTER.replace('return 2;', 'return 4;') }, 'Add a helper');
+  });
+  const got = await buildLoraData(NOW);
+  assert.ok(!got.examples.map(shaOf).includes(shadow));
+  assert.equal(got.skipped['not-unique'], 1);
+});
+
 test('a merged PR that edits no source (a data refresh of many files) is skipped as no-edit without reading the size of each file', async () => {
   let refresh = '';
   const w = world((work) => {

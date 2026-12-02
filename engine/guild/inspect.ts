@@ -929,7 +929,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     const second = resumed?.secondOpinion ?? null;
     // A graduate of the Institute works in its sheltered lane (Dec 2): only a Claude reviewer reads its change.
     const worker = storedAgent(run.agentId);
-    const claudeOnly = !!worker && isGraduateAgent(worker);
+    const claudeOnly = !worker || isGraduateAgent(worker);
     const rv = await reviewChange(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode || onSkips, dir: ship, second, claudeOnly });
     halt();
     // Every reviewer who could read it was busy or paused for now, and nothing else failed: no verdict yet.

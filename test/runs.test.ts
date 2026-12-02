@@ -2056,6 +2056,29 @@ test('a change whose reviewers are all busy for now waits for one: no verdict, i
   }
 });
 
+test("a graduate's parked review waits for a Claude reviewer alone: a free local reviewer never takes it up", async () => {
+  const seen: Array<InspectContext | undefined> = [];
+  useScript({});
+  setProvider('mlx', fakeProvider({}));
+  makeRepo();
+  const grad = addAgent('grad-qwen25c7-1', 'alpha', 'mlx:grad-qwen25c7-1' as ModelRef, { lineage: { origin: 'school', parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' } });
+  const { job: j } = awarded(FULL, grad);
+  addAgent('g1', 'beta', 'ollama:coder:7b');
+  const { deps: d } = deps({ inspect: waitingInspect(seen) });
+  const s = createScheduler(d);
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(j.id);
+  assert.equal(r.stage, AWAITING_REVIEWER, r.endedReason ?? '');
+  assert.equal(r.reviewWait?.claudeOnly, true);
+  // The local reviewer is free, but only a Claude one may read a graduate's change: it stays parked.
+  clock += 20 * MIN;
+  await s.tick();
+  await s.idle();
+  assert.equal(storedRun(r.id)?.stage, AWAITING_REVIEWER);
+  assert.equal(seen.length, 1, 'the review was not taken up under a local lease');
+});
+
 test('a change that waited 24 hours for a reviewer ends inconclusive as before: refunded, no scar, no attempt, back on the board', async () => {
   const seen: Array<InspectContext | undefined> = [];
   const { j, r, s, letGo } = await parkedRun(seen);

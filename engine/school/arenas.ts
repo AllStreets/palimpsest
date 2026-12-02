@@ -1334,6 +1334,33 @@ export function applyEdits(dir: string, edits: unknown, command: string): string
 }
 
 /**
+ * Base names a new file may never take (Dec 2 review): a module that shadows
+ * a test runner or Python's start-up hooks, a name a runner picks up as a
+ * test though `isTestFile` does not know its convention (`node --test` runs
+ * `test.js`, `test-*.js` and `*-test.js`; Django runs `tests.py`; Cypress
+ * `*.cy.*`), or an end-to-end spec. Compared lower-cased, as APFS ignores case.
+ */
+const CREATE_DENY = [
+  /^(pytest|unittest|sitecustomize|usercustomize|conftest)\.py$/,
+  /^tests?\.[^.]+$/,
+  /^test-[^/]*\.[^.]+$/,
+  /^[^/]*-test\.[^.]+$/,
+  /^[^/]*_tests\.[^.]+$/,
+  /\.(cy|e2e)\.[^.]+$/,
+];
+/** Folders no new file goes under: installed dependencies, environments, caches and CI. */
+const CREATE_SKIP_DIRS = new Set(['.github']);
+
+/** Why the arena may not create `file`, beyond what any edit is refused for; null when it may. */
+export function creationRefused(file: string): string | null {
+  const parts = file.toLowerCase().split('/');
+  const name = parts[parts.length - 1];
+  if (parts.slice(0, -1).some((p) => WALK_SKIP.has(p) || CREATE_SKIP_DIRS.has(p))) return `${file} lies under installed, cached or CI files; no new file is made there`;
+  if (CREATE_DENY.some((re) => re.test(name))) return `${file} would be run as a test or shadow a runner; no new file takes that name`;
+  return null;
+}
+
+/**
  * Creates the new source file `file` (relative, already checked as a source
  * file nobody protects) holding `text`, for an edit with an empty find
  * (Dec 2). Nothing may stand at its path in any spelling (APFS ignores
@@ -1344,6 +1371,8 @@ export function applyEdits(dir: string, edits: unknown, command: string): string
  */
 function createSource(dir: string, file: string, text: string): string | null {
   const parts = file.split('/');
+  const shadow = creationRefused(file);
+  if (shadow) return shadow;
   try {
     lstatSync(join(dir, file));
     return `${file} already exists; an empty find only creates a new file`;

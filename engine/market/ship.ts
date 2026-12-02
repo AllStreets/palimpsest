@@ -681,12 +681,15 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   const majorDependency = isDependencyJob(dep) && dep.dependency?.bump !== 'patch' && dep.dependency?.bump !== 'minor';
   // A graduate of the Institute works in its sheltered lane (Dec 2): its change always waits for him.
   const worker = storedAgent(r.agentId);
-  const graduate = !!worker && isGraduateAgent(worker);
+  // A worker not on record fails closed: it is treated as a graduate.
+  const graduate = !worker || isGraduateAgent(worker);
   const pushGate = repo.pushMode && clean && hasChecks && claudeReview && !majorDependency && !graduate;
   let note: string | null = null;
   if (repo.pushMode && !pushGate) {
     note = graduate
-      ? 'the change is the work of a graduate of the Institute, which the city never merges by itself; this change goes up as a PR and waits for you'
+      ? worker
+        ? 'the change is the work of a graduate of the Institute, which the city never merges by itself; this change goes up as a PR and waits for you'
+        : 'the agent that made the change is not on record, so the city does not merge it by itself; this change goes up as a PR and waits for you'
       : majorDependency
       ? 'a major dependency update is never merged by the city itself; this change goes up as a PR and waits for you'
       : !hasChecks

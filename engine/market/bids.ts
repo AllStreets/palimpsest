@@ -284,7 +284,8 @@ function budgetOpenedFor(agentIds: readonly string[], now: number): boolean {
 function testOnlyGlob(glob: string): boolean {
   const g = glob.trim().replace(/^\.\//, '');
   if (!g || g.startsWith('/') || g.split('/').some((p) => p === '..' || p === '.')) return false;
-  return isTestFile(g) || isTestFile(g.toLowerCase());
+  // As written: globRegex matches case-sensitively, so `TEST/**` names a folder that is not `test/`.
+  return isTestFile(g);
 }
 
 /**

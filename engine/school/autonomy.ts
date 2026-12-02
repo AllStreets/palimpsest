@@ -414,7 +414,8 @@ async function check(kind: WorkKind, repo: string, jobId: string, now: number): 
     }
     // A graduate of the Institute works in its sheltered lane (Dec 2): its change always waits for him, as in push mode (ship.ts).
     const worker = storedAgent(run.agentId);
-    if (worker && isGraduateAgent(worker)) return no(`${run.id} is the work of a graduate of the Institute, which the city never merges by itself.`);
+    if (!worker) return no(`The agent that made ${run.id} is not on record, so the city does not merge it by itself.`);
+    if (isGraduateAgent(worker)) return no(`${run.id} is the work of a graduate of the Institute, which the city never merges by itself.`);
     const pr = await prState(repo, run.prNumber as number);
     if (pr.state !== 'OPEN') return no(`PR #${run.prNumber} on ${repo} is ${pr.state.toLowerCase()}.`);
     if (!run.headSha || pr.headRefOid !== run.headSha) return no(`The head of PR #${run.prNumber} on ${repo} moved: it is ${short(pr.headRefOid)}, not the inspected ${short(run.headSha)}.`);
