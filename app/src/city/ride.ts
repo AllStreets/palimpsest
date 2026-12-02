@@ -610,7 +610,7 @@ function hoistRail(floors: RideFloor[], camera: THREE.Vector3, hoist: SiteHoist)
 
 /** Lays the track up the tower `key`: a glass car's rail, or the site's hoist on `hoistRepo`. Null when the tower or the hoist is not up. */
 export function rideTrack(city: Pick<RideHost, 'scene' | 'camera' | 'rideTower' | 'siteHoist' | 'towerRevision'>, key: string, hoistRepo: string | null): RideTrack | null {
-  let floors = city.rideTower(key);
+  const floors = city.rideTower(key);
   if (!floors || floors.length === 0) return null;
   let hoist = hoistRepo ? city.siteHoist(hoistRepo) : null;
   if (hoistRepo && !hoist) return null;

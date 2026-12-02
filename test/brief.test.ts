@@ -657,9 +657,9 @@ test('a PR he merges on GitHub leaves Waiting on you for Handled today as soon a
   assert.deepEqual(pr.merged, { pr: 39, at: mergedAt });
   assert.equal(b.counts.waiting, 0, 'nothing waits on him');
   assert.match(b.lead, /^Nothing waits on you/);
-  // One row for the one PR: the "Merged, and a firm was paid" row folds into it.
-  assert.ok(!allItems(b).some((x) => x.id === `merged:${job.id}`), 'no second row for the same merge');
-  assert.equal(pr.text, `You merged PR #39 on ${FULL} by Ashlar & Vane, and Ashlar & Vane was paid 30 credits.`);
+  // The firm's pay stays the night's news, in its own row.
+  assert.ok(b.sections.overnight.some((x) => x.id === `merged:${job.id}`), 'the merged row is still the news');
+  assert.equal(pr.text, `You merged PR #39 on ${FULL} by Ashlar & Vane.`);
   assert.ok(!/—|--/.test(pr.text), 'plain words');
   assert.ok(!pr.actions.includes('why') && pr.actions.includes('diff') && pr.actions.includes('open-pr'), `looks only (${pr.actions.join(', ')})`);
   assert.deepEqual(pr.figures, { kind: 'pr', pr: 39 });

@@ -258,6 +258,13 @@ export async function briefChecks(page: Page, check: Check, shots: string): Prom
       const long = await sheet.locator(`.brief-item[data-item="${longPr.id}"]`).evaluate((r) => ({ head: r.querySelector('h3.brief-head')?.textContent ?? '', tags: r.querySelectorAll('b').length }));
       check(long.head.includes('<b>') && long.head.includes('&amp;') && long.tags === 0, `a title with markup in it stands as text, no <b> element made (${long.head.slice(0, 50)})`);
     }
+    // A city PR he merged on GitHub (Dec 1): out of what waits, settled under Handled today, saying so.
+    const mergedPr = itemsOf(brief).find((i) => i.kind === 'pr' && i.merged);
+    if (mergedPr) {
+      const handledRow = await sheet.locator(`.brief-sec[data-sec="waiting"] .brief-handled .brief-item[data-item="${mergedPr.id}"]`).count();
+      const said = ((await sheet.locator(`.brief-item[data-item="${mergedPr.id}"] .brief-acted`).first().textContent()) ?? '').trim();
+      check(handledRow === 1 && said.startsWith(`Merged by you, PR #${mergedPr.merged!.pr}`), `a PR he merged stands under Handled today (${handledRow ? 'there' : 'not there'}, "${said}")`);
+    } else console.log('info  no PR merged by him in this brief');
     // A proposal's pin names what posting it would cost, the sum on its Post key (ruling: the cost, not the tier):
     // aimed at, its row puts the lock on its tower, and the lock's tag carries the pin's figure.
     const post = sheet.locator('.brief-sec[data-sec="waiting"] .brief-list:not(.brief-handled) .brief-item[data-kind="proposal"]:has(.brief-act[data-action="accept"])').first();
