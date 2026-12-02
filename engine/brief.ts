@@ -111,6 +111,8 @@ interface Draft {
   actions: BriefAction[];
   /** The numbers the sentence says, as fields (screens redesign Task 15). */
   figures?: BriefFigures | null;
+  /** A city PR he merged on GitHub (BriefItem.merged). */
+  merged?: { pr: number; at: string };
 }
 
 function toItem(d: Draft): BriefItem {
@@ -126,6 +128,7 @@ function toItem(d: Draft): BriefItem {
     actions: d.actions,
     acted: null,
     figures: d.figures ?? null,
+    ...(d.merged ? { merged: d.merged } : {}),
   };
 }
 
@@ -325,6 +328,38 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
       refs: { jobId: r.jobId, runId: r.id, firmId: r.firmId, ...(r.prUrl ? { prUrl: redact(r.prUrl) } : {}), ...(r.inspectionId ? { inspectionId: r.inspectionId } : {}) },
       actions: ['open-pr', 'diff', 'why'],
       figures: { kind: 'pr', pr: r.prNumber! },
+    });
+  }
+  // A city PR he merged on GitHub: once the engine has seen the merge (merge.detected, pollPRs) the run is no longer
+  // waiting, so the row leaves Waiting on you and stands under Handled today, under its own id, with the merge on it.
+  // The "Merged, and a firm was paid" row for the same job folds into it: one row for the one PR, with both facts.
+  // A merge the city made on its own under a grant is the acted row's (below), not his.
+  for (const e of query({ kind: 'merge.detected', from: since })) {
+    const d = e.data as { jobId?: unknown; runId?: unknown; repo?: unknown; pr?: unknown; prUrl?: unknown; mergedAt?: unknown; byCity?: unknown };
+    if (d.byCity === true || typeof d.runId !== 'string' || typeof d.jobId !== 'string' || typeof d.pr !== 'number') continue;
+    const id = `pr:${d.runId}`;
+    if (drafts.some((x) => x.id === id)) continue;
+    const jobId = d.jobId;
+    const j = storedJob(jobId);
+    const r = listRuns({ jobId }).find((x) => x.id === d.runId) ?? null;
+    const repo = typeof d.repo === 'string' ? d.repo : (r?.repo ?? j?.repo ?? null);
+    const twin = drafts.findIndex((x) => x.kind === 'merged' && x.refs?.jobId === jobId);
+    const paid = twin >= 0 ? drafts[twin] : null;
+    if (twin >= 0) drafts.splice(twin, 1);
+    const payment = paid?.text.match(/^Merged, and (.+ was paid .+ credits)\.$/)?.[1];
+    const prUrl = typeof d.prUrl === 'string' ? d.prUrl : (r?.prUrl ?? null);
+    const at = typeof d.mergedAt === 'string' && Number.isFinite(Date.parse(d.mergedAt)) ? d.mergedAt : e.at;
+    drafts.push({
+      id,
+      kind: 'pr',
+      repo,
+      title: j?.title ?? jobId,
+      text: `You merged PR #${d.pr}${repo ? ` on ${repo}` : ''}${r?.firmId ? ` by ${firm(r.firmId)}` : ''}${payment ? `, and ${payment}` : ''}.`,
+      at,
+      refs: { jobId, runId: d.runId, ...(r?.firmId ? { firmId: r.firmId } : {}), ...(prUrl ? { prUrl: redact(prUrl) } : {}), ...(paid?.refs?.floorId ? { floorId: paid.refs.floorId } : j?.floorId ? { floorId: j.floorId } : {}) },
+      actions: [...(prUrl ? (['open-pr'] as const) : []), 'diff', ...(paid?.refs?.floorId || j?.floorId ? (['fly'] as const) : [])],
+      figures: { kind: 'pr', pr: d.pr },
+      merged: { pr: d.pr, at },
     });
   }
   // Proposals waiting now, and the ones he already answered in this window (they keep their line, with his answer on it).

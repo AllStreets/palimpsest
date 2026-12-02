@@ -130,6 +130,11 @@ test('the acted lines', () => {
   // Looking is not acting: Why, the diff, the floor and the PR leave no line.
   for (const a of LOOKS) assert.equal(actedLine(item({ acted: { action: a, at } })), '', a);
   assert.equal(actedLine(item({})), '');
+  // A city PR he merged on GitHub says so, even after he opened it from the Brief.
+  const merged = item({ kind: 'pr', acted: { action: 'open-pr', at }, merged: { pr: 39, at }, figures: { kind: 'pr', pr: 39 } });
+  assert.equal(actedLine(merged), 'Merged by you, PR #39 09:14');
+  const out = itemReadouts(merged, names).map((r) => r.v);
+  assert.ok(out.includes('merged') && !out.includes('review'), `a merged PR no longer asks for review (${out.join(', ')})`);
 });
 
 test('the usage line names both windows and today\'s limit, and says when the limit is his', () => {

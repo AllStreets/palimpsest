@@ -682,6 +682,8 @@ export interface BriefItem {
   refs: { jobId?: string; runId?: string; inspectionId?: string; prUrl?: string; floorId?: string; auditId?: string; milestoneId?: string; firmId?: string };
   actions: BriefAction[];
   acted: { action: BriefAction; at: string } | null;
+  /** A city PR he merged on GitHub, once the engine has seen the merge: the row leaves Waiting on you for Handled today. */
+  merged?: { pr: number; at: string };
   /** Phase 4: a quiet line from a trusted triage net, such as the tier it would suggest; the tier itself stays his. */
   suggestion?: string;
   /** The item's numbers as fields; null for a kind with none. */

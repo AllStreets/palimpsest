@@ -73,8 +73,12 @@ import { finishWaitingRun, haltRepo, listRuns, liveRunIds, run as storedRun, upd
 import { SYSTEM_PATH } from './sandbox.js';
 import { createShipDir, engineGit, ENGINE_GIT_FLAGS } from './worktree.js';
 
-/** How often one waiting PR is asked about. */
-export const PR_POLL_MS = 5 * 60_000;
+/**
+ * How often one waiting PR is asked about: with the scheduler's 15 s tick (runs.ts TICK_MS), a PR he merges on
+ * GitHub is seen within a minute, so it leaves the Brief's Waiting on you while he is still looking. One `gh` call a
+ * PR each time, and only for the few PRs waiting on him.
+ */
+export const PR_POLL_MS = 45_000;
 /** How often one repo with lit floors is read for reverts. */
 export const REVERT_WATCH_MS = 30 * 60_000;
 const PUSH_TIMEOUT_MS = 120_000;
@@ -939,8 +943,8 @@ function closed(r: Run): void {
 }
 
 /**
- * Asks GitHub about every run waiting on its PR, each at most every five
- * minutes: a merge records `merge.detected`, lights the floors and resolves
+ * Asks GitHub about every run waiting on its PR, each at most every PR_POLL_MS
+ * (45 s): a merge records `merge.detected`, lights the floors and resolves
  * the job (paid through `job.changed` to `merged`); a close removes the
  * waiting floors and closes the job, with no scar and no payment. A job
  * whose issue closed meanwhile is settled here too.

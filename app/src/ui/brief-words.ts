@@ -126,7 +126,7 @@ export function itemReadouts(item: BriefItem, names: Names): Readout[] {
     case 'pr': {
       const n = f?.kind === 'pr' ? num(f.pr) : null;
       if (n) out.push({ v: `#${n}`, k: 'PR' });
-      out.push(...firmOut(item, names), { v: 'review', tone: 'warn' });
+      out.push(...firmOut(item, names), item.merged ? { v: 'merged', tone: 'ok' } : { v: 'review', tone: 'warn' });
       break;
     }
     case 'failed': {
@@ -301,6 +301,11 @@ export function itemSentence(item: BriefItem, names: Names): string {
  * set, when given.
  */
 export function actedLine(item: BriefItem, capPct?: number | null): string {
+  // A city PR he merged on GitHub says so, whatever he looked at on the row before it merged.
+  if (item.merged) {
+    const at = clock(Date.parse(item.merged.at));
+    return `Merged by you, PR #${item.merged.pr}${at ? ` ${at}` : ''}`;
+  }
   const a = item.acted;
   if (!a) return '';
   const at = clock(Date.parse(a.at));
