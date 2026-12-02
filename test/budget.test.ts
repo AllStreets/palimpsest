@@ -771,6 +771,47 @@ test('a measured calibration sets the rate each window is estimated at; the cred
   assert.equal(t.tokensPerPct, 60_000);
 });
 
+test('the day cap counts the city\'s spend at the measured rate, not at the credits\' price', async () => {
+  reading({ five: 10, seven: 20, fiveResets: Math.floor((NOW + 4 * HOUR) / 1000) });
+  storeCalibration(600_000, 4_800_000);
+  // 100 credits: 10% of the window at the price, 1% of it really, and 0.125 points of the week.
+  spend({ weighted: 600_000, at: NOW - MIN, unattended: true });
+  const t = treasury(NOW);
+  near(t.fiveHour.cityPct, 1);
+  near(t.sevenDay.cityPct, 0.125);
+  near(t.night.usedPct, 0.125);
+
+  // 48% of the real window spent: 4,800 credits, which the price alone would read as 480% of a 50% cap.
+  spend({ weighted: 28_200_000, at: NOW - MIN });
+  near(treasury(NOW).fiveHour.cityPct, 48);
+  const plan = await acquire('claude:sonnet', 'plan', PLAN_ESTIMATE, { now: NOW });
+  assert.equal(plan.ok, true, plan.ok ? '' : JSON.stringify(plan.reason));
+  if (plan.ok) plan.lease.release();
+  // A call reserving 210 credits (21% of the window at the price, 2.1% at the measured rate) crosses the 50% cap.
+  const big = await acquire('claude:opus', 'work', 210, { now: NOW });
+  assert.equal(big.ok, false);
+  if (!big.ok) assert.equal(big.reason.reason, 'cap');
+  const fits = await acquire('claude:opus', 'work', 190, { now: NOW });
+  assert.equal(fits.ok, true);
+  if (fits.ok) fits.lease.release();
+});
+
+test('the night cap reads the city\'s unattended week at the measured rate', () => {
+  reading({ five: 10, seven: 20, fiveResets: Math.floor((NOW + 4 * HOUR) / 1000) });
+  storeCalibration(600_000, 4_800_000);
+  patchSettings({ nightCapPct: 5 });
+  noteSseClients(0, NOW - 31 * MIN);
+  // Two days ago, unattended: 23,400,000 weighted is 4.875 weekly points (3,900 credits; 97.5 points at the price and 0.25).
+  spend({ weighted: 23_400_000, at: NOW - 48 * HOUR, unattended: true });
+  const under = treasury(NOW);
+  near(under.night.usedPct, 4.875);
+  assert.equal(under.paused, null, JSON.stringify(under.paused));
+  spend({ weighted: 600_000, at: NOW - 47 * HOUR, unattended: true });
+  const over = treasury(NOW);
+  near(over.night.usedPct, 5);
+  assert.equal(over.paused?.reason, 'night');
+});
+
 test('a resume lasts at most five hours past a stale reading', () => {
   reading({ at: NOW - 11 * HOUR, five: 10, fiveResets: Math.floor((NOW - 7 * HOUR) / 1000) });
   patchSettings({ resumeStaleUntil: NOW + HOUR });

@@ -44,7 +44,6 @@ import {
   sessionReadingAt,
   storedCalibration,
   transcriptTokens,
-  weekPerWindowPct,
   windowRates,
 } from '../usage.js';
 import type { Usage } from './provider.js';
@@ -291,6 +290,9 @@ interface Core {
   fiveHour: BudgetWindow;
   sevenDay: BudgetWindow;
   nightUsedPct: number;
+  /** Five-hour points per five-hour percent of credits at their price: 1 until the readings measure the window. */
+  fiveRatio: number;
+  /** Weekly points per five-hour percent of credits at their price. */
   weekRatio: number;
   unattended: boolean;
   settings: ReturnType<typeof getSettings>;
@@ -346,10 +348,14 @@ function core(now: number): Core {
   const settings = getSettings();
   const reading = latestReading();
   const cal = storedCalibration();
-  const week = weekPerWindowPct(cal);
   const rates = windowRates(cal);
+  // The caps read the city's credits at each window's own rate, not at their price (Dec 2): a credit is priced at
+  // `tokensPerPct` and stands for tokensPerPct / rate points of the window. With nothing measured the five-hour
+  // factor is 1 and the week's is the weekly ratio, as before; credit prices and balances never change here.
+  const five = cal.value / rates.fiveHour;
+  const week = cal.value / rates.sevenDay;
   const capPct = todayCap(settings, localDay(now));
-  const fiveHour = windowOf(reading?.fiveHour ?? null, reading, FIVE_HOURS_MS, 1, capPct, rates.fiveHour, now);
+  const fiveHour = windowOf(reading?.fiveHour ?? null, reading, FIVE_HOURS_MS, five, capPct, rates.fiveHour, now);
   const sevenDay = windowOf(reading?.sevenDay ?? null, reading, SEVEN_DAYS_MS, week, settings.hardStopPct, rates.sevenDay, now);
   const over = (w: BudgetWindow): boolean => w.estimatedPct >= settings.hardStopPct;
   const weekStart =
@@ -377,6 +383,7 @@ function core(now: number): Core {
     fiveHour,
     sevenDay,
     nightUsedPct,
+    fiveRatio: five,
     weekRatio: week,
     unattended: unattended(now),
     settings,
@@ -407,7 +414,7 @@ function probeOpen(pool: Pool, estimate: number, c: Core, probe: boolean): boole
   const last = lastProbeAt();
   if (last !== null && c.now - last < PROBE_RETRY_MS) return false;
   const limit = c.settings.hardStopPct - PROBE_HEADROOM_PCT;
-  const five = c.fiveHour.estimatedPct + CREDIT_PCT * estimate;
+  const five = c.fiveHour.estimatedPct + CREDIT_PCT * estimate * c.fiveRatio;
   const week = c.sevenDay.estimatedPct + CREDIT_PCT * estimate * c.weekRatio;
   return five < limit && week < limit;
 }
@@ -454,7 +461,7 @@ function gate(pool: Pool, estimate: number, c: Core, probe = false): Paused | nu
     };
   }
   const reserved = reservedCredits('claude');
-  if (c.fiveHour.cityPct + CREDIT_PCT * (reserved + estimate) > c.capPct + 1e-9) {
+  if (c.fiveHour.cityPct + CREDIT_PCT * (reserved + estimate) * c.fiveRatio > c.capPct + 1e-9) {
     return {
       reason: 'cap',
       detail: `The city has spent ${c.fiveHour.cityPct.toFixed(1)}% of this window; the cap is ${c.capPct}%.`,
