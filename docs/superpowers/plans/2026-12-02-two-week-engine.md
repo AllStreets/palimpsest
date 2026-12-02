@@ -1,0 +1,66 @@
+# Engine plan for the rest of the two-week test (Dec 2 to Dec 14)
+
+**Goal.** Make Palimpsest technically as strong as it looks. It should be a society of firms that merges real, kept work on Connor's repos while he is away, with more and more of that work done by models the Institute trains.
+
+**Metric.** `npm run scorecard`: changes merged and kept per week, and credits per merge.
+
+| Week | Merged | Credits per merge |
+|---|---|---|
+| Nov 16 | 12 | 388 |
+| Nov 23 | 0 | n/a |
+| Nov 30 (to Dec 2) | 39 | about 30 |
+
+A new figure joins these: the share of merged work done by local models.
+
+## Where it stands (Dec 2)
+
+**Solid:**
+- The market clears, through counteroffers and pricing at cost, and a record guard decides who may win.
+- A local reviewer's refusal gets a Claude second opinion.
+- Budget readings are calibrated, and the caps count the measured rate.
+- Inspection runs each repo's own CI test by test, checks the Vercel build, and never merges on red.
+- After a merge the deploy is watched, with clawback and repo lessons.
+- Leftover processes are reaped, sign-in failures are the engine's fault, restarts drain first, and repairs back up the database.
+- Push mode is on for SMADP, ONEXUS-Agents and crucible.
+
+**Weak:**
+- One worker, Sabine Okoro (Meridian, Sonnet), wins and merges almost everything.
+- No Institute net is trusted yet. Durability beat its baseline (0.33 against 0.62) but needs 30 market training rows.
+- Local workers fail real work: Wren 0 of 3, Oskar 1 of 3, Bruno 0 of 5.
+- Progress is visible only through the CLI scorecard.
+
+## Steps
+
+### 1. A second and third capable worker (Dec 2 to 4)
+- Widen Anselm Rook (Sparrow, Sonnet) to low-tier jobs.
+- Give Kiln a Claude hire, so a second firm can compete on every tier.
+- Decide whether to revive one bankrupt firm (Quickset or Ashlar & Vane) through a city grant, with a record guard.
+- Every change is a tool with a dry run and a database backup.
+- **Done when:** at least 3 Claude workers win awards in a day, and no single agent wins more than 60% of awards.
+
+### 2. Local models doing real work (Dec 4 to 10)
+- Grow the LoRA set (20 of 100) from verified merges, now that the market produces them.
+- Train an Institute graduate: a fine-tuned local coder on the MLX or Ollama path.
+- Give it a sheltered lane: low-tier test-only jobs with a Claude review and no push mode. Its record feeds the guard.
+- Get durability and the appraiser nets to trusted. Use the counteroffer awards and the history rows for labels.
+- **Done when:** a local graduate merges at least 3 kept changes, and at least one net is trusted on market rows.
+
+### 3. The scorecard in the app (Dec 6 to 9)
+- A Treasury or Brief panel showing:
+  - merges per week and credits per merge, as a trend;
+  - the share of work done by local models;
+  - the award rate;
+  - the reasons runs fail.
+- It reads the same data as `npm run scorecard`, so the numbers match.
+
+### 4. The away week (Dec 10 to 14)
+- Connor is mostly away, with push mode on the non-deploying repos and a fresh job board stocked by the city.
+- Record a short demo of a merge happening with no one at the keyboard: the city, the Brief and the PR.
+
+## Rules that hold throughout
+- Coranto gets no jobs.
+- Opus builds, Sonnet reviews, Fable does final reviews only.
+- Push only after a strict full-suite pass (`.superpowers/test-gate.sh`).
+- Restart through `tools/restart-engine.sh`, which drains first.
+- Back up the database before any repair.
+- Phone pings only for his decisions and milestones.
