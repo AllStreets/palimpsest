@@ -127,13 +127,50 @@ function linesWith(diff: string, id: string): number {
   return addedLines(diff).filter((l) => re.test(l.text)).length;
 }
 
+/** HTTP header names: never a name the repository defines. */
+const HEADER_NAMES = new Set([
+  'accept-charset', 'accept-encoding', 'accept-language', 'accept-ranges', 'cache-control', 'content-disposition', 'content-encoding',
+  'content-language', 'content-length', 'content-security-policy', 'content-type', 'if-match', 'if-modified-since', 'if-none-match',
+  'last-modified', 'proxy-authorization', 'retry-after', 'set-cookie', 'transfer-encoding', 'user-agent', 'www-authenticate',
+]);
+const isHeader = (id: string) => /^x-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id) || HEADER_NAMES.has(id);
+
+/**
+ * The quoted ids of an added line that are string values, not names the
+ * code relies on: an HTTP header name ('x-ratelimit-reset'), the value set
+ * for a header ("User-Agent": "crucible-discovery"), and the members of a
+ * list or set literal none of whose ids the repository has (a vocabulary of
+ * new values, as crucible's GitHub topics {"awesome-lists", "curated-list"}).
+ * Wren Sparrow refused crucible's change on those four (Dec 2). A list
+ * beside an id the repository has is a roster, and stays checked.
+ */
+function stringValues(text: string, known: Set<string>): Set<string> {
+  const out = new Set<string>();
+  for (const id of quotedIds(text)) if (isHeader(id)) out.add(id);
+  for (const m of text.matchAll(/(['"`])([A-Za-z][A-Za-z0-9-]*)\1\s*:\s*(['"`])([a-z][a-z0-9]*(?:-[a-z0-9]+)+)\3/g)) {
+    if (isHeader(m[2].toLowerCase())) out.add(m[4]);
+  }
+  for (const m of text.matchAll(/[[{]([^[\]{}]*)[\]}]/g)) {
+    const strings = [...m[1].matchAll(/(['"`])[^'"`]*\1/g)].length;
+    const ids = quotedIds(m[1]);
+    if (strings >= 2 && ids.length && !ids.some((id) => known.has(id))) ids.forEach((id) => out.add(id));
+  }
+  return out;
+}
+
 /**
  * Ids the diff quotes outside its tests that are neither anywhere in the
  * repository before the change (`known`) nor defined by the diff: carried
- * by one added line alone, the line that uses them.
+ * by one added line alone, the line that uses them. String values
+ * (stringValues) are not names and are never listed.
  */
 export function unfoundIds(diff: string, known: Set<string>): string[] {
-  const used = new Set(addedLines(diff).filter((l) => !TEST_FILE.test(l.file)).flatMap((l) => quotedIds(l.text)));
+  const used = new Set<string>();
+  for (const l of addedLines(diff)) {
+    if (TEST_FILE.test(l.file)) continue;
+    const values = stringValues(l.text, known);
+    for (const id of quotedIds(l.text)) if (!values.has(id)) used.add(id);
+  }
   return [...used].filter((id) => !known.has(id) && linesWith(diff, id) <= 1).sort();
 }
 
@@ -279,6 +316,8 @@ export interface ReviewOutcome {
    * window, a call that failed).
    */
   waitFor?: string;
+  /** Calls that went out to a reviewer and failed, when nobody's verdict came back. */
+  tried?: number;
   /** With waitFor: the wait is for a Claude second opinion on this refusal. */
   secondOpinion?: ReviewVerdict;
 }
@@ -400,6 +439,7 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   const waitFor = tries === 0 && passing ? `Every reviewer who could read the change was busy or paused. ${refused.join(' ')}`.slice(0, 2000) : undefined;
   return {
     ...(waitFor ? { waitFor } : {}),
+    ...(tries ? { tried: tries } : {}),
     result: { name: 'review', status: 'fail', detail: [`${lead}No reviewer from another firm could review the change${why}.`, ...found].join('\n').slice(0, 4000), durationMs: Date.now() - started, logPath: null, testsRun: null },
     reviewerAgentId: null,
     reviewerFirmId: null,
@@ -414,19 +454,34 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
 /* ------------------------------------------------------------------ */
 
 /**
- * A reviewer saying it could not see a check's output: the test log, a
- * summary, a count. That is no verdict on the change (the engine ran the
- * checks and tells the reviewer their result), so it never fails a change on
- * its own. Wren Sparrow's F1PixelCup refusal (Dec 2): "the test's output
- * exceeded the tool's limit, so I could not see the pass/fail summary".
+ * A reviewer saying it could not see the engine's own check output: the
+ * test, check or build output, log, summary or count, with the inability in
+ * the same clause ("could not see / read / view", "exceeded the tool's
+ * limit", "was truncated"). That is no verdict on the change (the engine ran
+ * the checks and tells the reviewer their result). Wren Sparrow's
+ * F1PixelCup refusal (Dec 2): "the test's output exceeded the tool's limit,
+ * so I could not see the pass/fail summary". The change's own output or
+ * logs ("the new error output exceeds 80 columns") are never this.
  */
+const CHECK_OUTPUT = String.raw`(?:test|tests|test suite|check|checks|build|ci|runner|pytest|npm test)(?:'s)?\s+(?:output|log|logs|summary|results?|counts?)`;
 const UNSEEN = [
-  /\b(?:could\s*not|couldn't|cannot|can\s*not|can't|unable to|did\s*not|didn't|was not able to|wasn't able to)\s+(?:see|read|view|access|inspect|open)\b[^.]{0,100}?\b(?:output|summary|logs?|results?|counts?)\b/i,
-  /\b(?:output|logs?)\b[^.]{0,60}?\b(?:exceed(?:ed|s)?|truncated|cut off|too (?:long|large|big)|over (?:the )?(?:tool'?s? )?limit)\b/i,
+  // "I could not see the test output", "unable to view the test results"
+  new RegExp(String.raw`\b(?:could\s*not|couldn't|cannot|can\s*not|can't|unable to|was not able to|wasn't able to)\s+(?:see|read|view|access|open)\s+(?:the\s+|any\s+)?(?:engine's\s+|full\s+|raw\s+)?${CHECK_OUTPUT}\b`, 'i'),
+  // "the test's output exceeded the tool's limit", "the build output was truncated"
+  new RegExp(String.raw`\b${CHECK_OUTPUT}\s+(?:exceed(?:ed|s)?\s+(?:the\s+)?(?:tool'?s?\s+|my\s+)?(?:limit|context|window)|(?:was|were|is|got)\s+(?:truncated|cut off))`, 'i'),
 ];
 
 export function unseenOutput(text: string): boolean {
   return UNSEEN.some((re) => re.test(text));
+}
+
+/**
+ * A refusal only for check output the reviewer could not see: it says so,
+ * and every concern it names is that (a concrete concern beside it makes it
+ * a real refusal). The same rule for a local reviewer and a Claude one.
+ */
+export function unseenOnly(notes: string, concerns: string[]): boolean {
+  return unseenOutput([notes, ...concerns].join('\n')) && concerns.every(unseenOutput);
 }
 
 /** A reviewer's verdict as a second opinion keeps it, from its outcome. */
@@ -442,7 +497,7 @@ function verdictOf(rv: ReviewOutcome): ReviewVerdict {
     approve: rv.result.status === 'pass',
     notes,
     concerns,
-    ...(rv.result.status !== 'pass' && unseenOutput([notes, ...concerns].join('\n')) ? { unseen: true } : {}),
+    ...(rv.result.status !== 'pass' && unseenOnly(notes, concerns) ? { unseen: true } : {}),
   };
 }
 
@@ -463,8 +518,7 @@ export function needsSecondOpinion(rv: ReviewOutcome, checks: CheckResult[]): bo
   if (!rv.reviewerAgentId || !rv.reviewerModel || rv.result.status !== 'fail') return false;
   if (checks.some((c) => c.status === 'fail')) return false;
   if (!claudeReviewed(rv.reviewerModel)) return true;
-  const said = [rv.result.notes ?? '', ...(rv.result.concerns ?? [])].join('\n');
-  return unseenOutput(said) && (rv.result.concerns ?? []).every(unseenOutput);
+  return unseenOnly(rv.result.notes ?? '', rv.result.concerns ?? []);
 }
 
 const plus = (a: ReviewOutcome, b: ReviewOutcome) => ({ usage: add(a.usage, b.usage), credits: a.credits + b.credits });
@@ -510,13 +564,15 @@ export async function reviewChange(run: Run, job: Job, diff: string, checks: Che
   const why = second.result.detail.slice(0, 1000);
   const secondOpinion: SecondOpinion = { first, claude: null, why };
   const waiting = second.waitFor ? { waitFor: second.waitFor, secondOpinion: first } : {};
-  if (first.unseen) {
+  // A Claude reviewer was asked and its call failed (an error, a timeout): no verdict, never a fail on the first reviewer's word.
+  const failed = !second.waitFor && (second.tried ?? 0) > 0;
+  if (first.unseen || failed) {
     return {
       ...waiting,
       result: {
         name: 'review',
         status: 'fail',
-        detail: `No verdict: ${firstAs}, and no Claude reviewer could give a second opinion. ${why}`.slice(0, 4000),
+        detail: `No verdict: ${firstAs}, and ${failed ? 'the Claude second opinion failed' : 'no Claude reviewer could give a second opinion'}. ${why}`.slice(0, 4000),
         durationMs: Date.now() - started,
         logPath: null,
         testsRun: null,

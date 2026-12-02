@@ -294,6 +294,23 @@ test('unfoundIds names an id found neither in the repo nor elsewhere in the diff
   assert.deepEqual(unfoundIds(twice, new Set(['dagny-hollis', 'ines-ashlar', 'corin-hale'])), []);
 });
 
+test('unfoundIds leaves string values alone: HTTP headers, header values and a list of new values (crucible, Dec 2)', async () => {
+  const { unfoundIds } = await import('../engine/guild/review.js');
+  // run-8261ac789b57: Wren Sparrow refused on these four, which the pre-check had listed.
+  const crucible = [
+    'diff --git a/crucible/discover.py b/crucible/discover.py',
+    '+++ b/crucible/discover.py',
+    '+_LIST_TOPICS = {"awesome", "awesome-list", "awesome-lists", "curated-list", "list"}',
+    '+        "User-Agent": "crucible-discovery",',
+    "+            detail = f\"HTTP {resp.status}, reset {resp.headers.get('x-ratelimit-reset', 'unknown')}\"",
+    "+    headers = {'Content-Type': 'application/json', 'accept-encoding': 'gzip'}",
+    '',
+  ].join('\n');
+  assert.deepEqual(unfoundIds(crucible, new Set()), []);
+  // A list beside an id the repo has is still a roster, and a lone new id is still a lead (PR #13).
+  assert.deepEqual(unfoundIds(PR13, new Set(['dagny-hollis', 'ines-ashlar'])), ['corin-hale', 'tram-leg']);
+});
+
 test("a name the engine could not find is the reviewer's concern, whatever the reviewer says", { timeout: 60_000 }, async () => {
   const { job, run } = await setting({ id: 'ann', firmId: 'aaa', model: 'claude:sonnet' });
   addAgent('bea', 'bbb', 'claude:sonnet');

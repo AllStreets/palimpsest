@@ -14,7 +14,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { openDb } from '../engine/db.js';
 import { entries } from '../engine/ledger.js';
 import { inspect } from '../engine/guild/inspect.js';
-import { reviewChange, reviewOrder, testResultLine, unseenOutput } from '../engine/guild/review.js';
+import { reviewChange, reviewOrder, testResultLine, unseenOnly, unseenOutput } from '../engine/guild/review.js';
 import { acquire, type Lease } from '../engine/market/budget.js';
 import { reviewPrompt } from '../engine/market/claude.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
@@ -88,6 +88,18 @@ test('a refusal for output the reviewer could not see is told apart from a concr
   assert.equal(unseenOutput(WREN_AUSPEX), false);
   assert.equal(unseenOutput(WREN_SMADP), false);
   assert.equal(unseenOutput('src/a.ts:3 calls renderKey, which does not exist.'), false);
+  // Concrete defects that only sound like it: the subject is the change's own output or a log it writes, not the engine's checks.
+  assert.equal(unseenOutput('The new error output exceeds 80 columns.'), false);
+  assert.equal(unseenOutput('The log message is too long and leaks the token.'), false);
+  assert.equal(unseenOutput("The function's output is cut off when the input is empty, a real bug."), false);
+  assert.equal(unseenOutput('The change did not read the results of the migration and drops rows.'), false);
+});
+
+test('a refusal is for unseen output only when every concern is: one concrete concern beside it makes it a real refusal', () => {
+  assert.equal(unseenOnly(WREN_F1, []), true);
+  assert.equal(unseenOnly('Fine otherwise.', ["I couldn't read the test log, so the count is unverified."]), true);
+  assert.equal(unseenOnly(WREN_F1, ['src/a.ts: a must stay 1']), false);
+  assert.equal(unseenOnly('All good.', []), false);
 });
 
 // ---------------------------------------------------------------- (b) the engine's test result in the prompt
@@ -105,6 +117,17 @@ test("the reviewer is told the engine's own test result: run, passed, failed and
   const blind: CheckResult = { ...t, testsRun: null, testSkips: { total: null, inRun: false, reasons: [] } };
   assert.match(testResultLine(blind)!, /printed no test count the engine could read.*passed: the test command exited 0/);
   assert.equal(testResultLine({ ...t, name: 'build' }), null);
+  // Skips a runner counts among its tests come off the passed count; skips it does not count never do.
+  const nodeSkips: CheckResult = { ...t, testsRun: 10, testSkips: { total: 3, inRun: true, reasons: [] } };
+  assert.match(testResultLine(nodeSkips)!, /10 ran, 7 passed, 0 failed, 3 skipped/);
+  const pySkips: CheckResult = { ...t, testsRun: 10, testSkips: { total: 3, inRun: false, reasons: [] } };
+  assert.match(testResultLine(pySkips)!, /10 ran, 10 passed, 0 failed, 3 skipped/);
+  // pytest counts its xfails among the tests it ran: they are not passes.
+  const xf: CheckResult = { ...t, testsRun: 10, testSkips: { total: 0, inRun: false, reasons: [], xfailed: 2 } };
+  assert.match(testResultLine(xf)!, /10 ran, 8 passed, 0 failed, 0 skipped/);
+  // No skip reading at all: the skips are not guessed.
+  const unread: CheckResult = { ...t, testsRun: 10, testSkips: undefined };
+  assert.equal(testResultLine(unread), 'The engine ran the tests: 10 ran, 10 passed, 0 failed. The test check passed.');
 });
 
 test('the review prompt carries the test result and never asks the reviewer to read raw output', () => {
@@ -112,7 +135,8 @@ test('the review prompt carries the test result and never asks the reviewer to r
   const t: CheckResult = { name: 'test', status: 'pass', detail: 'npm test', durationMs: 1, logPath: null, testsRun: 568, failingTests: [], testSkips: { total: 0, inRun: true, reasons: [] } };
   const p = reviewPrompt({ job, agent: { id: 'w' } as never, persona: '', diff: 'diff --git a/x b/x\n+1\n', acceptance: job.acceptance, checks: [t] });
   assert.match(p, /568 ran, 568 passed, 0 failed, 0 skipped/);
-  assert.match(p, /never a reason to refuse/i);
+  assert.match(p, /Test output you could not see is never a reason to refuse/);
+  assert.doesNotMatch(p, /(?<!Test )[Oo]utput you could not see is never/, 'scoped to the test output, not every claim');
   // The job's text is the auditor's, about the code before the change: what it could not see is not this change.
   assert.match(p, /written before the change/);
 });
@@ -233,7 +257,7 @@ test('with no Claude reviewer at all, a concrete local refusal stands and says n
 
 test('a refusal only for output the reviewer could not see, with no Claude reviewer, is inconclusive: no strike, never a fail against the firm', { timeout: 60_000 }, async () => {
   const { repo, job, run, diff } = await green({ claudeReviewer: false });
-  answers['ollama:coder:7b'] = { approve: false, notes: WREN_F1, concerns: ["The README's test count is verified by a new test in tests/readme.test.js."] };
+  answers['ollama:coder:7b'] = { approve: false, notes: WREN_F1, concerns: [] };
   const lease = await workLease();
   try {
     const insp = await inspect(run, job, repo, diff, lease);
@@ -328,6 +352,46 @@ test('the second opinion is charged as a review under the run, like any review',
     const claude = rows.find((r) => r.json.includes('claude:sonnet'))!;
     assert.ok(claude.amount > 0);
     assert.ok(insp.cost >= claude.amount, 'the inspection counts both');
+  } finally {
+    lease.release();
+  }
+});
+
+test('a local refusal with a concrete concern beside an unseen-output note stands when no Claude reviewer can be had', { timeout: 60_000 }, async () => {
+  const { repo, job, run, diff } = await green({ claudeReviewer: false });
+  answers['ollama:coder:7b'] = { approve: false, notes: WREN_F1, concerns: ['src/a.ts: a must stay 1'] };
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    assert.equal(insp.inconclusive, null, 'a real refusal, not a free retry');
+    assert.equal(reviewOf(insp.checks).status, 'fail');
+    assert.equal(reviewOf(insp.checks).secondOpinion?.first.unseen, undefined);
+  } finally {
+    lease.release();
+  }
+});
+
+test("a Claude second opinion whose call fails is no verdict: inconclusive, never a fail on the local reviewer's word", { timeout: 60_000 }, async () => {
+  const { repo, job, run, diff } = await green();
+  answers['ollama:coder:7b'] = { approve: false, notes: 'Wrong.', concerns: ['src/a.ts: a must stay 1'] };
+  const p = fakeProvider({
+    review: (i) => {
+      reviewed.push(i);
+      if (i.agent.model.startsWith('claude:')) throw new Error('claude timed out');
+      const a = answers[i.agent.model]!;
+      return { ...a, usage: { weightedTokens: 400, seconds: 1, usd: 0, credits: 1 } };
+    },
+  });
+  setProvider('claude', p);
+  setProvider('ollama', p);
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    assert.deepEqual(reviewed.map((r) => r.agent.id), ['wren', 'anselm']);
+    assert.equal(insp.passed, false);
+    assert.match(insp.inconclusive ?? '', /second opinion/);
+    assert.equal(getRepo(FULL)!.strikes, 0);
+    assert.equal(reviewOf(insp.checks).secondOpinion?.claude, null);
   } finally {
     lease.release();
   }

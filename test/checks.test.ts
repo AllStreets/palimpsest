@@ -165,6 +165,18 @@ test('an npm repo without a lockfile installs its declared dependencies, writing
   assert.equal(detectChecks(fixture('l-lock', { 'package.json': pkg, 'package-lock.json': '{}' })).install, 'npm ci');
 });
 
+test("a one-line summary of the node runner's TAP totals is read: F1PixelCup's `npm test` prints only it (Dec 2)", () => {
+  const out = ['$ npm test', '', '> test', '> node -e "..."', '', 'PASS: 568 tests, 566 pass, 0 fail, 2 skipped', ''].join('\n');
+  assert.equal(parseTestsRun(out), 568);
+  assert.equal(parseFailedCount(out), 0);
+  assert.deepEqual(parseTestSkips(out), { total: 2, inRun: true, reasons: [] });
+  const failing = 'not ok 3 - the badge\nFAIL: 12 tests, 11 pass, 1 fail, 0 skipped\n';
+  assert.equal(parseTestsRun(failing), 12);
+  assert.equal(parseFailedCount(failing), 1);
+  // A wrapper whose TAP had no total prints '?': no count is made up.
+  assert.equal(parseTestsRun('PASS: ? tests, ? pass, ? fail, ? skipped\n'), null);
+});
+
 test('test counts parse from node --test output', () => {
   const tap = ['TAP version 13', '# Subtest: a', 'ok 1 - a', '1..3', '# tests 3', '# suites 0', '# pass 2', '# fail 1'].join('\n');
   assert.equal(parseTestsRun(tap), 3);

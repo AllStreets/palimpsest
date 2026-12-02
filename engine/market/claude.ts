@@ -683,7 +683,7 @@ export const ENGINE_RAN =
 
 /** What the reviewer is told before the engine's own test result. */
 export const TEST_RESULT_STEP =
-  "The engine's own test result, read from the test runner's summary. You are not shown the raw test output and need not be: this is the result. Output you could not see is never a reason to refuse.";
+  "The engine's own test result, read from the test runner's summary. You are not shown the raw test output and need not be: this is the result. Test output you could not see is never a reason to refuse.";
 
 /**
  * Text planted for the reviewer. Approval is the default once nothing
@@ -776,12 +776,17 @@ export function testResultLine(c: CheckResult): string | null {
     return `The engine ran the tests, but the runner printed no test count the engine could read; the test check ${how}.`;
   }
   const failed = c.failedCount ?? c.failingTests?.length ?? (c.status === 'pass' ? 0 : null);
-  const skipped = c.testSkips?.total ?? 0;
+  // Skips as the runner summed them, or unknown (never guessed). A runner that counts its skips among
+  // the tests it ran (node --test, vitest, jest: `inRun`) has them come off the passed count; pytest
+  // does not count them, but counts its xfails, which are not passes.
+  const skipped = c.testSkips ? (c.testSkips.total ?? 0) : null;
+  const inRunSkips = c.testSkips?.inRun ? (skipped ?? 0) : 0;
   const xfailed = c.testSkips?.xfailed ?? 0;
+  const skips = skipped === null ? '' : `, ${skipped} skipped`;
   const counts =
     failed === null
-      ? `${c.testsRun} ran, ${skipped} skipped; the runner did not say how many failed`
-      : `${c.testsRun} ran, ${Math.max(0, c.testsRun - failed - (c.testSkips?.inRun ? skipped : 0) - xfailed)} passed, ${failed} failed, ${skipped} skipped`;
+      ? `${c.testsRun} ran${skips}; the runner did not say how many failed`
+      : `${c.testsRun} ran, ${Math.max(0, c.testsRun - failed - inRunSkips - xfailed)} passed, ${failed} failed${skips}`;
   return `The engine ran the tests: ${counts}. The test check ${verdict}.`;
 }
 

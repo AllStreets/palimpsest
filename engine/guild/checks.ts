@@ -241,6 +241,13 @@ export async function detectChecksInMirror(mirror: string, branch: string): Prom
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 
 /**
+ * A one-line summary of the node runner's TAP totals, as a wrapper prints it:
+ * `PASS: 568 tests, 566 pass, 0 fail, 2 skipped` (F1PixelCup's `npm test`
+ * since Dec 2 prints only this, so the engine kept no count of its tests).
+ */
+const TAP_LINE = /^(?:PASS|FAIL): (\d+) tests, (\d+) pass, (\d+) fail, (\d+) skipped\s*$/gm;
+
+/**
  * The number of tests a runner says it ran, from its own summary: node
  * --test (TAP and spec), vitest, jest, pytest, cargo test and go test -v.
  * Null when the output carries no count.
@@ -254,6 +261,8 @@ export function parseTestsRun(output: string): number | null {
   // node --test: "# tests 3" (TAP) or "ℹ tests 3" (spec).
   const node = last(/^\s*(?:#|ℹ)\s*tests\s+(\d+)\s*$/gm);
   if (node) return Number(node[1]);
+  const line = last(TAP_LINE);
+  if (line) return Number(line[1]);
   // jest: "Tests:       1 failed, 11 passed, 12 total".
   const jest = last(/^\s*Tests:\s+.*?(\d+)\s+total/gm);
   if (jest) return Number(jest[1]);
@@ -331,6 +340,9 @@ export function parseTestSkips(output: string): TestSkips {
     }
     return { total: Number(node[1]), inRun: true, reasons: [...reasons.values()] };
   }
+  // The one-line TAP summary (TAP_LINE): node counts its skips among its tests; no reasons are printed.
+  const line = last(TAP_LINE);
+  if (line) return { total: Number(line[4]), inRun: true, reasons: [] };
   // jest: "Tests:       2 skipped, 11 passed, 13 total"; vitest: "Tests  2 skipped | 11 passed (13)".
   const jest = last(/^\s*Tests:\s+(.*?)\d+\s+total/gm);
   if (jest) return { total: Number(/(\d+) skipped/.exec(jest[1])?.[1] ?? 0), inRun: true, reasons: [] };
@@ -509,6 +521,8 @@ export function parseFailedCount(output: string): number | null {
   const text = output.replace(ANSI, '');
   const node = lastMatch(text, /^\s*(?:#|ℹ)\s*fail\s+(\d+)\s*$/gm);
   if (node) return Number(node[1]);
+  const line = lastMatch(text, TAP_LINE);
+  if (line) return Number(line[3]);
   const jest = lastMatch(text, JEST_SUMMARY);
   if (jest) return Number(/(\d+) failed/.exec(jest[1])?.[1] ?? 0);
   const vitest = lastMatch(text, VITEST_SUMMARY);
