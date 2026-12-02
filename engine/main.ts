@@ -29,6 +29,7 @@ import { ENGINE_STOPPED_REASON, failInterruptedTrains, pauseAll } from './school
 import { isSampleHome } from './sample.js';
 import { bootSampleEngine } from './sample-boot.js';
 import { startServer } from './server.js';
+import { refreshUsageCalibration } from './usage.js';
 
 async function main(): Promise<void> {
   // A sample home (tools/sample.ts) reaches nothing real, from the first call on: `ollama list` and gh go to the
@@ -96,6 +97,9 @@ async function main(): Promise<void> {
   };
   every('bankruptcy check', bankruptcyTick, HOUR_MS);
   every('daily treasury tick', dailyTick, DAY_MS);
+  // Dec 2: a percent of each window measured from his readings, again once a day (checked hourly, so a restart neither
+  // measures it twice nor skips a day): what a blind window is estimated at, in place of the assumed 60,000 a percent.
+  every('usage calibration', (now) => void refreshUsageCalibration(now), HOUR_MS);
   // Phase 4 Task 17: a proposal accept the engine died in the middle of gets its result row now, from what the store
   // shows, before anything can move (a merge's waits for the PR poll, which alone can say whether gh merged).
   try {

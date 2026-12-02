@@ -9,20 +9,27 @@ import { charge, resetBudget } from '../engine/market/budget.js';
 import { getSettings } from '../engine/settings.js';
 import {
   calibration,
+  calibrationRates,
+  cityWeighted,
   hookScript,
   installHook,
   isStale,
   latestReading,
+  measureCalibration,
   projectsDir,
   readings,
   recordSessionReading,
+  refreshUsageCalibration,
   resetTranscriptCache,
   sessionReadingAt,
   transcriptCacheSize,
   transcriptTokens,
   uninstallHook,
+  usageCalibration,
+  windowRates,
 } from '../engine/usage.js';
 import { DEFAULT_TOKENS_PER_PCT } from '../shared/credits.js';
+import type { UsageReading } from '../shared/types.js';
 
 let tempDir: string;
 let previousHome: string | undefined;
@@ -654,4 +661,127 @@ test('readings.jsonl that cannot be read is no readings, never a throw', () => {
   assert.deepEqual(readings(0), []);
   writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify({ at: 1795000000, rate_limits: { seven_day: { used_percentage: 3, resets_at: 1795280400 } } })}\n`);
   assert.equal(latestReading()?.fiveHour, null);
+});
+
+// ---------------------------------------------------------------- the measured calibration (Dec 2)
+
+/** A whole reading (ms; windows' resets in seconds). */
+function whole(at: number, five: number, fiveResets: number, seven: number, sevenResets: number): UsageReading {
+  return { at, fiveHour: { usedPercentage: five, resetsAt: fiveResets }, sevenDay: { usedPercentage: seven, resetsAt: sevenResets } };
+}
+
+test('the calibration pairs readings a 3-point rise apart in one window, takes the median, and never pairs across a reset', () => {
+  const r1 = 1_000_000;
+  const r2 = r1 + 18_000;
+  const week = 2_000_000;
+  const at = (min: number) => T0 + min * 60_000;
+  const rs: UsageReading[] = [
+    whole(at(0), 10, r1, 20, week),
+    // A rise of one point: not yet a pair, the anchor stays at 10.
+    whole(at(10), 11, r1, 20, week),
+    // A reading without its five-hour window is passed over, never an anchor.
+    { at: at(15), fiveHour: null, sevenDay: { usedPercentage: 20, resetsAt: week } },
+    // 10 -> 13: the first pair.
+    whole(at(20), 13, r1, 21, week),
+    // 13 -> 17: the second.
+    whole(at(30), 17, r1, 23, week),
+    // The window resets: 17 -> 2 is across a reset, never a pair; 2 is the new anchor.
+    whole(at(40), 2, r2, 23, week),
+    // 2 -> 6: the third.
+    whole(at(50), 6, r2, 24, week),
+    // A pair whose tokens come to nothing (another device's use) measures nothing.
+    whole(at(60), 9, r2, 24, week),
+  ];
+  const tokens = new Map<number, number>([
+    [at(20), 300_000], // 300,000 / 3 = 100,000
+    [at(30), 2_000_000], // 2,000,000 / 4 = 500,000
+    [at(40), 99_000_000], // across the reset: never measured
+    [at(50), 1_200_000], // 1,200,000 / 4 = 300,000
+    [at(60), 0],
+  ]);
+  const between = (a: number, b: number): number => {
+    let n = 0;
+    for (const [t, w] of tokens) if (t > a && t <= b) n += w;
+    return n;
+  };
+  assert.deepEqual(calibrationRates(rs, 'fiveHour', between), [100_000, 500_000, 300_000]);
+  // The week rises three points once, 20 -> 23 by minute 30, over 2,300,000 tokens.
+  assert.deepEqual(calibrationRates(rs, 'sevenDay', between), [Math.round(2_300_000 / 3)]);
+
+  const m = measureCalibration(rs, between);
+  assert.deepEqual(m.fiveHour, { tokensPerPct: 300_000, samples: 3 });
+  assert.deepEqual(m.sevenDay, { tokensPerPct: Math.round(2_300_000 / 3), samples: 1 });
+  // An even count takes the mean of the middle two.
+  assert.deepEqual(measureCalibration(rs.slice(0, 5), between).fiveHour, { tokensPerPct: 300_000, samples: 2 });
+  assert.deepEqual(measureCalibration([], between).fiveHour, { tokensPerPct: null, samples: 0 });
+});
+
+test('a fall within a window starts a new anchor rather than measuring from the higher reading', () => {
+  const r = 1_000_000;
+  const week = 2_000_000;
+  const rs = [whole(T0, 66, r, 1, week), whole(T0 + 1000, 73, r, 1, week), whole(T0 + 2000, 72, r, 1, week), whole(T0 + 60_000, 75, r, 1, week)];
+  // 66 -> 73 is a pair; 73 -> 72 falls, so 72 anchors; 72 -> 75 is a pair.
+  assert.deepEqual(calibrationRates(rs, 'fiveHour', (a, b) => b - a), [1000 / 7, 58_000 / 3].map(Math.round));
+});
+
+test('refreshUsageCalibration measures both windows from his readings, his transcripts and the city, stores it, and refreshes a day later', () => {
+  const resets = Math.floor(T0 / 1000) + 5 * 3600;
+  const sevenResets = Math.floor(T0 / 1000) + 3 * 86_400;
+  const rs: Array<{ at: number; five: number; resets: number; seven: number; sevenResets: number }> = [];
+  const lines: string[] = [];
+  // Six pairs, each a 3-point rise of both windows over 600,000 weighted tokens.
+  for (let i = 0; i <= 6; i++) {
+    rs.push({ at: T0 + i * 10 * 60_000, five: 10 + 3 * i, resets, seven: 20 + 3 * i, sevenResets });
+    if (i > 0) lines.push(assistantLine({ at: T0 + i * 10 * 60_000 - 60_000, id: `m${i}`, requestId: `r${i}`, model: 'claude-opus-4-1', input: 600_000 }));
+  }
+  writeReadings(rs);
+  writeTranscript('s.jsonl', lines);
+  const now = T0 + 2 * HOUR;
+  const c = refreshUsageCalibration(now);
+  assert.deepEqual(c.fiveHour, { tokensPerPct: 200_000, samples: 6 });
+  assert.deepEqual(c.sevenDay, { tokensPerPct: 200_000, samples: 6 });
+  assert.equal(c.at, now);
+  assert.deepEqual(usageCalibration(), c);
+  const rates = windowRates();
+  assert.equal(rates.fiveHour, 200_000);
+  assert.equal(rates.sevenDay, 200_000);
+  assert.deepEqual(rates.measured, { fiveHour: true, sevenDay: true });
+
+  // The city's own spend between two readings counts too; within a day the stored figure stands.
+  charge({
+    runId: 'run-1',
+    firmId: 'quickset',
+    model: 'claude:opus',
+    kind: 'run',
+    usage: { weightedTokens: 6_000_000, seconds: 60, usd: 0, credits: 0 },
+    unattended: false,
+    at: T0 + 5 * 60_000,
+  });
+  assert.deepEqual(refreshUsageCalibration(now + HOUR), c);
+  const next = refreshUsageCalibration(now + 25 * HOUR);
+  assert.equal(next.at, now + 25 * HOUR);
+  // The first pair now reads (600,000 + 6,000,000) / 3, an outlier the median of six passes over.
+  assert.deepEqual(next.fiveHour, { tokensPerPct: 200_000, samples: 6 });
+  assert.equal(calibrationRates(readings(0), 'fiveHour', (a, b) => transcriptTokens(a, b).weighted + cityWeighted(a, b))[0], 2_200_000);
+});
+
+test('with too few pairs the windows keep the assumed rate', () => {
+  const resets = Math.floor(T0 / 1000) + 5 * 3600;
+  writeReadings([
+    { at: T0, five: 10, resets },
+    { at: T0 + HOUR, five: 14, resets },
+  ]);
+  writeTranscript('s.jsonl', [assistantLine({ at: T0 + 60_000, id: 'm', requestId: 'r', model: 'claude-opus-4-1', input: 4_000_000 })]);
+  const c = refreshUsageCalibration(T0 + 2 * HOUR);
+  assert.deepEqual(c.fiveHour, { tokensPerPct: 1_000_000, samples: 1 });
+  const rates = windowRates();
+  assert.equal(rates.fiveHour, DEFAULT_TOKENS_PER_PCT);
+  assert.equal(rates.sevenDay, DEFAULT_TOKENS_PER_PCT / 0.25);
+  assert.deepEqual(rates.measured, { fiveHour: false, sevenDay: false });
+  assert.equal(usageCalibration()?.fiveHour.samples, 1);
+});
+
+test('no calibration stored reads as none, with the assumed rates', () => {
+  assert.equal(usageCalibration(), null);
+  assert.deepEqual(windowRates(), { fiveHour: DEFAULT_TOKENS_PER_PCT, sevenDay: DEFAULT_TOKENS_PER_PCT / 0.25, measured: { fiveHour: false, sevenDay: false } });
 });

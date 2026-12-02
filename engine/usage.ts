@@ -816,3 +816,147 @@ export function calibration(): { tokensPerPct: number; calibrated: boolean; samp
   }
   return { tokensPerPct: value, calibrated: samples > 0, samples };
 }
+
+// ---------------------------------------------------------------- the measured calibration (Dec 2)
+//
+// `calibration()` above was never called outside its tests, so the settings key `tokensPerPct` was never
+// written and every blind window counted at the assumed 60,000 weighted tokens a percent; it also blended
+// pairs one point apart, where his statusline's whole percents are mostly rounding. The live readings put
+// a percent of the five-hour window near ten times that (444% at Dec 2 10:04Z for a real 44%). What
+// follows measures each window's own rate robustly and keeps it apart from the credits' price.
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+/** The least rise, in a window's whole percentage points, a pair of readings needs to measure anything. */
+export const CALIBRATION_MIN_RISE_PCT = 3;
+/** Pairs a window needs before its measured rate replaces the assumed one. */
+export const CALIBRATION_MIN_SAMPLES = 5;
+/** How far back the readings are paired: two weeks, so a change of plan shows within days. */
+export const CALIBRATION_LOOKBACK_MS = 14 * DAY_MS;
+/** How often the stored calibration is measured again. */
+export const CALIBRATION_REFRESH_MS = DAY_MS;
+const USAGE_CALIBRATION_KEY = 'usageCalibration';
+
+/** One window's measured rate: the median weighted tokens per percentage point, over `samples` pairs (null with none). */
+export interface WindowCalibration {
+  tokensPerPct: number | null;
+  samples: number;
+}
+
+/** The measured calibration as stored under the settings key `usageCalibration`. */
+export interface UsageCalibration {
+  /** When it was measured (ms). */
+  at: number;
+  /** The earliest reading it paired (ms). */
+  since: number;
+  fiveHour: WindowCalibration;
+  sevenDay: WindowCalibration;
+}
+
+type WindowKey = 'fiveHour' | 'sevenDay';
+
+/**
+ * The measured rates of one window, in the order the pairs close: each
+ * reading with both windows anchors a pair that closes at the first later
+ * whole reading in the same window (equal `resetsAt`) at least
+ * CALIBRATION_MIN_RISE_PCT points higher, giving tokens / rise; the closing
+ * reading anchors the next. A reading in another window (a reset) or lower
+ * than the anchor (his sessions report a little out of order) starts a new
+ * anchor instead. A pair whose tokens come to nothing measures nothing.
+ */
+export function calibrationRates(rs: UsageReading[], key: WindowKey, tokensBetween: (fromMs: number, toMs: number) => number): number[] {
+  const out: number[] = [];
+  let anchor: { at: number; w: UsageWindow } | null = null;
+  for (const r of rs) {
+    if (!r.fiveHour || !r.sevenDay) continue;
+    const w = r[key] as UsageWindow;
+    if (!anchor || anchor.w.resetsAt !== w.resetsAt || w.usedPercentage < anchor.w.usedPercentage) {
+      anchor = { at: r.at, w };
+      continue;
+    }
+    const rise = w.usedPercentage - anchor.w.usedPercentage;
+    if (rise < CALIBRATION_MIN_RISE_PCT) continue;
+    const tokens = tokensBetween(anchor.at, r.at);
+    if (tokens > 0) out.push(Math.round(tokens / rise));
+    anchor = { at: r.at, w };
+  }
+  return out;
+}
+
+function median(xs: number[]): number | null {
+  if (xs.length === 0) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 === 1 ? s[mid] : Math.round((s[mid - 1] + s[mid]) / 2);
+}
+
+/** Both windows' measured rates from `rs` (oldest first): the median over their pairs. */
+export function measureCalibration(
+  rs: UsageReading[],
+  tokensBetween: (fromMs: number, toMs: number) => number,
+): { fiveHour: WindowCalibration; sevenDay: WindowCalibration } {
+  const one = (key: WindowKey): WindowCalibration => {
+    const rates = calibrationRates(rs, key, tokensBetween);
+    return { tokensPerPct: median(rates), samples: rates.length };
+  };
+  return { fiveHour: one('fiveHour'), sevenDay: one('sevenDay') };
+}
+
+/** The stored measured calibration, or null when none has been measured. Cheap: no transcript reading. */
+export function usageCalibration(): UsageCalibration | null {
+  const row = openDb().prepare('SELECT json FROM settings WHERE key = ?').get(USAGE_CALIBRATION_KEY) as { json: string } | undefined;
+  if (!row) return null;
+  try {
+    const v = JSON.parse(row.json) as Partial<UsageCalibration>;
+    const win = (w: Partial<WindowCalibration> | undefined): WindowCalibration => ({
+      tokensPerPct: typeof w?.tokensPerPct === 'number' && Number.isFinite(w.tokensPerPct) && w.tokensPerPct > 0 ? w.tokensPerPct : null,
+      samples: typeof w?.samples === 'number' && w.samples >= 0 ? w.samples : 0,
+    });
+    if (typeof v.at !== 'number' || !Number.isFinite(v.at)) return null;
+    return { at: v.at, since: typeof v.since === 'number' ? v.since : v.at, fiveHour: win(v.fiveHour), sevenDay: win(v.sevenDay) };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Measures both windows again from the last CALIBRATION_LOOKBACK_MS of
+ * readings.jsonl (his hook's readings only: read, never written), his
+ * transcripts and the city's own Claude spend between each pair, and stores
+ * it. A calibration measured less than CALIBRATION_REFRESH_MS ago is
+ * returned as it stands unless `force`.
+ */
+export function refreshUsageCalibration(now: number = Date.now(), opts: { force?: boolean } = {}): UsageCalibration {
+  const stored = usageCalibration();
+  if (stored && !opts.force && now - stored.at < CALIBRATION_REFRESH_MS && stored.at <= now) return stored;
+  const since = now - CALIBRATION_LOOKBACK_MS;
+  const rs = readings(since).filter((r) => r.at <= now);
+  const m = measureCalibration(rs, (a, b) => transcriptTokens(a, b).weighted + cityWeighted(a, b));
+  const next: UsageCalibration = { at: now, since, ...m };
+  openDb()
+    .prepare('INSERT INTO settings (key, json) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET json = excluded.json')
+    .run(USAGE_CALIBRATION_KEY, JSON.stringify(next));
+  return next;
+}
+
+/**
+ * The weighted tokens one percentage point of each window stands for, as
+ * the treasury estimates the windows: the measured rate where at least
+ * CALIBRATION_MIN_SAMPLES pairs measured it, else the assumed one (the
+ * credits' `tokensPerPct`, and for the week that over the weekly ratio).
+ */
+export function windowRates(
+  c: StoredCalibration = storedCalibration(),
+  u: UsageCalibration | null = usageCalibration(),
+): { fiveHour: number; sevenDay: number; measured: { fiveHour: boolean; sevenDay: boolean } } {
+  const ok = (w: WindowCalibration | undefined): w is { tokensPerPct: number; samples: number } =>
+    !!w && w.tokensPerPct !== null && w.samples >= CALIBRATION_MIN_SAMPLES;
+  const uf = u?.fiveHour;
+  const us = u?.sevenDay;
+  const five = ok(uf) ? uf.tokensPerPct : null;
+  const seven = ok(us) ? us.tokensPerPct : null;
+  return {
+    fiveHour: five ?? c.value,
+    sevenDay: seven ?? Math.round((c.value / weekPerWindowPct(c)) * 1e6) / 1e6,
+    measured: { fiveHour: five !== null, sevenDay: seven !== null },
+  };
+}

@@ -642,3 +642,25 @@ test('GET /api/usage carries the windows as they stand now, the brief\'s own fig
     else process.env.PALIMPSEST_TEST_PROJECTS = was;
   }
 });
+
+test('GET /api/usage shows the measured calibration, read only', async () => {
+  const { openDb } = await import('../engine/db.js');
+  type Cal = {
+    measured: { at: number; fiveHour: { tokensPerPct: number | null; samples: number }; sevenDay: { tokensPerPct: number | null; samples: number } } | null;
+    rates: { fiveHour: number; sevenDay: number; measured: { fiveHour: boolean; sevenDay: boolean } };
+  };
+  await withServer(async (server) => {
+    const none = (await (await fetch(url(server, '/api/usage'))).json()) as { calibration: Cal };
+    assert.equal(none.calibration.measured, null);
+    assert.deepEqual(none.calibration.rates, { fiveHour: 60_000, sevenDay: 240_000, measured: { fiveHour: false, sevenDay: false } });
+
+    const stored = { at: 1_796_220_000_000, since: 1_795_010_400_000, fiveHour: { tokensPerPct: 626_988, samples: 120 }, sevenDay: { tokensPerPct: 5_051_170, samples: 30 } };
+    openDb().prepare('INSERT INTO settings (key, json) VALUES (?, ?)').run('usageCalibration', JSON.stringify(stored));
+    const body = (await (await fetch(url(server, '/api/usage'))).json()) as { calibration: Cal };
+    assert.deepEqual(body.calibration.measured, stored);
+    assert.deepEqual(body.calibration.rates, { fiveHour: 626_988, sevenDay: 5_051_170, measured: { fiveHour: true, sevenDay: true } });
+    // There is no way to set it: a write to the route is refused.
+    const post = await fetch(url(server, '/api/usage'), { method: 'POST', headers: { 'x-palimpsest': '1' } });
+    assert.ok(post.status >= 400, `POST answered ${post.status}`);
+  });
+});

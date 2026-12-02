@@ -622,6 +622,13 @@ export interface BudgetWindow {
   usedPct: number | null;
   estimatedPct: number;
   resetsAt: number | null;
+  /**
+   * True when no whole, fresh reading speaks for this window (none, stale,
+   * missing the window, or reset since), so the estimate counts his own
+   * transcripts too. A blind estimate over the hard stop pauses new Claude
+   * work but never aborts a run (Dec 2).
+   */
+  blind?: boolean;
 }
 
 export interface TreasuryState {

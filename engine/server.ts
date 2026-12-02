@@ -27,7 +27,7 @@ import './school/tick.js';
 import { schoolPatch, schoolRefusal, schoolScrub, setTrainerProbe } from './school/api.js';
 import { realRunner, getRunner, setRunner, getSpawner, realSpawner, setSpawner } from './exec.js';
 import { isSampleHome, sampleGh, sampleSpawner, useSampleFolders } from './sample.js';
-import { claudeSettingsTarget, installHook, isStale, latestReading, NO_CLAUDE_SETTINGS, uninstallHook } from './usage.js';
+import { claudeSettingsTarget, installHook, isStale, latestReading, NO_CLAUDE_SETTINGS, uninstallHook, usageCalibration, windowRates } from './usage.js';
 
 const engineDir = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(engineDir, '..', 'package.json'), 'utf8')) as { version: string };
@@ -444,6 +444,8 @@ async function handleApi(
         stale: reading ? isStale(reading) : false,
         hookInstalled: getSettings().hookInstalled,
         now,
+        // Read only (Dec 2): what the readings measured a percent of each window to be, and the rates the treasury uses.
+        calibration: { measured: usageCalibration(), rates: windowRates() },
       });
       return;
     }
