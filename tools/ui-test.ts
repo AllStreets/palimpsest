@@ -315,6 +315,9 @@ async function kitFailureChecks(browser: Browser): Promise<void> {
 
 // ---------------------------------------------------------------- earned floors (Task 22)
 
+/** The clock earnedChecks seeded the economy with; the treasury's report check reads its days from it, not from the time it runs. */
+let economySeededAt = Date.now();
+
 /**
  * The sample economy laid over the sample city (engine/market/sample-economy.ts):
  * a tower with lit, waiting and scar floors over its bronze band, shot as
@@ -323,7 +326,8 @@ async function kitFailureChecks(browser: Browser): Promise<void> {
 async function earnedChecks(page: Page): Promise<void> {
   const { seedEconomy } = await import('../engine/market/sample-economy.js');
   // Lodestar's dark tower is held back from the daily tick's sale, so darkTowerChecks sees it dark and then sold live.
-  await seedEconomy(Date.now(), { holdSale: true });
+  economySeededAt = Date.now();
+  await seedEconomy(economySeededAt, { holdSale: true });
   await page.reload();
   await page.waitForFunction(() => (window as unknown as { __palimpsest?: { ready: boolean } }).__palimpsest?.ready === true, null, { timeout: 30_000 });
   await fullDensity(page);
@@ -4755,7 +4759,7 @@ async function main(): Promise<void> {
         await schoolChecks(page, check, SHOTS);
       } else if (process.env.UI_ONLY === 'treasury') {
         // The treasury and the daily report alone (screens redesign stage 5's rounds), on the sample economy.
-        await treasuryChecks(page, check, SHOTS);
+        await treasuryChecks(page, check, SHOTS, economySeededAt);
       } else if (process.env.UI_ONLY === 'lineage') {
         await lineageChecks(page, check, SHOTS);
       } else if (process.env.UI_ONLY === 'schoolsettings') {
@@ -4957,7 +4961,7 @@ async function main(): Promise<void> {
         await firmChecks(page, check, SHOTS);
         await rideAgentChecks(page);
         // The treasury and the daily report (Task 39).
-        await treasuryChecks(page, check, SHOTS);
+        await treasuryChecks(page, check, SHOTS, economySeededAt);
         // The school screen, full (Phase 4 Task 30); its empty variant runs on the empty home at the end.
         await schoolChecks(page, check, SHOTS);
         // The school's settings and its spend in the treasury (Phase 4 Task 32): the refusals it provokes are 400s, excused.

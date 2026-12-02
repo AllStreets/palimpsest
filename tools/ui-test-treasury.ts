@@ -32,6 +32,7 @@ import type { Page, Request } from 'playwright';
 import { SAMPLE_USED } from '../engine/sample.js';
 import { LIVE_JOB_STATUSES, runsHoldingSlots } from '../shared/market-rules.js';
 import type { Job, TreasuryView } from '../shared/types.js';
+import { missingSeededDays } from './seeded-reports.js';
 
 type Check = (ok: boolean, what: string) => void;
 
@@ -89,7 +90,7 @@ const text = async (page: Page, sel: string): Promise<string> => ((await page.lo
 /** A firm's name as a hostile hand might set it (Review Focus 5): a bidi override and markup, to be shown only as text. */
 const HOSTILE = 'Quick\u202eset <img src=x onerror="window.__pwned=1">';
 
-export async function treasuryChecks(page: Page, check: Check, shots: string): Promise<void> {
+export async function treasuryChecks(page: Page, check: Check, shots: string, seededAt: number): Promise<void> {
   const before = page.viewportSize();
   await page.setViewportSize(SIZE);
   const { sampleReading } = await import('../engine/market/sample-economy.js');
@@ -237,7 +238,9 @@ export async function treasuryChecks(page: Page, check: Check, shots: string): P
     check(await within(page, 6000, async () => (await report.locator('.report-h1').count()) === 1), 'the latest daily report renders below');
     const days = t.reports;
     const dayRadio = (d: string) => sheet.locator(`.report-days .os-radio[data-value="${d}"]`);
-    check(days.length >= 3, `the economy wrote three reports (${days.join(', ')})`);
+    // The three days the seed wrote, from the seed's clock: a run that reaches here after midnight has a later today.
+    const missing = missingSeededDays(days, seededAt);
+    check(days.length >= 3 && missing.length === 0, `the economy wrote three reports (${days.join(', ')}${missing.length ? `; missing ${missing.join(', ')}` : ''})`);
     check((await sheet.locator('.report-days .os-radio[aria-checked="true"]').getAttribute('data-value')) === days[0], 'the latest day is picked');
     const waiting = report.locator('.report-sec[data-sec="waiting-on-you"]');
     check(/assay-kit/.test((await waiting.textContent()) ?? '') && /proposed job/i.test((await waiting.textContent()) ?? ''), `the proposed harness job waits on him (${((await waiting.textContent()) ?? '').slice(0, 160)})`);
