@@ -149,9 +149,12 @@ export const ROSTER: RosterSeed[] = [
   { id: 'dagny-hollis', name: 'Dagny Hollis', specialty: 'tests', model: 'claude:haiku', capability: 'titanium', bidsOn: ['low', 'normal'], examples: 4, maxTurns: 40, workflow: { shape: 'self-check' } },
   { id: 'ottilie-marsh', name: 'Ottilie Marsh', specialty: 'docs', model: 'claude:haiku', capability: 'titanium', bidsOn: ['low', 'normal'], examples: 3, maxTurns: 25, workflow: { shape: 'single' } },
   { id: 'sabine-okoro', name: 'Sabine Okoro', specialty: 'UI', model: 'claude:sonnet', capability: 'scifi', bidsOn: ALL_TIERS, examples: 4, maxTurns: 50, workflow: { shape: 'self-check' } },
-  { id: 'anselm-rook', name: 'Anselm Rook', specialty: 'refactor', model: 'claude:sonnet', capability: 'scifi', bidsOn: ['normal', 'high'], examples: 3, maxTurns: 50, workflow: { shape: 'plan-then-answer' } },
+  // Every tier since Dec 2 (tools/retier-agent.ts widens the Anselm already hired into Sparrow on Dec 1).
+  { id: 'anselm-rook', name: 'Anselm Rook', specialty: 'refactor', model: 'claude:sonnet', capability: 'scifi', bidsOn: ALL_TIERS, examples: 3, maxTurns: 50, workflow: { shape: 'plan-then-answer' } },
   { id: 'marisol-vega', name: 'Marisol Vega', specialty: 'migration', model: 'claude:sonnet', capability: 'scifi', bidsOn: ['normal', 'high'], examples: 3, maxTurns: 50, workflow: { shape: 'plan-then-answer' } },
   { id: 'kenji-mori', name: 'Kenji Mori', specialty: 'performance', model: 'claude:sonnet', capability: 'scifi', bidsOn: ['normal', 'high'], examples: 3, maxTurns: 50, workflow: { shape: 'plan-then-answer' } },
+  // Dec 2: Kiln's Claude worker on every tier, hired by a city grant (tools/grant-hire.ts), so a third firm competes with Sabine Okoro.
+  { id: 'tamsin-hale', name: 'Tamsin Hale', specialty: 'bug fixes', model: 'claude:sonnet', capability: 'scifi', bidsOn: ALL_TIERS, examples: 3, maxTurns: 50, workflow: { shape: 'self-check' } },
 ];
 
 /**
@@ -480,8 +483,12 @@ export function hire(firmId: string, now: Date = new Date()): Agent | null {
  * (quarters). Null when the firm is missing or bankrupt, its quarter
  * already stands four towers, or the seed was hired already. hire() picks
  * the seed; the sample economy hires its graduate by name.
+ *
+ * A city grant (`opts.grant`, Dec 1 and 2) is a hire the city pays for:
+ * no fee moves and canHire() is not asked, and `agent.hired` says so with
+ * `fee: 0` and the grant, so the firm's story shows what it paid.
  */
-export function hireSeed(firmId: string, seed: RosterSeed, now: Date = new Date()): Agent | null {
+export function hireSeed(firmId: string, seed: RosterSeed, now: Date = new Date(), opts: { grant?: HireGrant } = {}): Agent | null {
   const f = firm(firmId);
   if (!f || f.status !== 'active' || storedAgent(seed.id)) return null;
   const taken = new Set(storedAgents(firmId).filter(standing).map((a) => a.towerIndex));
@@ -495,8 +502,38 @@ export function hireSeed(firmId: string, seed: RosterSeed, now: Date = new Date(
     generation: seed.generation,
   });
   saveAgent(a);
-  record('agent.hired', { agent: a });
+  record('agent.hired', opts.grant ? { agent: a, fee: 0, grant: { ...opts.grant } } : { agent: a });
   return a;
+}
+
+/** A hire the city pays for, and why (hireSeed `opts.grant`). */
+export interface HireGrant {
+  by: 'city';
+  reason: string;
+}
+
+const TIER_ORDER: Tier[] = ['low', 'normal', 'high'];
+
+/**
+ * Sets the tiers a working agent bids on (Dec 2): `bidsOn` in tier order,
+ * with no repeats; nothing else about it changes. Recorded as
+ * `agent.retiered { agent, from, to, at }`, which replay reads like a hire.
+ * The tiers it already bids on change nothing and record nothing. Null for
+ * an unknown or retired agent, or a list that is empty or names a tier
+ * that does not exist. Only tools/retier-agent.ts calls it, with the
+ * engine stopped.
+ */
+export function retierAgent(agentId: string, tiers: readonly Tier[], now: Date = new Date()): Agent | null {
+  const a = storedAgent(agentId);
+  if (!a || a.retired) return null;
+  if (tiers.length === 0 || tiers.some((t) => !TIER_ORDER.includes(t))) return null;
+  const to = TIER_ORDER.filter((t) => tiers.includes(t));
+  if (to.length === a.bidsOn.length && to.every((t, i) => a.bidsOn[i] === t)) return publicAgent(a);
+  const next: StoredAgent = { ...a, bidsOn: to };
+  saveAgent(next);
+  const pub = publicAgent(next);
+  record('agent.retiered', { agent: pub, from: [...a.bidsOn], to: [...to], at: now.toISOString() });
+  return pub;
 }
 
 /**

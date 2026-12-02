@@ -1210,7 +1210,7 @@ test('the key a plan is kept under reads the job and the agent, not the firm exa
 // ---------------------------------------------------------------- price shading at the award (Dec 1)
 
 /** Finished runs by `agentId` on merged jobs of `tier`, each costing its firm the credits given, oldest first. */
-function pastRuns(agentId: string, firmId: string, tier: Tier, costs: number[], from = NOW - 10 * HOUR): void {
+function pastRuns(agentId: string, firmId: string, tier: Tier, costs: number[], from = NOW - 10 * HOUR, model?: ModelRef): void {
   costs.forEach((credits, k) => {
     const id = `past-${agentId}-${tier}-${k}-${from}`;
     const runId = `run-${id}`;
@@ -1239,7 +1239,7 @@ function pastRuns(agentId: string, firmId: string, tier: Tier, costs: number[], 
       haltedFrom: null,
     };
     openDb().prepare('INSERT INTO jobs (id, repo, status, json) VALUES (?, ?, ?, ?)').run(id, FULL, 'merged', JSON.stringify(pastJob));
-    openDb().prepare('INSERT INTO runs (id, job_id, repo, stage, json) VALUES (?, ?, ?, ?, ?)').run(runId, id, FULL, 'done', JSON.stringify({ id: runId, jobId: id, agentId, firmId, stage: 'done', startedAt: at }));
+    openDb().prepare('INSERT INTO runs (id, job_id, repo, stage, json) VALUES (?, ?, ?, ?, ?)').run(runId, id, FULL, 'done', JSON.stringify({ id: runId, jobId: id, agentId, firmId, stage: 'done', startedAt: at, ...(model ? { model } : {}) }));
     openDb().prepare('INSERT INTO credits (at, firm_id, run_id, kind, amount, usd, json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(at, firmId, runId, 'run', credits, 0, '{}');
   });
 }
@@ -1584,6 +1584,70 @@ test('an agent with no runs on the tier is told the tier default as its cost', a
   await collectBid(j, eligibleAgents(j)[0], NOW);
   assert.deepEqual(seen[0].cost, { credits: 30, words: 'the default for a normal job' });
   assert.match(planPrompt(seen[0]), /a price near your real cost of about 30 credits wins more often/);
+});
+
+// ---------------------------------------------------------------- a new Claude hire's cost (Dec 2)
+
+test('a new Claude hire with no runs of its own is told what its model’s runs on the tier cost, not the tier default', async () => {
+  reading();
+  // Sabine's low runs on claude:sonnet cost 6, 7 and 8; a local agent's cost nothing and are not counted.
+  addAgent('sabine', 'meridian', 'claude:sonnet', { bidsOn: ['high'] });
+  pastRuns('sabine', 'meridian', 'low', [6, 7, 8], NOW - 10 * HOUR, 'claude:sonnet');
+  pastRuns('sabine', 'meridian', 'normal', [40], NOW - 10 * HOUR, 'claude:sonnet');
+  addAgent('wren', 'sparrow', 'ollama:qwen', { bidsOn: ['high'] });
+  pastRuns('wren', 'sparrow', 'low', [0, 0, 0, 0], NOW - 9 * HOUR, 'ollama:qwen');
+  addAgent('opus', 'meridian', 'claude:opus', { bidsOn: ['high'] });
+  pastRuns('opus', 'meridian', 'low', [30], NOW - 9 * HOUR, 'claude:opus');
+  addAgent('tamsin', 'kiln', 'claude:sonnet', { name: 'Tamsin Hale' });
+  const seen = script({ tamsin: { price: 8, confidence: 0.7 } });
+  const j = bidding('low');
+  await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.deepEqual(seen[0].cost, { credits: 7, words: 'the mean of the last 3 low runs on claude:sonnet, as the agent has none of its own' });
+  assert.match(planPrompt(seen[0]), /a price near your real cost of about 7 credits wins more often/);
+});
+
+test('an agent’s own runs on the tier still come before its model’s', async () => {
+  reading();
+  addAgent('sabine', 'meridian', 'claude:sonnet', { bidsOn: ['high'] });
+  pastRuns('sabine', 'meridian', 'low', [6, 7, 8], NOW - 10 * HOUR, 'claude:sonnet');
+  addAgent('tamsin', 'kiln', 'claude:sonnet', { name: 'Tamsin Hale' });
+  pastRuns('tamsin', 'kiln', 'low', [3], NOW - 9 * HOUR, 'claude:sonnet');
+  const seen = script({ tamsin: { price: 8, confidence: 0.7 } });
+  const j = bidding('low');
+  await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.deepEqual(seen[0].cost, { credits: 3, words: "the agent's one low run" });
+});
+
+test('a new local agent keeps the tier default though its model has cheap runs: a local run costs next to nothing, and the record guard has nothing to read yet', async () => {
+  addAgent('oskar', 'kiln', 'ollama:qwen', { bidsOn: ['high'] });
+  pastRuns('oskar', 'kiln', 'low', [0.2, 0.2, 0.2], NOW - 10 * HOUR, 'ollama:qwen');
+  addAgent('nova', 'kiln', 'ollama:qwen', { name: 'Nova Reyes' });
+  const seen = script({ nova: { price: 8, confidence: 0.7 } });
+  const j = bidding('low');
+  await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.deepEqual(seen[0].cost, { credits: 10, words: 'the default for a low job' });
+});
+
+test('a new Claude hire with no record takes a counteroffer its model’s runs cover, where the tier default would have declined it', async () => {
+  reading();
+  addAgent('sabine', 'meridian', 'claude:sonnet', { bidsOn: ['high'] });
+  pastRuns('sabine', 'meridian', 'low', [6, 7, 8], NOW - 10 * HOUR, 'claude:sonnet');
+  addAgent('tamsin', 'kiln', 'claude:sonnet', { name: 'Tamsin Hale' });
+  // A new agent's overclaim is 0.15: 0.6 calibrates to 0.51, and 14 is worth nothing to the city at that chance.
+  script({ tamsin: { price: 14, confidence: 0.6 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  assert.equal(tierRecord('tamsin', 'low').runs, 0, 'no record of her own, so the guard leaves her alone');
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.equal(chosen?.agentId, 'tamsin');
+  assert.equal(chosen?.calibrated, 0.51);
+  assert.equal(chosen?.price, 9);
+  assert.equal(chosen?.countered, true);
+  assert.equal(chosen?.shadeCost, 7);
+  assert.equal(chosen?.shadeCostSource, 'model');
+  assert.match(awardEntry(j.id).why, /Kiln took it: 9 covers its expected cost of 7 \(the mean of the last 3 low runs on claude:sonnet, as the agent has none of its own\)\./);
+  const { verifyReplay } = await import('../engine/market/replay.js');
+  assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
 });
 
 test('no persona’s example price is a fixed 20, and none is above a low job’s value', () => {

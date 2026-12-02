@@ -371,15 +371,15 @@ export interface Bid {
   countered?: true;
   /** The firm's expected cost for the work that floored the shading or the counteroffer. */
   shadeCost?: number;
-  /** Where `shadeCost` came from: the trusted cost appraiser, the agent's own runs on the tier, or the tier's default. */
-  shadeCostSource?: 'appraiser' | 'record' | 'default';
+  /** Where `shadeCost` came from: the trusted cost appraiser, the agent's own runs on the tier, its Claude model's runs there (a new hire, Dec 2), or the tier's default. */
+  shadeCostSource?: 'appraiser' | 'record' | 'model' | 'default';
   /**
    * A kept plan priced again (Dec 2): the agent's kept plan went unawarded
    * in two rounds in a row, so the city bid it at the whole credit that
    * covers the firm's expected cost, with no plan call. `from` is the price
    * the plan asked before; `price` is the new one, and later rounds bid it.
    */
-  repriced?: { from: number; cost: number; costSource: 'appraiser' | 'record' | 'default' };
+  repriced?: { from: number; cost: number; costSource: 'appraiser' | 'record' | 'model' | 'default' };
 }
 
 /**

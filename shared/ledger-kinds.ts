@@ -20,6 +20,8 @@ export const LEDGER_KINDS = [
   'agent.revived',
   // Nov 19: a seeded agent moved to another model (remodelAgents).
   'agent.remodelled',
+  // Dec 2: a working agent's tiers set again (retierAgent, tools/retier-agent.ts).
+  'agent.retiered',
   'job.proposed',
   'job.posted',
   'job.changed',

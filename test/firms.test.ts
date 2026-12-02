@@ -19,6 +19,7 @@ import {
   quarters,
   resolveModel,
   remodelAgents,
+  retierAgent,
   retireAgent,
   reviveAgents,
   retireFirm,
@@ -28,7 +29,7 @@ import {
   sellTower,
   toGenome,
 } from '../engine/market/firms.js';
-import { readPersona } from '../engine/market/firms.js';
+import { NEVER_LINE, readPersona } from '../engine/market/firms.js';
 import { SYSTEM_PATH } from '../engine/market/sandbox.js';
 import { layEarnedFloor } from '../engine/repos.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
@@ -599,4 +600,71 @@ test('the move waits while its model is not installed, and leaves a retired agen
   retireFirm('kiln');
   assert.deepEqual(remodelAgents(INSTALLED), []);
   assert.equal(agent('bruno-kiln')?.model, 'ollama:gpt-oss:20b');
+});
+
+// ---------------------------------------------------------------- a second and third capable worker (Dec 2)
+
+test('Anselm Rook is on the roster for every tier now, as Sabine Okoro is', () => {
+  const anselm = ROSTER.find((r) => r.id === 'anselm-rook');
+  assert.deepEqual(anselm?.bidsOn, ['low', 'normal', 'high']);
+});
+
+test("the roster holds a Claude Sonnet hire for every tier whose specialty is not Sabine Okoro's, with a persona of its own", () => {
+  const sabine = ROSTER.find((r) => r.id === 'sabine-okoro')!;
+  const tamsin = ROSTER.find((r) => r.id === 'tamsin-hale');
+  assert.ok(tamsin, 'Tamsin Hale is on the roster');
+  assert.equal(tamsin.model, 'claude:sonnet');
+  assert.deepEqual(tamsin.bidsOn, ['low', 'normal', 'high']);
+  assert.notEqual(tamsin.specialty, sabine.specialty);
+  assert.equal(tamsin.specialty, 'bug fixes');
+  const p = readPersona('tamsin-hale');
+  assert.doesNotMatch(p.line, /from the roster/i);
+  assert.ok(p.body.split('\n').some((l) => l.trim() === NEVER_LINE), 'her persona carries the never list');
+  assert.match(p.body, /"price": \d+/);
+});
+
+test('a grant hire through hireSeed records no fee and the grant, and the firm keeps its credits', async () => {
+  seedFirms(INSTALLED);
+  const seed = ROSTER.find((r) => r.id === 'tamsin-hale')!;
+  const a = hireSeed('kiln', seed, new Date('2026-12-02T20:00:00.000Z'), { grant: { by: 'city', reason: 'a Claude worker for Kiln' } });
+  assert.ok(a);
+  assert.equal(a.firmId, 'kiln');
+  assert.equal(a.towerIndex, 2);
+  assert.equal(a.lineage.origin, 'roster');
+  assert.equal(a.temperament, 'specialist in bug fixes');
+  const row = entries().filter((e) => e.kind === 'agent.hired').at(-1);
+  assert.deepEqual(row?.data, { agent: a, fee: 0, grant: { by: 'city', reason: 'a Claude worker for Kiln' } });
+  assert.equal(entries().filter((e) => e.kind === 'credits.moved').length, 0, 'no money moves');
+  const { firmDeals } = await import('../engine/market/firm-story.js');
+  assert.equal(firmDeals('kiln').find((d) => d.agentId === 'tamsin-hale')?.price, 0);
+  // A plain hire still records only the agent.
+  const plain = hireSeed('sparrow', ROSTER[0]);
+  assert.deepEqual(entries().filter((e) => e.kind === 'agent.hired').at(-1)?.data, { agent: plain });
+});
+
+test('retierAgent changes only the tiers a working agent bids on, records it once, and replay follows', async () => {
+  seedFirms(INSTALLED);
+  const before = agent('oskar-kiln') as Agent;
+  const after = retierAgent('oskar-kiln', ['high', 'low', 'normal', 'low'], new Date('2026-12-02T20:00:00.000Z'));
+  assert.deepEqual(after?.bidsOn, ['low', 'normal', 'high'], 'in tier order, no repeats');
+  assert.deepEqual({ ...(agent('oskar-kiln') as Agent), bidsOn: before.bidsOn }, before, 'only the tiers changed');
+  const rows = entries().filter((e) => e.kind === 'agent.retiered');
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0].data, { agent: after, from: ['normal', 'high'], to: ['low', 'normal', 'high'], at: '2026-12-02T20:00:00.000Z' });
+  // The same tiers again change nothing and record nothing.
+  assert.deepEqual(retierAgent('oskar-kiln', ['low', 'normal', 'high'])?.bidsOn, ['low', 'normal', 'high']);
+  assert.equal(entries().filter((e) => e.kind === 'agent.retiered').length, 1);
+  const { replay } = await import('../engine/market/replay.js');
+  assert.deepEqual(replay(entries()).agents['oskar-kiln'].bidsOn, ['low', 'normal', 'high']);
+});
+
+test('retierAgent refuses an unknown or retired agent and an empty or unknown tier list', () => {
+  seedFirms(INSTALLED);
+  assert.equal(retierAgent('nobody', ['low']), null);
+  assert.equal(retierAgent('oskar-kiln', []), null);
+  assert.equal(retierAgent('oskar-kiln', ['huge' as never]), null);
+  retireFirm('kiln');
+  assert.equal(retierAgent('oskar-kiln', ['low']), null);
+  assert.deepEqual(agent('oskar-kiln')?.bidsOn, ['normal', 'high']);
+  assert.equal(entries().filter((e) => e.kind === 'agent.retiered').length, 0);
 });

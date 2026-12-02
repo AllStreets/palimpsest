@@ -697,7 +697,8 @@ interface Cost {
  * What the work of a bid is expected to cost its firm (Dec 1, price
  * shading): the trusted cost appraiser's estimate; else the mean of what
  * the agent's last RUN_COST_WINDOW finished runs on the job's tier cost its
- * firm; else DEFAULT_RUN_COST for the tier.
+ * firm; else, for a new Claude agent, what its model's runs on the tier cost
+ * (modelCost, Dec 2); else DEFAULT_RUN_COST for the tier.
  */
 export function expectedCost(j: Job, b: Pick<Bid, 'firmId' | 'agentId' | 'plan' | 'price' | 'confidence'>): Cost {
   const est = appraiseCost(j, b);
@@ -716,7 +717,39 @@ export function expectedCost(j: Job, b: Pick<Bid, 'firmId' | 'agentId' | 'plan' 
     const words = runs.length === 1 ? `the agent's one ${j.tier} run` : `the mean of the agent's last ${runs.length} ${j.tier} runs`;
     return { cost: cents(mean), source: 'record', words };
   }
+  const prior = modelCost(j.tier, agentById(b.agentId)?.model ?? null);
+  if (prior) return prior;
   return { cost: DEFAULT_RUN_COST[j.tier], source: 'default', words: `the default for a ${j.tier} job` };
+}
+
+/**
+ * A new Claude agent's cost before it has a run of its own on the tier
+ * (Dec 2): the mean of what the last RUN_COST_WINDOW finished runs on the
+ * tier on the same model cost their firms, whoever ran them. A Claude run's
+ * cost is its tokens on that model, so a new hire on claude:sonnet costs
+ * about what the city's other Sonnet runs cost, not half the job's value;
+ * at the tier default it was told to ask 30 on a normal job whose Sonnet
+ * runs cost 7, and its firm declined every counteroffer under 30. A local
+ * model keeps the default: its runs cost next to nothing, and a new local
+ * agent priced at that would win on price before the record guard has
+ * three runs to read (Dec 2's reason for the guard). Null when there is no
+ * such run, or the model is not a Claude one.
+ */
+function modelCost(tier: Tier, model: Agent['model'] | null): Cost | null {
+  if (!model || !(model.startsWith('claude:') || model.startsWith('anthropic:'))) return null;
+  const kinds = SPEND_KINDS.map(() => '?').join(', ');
+  const runs = openDb()
+    .prepare(
+      `SELECT COALESCE((SELECT SUM(c.amount) FROM credits c WHERE c.run_id = r.id AND c.firm_id = json_extract(r.json, '$.firmId') AND c.kind IN (${kinds})), 0) AS credits
+       FROM runs r JOIN jobs j ON j.id = r.job_id
+       WHERE json_extract(r.json, '$.model') = ? AND r.stage IN ('waiting', 'done') AND json_extract(j.json, '$.tier') = ?
+       ORDER BY json_extract(r.json, '$.startedAt') DESC, r.id DESC LIMIT ?`,
+    )
+    .all(...SPEND_KINDS, model, tier, RUN_COST_WINDOW) as Array<{ credits: number }>;
+  if (runs.length === 0) return null;
+  const mean = runs.reduce((s, r) => s + r.credits, 0) / runs.length;
+  const words = runs.length === 1 ? `the one ${tier} run on ${model}, as the agent has none of its own` : `the mean of the last ${runs.length} ${tier} runs on ${model}, as the agent has none of its own`;
+  return { cost: cents(mean), source: 'model', words };
 }
 
 function cents(x: number): number {
