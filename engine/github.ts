@@ -320,7 +320,10 @@ function checkBranch(name: string, re: RegExp): void {
 
 /** The title exactly as the city sends it to `gh pr create` (the revert watch matches against it). */
 export function prTitle(title: string): string {
-  return title.replace(/\s+/g, ' ').trim().slice(0, 240) || 'Palimpsest change';
+  let cut = title.replace(/\s+/g, ' ').trim().slice(0, 240);
+  const last = cut.charCodeAt(cut.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) cut = cut.slice(0, -1);
+  return cut || 'Palimpsest change';
 }
 
 /**
