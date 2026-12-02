@@ -164,6 +164,7 @@ A change passes only if all hold:
 - The guild's reviewer (a separate agent from a different firm) approves the diff against the acceptance criteria.
 - For UI changes: screenshots before and after, scored by the taste net and a vision judge against his design bar.
 - The diff stays inside the job's scope (no unrelated files).
+- On a repo that deploys to Vercel (vercel.json, .vercel or .vercelignore at its root, or Vercel deployments on GitHub), a change that touches package.json's scripts, vercel.json, .vercelignore or a file the build names also passes the build Vercel runs (Dec 1): in a scratch copy of the head without the files .vercelignore leaves out, the repo's install, then vercel.json's buildCommand or `npm run build`. Job job-f871c5a6bf29 added a build script that needed tools/, which F1PixelCup's .vercelignore leaves out, and every production deploy after it failed while the inspection's own build check passed.
 
 ### 7.7 Shipping
 
@@ -171,6 +172,8 @@ Per-repo toggle:
 
 - **PR mode (default):** opens a pull request.
 - **Push mode:** merges to main after inspection passes. Only on repos where he turned it on.
+
+After any city merge (push mode, the city's own PR merge, or his merge of a city PR), the city reads the merge's GitHub deployment statuses for 20 minutes (Dec 1). A failed Production deploy is a `deploy.failed`: a scar on the job's floor, the advance and pay taken back, the merge counted as not lasting in reputation and the durability net, a high-tier fix job (proposed, or open in push mode) and a plain lesson on the repo. A repo's lessons are read into every plan and work prompt on it, and a new lesson buys a new plan. His merges of his own commits are never watched.
 
 ## 8. Trust (modelled on his ONEXUS guardrails)
 
