@@ -338,6 +338,22 @@ const cells = (line: string): string[] =>
     .split('|')
     .map((c) => c.trim().replace(/<[^>]*>/g, ''));
 
+const REPORT_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * The days the report picker offers, oldest first so the newest sits at the right end: the latest `n` of the
+ * days with a report, whatever order they come in (the engine sends them newest first).
+ */
+export function reportDays(reports: readonly string[], n: number): string[] {
+  const sorted = [...new Set(reports.filter((d) => REPORT_DAY.test(d)))].sort();
+  return n > 0 ? sorted.slice(-n) : [];
+}
+
+/** The day the report opens on: the most recent day with a report, or null before the first. */
+export function latestReportDay(reports: readonly string[]): string | null {
+  return reportDays(reports, 1)[0] ?? null;
+}
+
 /** The daily report's Markdown (written by the engine, its outside text already plain) as blocks. */
 export function reportBlocks(md: string): ReportBlock[] {
   const lines = md.replace(/\r\n?/g, '\n').split('\n');

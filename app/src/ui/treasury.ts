@@ -12,7 +12,7 @@ import { figure as headFigure, rangefinder, readoutRow, type Readout } from './o
 import { mountScreen } from './os/screen';
 import { coalesce, namesOf, outLink, refusal } from './pages';
 import { figure } from './story';
-import { beamPayers, calibrationLine, entriesToRead, KIND_WORDS, noBeamWords, nowReadouts, pauseReadout, pauseWords, reportBlocks, resetWords, spendBeam, streamWords, treasuryFigures, treasuryPinFigure, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
+import { beamPayers, calibrationLine, entriesToRead, KIND_WORDS, latestReportDay, noBeamWords, nowReadouts, pauseReadout, pauseWords, reportBlocks, reportDays, resetWords, spendBeam, streamWords, treasuryFigures, treasuryPinFigure, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
 import { clock } from './time-words';
 import './market.css';
 import './firms.css';
@@ -50,6 +50,40 @@ function dayLabel(day: string): { short: string; date: string } {
   const [y, m, d] = day.split('-').map(Number);
   const at = new Date(y, m - 1, d);
   return { short: WEEKDAY[at.getDay()], date: `${d} ${MONTH[m - 1]}` };
+}
+
+/** The strip of days: a vertical wheel over it scrolls it sideways while it has room to go. */
+function dayStrip(root: HTMLElement): void {
+  const row = root.querySelector<HTMLElement>('.os-radios-row');
+  if (!row) return;
+  row.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.ctrlKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+      const room = row.scrollWidth - row.clientWidth;
+      if (room <= 0) return;
+      const at = row.scrollLeft;
+      if ((e.deltaY < 0 && at <= 0) || (e.deltaY > 0 && at >= room - 1)) return;
+      e.preventDefault();
+      row.scrollLeft = at + e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+    },
+    { passive: false },
+  );
+  // A day picked by click or by the arrow keys comes into view, the strip alone moving.
+  row.addEventListener('click', () => revealDay(root));
+  row.addEventListener('keydown', () => requestAnimationFrame(() => revealDay(root)));
+}
+
+/** Scrolls the strip of days, and only it, so the picked day sits inside it with a little room. */
+function revealDay(root: HTMLElement): void {
+  const row = root.querySelector<HTMLElement>('.os-radios-row');
+  const on = row?.querySelector<HTMLElement>('.os-radio[aria-checked="true"]');
+  if (!row || !on || row.scrollWidth <= row.clientWidth) return;
+  const pad = 12;
+  const r = row.getBoundingClientRect();
+  const b = on.getBoundingClientRect();
+  if (b.right > r.right - pad) row.scrollLeft += b.right - (r.right - pad);
+  else if (b.left < r.left + pad) row.scrollLeft -= r.left + pad - b.left;
 }
 
 /** What each drawn part last showed, so a part is drawn again only when what it says changes. */
@@ -173,6 +207,8 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   let timer: ReturnType<typeof setInterval> | null = null;
   let days: ReturnType<typeof osRadios<string>> | null = null;
   let daysKey = '';
+  /** The day the strip last scrolled into view, so a redraw does not pull back a strip he scrolled himself. */
+  let daysRevealed = '';
 
   let reportStale = true;
   const read = coalesce(async () => {
@@ -187,7 +223,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       trouble.hidden = false;
     }
     render();
-    const want = day ?? t?.reports[0] ?? null;
+    const want = day ?? latestReportDay(t?.reports ?? []);
     if (want && (report?.day !== want || reportStale)) {
       reportStale = false;
       await readReport(want);
@@ -197,7 +233,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   async function readReport(want: string): Promise<void> {
     try {
       const r = await api.report(want);
-      if ((day ?? t?.reports[0]) !== want) return;
+      if ((day ?? latestReportDay(t?.reports ?? [])) !== want) return;
       report = r;
     } catch {
       report = null;
@@ -598,7 +634,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   }
 
   function reportNodes(v: TreasuryView): Node[] {
-    const shown = day ?? v.reports[0] ?? null;
+    const shown = day ?? latestReportDay(v.reports);
     if (!shown) return [el('p', 'entries-note', 'The first report is written ten minutes after the first full day ends.')];
     if (!report || report.day !== shown) return [el('p', 'entries-note', 'Reading the report.')];
     const out: HTMLElement[] = [];
@@ -617,11 +653,12 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
 
   /** The day picker, made again only when the days change, so its focus and its check survive a redraw. */
   function dayPicker(v: TreasuryView): void {
-    const list = v.reports.slice(0, DAYS_SHOWN).reverse();
-    const shown = day ?? v.reports[0] ?? '';
+    const list = reportDays(v.reports, DAYS_SHOWN);
+    const shown = day ?? latestReportDay(v.reports) ?? '';
     const k = JSON.stringify(list);
     if (k !== daysKey) {
       daysKey = k;
+      daysRevealed = '';
       days = list.length
         ? osRadios<string>('The day’s report', list.map((d) => ({ value: d, text: dayLabel(d).short, sum: dayLabel(d).date })), shown, (d) => {
             day = d;
@@ -629,9 +666,18 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
             void readReport(d);
           }, 'report-days')
         : null;
+      if (days) dayStrip(days.root);
       daysHost.replaceChildren(...(days ? [days.root] : [el('span', 'treasury-sec-aside', 'none yet')]));
     } else days?.set(shown);
+    if (days && shown !== daysRevealed) {
+      daysRevealed = shown;
+      const root = days.root;
+      // Once laid out: the strip scrolls the picked day into view, never the page.
+      requestAnimationFrame(() => revealDay(root));
+    }
   }
+
+  // ---------------------------------------------------------------- render
 
   // ---------------------------------------------------------------- render
 
@@ -745,6 +791,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       open.clear();
       entryCache.clear();
       day = null;
+      daysRevealed = '';
       report = null;
       reportStale = true;
       t = null;

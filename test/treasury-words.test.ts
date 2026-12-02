@@ -11,7 +11,7 @@ import * as voiceOf from '../app/src/ui/treasury-words.js';
 import { assertVoice, exportedStrings } from './voice.js';
 
 import { runsHoldingSlots } from '../shared/market-rules.js';
-import { calibrationLine, pauseWords, reportBlocks, resetWords, runningWords, spendFigure } from '../app/src/ui/treasury-words.js';
+import { calibrationLine, latestReportDay, pauseWords, reportBlocks, reportDays, resetWords, runningWords, spendFigure } from '../app/src/ui/treasury-words.js';
 
 const H = 3_600_000;
 /** A Tuesday afternoon, local time. */
@@ -309,4 +309,23 @@ test('entriesToRead: switching the period re-reads every open row with nothing c
   assert.deepEqual(voiceOf.entriesToRead(['firm:kiln', 'firm:quickset'], cache, 'week'), ['firm:kiln']);
   assert.deepEqual(voiceOf.entriesToRead(['firm:kiln', 'firm:quickset'], cache, 'today'), ['firm:quickset']);
   assert.deepEqual(voiceOf.entriesToRead([], cache, 'week'), []);
+});
+
+test('the report picker ends at the latest day, which it opens on, whatever order the days come in', () => {
+  // His days on Dec 1, in the engine's order (engine/market/api.ts: newest first).
+  const live = Array.from({ length: 17 }, (_, i) => `2026-11-${String(30 - i).padStart(2, '0')}`);
+  assert.equal(live[0], '2026-11-30');
+  const strip = reportDays(live, 7);
+  assert.deepEqual(strip, ['2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27', '2026-11-28', '2026-11-29', '2026-11-30'], 'the newest sits at the right end');
+  assert.equal(latestReportDay(live), '2026-11-30', 'it opens on the latest report, not Tue 24 Nov');
+  assert.equal(strip.at(-1), latestReportDay(live), 'the day it opens on is the strip’s last');
+  // Oldest first, or shuffled with a repeat and a stray: the same strip and the same day.
+  const oldestFirst = [...live].reverse();
+  assert.deepEqual(reportDays(oldestFirst, 7), strip);
+  assert.equal(latestReportDay(oldestFirst), '2026-11-30');
+  assert.deepEqual(reportDays(['2026-11-29', 'audits', '2026-11-30', '2026-11-28', '2026-11-30'], 7), ['2026-11-28', '2026-11-29', '2026-11-30']);
+  // A new month sorts after the old one.
+  assert.equal(latestReportDay(['2026-11-30', '2026-12-01', '2026-11-29']), '2026-12-01');
+  assert.equal(latestReportDay([]), null);
+  assert.deepEqual(reportDays(live, 0), []);
 });
