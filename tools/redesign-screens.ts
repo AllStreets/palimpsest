@@ -51,7 +51,7 @@
  * frames, at perf's 1512 x 890 window and 2x, on high and on medium with the
  * governor held: the city alone from home, then the screen open over the
  * screens framing, each over REDESIGN_RUNS (3) runs of 5 s, through the debug
- * handle's frameLog. Writes frames-<s>.json, or frames-<s>-uncapped.json with
+ * handle's frameLog (run: with its log open in the terminal). Writes frames-<s>.json, or frames-<s>-uncapped.json with
  * REDESIGN_UNCAPPED=1 (vsync and the frame-rate limit lifted).
  */
 import { execFileSync } from 'node:child_process';
@@ -463,12 +463,17 @@ async function repoExtras(page: Page, s: Screen, f: Framed, shot: Shot): Promise
  * The run page's extras (stage 5 Task 18): run-terminal (Read the log: the transcript in the terminal over a held
  * city), run-file (the scarred job's failed run, its first file read in the terminal). Nothing is planted.
  */
-async function runExtras(page: Page, s: Screen, f: Framed, shot: Shot): Promise<void> {
-  await openScreen(page, s, f.screens);
+/** Opens the run page's log in the terminal over it and waits for its rows. */
+async function openRunTerminal(page: Page): Promise<void> {
   await page.locator('.sheet.runpage .run-read-log').click();
   await page.waitForSelector('.os-terminal.rn-term .run-log .log-row', { timeout: 15_000 });
   await park(page);
   await page.waitForTimeout(1500);
+}
+
+async function runExtras(page: Page, s: Screen, f: Framed, shot: Shot): Promise<void> {
+  await openScreen(page, s, f.screens);
+  await openRunTerminal(page);
   await shot(page, 'run-terminal');
   await page.keyboard.press('Escape');
   const jobs = await engine<Jobs>('/api/jobs');
@@ -645,7 +650,11 @@ async function frames(name: ScreenName | PageName, out: string, browser: Browser
       if (mode === 'city') {
         await toCity(page);
         await view(page, f.overview);
-      } else await openScreen(page, s, f.screens);
+      } else {
+        await openScreen(page, s, f.screens);
+        // The run is measured as it is read: its log open in the terminal over the page (Task 20).
+        if (name === 'run') await openRunTerminal(page);
+      }
       await page.waitForTimeout(1500);
       const all: number[] = [];
       const each: Array<{ median: number; p95: number }> = [];

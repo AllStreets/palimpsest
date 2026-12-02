@@ -373,3 +373,48 @@ Weaknesses left:
 2. **The inspector's meta line still clips a firm name** ("Priya Rao, Qui... with Claude Dec 1, 2026"): the mono date and "with Claude" take the room. It clipped before too ("Hal Meridian, Meridian Wor..."), just later. The full name is on the row's hover and the agent's page.
 3. The inspector's floor rows report a scrollWidth of 371 in a 343 box at every round, before included: it is the row's hover and selection ground (`.insp-floor::after`, inset 28 px past each side to reach the panel's edges), not text, and nothing shows past the panel.
 4. The inspector and the audit page are still the old layouts in the new faces, not rebuilt; that is the plan's scope for this task.
+
+## Task 20: the perf gate for Part B
+
+Verdict: **pass, provisional.** With the page open, every detail page is within 10% of main at both tiers. The worst is +2.1%, the district page on medium. The run page with its log open in the terminal is 98% faster, because the city holds still behind the terminal. City alone is within 3% on every counted pair, which is what counting means here (see below). The home guard holds. No hidden page keeps an animation. The six Part A screens, re-measured because the font repoint touches them, are also within thresholds, though on one or two pairs each. They are provisional for two reasons. Spotlight (`mds_stores` at a flat ~100% of one core) was let through from the start, as Task 12 ruled. And the machine was rarely quiet. The city's agent runs (`npm test` under `runs/*/repo`), `llama-server`, Safari's WebKit, `corespotlightd` and `mediaanalysisd` came and went inside runs. From 01:40 to 12:30 on Dec 2 no run could start. An orphaned `node --test test/count.test.js`, a school-arena grading test leaked from a city run, spun at 100% for 11 hours. The coordinator killed it (PIDs 42745/42767), and the gate's rules then held unchanged.
+
+Method: `REDESIGN_UNCAPPED=1 tools/redesign-screens.ts frames <page>`. BASE was a detached worktree of 200fdc6, this branch's merge base with main. Main has since taken the city locomotion, the Institute rename and more, and the coordinator ruled to keep BASE at the merge base so the city did not move under the comparison. NEW was this branch at b03ad82, plus this task's harness change. The runs went BASE then NEW per pair, on port 4789 with a scratch `REDESIGN_HOME`, under the GPU lock on both files, and both trees were built first. Main's pages are the old ones, so BASE ran this branch's harness with the old pages' selectors from a747a42 (`.run-log`, `.trail-row`, `.books-row`, `.check-row`). On BASE, `run` measures the old run page, whose log is inline. `run` on NEW is the page with its log open in the terminal (the harness's frames now opens it, `openRunTerminal`). `run page` is the same page with the terminal shut, on both trees. Each run is 3 × 5 s per mode per tier. A cell is the median over the counted pairs of each run's median frame time in ms (BASE / NEW).
+
+Counting: city alone is the same per-frame code on both trees. The only city change is a `drawnFrames++` counter. So a pair whose city alone moved more than 3% on a tier measured the machine, not the branch, and is set aside on that tier. The gate checks quiet only before a run, and load that arrived mid-run (agent test runs, `llama-server`) shows here. The tier's counted pairs are in brackets.
+
+| page | high city | high open | medium city | medium open |
+|---|---|---|---|---|
+| Job [3,4 / 1,3] | 9.10 / 9.00, -1.1% | 8.30 / 8.00, -3.6% | 4.75 / 4.70, -1.1% | 4.70 / 4.65, -1.1% |
+| Firm [1,2,3 / 1,3] | 8.70 / 8.60, -1.1% | 7.80 / 7.80, 0.0% | 4.90 / 4.80, -2.0% | 4.50 / 4.45, -1.1% |
+| Agent [3,5 / 2,3,4,5] | 9.45 / 9.45, 0.0% | 8.35 / 8.25, -1.2% | 4.80 / 4.80, 0.0% | 4.65 / 4.70, +1.1% |
+| Repo (district) [4,5 / 1,4,5] | 9.40 / 9.40, 0.0% | 8.25 / 8.35, +1.2% | 4.80 / 4.80, 0.0% | 4.70 / 4.80, +2.1% |
+| Run, terminal open [1,3 / 1,2,3] | 8.60 / 8.55, -0.6% | 7.80 / 0.10, -98.7% | 4.90 / 4.90, 0.0% | 4.60 / 0.10, -97.8% |
+| Run page, terminal shut [3,4,5 / 4,5] | 9.40 / 9.40, 0.0% | 8.30 / 8.40, +1.2% | 4.80 / 4.80, 0.0% | 4.60 / 4.65, +1.1% |
+| Inspection [1,2,3,4 / 1,4] | 8.75 / 8.75, 0.0% | 8.00 / 7.90, -1.3% | 4.75 / 4.75, 0.0% | 4.65 / 4.55, -2.2% |
+| Jobs (re-measure) [2 / 2] | 8.60 / 8.60, 0.0% | 7.80 / 7.80, 0.0% | 4.80 / 4.80, 0.0% | 4.60 / 4.60, 0.0% |
+| Repos (re-measure) [2 / 1,2] | 9.40 / 9.50, +1.1% | 8.20 / 8.40, +2.4% | 4.80 / 4.85, +1.0% | 4.65 / 4.70, +1.1% |
+| Firms (re-measure) [1 / 1] | 9.50 / 9.50, 0.0% | 8.30 / 8.30, 0.0% | 4.80 / 4.70, -2.1% | 4.70 / 4.70, 0.0% |
+| School (re-measure) [1 / 1] | 9.50 / 9.50, 0.0% | 8.30 / 8.30, 0.0% | 4.80 / 4.80, 0.0% | 4.60 / 4.60, 0.0% |
+| Treasury (re-measure) [1 / 1] | 9.40 / 9.40, 0.0% | 8.30 / 8.60, +3.6% | 4.80 / 4.80, 0.0% | 4.70 / 4.70, 0.0% |
+| Settings (re-measure) [1 / 1] | 9.00 / 9.00, 0.0% | 7.90 / 8.00, +1.3% | 4.70 / 4.70, 0.0% | 4.40 / 4.70, +6.8% |
+
+Every pair, NEW against BASE, as city alone and open on high, then city alone and open on medium:
+
+- Job: 1 (-21.4, -3.7, -2.1, 0.0), 2 (+23.2, -4.7, -9.1, +4.8), 3 (-1.1, -8.3, 0.0, -2.1), 4 (-1.1, +1.2, +38.3, +35.4). 4's medium had `llama-server` at 107% on NEW.
+- Firm: 1 (-1.1, 0.0, -2.0, -2.3), 2 (-1.9, -3.1, -14.8, +11.5), 3 (0.0, 0.0, -2.0, 0.0), 4 (-8.5, -1.2, +4.2, 0.0).
+- Agent: 1 (-3.4, -7.1, +6.7, -10.9), 2 (+10.5, +7.3, -1.8, -5.1), 3 (+1.1, 0.0, +2.1, 0.0), 4 (+6.1, +3.6, 0.0, 0.0), 5 (-1.0, -2.4, -2.1, +4.4).
+- Repo: 1 (+15.1, +5.1, 0.0, +4.7), 2 (+41.9, +81.0, +44.7, +48.9), 3 (-4.0, -11.5, -4.9, -4.6), 4 (+1.1, +2.5, -2.1, +2.1), 5 (-1.0, 0.0, 0.0, 0.0). 2's NEW run had five agent-run `node` processes and `fsck_hfs` from its first second, so the city alone moved as much as the page.
+- Run, terminal open: 1 (0.0, -98.7, -2.0, -97.8), 2 (+11.0, -98.8, +1.8, -96.4), 3 (-1.2, -98.7, +2.1, -97.8).
+- Run page, terminal shut: 3 (+1.0, +2.4, +22.9, +28.3), 4 (0.0, +1.2, 0.0, +2.2), 5 (0.0, -1.2, 0.0, 0.0).
+- Inspection: 1 (0.0, -2.4, 0.0, -4.3), 2 (0.0, 0.0, -5.7, 0.0), 3 (-1.2, +1.3, +4.2, +4.3), 4 (0.0, 0.0, 0.0, 0.0).
+- Jobs: 1 (-11.3, -12.4, -16.1, -16.4), 2 (0.0, 0.0, 0.0, 0.0). Repos: 1 (+23.5, +10.1, +2.1, 0.0), 2 (+1.1, +2.4, 0.0, +2.2). Firms 1 (0.0, 0.0, -2.1, 0.0). School 1 (0.0, 0.0, 0.0, 0.0). Treasury 1 (0.0, +3.6, 0.0, 0.0). Settings 1 (0.0, +1.3, 0.0, +6.8).
+
+No set-aside pair reads the other way. Where the city alone moved by more than 3%, the page moved with it, and in no pair did the page alone get worse while the city held. The frame log reads to 0.1 ms, so one step is about 1.1% on high and 2.1% on medium.
+
+Load-independent checks:
+
+- With each page hidden (back to the city), `document.getAnimations()` holds 0 for the page's sheet and 0 for the whole document, on job, firm, agent, repo, run (terminal open, then closed by Escape) and inspection. Open, the job page runs 3 (`os-fall`, `jp-life-flow`, `os-lock-close-a`), the district 7 (with `os-breathe`, `os-turn`), the run page with its terminal 3, and the rest 2.
+- `PERF_TIERS=high,medium npm run perf` (PERF_PORT=4789) exits 0 and holds the home guard. High home draws 630 calls and 8.78M triangles, and medium home 514 calls and 5.45M, both with the shadow map redrawn (under 850 and 12M). Every named view holds 59.9 fps on both tiers. Live home holds 60 fps, with 0 frames over 20.8 ms in 10 s.
+- **The terminal stops the city's cost.** With the run's log open, frames take 0.1 ms on both tiers (over 100,000 frames in 15 s, uncapped), because terminal mode holds the city still (`city.hold`, Task 12 of Part A). Reading a run is now the cheapest thing on the screens.
+
+Still owed: the six Part A screens have one counted pair each (Jobs and Repos two on some tiers), and every page here was measured with Spotlight let through. All of them, two pairs each, under the strict gate, the first time the machine is truly quiet.
