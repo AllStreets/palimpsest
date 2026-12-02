@@ -219,6 +219,27 @@ export function shadeCheck(p: number, value: number, asked: number, cost: () => 
  */
 export const COUNTER_MIN_P = SHADE_MIN_P;
 
+/** The counteroffer's record guard (Dec 2): how many finished runs on the tier an agent needs before its own pass rate there can keep it from an offer. */
+export const COUNTER_MIN_RUNS = 3;
+/** The least Laplace-smoothed pass rate on the tier, (merges + 1) / (runs + 2), an agent with COUNTER_MIN_RUNS or more needs to be offered a price. */
+export const COUNTER_MIN_RECORD = 0.4;
+
+/** An agent's pass rate on a tier, Laplace-smoothed: (merges + 1) / (runs + 2). */
+export function smoothedPassRate(merges: number, runs: number): number {
+  return tidy((merges + 1) / (runs + 2));
+}
+
+/**
+ * Whether an agent's own record on the job's tier lets the city make it a
+ * counteroffer (Dec 2): with fewer than COUNTER_MIN_RUNS finished runs there
+ * it is not judged by its record (the chance bar alone holds); with more, its
+ * smoothed pass rate must be at least COUNTER_MIN_RECORD. Wren at 0 merged of
+ * 3 is at 0.2 and is not offered; Oskar at 1 of 3 is at 0.4 and is.
+ */
+export function counterRecordOk(merges: number, runs: number): boolean {
+  return runs < COUNTER_MIN_RUNS || smoothedPassRate(merges, runs) >= COUNTER_MIN_RECORD;
+}
+
 /** What became of a counteroffer to one bid (Dec 2): `accepted` or `declined` at `price` against the firm's `cost`; else why none was made. */
 export type CounterOffer =
   | { kind: 'positive' }

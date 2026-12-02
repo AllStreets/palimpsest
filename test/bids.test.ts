@@ -1508,3 +1508,49 @@ test('when the best bidder declines, the city offers the next at even odds or be
     ],
   );
 });
+
+test('an agent whose own record on the tier is poor is offered nothing, the next at even odds is, and the ledger says why', async () => {
+  sabine();
+  pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
+  // Wren of Dec 2: a calibrated 0.9 on a low job, but 0 merged of 3 finished low runs, a smoothed 0.2.
+  history('sparrow', 'wren', 0.6, true, 12);
+  history('sparrow', 'wren', 0.6, false, 8);
+  addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
+  pastRuns('wren', 'sparrow', 'low', [0, 0, 0]);
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'wren'").run();
+  script({ sabine: { price: 20, confidence: 0.9 }, wren: { price: 20, confidence: 0.9 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  // Sabine, 0.9 trimmed to 0.66522, is offered 12 and Meridian takes it over her cost of 6.
+  assert.equal(chosen?.agentId, 'sabine');
+  assert.equal(chosen?.price, 12);
+  assert.equal(chosen?.countered, true);
+  const offers = offersOf(j.id);
+  assert.deepEqual(offers?.[0], {
+    bidId: bidList(j.id).bids.find((b) => b.agentId === 'wren')!.id,
+    agentId: 'wren',
+    firmId: 'sparrow',
+    askedPrice: 20,
+    offered: 17,
+    p: 0.9,
+    accepted: false,
+    excluded: { reason: 'record', runs: 3, merges: 0, rate: 0.2 },
+  });
+  assert.deepEqual([offers?.[1].agentId, offers?.[1].offered, offers?.[1].accepted], ['sabine', 12, true]);
+  assert.match(awardEntry(j.id).why, /The city made Wren Sparrow no offer: 0 of 3 low runs merged, a smoothed pass rate of 0\.2, under 0\.4\./);
+});
+
+test('an agent with fewer than 3 finished runs on the tier is not judged by its record', async () => {
+  history('sparrow', 'wren', 0.6, true, 12);
+  history('sparrow', 'wren', 0.6, false, 8);
+  addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
+  pastRuns('wren', 'sparrow', 'low', [0, 0]);
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'wren'").run();
+  script({ wren: { price: 20, confidence: 0.9 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.equal(chosen?.agentId, 'wren');
+  assert.equal(chosen?.price, 17);
+});

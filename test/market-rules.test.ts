@@ -12,7 +12,11 @@ import {
   calibrated,
   canHire,
   COUNTER_MIN_P,
+  COUNTER_MIN_RECORD,
+  COUNTER_MIN_RUNS,
   counterOffer,
+  counterRecordOk,
+  smoothedPassRate,
   CREDITS_PER_USD,
   eraForScore,
   expectedValue,
@@ -463,6 +467,23 @@ test('counterOffer: with no bid worth its price, the city offers the break-even 
   assert.deepEqual(counterOffer(0.5, 2, 5, () => 0), { kind: 'hopeless' });
   // Never above what it asked: a near-miss is offered the same price shading reaches.
   assert.deepEqual(counterOffer(0.6, 20, 12, () => 0), { kind: 'accepted', price: 11, cost: 0 });
+});
+
+test('counterRecordOk: an agent with 3 or more finished runs on the tier needs a smoothed pass rate of 0.4 to be offered a price', () => {
+  assert.equal(COUNTER_MIN_RUNS, 3);
+  assert.equal(COUNTER_MIN_RECORD, 0.4);
+  // Wren Sparrow of Dec 2: 0 merged of 3 low runs, (0 + 1) / (3 + 2) = 0.2.
+  assert.equal(smoothedPassRate(0, 3), 0.2);
+  assert.equal(counterRecordOk(0, 3), false);
+  // Oskar Kiln: 1 of 3 normal runs is exactly 0.4, and that is enough.
+  assert.equal(smoothedPassRate(1, 3), 0.4);
+  assert.equal(counterRecordOk(1, 3), true);
+  // Under 3 runs the record is not judged: the chance bar alone holds.
+  assert.equal(counterRecordOk(0, 2), true);
+  assert.equal(counterRecordOk(0, 0), true);
+  // Sabine Okoro's low record, 16 of 37, is 0.436.
+  assert.equal(counterRecordOk(16, 37), true);
+  assert.equal(counterRecordOk(1, 5), false);
 });
 
 test('shadedPrice shades a bid just short of break-even to the largest whole price that keeps the margin, never below cost', () => {

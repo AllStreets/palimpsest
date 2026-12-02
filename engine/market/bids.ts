@@ -44,7 +44,9 @@
  * city offers the bidders at COUNTER_MIN_P or better, best chance first, the
  * largest whole price that keeps SHADE_MARGIN (market-rules counterOffer).
  * Each firm takes it when it covers `expectedCost` and declines otherwise, by
- * rule, with no model call. The first that takes it wins at that price, stored
+ * rule, with no model call. An agent with COUNTER_MIN_RUNS or more finished
+ * runs on the tier and a smoothed pass rate there under COUNTER_MIN_RECORD is
+ * offered nothing (`excluded` in the ledger). The first that takes it wins at that price, stored
  * as a shaded winner is (`askedPrice`, `countered`); `job.awarded` lists every
  * offer under `counteroffers`.
  *
@@ -59,7 +61,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 
-import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, counterOffer, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck } from '../../shared/market-rules.js';
+import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, counterRecordOk, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck, smoothedPassRate } from '../../shared/market-rules.js';
 import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -701,9 +703,32 @@ export interface Counteroffer {
   offered: number;
   /** The pass probability the offer was priced at: the one the award ranks the bid by. */
   p: number;
-  cost: number;
-  costSource: NonNullable<Bid['shadeCostSource']>;
+  /** The firm's expected cost the answer was made by; absent on an offer the agent's record kept back, whose cost is not read. */
+  cost?: number;
+  costSource?: NonNullable<Bid['shadeCostSource']>;
   accepted: boolean;
+  /**
+   * Why no offer was made though the chance allowed one: the agent's own
+   * record on the tier (COUNTER_MIN_RUNS or more finished runs, a smoothed
+   * pass rate under COUNTER_MIN_RECORD). `offered` is then what it would have been.
+   */
+  excluded?: { reason: 'record'; runs: number; merges: number; rate: number };
+}
+
+/**
+ * The agent's own finished runs on a tier and how many of them merged, for
+ * the counteroffer's record guard: runs that are done with an outcome, on jobs
+ * of that tier. A run still waiting on his merge is not finished.
+ */
+export function tierRecord(agentId: string, tier: Tier): { runs: number; merges: number } {
+  const row = openDb()
+    .prepare(
+      `SELECT COUNT(*) AS runs, COALESCE(SUM(CASE WHEN json_extract(r.json, '$.outcome') = 'merged' THEN 1 ELSE 0 END), 0) AS merges
+       FROM runs r JOIN jobs j ON j.id = r.job_id
+       WHERE json_extract(r.json, '$.agentId') = ? AND r.stage = 'done' AND json_extract(r.json, '$.outcome') IS NOT NULL AND json_extract(j.json, '$.tier') = ?`,
+    )
+    .get(agentId, tier) as { runs: number; merges: number };
+  return { runs: Number(row.runs), merges: Number(row.merges) };
 }
 
 /**
@@ -720,15 +745,26 @@ function counter(j: Job, bids: ReadonlyArray<{ bid: Bid; p: number }>, cost: (b:
   const offers: Counteroffer[] = [];
   const lines: string[] = [];
   for (const { bid: b, p } of order) {
-    const o = counterOffer(p, j.value, b.price, () => cost(b).cost);
+    // Whether an offer could be made at all, before its cost or the agent's record is read.
+    const could = counterOffer(p, j.value, b.price, () => 0);
     // In order of chance: once one is under even odds, so is every bid after it.
-    if (o.kind === 'chance') break;
+    if (could.kind === 'chance') break;
+    if (could.kind !== 'accepted' && could.kind !== 'declined') continue;
+    const name = nameOf(b.agentId);
+    const firmName = firm(b.firmId)?.name ?? b.firmId;
+    // The record guard: an agent that has done poorly on this tier is not offered a price, whatever its stated chance.
+    const rec = tierRecord(b.agentId, j.tier);
+    if (!counterRecordOk(rec.merges, rec.runs)) {
+      const rate = smoothedPassRate(rec.merges, rec.runs);
+      offers.push({ bidId: b.id, agentId: b.agentId, firmId: b.firmId, askedPrice: b.price, offered: could.price, p, accepted: false, excluded: { reason: 'record', runs: rec.runs, merges: rec.merges, rate } });
+      lines.push(`The city made ${name} no offer: ${rec.merges} of ${rec.runs} ${j.tier} runs merged, a smoothed pass rate of ${rate}, under ${COUNTER_MIN_RECORD}.`);
+      continue;
+    }
+    const o = counterOffer(p, j.value, b.price, () => cost(b).cost);
     if (o.kind !== 'accepted' && o.kind !== 'declined') continue;
     const c = cost(b);
     const accepted = o.kind === 'accepted';
     offers.push({ bidId: b.id, agentId: b.agentId, firmId: b.firmId, askedPrice: b.price, offered: o.price, p, cost: c.cost, costSource: c.source, accepted });
-    const name = nameOf(b.agentId);
-    const firmName = firm(b.firmId)?.name ?? b.firmId;
     if (!accepted) {
       lines.push(`The city offered ${name} ${o.price} credits; ${firmName} declined: below its expected cost of ${creditsText(c.cost)} (${c.words}).`);
       continue;
