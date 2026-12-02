@@ -372,6 +372,8 @@ export interface SkipReason {
   why: string;
   count: number;
   where: string[];
+  /** A new skip, read against the baseline: whether a test it skips failed there (`failed`), none did (`passed`), or the baseline cannot say (`unknown`). */
+  hides?: 'failed' | 'passed' | 'unknown';
 }
 
 /** The tests a runner skipped (checks.ts parseTestSkips). */
@@ -382,6 +384,11 @@ export interface TestSkips {
   inRun: boolean;
   /** Each reason a skip gave; a skip with no reason is counted in `total` and named here under none. */
   reasons: SkipReason[];
+  /** pytest: tests expected to fail, from its summary, and each reason from its `-rx` lines (never counted as a skip). */
+  xfailed?: number;
+  xfails?: SkipReason[];
+  /** pytest: the tests and files that failed or errored, from its FAILED and ERROR lines, so a new skip can say whether it hides one. */
+  failedAt?: string[];
 }
 
 export interface CheckResult {
@@ -395,6 +402,10 @@ export interface CheckResult {
   testSkips?: TestSkips;
   /** Test, read against the baseline: the reasons tests skip for now that they did not skip for before (inspect.ts compareTestCheck), for the reviewer to judge. */
   newSkips?: SkipReason[];
+  /** Test, read against the baseline: the reasons tests now xfail for that they did not before. Named only, never counted. */
+  newXfails?: SkipReason[];
+  /** Test: how many fewer tests ran than at the baseline, made up by tests that now skip with a reason. A check that passes on them needs a Claude review (inspect.ts skipsReviewed). */
+  coveredBySkips?: number;
   /** Test: the names of the tests that failed, from the runner's TAP or spec output, so a baseline can tell old failures from new ones. */
   failingTests?: string[];
   /** Test: the failing tests whose output shows the tool sandbox refused them a nested sandbox-exec or the setuid /bin/ps (checks.ts parseSandboxRefused). */

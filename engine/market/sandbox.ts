@@ -801,8 +801,8 @@ export interface ChildEnvExtra {
  */
 export const IN_TOOL_SANDBOX_ENV = 'PALIMPSEST_IN_TOOL_SANDBOX';
 
-/** pytest's options for a check: its short summary lists skips with their reasons, then failures and errors. */
-export const PYTEST_CHECK_OPTS = '-rsfE';
+/** pytest's options for a check: its short summary lists skips and xfails with their reasons, then failures and errors. */
+export const PYTEST_CHECK_OPTS = '-rsxfE';
 
 /** The URL a run's children use for their egress proxy, carrying the run's token. */
 export function proxyUrl(port: number, token: string): string {

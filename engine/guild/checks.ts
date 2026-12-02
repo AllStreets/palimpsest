@@ -338,11 +338,27 @@ export function parseTestSkips(output: string): TestSkips {
   if (vitest) return { total: Number(/(\d+) skipped/.exec(vitest[1])?.[1] ?? 0), inRun: true, reasons: [] };
   const pytest = last(/^=+ (.*?) in [\d.]+s.*=+\s*$/gm);
   if (pytest && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)/.test(pytest[1])) {
+    const xfails = new Map<string, SkipReason>();
+    const failedAt = new Set<string>();
     for (const l of lines) {
       const m = /^SKIPPED \[(\d+)\] (.+?:\d+): (.*)$/.exec(l) ?? /^SKIPPED \[(\d+)\] ([^:]+): (.*)$/.exec(l);
       if (m) add(m[3], Number(m[1]), m[2]);
+      // "XFAIL tests/b.py::test_x - reason", "XFAIL tests/b.py::test_y", "XFAIL tests/b.py::test_z - reason: text".
+      const x = /^XFAIL (\S+)(?: - (?:reason: )?(.*))?$/.exec(l);
+      if (x) {
+        const why = (x[2] ?? '').trim().slice(0, MAX_SKIP_TEXT) || 'no reason given';
+        let r = xfails.get(why);
+        if (!r && xfails.size < MAX_SKIP_REASONS) xfails.set(why, (r = { why, count: 0, where: [] }));
+        if (r) {
+          r.count++;
+          if (r.where.length < MAX_SKIP_WHERE) r.where.push(x[1].slice(0, MAX_SKIP_TEXT));
+        }
+      }
+      const f = /^(?:FAILED|ERROR) (\S+)/.exec(l);
+      if (f && failedAt.size < MAX_FAILING) failedAt.add(f[1].slice(0, MAX_FAILING_NAME));
     }
-    return { total: Number(/(\d+) skipped/.exec(pytest[1])?.[1] ?? 0), inRun: false, reasons: [...reasons.values()] };
+    const count = (what: string) => Number(new RegExp(`(\\d+) ${what}`).exec(pytest[1])?.[1] ?? 0);
+    return { total: count('skipped'), inRun: false, reasons: [...reasons.values()], xfailed: count('xfailed'), xfails: [...xfails.values()], failedAt: [...failedAt] };
   }
   return { total: null, inRun: false, reasons: [] };
 }

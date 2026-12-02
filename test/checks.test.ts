@@ -441,6 +441,31 @@ test("the node test runner's skips are named from TAP and spec, and counted insi
   assert.deepEqual(s.reasons, [{ why: 'launchctl is refused here', count: 1, where: ['needs launchctl'] }]);
 });
 
+test("pytest's xfails are counted and named like skips, and its failures are kept by where they are", () => {
+  const out = [
+    'SKIPPED [1] tests/a.py:3: no gpu',
+    'XFAIL tests/b.py::test_x - launchctl refused',
+    'XFAIL tests/b.py::test_y',
+    'XFAIL tests/b.py::test_z - reason: broken upstream',
+    'FAILED tests/c.py::test_q - assert 0',
+    'ERROR tests/d.py - ImportError',
+    '====== 1 failed, 2 passed, 1 skipped, 3 xfailed, 1 error in 0.07s ======',
+  ].join('\n');
+  const s = parseTestSkips(out);
+  assert.equal(s.total, 1);
+  assert.equal(s.xfailed, 3);
+  assert.deepEqual(s.xfails, [
+    { why: 'launchctl refused', count: 1, where: ['tests/b.py::test_x'] },
+    { why: 'no reason given', count: 1, where: ['tests/b.py::test_y'] },
+    { why: 'broken upstream', count: 1, where: ['tests/b.py::test_z'] },
+  ]);
+  assert.deepEqual(s.failedAt, ['tests/c.py::test_q', 'tests/d.py']);
+  // A log from before -rs still names its failures, by pytest's default fE.
+  const old = parseTestSkips(["FAILED tests/test_dependency.py::test_smadp - ModuleNotFoundError: No module named 'smadp'", '=== 5 failed, 194 passed in 3.43s ==='].join('\n'));
+  assert.deepEqual(old.failedAt, ['tests/test_dependency.py::test_smadp']);
+  assert.equal(old.xfailed, 0);
+});
+
 test('vitest and jest skips are counted inside their tests and name no reason', () => {
   assert.deepEqual(parseTestSkips('      Tests  1 failed | 2 skipped | 11 passed (14)\n'), { total: 2, inRun: true, reasons: [] });
   assert.deepEqual(parseTestSkips('Tests:       1 failed, 2 skipped, 11 passed, 14 total\n'), { total: 2, inRun: true, reasons: [] });

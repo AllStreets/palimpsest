@@ -42,7 +42,7 @@ import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:
 import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { DENY_SCOPE, denied, globRegex } from '../../shared/market-rules.js';
+import { claudeReviewed, DENY_SCOPE, denied, globRegex } from '../../shared/market-rules.js';
 import type { CheckName, CheckResult, Inspection, Job, ModelRef, Repo, Run, SkipReason } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -340,29 +340,65 @@ const MAX_NEW_SKIP_NOTE = 1200;
  * baseline cached before they were counted, whose log says nothing). A skip
  * with no reason never counts.
  */
-export function newSkips(r: CheckResult, was: CheckResult | undefined): { reasons: SkipReason[]; credit: number } {
+export function newSkips(r: CheckResult, was: CheckResult | undefined): { reasons: SkipReason[]; credit: number; xfails: SkipReason[] } {
   const head = r.testSkips;
   const base = was?.testSkips;
   // Without the baseline's skips, no skip is known to be new.
-  if (!head || !base) return { reasons: [], credit: 0 };
-  const before = new Map(base.reasons.map((s) => [s.why, s.count]));
-  const reasons: SkipReason[] = [];
-  for (const s of head.reasons) {
-    const more = s.count - (before.get(s.why) ?? 0);
-    if (more > 0) reasons.push({ ...s, count: more });
-  }
-  if (base.total === null || head.total === null || head.inRun || base.inRun) return { reasons, credit: 0 };
+  if (!head || !base || !was) return { reasons: [], credit: 0, xfails: [] };
+  const reasons = added(head.reasons, base.reasons).map((s) => ({ ...s, hides: hides(s, was) }));
+  // An xfail is named only: pytest counts it among the tests that ran.
+  const xfails = (head.xfailed ?? 0) > (base.xfailed ?? 0) ? added(head.xfails ?? [], base.xfails ?? []) : [];
+  if (base.total === null || head.total === null || head.inRun || base.inRun) return { reasons, credit: 0, xfails };
   const named = reasons.reduce((n, s) => n + s.count, 0);
-  return { reasons, credit: Math.max(0, Math.min(named, head.total - base.total)) };
+  return { reasons, credit: Math.max(0, Math.min(named, head.total - base.total)), xfails };
 }
 
-/** "N tests now skip (reasons named)", then each reason with how many skip for it and where, in a bounded line. */
-function skipNote(reasons: SkipReason[]): string {
+/** The reasons of `now` with how many more each holds than in `before`, those that hold more. */
+function added(now: SkipReason[], before: SkipReason[]): SkipReason[] {
+  const had = new Map(before.map((s) => [s.why, s.count]));
+  const out: SkipReason[] = [];
+  for (const s of now) {
+    const more = s.count - (had.get(s.why) ?? 0);
+    if (more > 0) out.push({ ...s, count: more });
+  }
+  return out;
+}
+
+/**
+ * Whether a new skip hides a test that failed at the baseline `was`: by the
+ * test's name (node), or by its file when pytest names only where the skip
+ * was called. `unknown` when the baseline failed without naming what.
+ */
+function hides(s: SkipReason, was: CheckResult): NonNullable<SkipReason['hides']> {
+  if (was.status !== 'fail') return 'passed';
+  const failedAt = was.testSkips?.failedAt;
+  const known = failedAt?.length ? failedAt : was.failingTests?.length ? was.failingTests : null;
+  if (!known) return 'unknown';
+  const failed = new Set(known);
+  const files = new Set(known.map((n) => n.split('::')[0]));
+  const hit = s.where.some((w) => failed.has(w) || files.has(w.replace(/:\d+$/, '').split('::')[0]));
+  return hit ? 'failed' : 'passed';
+}
+
+const HIDES: Record<NonNullable<SkipReason['hides']>, string> = {
+  failed: 'hides a test that failed before',
+  passed: 'hides a test that passed before',
+  unknown: 'may hide a test that failed before',
+};
+
+/** What a new skip hides, in words, or nothing for an untagged one (an xfail). */
+export function hidesText(s: SkipReason): string {
+  return s.hides ? HIDES[s.hides] : '';
+}
+
+/** "N tests now skip (reasons named)" (or xfail), then each reason with how many, where and what it hides, in a bounded line. */
+function skipNote(reasons: SkipReason[], verb: 'skip' | 'xfail'): string {
   const n = reasons.reduce((s, x) => s + x.count, 0);
-  let text = `${n === 1 ? '1 test now skips' : `${n} tests now skip`} (reasons named):`;
+  let text = `${n === 1 ? `1 test now ${verb}s` : `${n} tests now ${verb}`} (reasons named):`;
   let shown = 0;
   for (const s of reasons) {
-    const part = ` ${s.why} (${s.count}${s.where.length ? `: ${s.where.join(', ')}` : ''});`;
+    const tail = [s.where.join(', '), hidesText(s)].filter(Boolean).join('; ');
+    const part = ` ${s.why} (${s.count}${tail ? `: ${tail}` : ''});`;
     if (text.length + part.length > MAX_NEW_SKIP_NOTE) break;
     text += part;
     shown++;
@@ -414,11 +450,17 @@ export function withLoggedSkips(was: CheckResult): CheckResult {
 export function compareTestCheck(head: CheckResult, was: CheckResult | undefined): CheckResult {
   const cut = (detail: string) => detail.slice(0, 4000);
   const skips = newSkips(head, was);
-  const r: CheckResult = skips.reasons.length ? { ...head, newSkips: skips.reasons, detail: cut(`${skipNote(skips.reasons)} ${head.detail}`) } : head;
+  const notes = [...(skips.reasons.length ? [skipNote(skips.reasons, 'skip')] : []), ...(skips.xfails.length ? [skipNote(skips.xfails, 'xfail')] : [])];
+  let r: CheckResult = notes.length
+    ? { ...head, ...(skips.reasons.length ? { newSkips: skips.reasons } : {}), ...(skips.xfails.length ? { newXfails: skips.xfails } : {}), detail: cut(`${notes.join(' ')} ${head.detail}`) }
+    : head;
   if (testsDisappeared(head, was)) {
     const now = skips.credit ? `${r.testsRun} after, and ${skips.credit} now skip` : `${r.testsRun} after`;
     return { ...r, status: 'fail', detail: cut(`${was!.testsRun} tests ran before the change, ${now}: tests disappeared. ${r.detail}`) };
   }
+  // Fewer ran, made up by skips with a reason: only a Claude review may let it ship (skipsReviewed).
+  const short = typeof was?.testsRun === 'number' && r.testsRun !== null ? was.testsRun - r.testsRun : 0;
+  if (short > 0) r = { ...r, coveredBySkips: short };
   if (r.status !== 'fail') return r;
   if (!was) return sandboxRefusedOnly(r, r.failingTests ?? []);
   const baseNames = was.failingTests;
@@ -441,6 +483,20 @@ export function compareTestCheck(head: CheckResult, was: CheckResult | undefined
     ? 'The baseline names no failing tests (it was cached before they were kept), so a new failure cannot be told from an old one. '
     : 'The run named no failing tests, so a new failure cannot be told from an old one. ';
   return { ...r, status: 'preexisting', detail: cut(`Failing before the change too. ${why}${r.detail}`) };
+}
+
+/**
+ * The review check once the test check's skips are weighed: a test check
+ * that met the baseline's count only by tests that now skip with a reason
+ * (`coveredBySkips`) ships only past a Claude review, so an approval by a
+ * local model fails it, saying so. Any other review stands as it was.
+ */
+export function skipsReviewed(review: CheckResult, checks: CheckResult[], model: ModelRef | null): CheckResult {
+  const t = checks.find((c) => c.name === 'test');
+  if (review.status !== 'pass' || !t?.coveredBySkips || claudeReviewed(model)) return review;
+  const n = t.coveredBySkips;
+  const lead = `Skips need a Claude review: the test check reaches the baseline's count only because ${n === 1 ? '1 test now skips' : `${n} tests now skip`} with a reason, and a local model reviewed it.`;
+  return { ...review, status: 'fail', detail: `${lead} ${review.detail}`.slice(0, 4000) };
 }
 
 /**
@@ -749,7 +805,9 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     halt();
     // A push-mode repo merges only past a Claude review, so it asks for one first (ship.ts).
     // The reviewer may read the head checkout the checks ran in (a Claude reviewer does, read-only; claude.ts).
-    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode, dir: ship });
+    // A test check that passes on its skips needs a Claude review too (skipsReviewed).
+    const onSkips = checks.some((c) => c.name === 'test' && !!c.coveredBySkips);
+    const rv = await review(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode || onSkips, dir: ship });
     halt();
     // Every reviewer who could read it was busy or paused for now, and nothing else failed: no verdict yet.
     // The runner parks the run with these checks and takes the review up once a reviewer is free.
@@ -775,7 +833,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     }
     cost += rv.credits;
     reviewer = { agentId: rv.reviewerAgentId, firmId: rv.reviewerFirmId, model: rv.reviewerModel };
-    done(rv.result);
+    done(skipsReviewed(rv.result, checks, rv.reviewerModel));
   } else if (checkFailed) note('a check failed: no review call is made');
 
   // 5. The design check, for a UI change. A head that did not build cannot be shown, so it is not judged.

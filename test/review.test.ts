@@ -203,18 +203,20 @@ test("the review prompt counts the tests that now skip and quotes their reasons,
   const { reviewPrompt, ENGINE_RAN } = await import('../engine/market/claude.js');
   const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
   const newSkips = [
-    { why: "could not import 'smadp': No module named 'smadp'", count: 2, where: ['tests/test_dependency.py:7'] },
-    { why: 'launchctl is refused here', count: 3, where: ['tests/test_schedule.py:21'] },
+    { why: "could not import 'smadp': No module named 'smadp'", count: 2, where: ['tests/test_dependency.py:7'], hides: 'failed' as const },
+    { why: 'launchctl is refused here', count: 3, where: ['tests/test_schedule.py:21'], hides: 'passed' as const },
   ];
-  const test = { name: 'test' as const, status: 'pass' as const, detail: 'x', durationMs: 1, logPath: null, testsRun: 194, newSkips };
+  const newXfails = [{ why: 'broken upstream', count: 1, where: ['tests/b.py::test_z'] }];
+  const test = { name: 'test' as const, status: 'pass' as const, detail: 'x', durationMs: 1, logPath: null, testsRun: 194, newSkips, newXfails };
   const prompt = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [test] });
-  assert.match(prompt, /^test: pass, 5 tests now skip that ran before the change$/m);
-  assert.match(prompt, /^> 2 at tests\/test_dependency\.py:7: could not import 'smadp': No module named 'smadp'$/m);
-  assert.match(prompt, /^> 3 at tests\/test_schedule\.py:21: launchctl is refused here$/m);
+  assert.match(prompt, /^test: pass, 5 tests now skip that ran before the change, 1 now xfails$/m);
+  assert.match(prompt, /^> skip, 2 at tests\/test_dependency\.py:7, hides a test that failed before: could not import 'smadp': No module named 'smadp'$/m);
+  assert.match(prompt, /^> skip, 3 at tests\/test_schedule\.py:21, hides a test that passed before: launchctl is refused here$/m);
+  assert.match(prompt, /^> xfail, 1 at tests\/b\.py::test_z: broken upstream$/m);
   assert.match(ENGINE_RAN, /now skip/);
   assert.ok(prompt.includes(ENGINE_RAN));
   assert.doesNotMatch(prompt, /—/);
-  const none = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [{ ...test, newSkips: undefined }] });
+  const none = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [{ ...test, newSkips: undefined, newXfails: undefined }] });
   assert.match(none, /^test: pass$/m);
   assert.doesNotMatch(none, /launchctl is refused here/);
 });

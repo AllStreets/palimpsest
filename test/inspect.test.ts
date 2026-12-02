@@ -15,7 +15,7 @@ import { realSpawner, setSpawner } from '../engine/exec.js';
 import { entries } from '../engine/ledger.js';
 import { paths } from '../engine/home.js';
 import { baseline } from '../engine/guild/baseline.js';
-import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, touchedTestFiles, withLoggedSkips } from '../engine/guild/inspect.js';
+import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, skipsReviewed, touchedTestFiles, withLoggedSkips } from '../engine/guild/inspect.js';
 import { abortLease, claimLocalForSchool } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
@@ -847,7 +847,8 @@ const pyCheck = (status: CheckResult['status'], testsRun: number, total: number 
   failingTests: [],
   testSkips: { total, inRun: false, reasons },
 });
-const CRUCIBLE_BASE = pyCheck('fail', 199, 0);
+const CRUCIBLE_FAILED = ['tests/test_dependency.py::test_smadp_ships_the_scenarios_we_intend_to_use', 'tests/test_schedule.py::test_the_generated_job_marks_its_own_runs'];
+const CRUCIBLE_BASE: CheckResult = { ...pyCheck('fail', 199, 0), testSkips: { total: 0, inRun: false, reasons: [], xfailed: 0, xfails: [], failedAt: CRUCIBLE_FAILED } };
 
 test('a test that now skips with a reason has not disappeared, and the check names the reasons', () => {
   const c = compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), CRUCIBLE_BASE);
@@ -857,7 +858,10 @@ test('a test that now skips with a reason has not disappeared, and the check nam
   assert.ok(c.detail.includes(SMADP.why) && c.detail.includes(LAUNCHCTL.why), c.detail);
   assert.match(c.detail, /tests\/test_schedule\.py:21/);
   assert.doesNotMatch(c.detail, /—|--/);
-  assert.deepEqual(c.newSkips, [SMADP, LAUNCHCTL]);
+  assert.deepEqual(c.newSkips, [{ ...SMADP, hides: 'failed' }, { ...LAUNCHCTL, hides: 'failed' }]);
+  assert.match(c.detail, /\(2: tests\/test_dependency\.py:7; hides a test that failed before\)/);
+  // It passes only because the skips are counted: five short of the baseline without them.
+  assert.equal(c.coveredBySkips, 5);
   // The first attempt: three launchctl tests still failing as at the base, the smadp ones skipped.
   const first = compareTestCheck({ ...pyCheck('fail', 197, 3, [{ ...SMADP, count: 3 }]) }, CRUCIBLE_BASE);
   assert.equal(first.status, 'preexisting');
@@ -901,8 +905,51 @@ test("a runner that counts its skips among its tests gets nothing for them, and 
   assert.match(gone.detail, /tests disappeared/);
   const kept = compareTestCheck(node(10, 1, [why]), node(10, 0, []));
   assert.equal(kept.status, 'pass');
-  assert.match(kept.detail, /^1 test now skips \(reasons named\): launchctl is refused here \(1: needs launchctl\)\./);
-  assert.deepEqual(kept.newSkips, [why]);
+  assert.match(kept.detail, /^1 test now skips \(reasons named\): launchctl is refused here \(1: needs launchctl; hides a test that passed before\)\./);
+  assert.deepEqual(kept.newSkips, [{ ...why, hides: 'passed' }]);
+  assert.equal(kept.coveredBySkips, undefined);
+});
+
+test('a skip of a test that passed before is tagged so, and a skip of one that failed before is tagged so', () => {
+  const gpu = { why: 'no gpu', count: 1, where: ['tests/test_render.py:12'] };
+  const c = compareTestCheck(pyCheck('pass', 198, 2, [{ ...SMADP, count: 1 }, gpu]), CRUCIBLE_BASE);
+  assert.equal(c.status, 'pass');
+  assert.deepEqual(c.newSkips?.map((s) => s.hides), ['failed', 'passed']);
+  assert.match(c.detail, /no gpu \(1: tests\/test_render\.py:12; hides a test that passed before\)/);
+  // Node names the skipped test itself: tagged by whether that test failed at the baseline.
+  const node = (testsRun: number, failingTests: string[], total: number, reasons: Array<{ why: string; count: number; where: string[] }>): CheckResult => ({ ...pyCheck(failingTests.length ? 'fail' : 'pass', testsRun, total, reasons), failingTests, testSkips: { total, inRun: true, reasons } });
+  const n = compareTestCheck(node(10, [], 1, [{ why: 'no ps', count: 1, where: ['reaper case 1'] }]), node(10, ['reaper case 1'], 0, []));
+  assert.deepEqual(n.newSkips?.map((s) => s.hides), ['failed']);
+});
+
+test('tests that now xfail are named for the reviewer and change no count', () => {
+  const head: CheckResult = { ...pyCheck('pass', 199, 0), testSkips: { total: 0, inRun: false, reasons: [], xfailed: 2, xfails: [{ why: 'launchctl refused', count: 2, where: ['tests/test_schedule.py::test_a'] }], failedAt: [] } };
+  const c = compareTestCheck(head, CRUCIBLE_BASE);
+  assert.equal(c.status, 'pass');
+  assert.match(c.detail, /^2 tests now xfail \(reasons named\): launchctl refused \(2: tests\/test_schedule\.py::test_a\)\./);
+  assert.deepEqual(c.newXfails, [{ why: 'launchctl refused', count: 2, where: ['tests/test_schedule.py::test_a'] }]);
+  assert.equal(c.coveredBySkips, undefined);
+  // xfails already there at the baseline are not new.
+  const base: CheckResult = { ...CRUCIBLE_BASE, testSkips: { ...CRUCIBLE_BASE.testSkips!, xfailed: 2, xfails: [{ why: 'launchctl refused', count: 2, where: [] }] } };
+  assert.equal(compareTestCheck(head, base).newXfails, undefined);
+});
+
+test('a test check that passes only on its skips needs a Claude review: a local one fails it in plain words', () => {
+  const t = compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), CRUCIBLE_BASE);
+  const approved: CheckResult = { name: 'review', status: 'pass', detail: 'Approved.', durationMs: 1, logPath: null, testsRun: null };
+  const local = skipsReviewed(approved, [t], 'ollama:qwen3-coder:30b-a3b-q4_K_M');
+  assert.equal(local.status, 'fail');
+  assert.match(local.detail, /^Skips need a Claude review: /);
+  assert.doesNotMatch(local.detail, /—|--/);
+  assert.equal(canOpenPR([t, local]), false);
+  assert.equal(skipsReviewed(approved, [t], 'claude:sonnet').status, 'pass');
+  assert.equal(skipsReviewed(approved, [t], 'anthropic:claude-opus').status, 'pass');
+  // No credit needed: a local review stands.
+  const plain = compareTestCheck(pyCheck('pass', 199, 0), CRUCIBLE_BASE);
+  assert.equal(skipsReviewed(approved, [plain], 'ollama:qwen3-coder:30b-a3b-q4_K_M').status, 'pass');
+  // A refusal stays a refusal.
+  const refused = { ...approved, status: 'fail' as const, detail: 'Refused.' };
+  assert.equal(skipsReviewed(refused, [t], 'ollama:x').detail, 'Refused.');
 });
 
 test("a baseline cached before skips were counted reads them from its test log", () => {
@@ -912,7 +959,7 @@ test("a baseline cached before skips were counted reads them from its test log",
   writeFileSync(logPath, '$ .venv/bin/python -m pytest\n======================== 5 failed, 194 passed in 3.43s =========================\n');
   const { testSkips: _s, ...old } = CRUCIBLE_BASE;
   const was = withLoggedSkips({ ...old, logPath });
-  assert.deepEqual(was.testSkips, { total: 0, inRun: false, reasons: [] });
+  assert.deepEqual(was.testSkips, { total: 0, inRun: false, reasons: [], xfailed: 0, xfails: [], failedAt: [] });
   assert.equal(compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), was).status, 'pass');
   // No log, or one that names no runner: nothing is known, as before.
   assert.equal(withLoggedSkips({ ...old, logPath: join(dir, 'missing.log') }).testSkips, undefined);

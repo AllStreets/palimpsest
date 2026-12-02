@@ -487,7 +487,7 @@ describe('wrap and the child environment', () => {
 
   test("childEnv has a check's pytest name each skip and its reason, and keeps the failures it names by default", () => {
     const root = '/private/tmp/palimpsest-run-root';
-    assert.equal(childEnv(root, { toolchains: [], stage: 'checks' }).PYTEST_ADDOPTS, '-rsfE');
+    assert.equal(childEnv(root, { toolchains: [], stage: 'checks' }).PYTEST_ADDOPTS, '-rsxfE');
     for (const stage of ['working', 'install', undefined] as const) assert.ok(!('PYTEST_ADDOPTS' in childEnv(root, { toolchains: [], stage })), String(stage));
   });
 
