@@ -722,6 +722,60 @@ test('the credit cap ends the audit capped and the wall deadline ends it capped'
   held.release(walled.id);
 });
 
+/** A fake session that spends `step` credits a turn and stops, as a real provider does, once spend passes the cap it was given. */
+function spender(step: number) {
+  const seen: Array<{ cap: number; turns: number }> = [];
+  const audit = (i: AuditInput): AuditResult => {
+    let spent = 0;
+    let turns = 0;
+    while (spent <= i.caps.maxCredits) {
+      spent += step;
+      turns++;
+      i.onProgress({ credits: spent });
+    }
+    seen.push({ cap: i.caps.maxCredits, turns });
+    return { answer: null, text: 'partial', usage: usage(spent), ended: 'capped', reason: `credit cap of ${i.caps.maxCredits} reached` };
+  };
+  return { seen, audit };
+}
+
+test('with the default cap of 40 an audit ends capped once its credits pass 40, and is not run again', async () => {
+  assert.equal(getSettings().auditMaxCredits, 40);
+  const s = spender(10);
+  useScript({ audit: s.audit });
+  makeRepo();
+  queueAudit(getRepo(FULL) as Repo, 'demand');
+  const capped = (await start()) as Audit;
+  assert.equal(capped.status, 'capped');
+  assert.match(capped.endedReason ?? '', /credit cap of 40/);
+  assert.deepEqual(s.seen, [{ cap: 40, turns: 5 }], 'one session, handed a cap of 40, stopped at 50 credits');
+  assert.ok(capped.credits > 0, 'the spend is recorded');
+  assert.deepEqual(capped.findings, []);
+  // Not retried: nothing is queued again and the session ran once.
+  assert.equal(await start(), null);
+  assert.equal(listAudits({ repo: FULL }).length, 1);
+  assert.equal(s.seen.length, 1);
+  assert.equal(shouldAutoAudit(getRepo(FULL) as Repo, getSettings()), false);
+});
+
+test('a changed auditMaxCredits moves the point where an audit stops', async () => {
+  const s = spender(10);
+  useScript({ audit: s.audit });
+  makeRepo();
+  patchSettings({ auditMaxCredits: 20 });
+  queueAudit(getRepo(FULL) as Repo, 'demand');
+  const low = (await start()) as Audit;
+  assert.equal(low.status, 'capped');
+  assert.match(low.endedReason ?? '', /credit cap of 20/);
+  patchSettings({ auditMaxCredits: 100 });
+  queueAudit(getRepo(FULL) as Repo, 'demand');
+  const high = (await start()) as Audit;
+  assert.equal(high.status, 'capped');
+  assert.match(high.endedReason ?? '', /credit cap of 100/);
+  assert.ok(high.credits > low.credits, 'a higher cap lets the audit spend more');
+  assert.deepEqual(s.seen, [{ cap: 20, turns: 3 }, { cap: 100, turns: 11 }]);
+});
+
 test('scheduler.stop() kills a live audit, and the stop file in a tick does too', async () => {
   const held = heldAudit();
   useScript({ audit: held.audit });
