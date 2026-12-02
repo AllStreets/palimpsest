@@ -8,6 +8,7 @@ import {
   commentIssue,
   ensureLabel,
   GhError,
+  headChecks,
   issueState,
   mergedPRs,
   mergePR,
@@ -397,4 +398,36 @@ test('only a merge-method refusal is a MergeMethodError; any other failed merge 
     answer(text);
     await assert.rejects(mergePR('acme/widgets', 9, 'b'.repeat(40)), (err: unknown) => err instanceof GhError && !(err instanceof MergeMethodError) && (err as Error).message.includes(text));
   }
+});
+
+// SMADP (Dec 2): the city merged PRs whose checks were red; it never read them.
+test("headChecks reads a commit's check runs and statuses, and says red, pending, green or none", async () => {
+  const SHA = 'a'.repeat(40);
+  let runs = '';
+  let statuses = '';
+  const calls: string[][] = [];
+  setRunner(async (cmd, args) => {
+    assert.equal(cmd, 'gh');
+    calls.push(args);
+    if (args[1] === `repos/acme/widgets/commits/${SHA}/check-runs?per_page=100`) return { stdout: runs, stderr: '', code: 0 };
+    if (args[1] === `repos/acme/widgets/commits/${SHA}/status`) return { stdout: statuses, stderr: '', code: 0 };
+    return { stdout: '', stderr: `unexpected ${args.join(' ')}`, code: 1 };
+  });
+  assert.deepEqual(await headChecks('acme/widgets', SHA), { state: 'none', failing: [], pending: [] });
+  assert.ok(calls.every((a) => a[0] === 'api'), 'reads only');
+
+  runs = 'lint\tcompleted\tsuccess\ntests\tcompleted\tskipped\n';
+  statuses = 'Vercel\tsuccess\n';
+  assert.equal((await headChecks('acme/widgets', SHA)).state, 'green');
+
+  runs = 'lint\tin_progress\t\ntests\tcompleted\tsuccess\n';
+  statuses = 'Vercel\tpending\n';
+  assert.deepEqual(await headChecks('acme/widgets', SHA), { state: 'pending', failing: [], pending: ['lint', 'Vercel'] });
+
+  runs = 'lint\tcompleted\tfailure\ntests\tin_progress\t\nsetup\tcompleted\taction_required\n';
+  statuses = 'Vercel\terror\n';
+  assert.deepEqual(await headChecks('acme/widgets', SHA), { state: 'red', failing: ['lint', 'setup', 'Vercel'], pending: ['tests'] });
+
+  await assert.rejects(headChecks('acme/widgets', 'nope'), /sha/);
+  await assert.rejects(headChecks('bad name', SHA), /Bad repo name/);
 });

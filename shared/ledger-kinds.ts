@@ -93,6 +93,9 @@ export const LEDGER_KINDS = [
   'deploy.ok',
   'deploy.failed',
   'repo.lesson',
+  // Dec 2: the city merges its own PR only once GitHub's checks on it pass; it waits for them, or holds the PR for him.
+  'merge.queued',
+  'merge.held',
 ] as const;
 
 export type LedgerKind = (typeof LEDGER_KINDS)[number];

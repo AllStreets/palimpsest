@@ -51,6 +51,7 @@ import { paths } from '../home.js';
 import { query, record } from '../ledger.js';
 import { acceptProposed, job as storedJob, listJobs } from '../market/jobs.js';
 import { listRuns, run as storedRun, STOP_REASON } from '../market/runs.js';
+import { ciGate, expectsChecks } from '../market/ci-gate.js';
 import { watchRevertsFor } from '../market/ship.js';
 import { getRepo, listRepos } from '../repos.js';
 import { getSettings } from '../settings.js';
@@ -411,6 +412,21 @@ async function check(kind: WorkKind, repo: string, jobId: string, now: number): 
     const pr = await prState(repo, run.prNumber as number);
     if (pr.state !== 'OPEN') return no(`PR #${run.prNumber} on ${repo} is ${pr.state.toLowerCase()}.`);
     if (!run.headSha || pr.headRefOid !== run.headSha) return no(`The head of PR #${run.prNumber} on ${repo} moved: it is ${short(pr.headRefOid)}, not the inspected ${short(run.headSha)}.`);
+    // A red PR is never merged by the city (ci-gate.ts): GitHub's checks on its head first. Red, or still
+    // running 30 minutes after the PR opened, holds it for him for good; still running waits for a later tick.
+    const held = query({ kind: 'merge.held', runId: run.id, last: true })[0];
+    if (held) return no(`PR #${run.prNumber} on ${repo} is held for you: ${sentence(String((held.data as { why?: unknown }).why ?? 'its checks did not pass'))}`);
+    const opened = query({ kind: 'pr.opened', runId: run.id, last: true })[0];
+    const since = Date.parse(opened?.at ?? run.startedAt);
+    const expects = run.baseSha ? await expectsChecks(repo, run.baseSha) : true;
+    const gate = await ciGate(repo, run.headSha, { since: Number.isFinite(since) ? since : now, now, expects });
+    if (gate.verdict === 'hold') {
+      const why = `${gate.why}; the PR waits for you`;
+      record('merge.held', { runId: run.id, jobId, repo, pr: run.prNumber, prUrl: run.prUrl, why, at: new Date(now).toISOString() });
+      record('run.note', { runId: run.id, jobId, repo, note: why, pr: run.prNumber, prUrl: run.prUrl, at: new Date(now).toISOString() });
+      return no(`${capital(why)}.`);
+    }
+    if (gate.verdict === 'wait') return no(`${capital(gate.why ?? 'its checks are still running')}; the city waits for them.`);
     const moved = again();
     if (moved) return no(moved);
   }

@@ -42,6 +42,9 @@ let prStates: Map<number, { state: string; headRefOid: string | null }>;
 /** What happens in the world while gh answers `pr view` (the recheck tests). */
 let whileGh: (() => void) | null = null;
 
+/** GitHub's check runs on the PR head, as `--jq` prints them. */
+let ciRuns = '';
+
 const fakeGh: Runner = async (cmd, args, opts) => {
   if (cmd === 'gh') {
     if (args[0] === 'pr' && args[1] === 'view') {
@@ -49,6 +52,8 @@ const fakeGh: Runner = async (cmd, args, opts) => {
       const s = prStates.get(Number(args[2])) ?? { state: 'OPEN', headRefOid: HEAD };
       return { stdout: JSON.stringify({ ...s, mergedAt: null, mergeCommit: null, closedAt: null, baseRefName: 'main' }), stderr: '', code: 0 };
     }
+    if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/check-runs/.test(args[1] ?? '')) return { stdout: ciRuns, stderr: '', code: 0 };
+    if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/status$/.test(args[1] ?? '')) return { stdout: '', stderr: '', code: 0 };
     return { stdout: '', stderr: `unexpected gh ${args.join(' ')}`, code: 1 };
   }
   return realRunner(cmd, args, opts);
@@ -58,6 +63,7 @@ beforeEach(() => {
   setUp('school-autonomy');
   clock = T0;
   prStates = new Map();
+  ciRuns = '';
   whileGh = null;
   setRunner(fakeGh);
   putRepo(FULL);

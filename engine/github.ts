@@ -475,6 +475,54 @@ export async function mergeCityPR(
   return { merged: false, detail: detail || 'gh gave no reason' };
 }
 
+/** What a commit's checks say, read from GitHub (headChecks). */
+export interface HeadChecks {
+  /** `red`: one failed; `pending`: none failed and one still runs; `green`: all done and none failed; `none`: there are none. */
+  state: 'red' | 'pending' | 'green' | 'none';
+  /** The names of the check runs and status contexts that failed. */
+  failing: string[];
+  /** The names of those still running. */
+  pending: string[];
+}
+
+/** A check run's conclusion that is not a pass: the city never merges past one (a cancelled or timed out run included). */
+const RUN_FAILED = new Set(['failure', 'action_required', 'timed_out', 'cancelled', 'startup_failure', 'stale']);
+/** A commit status that failed. */
+const STATUS_FAILED = new Set(['failure', 'error']);
+
+/**
+ * The check runs and commit statuses on `sha` (a PR head, or the city's
+ * pushed branch), read with `gh api` and never written. A run whose
+ * conclusion is failure, action_required, timed out, cancelled, a failed
+ * start or stale, or a status that is failure or error, is red; a run not
+ * completed or a pending status is pending. Throws a GhError when GitHub
+ * cannot be read: a caller that cannot read the checks never merges.
+ */
+export async function headChecks(fullName: string, sha: string): Promise<HeadChecks> {
+  checkName(fullName);
+  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new GhError('other', `Bad sha ${JSON.stringify(sha)}: expected 40 hex characters`);
+  const runs = await runGh(['api', `repos/${fullName}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--jq', '.check_runs[] | [.name, .status, (.conclusion // "")] | @tsv']);
+  const statuses = await runGh(['api', `repos/${fullName}/commits/${sha}/status`, '--jq', '.statuses[] | [.context, .state] | @tsv']);
+  const failing: string[] = [];
+  const pending: string[] = [];
+  let seen = 0;
+  const rows = (text: string) => text.split('\n').filter((l) => l.trim()).map((l) => l.split('\t').map((c) => c.trim()));
+  for (const [name = '', status = '', conclusion = ''] of rows(runs.stdout)) {
+    seen++;
+    const label = name.slice(0, 100) || 'a check run';
+    if (status !== 'completed') pending.push(label);
+    else if (RUN_FAILED.has(conclusion)) failing.push(label);
+  }
+  for (const [context = '', state = ''] of rows(statuses.stdout)) {
+    seen++;
+    const label = context.slice(0, 100) || 'a status';
+    if (STATUS_FAILED.has(state)) failing.push(label);
+    else if (state !== 'success') pending.push(label);
+  }
+  const state = failing.length ? 'red' : pending.length ? 'pending' : seen ? 'green' : 'none';
+  return { state, failing, pending };
+}
+
 export interface PRState {
   state: 'OPEN' | 'MERGED' | 'CLOSED';
   mergedAt: string | null;

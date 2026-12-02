@@ -602,6 +602,10 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
       // A setting and a fact for the durability net's rows; no table holds them. A follow-up
       // never halts and never scars, so it touches neither floors nor halts here.
       return s;
+    case 'merge.queued':
+    case 'merge.held':
+      // The city's wait on a PR's checks: read from the ledger itself, no table holds it.
+      return s;
     case 'net.trained': {
       // nets.ts records the version whole as `version`, beside `skewed` and `trainId`.
       const v = obj(d.version) as NetVersion | null;

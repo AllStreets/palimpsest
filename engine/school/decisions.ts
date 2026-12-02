@@ -48,7 +48,7 @@ import { AGREE, itemKey, WORK_KINDS, workKind } from '../../shared/school-rules.
 import type { Agreement, Bid, Decision, Inspection, Job, JobSchool, NetName, Prediction, Run, WorkKind } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit, subscribe } from '../events.js';
-import { record } from '../ledger.js';
+import { query, record } from '../ledger.js';
 import { agent, listAgents } from '../market/firms.js';
 import { reputation } from '../market/reputation.js';
 import { job as storedJob, listJobs } from '../market/jobs.js';
@@ -580,9 +580,11 @@ function hear(type: string, data: unknown, at: number, suspend: Suspend): void {
     if (from === 'proposed' && j.status === 'open') resolve(j, 'accept', at, { suspend });
     else if (j.status === 'withdrawn' && j.withdrawnBy === 'him') resolve(j, from === 'proposed' ? 'dismiss' : 'undo', at, { suspend });
     else if (j.status === 'merged' && from === 'waiting') {
-      // PR mode only: a push-mode merge comes from `shipping` and is not his decision.
+      // PR mode only: a push-mode merge comes from `shipping` and is not his decision, and nor is
+      // the city's own merge of a PR it queued until its checks passed (ship.ts, merge.detected byCity).
       const r = prRun(j);
-      if (r) resolve(j, 'merge', at, { run: r, suspend });
+      const byCity = query({ kind: 'merge.detected', jobId: j.id }).some((e) => (e.data as { byCity?: unknown }).byCity === true);
+      if (r && !byCity) resolve(j, 'merge', at, { run: r, suspend });
     }
     return;
   }

@@ -48,6 +48,9 @@ let prStates = new Map<number, object>();
 let prCommits = new Map<number, Array<{ sha: string; author: string; committer: string }>>();
 let viewer = 'connorevans';
 let nextPr = 12;
+/** GitHub's check runs and commit statuses on a commit, as `--jq` prints them (tab-separated rows). */
+let ciRuns = '';
+let ciStatuses = '';
 /** Runs before a git command reaches real git (to move the stand-in remote under a push). */
 let beforeGit: ((args: string[]) => void) | null = null;
 /** Answers a git call in place of real git when it returns a result (GitHub refusing a push). */
@@ -65,6 +68,8 @@ const fakeGh: Runner = async (cmd, args, opts) => {
       const rows = prCommits.get(Number(pulls[1])) ?? [];
       return { stdout: rows.map((c) => `${c.sha}\t${c.author}\t${c.committer}\n`).join(''), stderr: '', code: 0 };
     }
+    if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/check-runs/.test(args[1] ?? '')) return { stdout: ciRuns, stderr: '', code: 0 };
+    if (args[0] === 'api' && /\/commits\/[0-9a-f]{40}\/status$/.test(args[1] ?? '')) return { stdout: ciStatuses, stderr: '', code: 0 };
     if (args[0] === 'api' && args[1] === 'user') return { stdout: `${viewer}\n`, stderr: '', code: 0 };
     if (args[0] === 'pr' && args[1] === 'view') {
       const s = prStates.get(Number(args[2])) ?? { state: 'OPEN', mergedAt: null, mergeCommit: null, closedAt: null };
@@ -98,6 +103,8 @@ beforeEach(() => {
   prCommits = new Map();
   viewer = 'connorevans';
   nextPr = 12;
+  ciRuns = '';
+  ciStatuses = '';
   beforeGit = null;
   gitAnswer = null;
   mergeAnswer = () => ({ stdout: '', stderr: '', code: 0 });
@@ -1203,4 +1210,118 @@ test('the revert handler revokes before it halts (Phase 4 Task 17, ruling 19)', 
   assert.equal(revoked.length, 1, 'revoked once');
   assert.equal(revoked[0].data.jobId, job.id);
   assert.ok(getRepo(FULL)?.halted);
+});
+
+// ---------------------------------------------------------------- red CI never merges (the audit of Dec 2)
+
+const openPr = (head: string) => ({ state: 'OPEN', mergedAt: null, mergeCommit: null, closedAt: null, headRefOid: head, baseRefName: 'main' });
+const merges = () => ghCalls.filter((a) => a[0] === 'pr' && a[1] === 'merge');
+const mainPushes = () => pushArgv().filter((a) => a.some((w) => w.endsWith(':refs/heads/main')));
+
+test('push mode never pushes past red CI on the change: the PR waits for him, unpaid', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  const oldMain = remoteRef(ready.remote, 'refs/heads/main');
+  ciRuns = 'ruff\tcompleted\tfailure\ntests\tcompleted\tsuccess\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  assert.equal(out.stage, 'waiting');
+  assert.equal(out.outcome, null);
+  assert.equal(remoteRef(ready.remote, 'refs/heads/main'), oldMain);
+  assert.equal(mainPushes().length, 0);
+  assert.equal(merges().length, 0);
+  assert.equal(kinds('pushed').length, 0);
+  assert.equal(kinds('merge.detected').length, 0);
+  assert.equal(storedJob(ready.job.id)?.status, 'waiting');
+  const note = kinds('run.note').find((e) => e.data.runId === ready.run.id && /CI failed/.test(String(e.data.note)));
+  assert.ok(note, 'a note says why');
+  assert.match(String(note.data.note), /ruff/);
+  assert.match(String(note.data.note), /waits for you/);
+  assert.doesNotMatch(String(note.data.note), /—|--/);
+});
+
+test('a protected main merges its PR only once its checks pass, on the PR poll', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at: new Date().toISOString(), detail: 'GH006' } });
+  ciRuns = 'tests\tin_progress\t\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  saveRun(out);
+  assert.equal(out.stage, 'waiting');
+  assert.equal(merges().length, 0, 'not while CI runs');
+  assert.equal(kinds('merge.queued').length, 1);
+  prStates.set(12, openPr(ready.run.headSha as string));
+
+  const t0 = Date.now() + 60_000;
+  await pollPRs(t0);
+  assert.equal(merges().length, 0, 'still running: it waits');
+  ciRuns = 'tests\tcompleted\tsuccess\n';
+  await pollPRs(t0 + PR_POLL_MS);
+  assert.equal(merges().length, 1);
+  const m = merges()[0];
+  assert.equal(m[m.indexOf('--match-head-commit') + 1], ready.run.headSha, 'only the inspected head');
+  assert.equal(storedJob(ready.job.id)?.status, 'merged');
+  assert.equal(storedRun(ready.run.id)?.outcome, 'merged');
+  const detected = kinds('merge.detected');
+  assert.equal(detected.length, 1);
+  assert.equal(detected[0].data.byCity, true, 'the city merged it, not him');
+  assert.equal(kinds('decision.resolved').length, 0, 'never heard as his decision');
+  assert.equal(earnedFloors(TOWER)[0]?.earned?.state, 'lit');
+});
+
+test('a queued merge whose CI goes red is held for him with a note, and never merged', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at: new Date().toISOString(), detail: 'GH006' } });
+  ciStatuses = 'ci/tests\tpending\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  saveRun(out);
+  prStates.set(12, openPr(ready.run.headSha as string));
+  ciStatuses = 'ci/tests\tfailure\n';
+  const t0 = Date.now() + 60_000;
+  await pollPRs(t0);
+  assert.equal(merges().length, 0);
+  assert.equal(kinds('merge.held').length, 1);
+  assert.match(String(kinds('merge.held')[0].data.why), /CI failed on [0-9a-f]{7} \(ci\/tests\)/);
+  // Green later changes nothing: it is his now.
+  ciStatuses = 'ci/tests\tsuccess\n';
+  await pollPRs(t0 + PR_POLL_MS);
+  assert.equal(merges().length, 0);
+  assert.equal(storedJob(ready.job.id)?.status, 'waiting');
+});
+
+test('checks still running after 30 minutes leave the PR to him', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at: new Date().toISOString(), detail: 'GH006' } });
+  ciRuns = 'e2e\tqueued\t\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  saveRun(out);
+  prStates.set(12, openPr(ready.run.headSha as string));
+  await pollPRs(Date.now() + 31 * 60_000);
+  assert.equal(merges().length, 0);
+  assert.match(String(kinds('merge.held')[0]?.data.why), /still running .* after 30 minutes/);
+});
+
+test('a queued merge is held when main moved since the checks ran', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at: new Date().toISOString(), detail: 'GH006' } });
+  ciRuns = 'tests\tin_progress\t\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  saveRun(out);
+  prStates.set(12, openPr(ready.run.headSha as string));
+  pushElsewhere(ready.remote, 'moved');
+  ciRuns = 'tests\tcompleted\tsuccess\n';
+  await pollPRs(Date.now() + 60_000);
+  assert.equal(merges().length, 0);
+  assert.match(String(kinds('merge.held')[0]?.data.why), /main moved since the checks ran/);
+});
+
+test('a repo with workflows never merges the moment its PR opens: it waits for the checks to report', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  openDb().prepare('INSERT INTO ci_steps (repo, sha, workflows, json) VALUES (?, ?, 1, ?)').run(FULL, ready.run.baseSha, '[]');
+  ciRuns = 'lint\tcompleted\tsuccess\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  saveRun(out);
+  assert.equal(out.stage, 'waiting');
+  assert.equal(mainPushes().length, 0, 'no direct push past checks that have not all reported');
+  assert.equal(merges().length, 0);
+  prStates.set(12, openPr(ready.run.headSha as string));
+  // Inside the grace for checks to report it still waits; after it, green merges.
+  await pollPRs(Date.now() + 60_000);
+  assert.equal(merges().length, 0);
+  await pollPRs(Date.now() + 6 * 60_000);
+  assert.equal(merges().length, 1);
+  assert.equal(storedJob(ready.job.id)?.status, 'merged');
 });
