@@ -382,6 +382,8 @@ The app opens on the city. Each district has a small plate with the repo's name 
 
 Clicking a tower opens the inspector. It lists every floor with the change behind it. Clicking a floor flies the camera to it and outlines it on the tower. The arrow keys and Enter do the same from the keyboard.
 
+You can move round the city without the mouse, the way Chicago-Open-World does it. The arrow keys or W, A, S and D glide over the city, and Shift with W, A, S or D goes three times as fast. Shift with the arrow keys, or Q and E, turns and tilts the view. Page Up and Page Down rise and fall, and + and - zoom. Double-clicking a tower, a plate or the ground travels there. The keys leave the camera alone while you type in a field or in Cmd+K, and while a screen is open.
+
 Cmd+K, or Find in the running head, opens one search over everything the city holds: districts, firms, agents, jobs, the screens, the school's nets, voyages, graduates and grants, and what the brief has waiting. Enter goes there.
 
 <img src="docs/media/palette.webp" alt="Find over the city, opened with Cmd+K and harb typed: 12 of 38 matches, each with its kind on the left, such as Job, District, Voyage, Grant and Brief, its title, and where it stands, such as merged, 115 floors, 22 lit, or Waiting in the brief. Esc closes it." />

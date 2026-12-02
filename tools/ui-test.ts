@@ -50,6 +50,7 @@ import { HAZE_VEIL_LUMA, hazeVeil } from './haze-veil.js';
 import { autonomyChecks, lineageChecks, schoolChecks, schoolEmptyChecks, schoolSettingsChecks } from './ui-test-school.js';
 import { jobBoardChecks } from './ui-test-jobs.js';
 import { auditChecks } from './ui-test-audit.js';
+import { moveChecks } from './ui-test-move.js';
 import { briefChecks, emptyMorningChecks } from './ui-test-brief.js';
 import { dropNoticeChecks, noticeChecks } from './ui-test-notices.js';
 import { brandChecks, everyScreenChecks, freedPlotChecks, reposChecks, screensHarness, settingsChecks, splashChecks } from './ui-test-screens.js';
@@ -4744,6 +4745,7 @@ async function main(): Promise<void> {
     // UI_ONLY=hitches: no frame over 33 ms through a floor landing, hires, a re-clad, a disconnect, the ride, a follow and home (Task 13).
     // UI_ONLY=cull: the street and the court draw a quarter fewer triangles than round 0, home no more calls (Phase 5 Task 12).
     // UI_ONLY=perfpass: the home guard on both tiers and a step down to medium in the middle of a ride (Phase 5 Task 15).
+    // UI_ONLY=move: the arrow keys and W A S D, the palette keeping its keys, and the double-click's travel (city/locomotion.ts).
     // UI_ONLY=textures: the first city frame within 4 s over five cold loads, and SSIM 0.98 against the original textures (UI_TEXTURE_BASE) at four views (Task 14).
     const brandOnly = process.env.UI_ONLY === 'brand';
     const spireOnly = ['brief', 'jobs', 'firms', 'spire', 'revival', 'ribbon', 'tour', 'dossier', 'budget', 'campus', 'school', 'schoolscreen', 'autonomy', 'schoolsettings', 'lineage', 'street', 'people', 'traffic', 'close', 'haze', 'far', 'market', 'trees', 'lens', 'cull', 'hitches', 'textures', 'plates', 'perfpass', 'treasury', 'settings'].includes(process.env.UI_ONLY ?? '');
@@ -4755,6 +4757,9 @@ async function main(): Promise<void> {
       await page.reload();
       await page.waitForFunction(() => (window as unknown as { __palimpsest?: { ready: boolean } }).__palimpsest?.ready === true, null, { timeout: 30_000 });
       await everyScreenChecks(page, consoleErrors);
+    } else if (process.env.UI_ONLY === 'move' && ready) {
+      // The keys and the double-click alone (city/locomotion.ts), on the sample city.
+      await moveChecks(page, check, SHOTS);
     } else if (process.env.UI_ONLY === 'textures' && ready) {
       await textureChecks(browser, page);
     } else if (process.env.UI_ONLY === 'repos' && ready) {
@@ -4950,6 +4955,8 @@ async function main(): Promise<void> {
           () => (window as unknown as { __palimpsest: { lastPick: { repo: string } | null } }).__palimpsest.lastPick,
         );
         check(pick?.repo === SAMPLE[0].fullName, `clicking a plinth picks its district (got ${pick?.repo ?? 'nothing'})`);
+        // Moving by the keys and the double-click (city/locomotion.ts); it leaves the city plain, as it found it.
+        await moveChecks(page, check, SHOTS);
 
         await measureFps(page);
         check((await debug(page, (d) => d.quality())) === 'high', 'the city holds high quality at the default settings (no automatic drop)');

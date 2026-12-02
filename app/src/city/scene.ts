@@ -9,6 +9,7 @@ import { plainBatch } from './plain-batch.js';
 import { schoolBatch, type SchoolBatch } from './school-towers.js';
 import { frameBreakdown, type Breakdown } from './breakdown.js';
 import { createCameraRig, type ScriptPose } from './camera.js';
+import { keysAllowed, MOVE_CODES, objectFrame, pointFrame, readKeyGuard } from './locomotion.js';
 import { CAMPUS_INSPECT, createCampus, type Campus, type CampusAnchors } from './campus/index.js';
 import { campusLife, EMPTY_LIFE, type CampusLife, type CampusLifeView, type LifeState } from './campus/life.js';
 import type { ObservatoryState, ObservatoryView } from './campus/observatory.js';
@@ -206,6 +207,18 @@ export interface City {
   /** Multiplies the haze by k (the clear-air still shoots at 0.4 of the home value, Decision 5); null restores the city's own (debug and captures). */
   haze(k: number | null): void;
   onPick(fn: (hit: PickHit) => void): void;
+  /**
+   * A double-click in the city (on a building, a plate or the ground): what it
+   * landed on (null for the ground or a building no click opens) and the point.
+   * A listener frames the place with travel(); with none, travelPoint() takes it.
+   */
+  onTravel(fn: (hit: PickHit | null, point: THREE.Vector3) => void): void;
+  /** Travels on the double-click's eased arc to look at `center` from `distance`, on the bearing the eye has now. */
+  travel(center: THREE.Vector3, distance: number): void;
+  /** Travels to look at a point from the angle the eye has now, no further out than locomotion.ts GROUND_FRAME. */
+  travelPoint(point: THREE.Vector3): void;
+  /** Whether the keys are moving the view, or a double-click's travel is under way (tests). */
+  moving(): { keys: boolean; travel: boolean };
   dispose(): void;
   /** Resolves once the first texture sets (materials.ts FIRST_SETS) have loaded and the first frames are on screen. */
   ready: Promise<void>;
@@ -410,6 +423,8 @@ const DISTANCE_STEP = 10;
 const SUN_OFFSET = 800;
 /** Below this eye height the skyline hides name plates behind it. */
 const STREET_EYE = 80;
+/** How far past the outermost district the keys may take the view's centre, in metres. */
+const KEY_MARGIN = 1500;
 
 /**
  * The city at dusk: the sky dome and the environment lit from it, horizon
@@ -725,6 +740,8 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
   let hazeScale = 1;
   function relimit(snap: boolean): void {
     limits = viewLimits(extent, width() / height());
+    // The keys glide over the city and its outskirts, never off into the haze (Chicago-Open-World holds its own world's bounds).
+    rig.setKeyBounds(extent.cx, extent.cz, extent.radius + KEY_MARGIN);
     if (snap) {
       eased = { maxDistance: limits.maxDistance, fogDensity: limits.fogDensity, far: limits.far };
       easeHome(easedHome, { distance: limits.homeDistance, target: limits.home.target }, Infinity, easedHome);
@@ -1754,37 +1771,108 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
   const onPointerDown = (e: PointerEvent): void => {
     downAt = { x: e.clientX, y: e.clientY };
   };
-  const onPointerUp = (e: PointerEvent): void => {
-    if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
-    downAt = null;
+  /** What under a point on screen a click picks, and where the ray met it; null when no pickable part is there. */
+  const pickAt = (clientX: number, clientY: number): { hit: PickHit; point: THREE.Vector3 } | null => {
     const rect = renderer.domElement.getBoundingClientRect();
-    pointer.set(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+    pointer.set(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
     raycaster.setFromCamera(pointer, camera);
     // Only the pickable parts (tower pick proxies, plinth meshes) are tested, not every piece of tower geometry.
     const hits = raycaster.intersectObjects(allPickables(), false);
-    const send = (hit: PickHit): void => {
-      for (const fn of pickListeners) fn(hit);
-    };
     for (const h of hits) {
       for (const { repo, piece } of centerpieces) {
         let o: THREE.Object3D | null = h.object;
         while (o && !piece.pickables.has(o)) o = o.parent;
-        if (o) return send({ kind: 'tower', repo, floorId: piece.pickables.get(o) ?? null });
+        if (o) return { hit: { kind: 'tower', repo, floorId: piece.pickables.get(o) ?? null }, point: h.point };
       }
       for (const { firmId, piece } of quarterPieces) {
         if (!piece.pickables.has(h.object)) continue;
         const agentId = piece.agents?.get(h.object);
-        return send(agentId ? { kind: 'agent', agentId, firmId, floorId: piece.pickables.get(h.object) ?? null } : { kind: 'firm', firmId });
+        return { hit: agentId ? { kind: 'agent', agentId, firmId, floorId: piece.pickables.get(h.object) ?? null } : { kind: 'firm', firmId }, point: h.point };
       }
       const route = exchange?.pickables.get(h.object);
-      if (route) return send({ kind: 'exchange', route });
+      if (route) return { hit: { kind: 'exchange', route }, point: h.point };
       const dome = campus?.pickables.get(h.object);
-      if (dome === CAMPUS_INSPECT) return send({ kind: 'campus' });
-      if (dome) return send({ kind: 'observatory', route: dome });
+      if (dome === CAMPUS_INSPECT) return { hit: { kind: 'campus' }, point: h.point };
+      if (dome) return { hit: { kind: 'observatory', route: dome }, point: h.point };
     }
+    return null;
+  };
+  /**
+   * The last two clicks that did not drag: when, where, what each picked and its ray. A double-click goes by the
+   * first of its pair, as the scene stood then: that click may open the inspector, whose inset slides the view
+   * before the second lands.
+   */
+  const clicks = [0, 1].map(() => ({ t: -Infinity, x: 0, y: 0, picked: null as { hit: PickHit; point: THREE.Vector3 } | null, ray: new THREE.Ray() }));
+  const onPointerUp = (e: PointerEvent): void => {
+    if (!downAt || Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 4) return;
+    downAt = null;
+    const picked = pickAt(e.clientX, e.clientY);
+    const c = clicks[0].t <= clicks[1].t ? clicks[0] : clicks[1];
+    c.t = e.timeStamp;
+    c.x = e.clientX;
+    c.y = e.clientY;
+    c.picked = picked;
+    c.ray.copy(raycaster.ray);
+    if (picked) for (const fn of pickListeners) fn(picked.hit);
   };
   renderer.domElement.addEventListener('pointerdown', onPointerDown);
   renderer.domElement.addEventListener('pointerup', onPointerUp);
+
+  // ---------------------------------------------------------------- moving: the double-click and the keys (locomotion.ts)
+  const travelListeners: Array<(hit: PickHit | null, point: THREE.Vector3) => void> = [];
+  const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  const travelPoint = new THREE.Vector3();
+  const travelEye = new THREE.Vector3();
+  const stillMotionPref = (): boolean => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  /** A double-click (or a plate's): its listeners frame it, or the point is travelled to as Chicago-Open-World does. */
+  const sendTravel = (hit: PickHit | null, point: THREE.Vector3): void => {
+    if (travelListeners.length === 0) return travelToPoint(point);
+    for (const fn of travelListeners) fn(hit, point);
+  };
+  function travelTo(center: THREE.Vector3, distance: number): void {
+    rig.travel(objectFrame(camera.position, rig.controls.target, center, distance, travelEye), center, stillMotionPref());
+  }
+  function travelToPoint(point: THREE.Vector3): void {
+    rig.travel(pointFrame(camera.position, rig.controls.target, point, travelEye), point, stillMotionPref());
+  }
+  const onDoubleClick = (e: MouseEvent): void => {
+    // The ride and the tour keep the camera; a double-click that dragged is a drag. The first clean click of the pair answers.
+    if (rig.scripted()) return;
+    let first: (typeof clicks)[number] | null = null;
+    for (const c of clicks) {
+      if (e.timeStamp - c.t > 800 || Math.hypot(c.x - e.clientX, c.y - e.clientY) > 12) continue;
+      if (!first || c.t < first.t) first = c;
+    }
+    if (!first) return;
+    if (first.picked) return sendTravel(first.picked.hit, travelPoint.copy(first.picked.point));
+    // Not a part a click opens: the first wall the ray meets (the ambient blocks, street level), else the ground.
+    raycaster.ray.copy(first.ray);
+    const walls = raycaster.intersectObjects(grid.blockers, false);
+    if (walls.length > 0) return sendTravel(null, travelPoint.copy(walls[0].point));
+    if (raycaster.ray.intersectPlane(groundPlane, travelPoint)) sendTravel(null, travelPoint);
+  };
+  renderer.domElement.addEventListener('dblclick', onDoubleClick);
+
+  // The keys move the view only in the city, outside text fields, the palette, dialogs and the panels that keep their own keys.
+  const onKeyDown = (e: KeyboardEvent): void => {
+    // With Cmd held, a Mac sends no key's release: what was held is let go now, so no key sticks.
+    if (e.key === 'Meta') return rig.releaseAll();
+    const shift = e.code === 'ShiftLeft' || e.code === 'ShiftRight';
+    if (!shift && !MOVE_CODES.has(e.code)) return;
+    if (!keysAllowed(readKeyGuard(e))) return;
+    // The arrows and Page Up and Down would scroll the page.
+    if (!shift) e.preventDefault();
+    rig.press(e.code);
+  };
+  const onKeyUp = (e: KeyboardEvent): void => rig.release(e.code);
+  const letGo = (): void => rig.releaseAll();
+  const onVisibility = (): void => {
+    if (document.hidden) rig.releaseAll();
+  };
+  addEventListener('keydown', onKeyDown);
+  addEventListener('keyup', onKeyUp);
+  addEventListener('blur', letGo);
+  document.addEventListener('visibilitychange', onVisibility);
 
   // ---------------------------------------------------------------- inset for a side panel
   let insetTarget = 0;
@@ -1807,15 +1895,34 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
 
   // Towers always hide the plates behind them. The skyline does too from street level, where a name seen
   // through a wall would be wrong; from above the plates read as a map's annotations and stay.
-  const plates = createPlates(canvasHost, camera, () => [
-    ...allPickables(),
-    ...(camera.position.y < STREET_EYE ? grid.blockers : []),
-  ]);
+  /** A plate double-clicked: what its key names, as a click on its building would pick it (a site's names none). */
+  const plateTravel = (p: Plate, at: THREE.Vector3): void => {
+    if (rig.scripted()) return;
+    const k = p.key;
+    const hit: PickHit | null = k.startsWith('person:')
+      ? { kind: 'person', agentId: k.slice('person:'.length) }
+      : k.startsWith('firm:')
+        ? { kind: 'firm', firmId: k.slice('firm:'.length) }
+        : k === 'campus'
+          ? { kind: 'campus' }
+          : centerpieces.some((c) => c.repo === k)
+            ? { kind: 'tower', repo: k, floorId: null }
+            : null;
+    sendTravel(hit, at);
+  };
+  const plates = createPlates(
+    canvasHost,
+    camera,
+    () => [...allPickables(), ...(camera.position.y < STREET_EYE ? grid.blockers : [])],
+    plateTravel,
+  );
   // The personas' plates stand over their figures, hidden behind the same towers.
-  const peoplePlates = createPlates(canvasHost, camera, () => [
-    ...allPickables(),
-    ...(camera.position.y < STREET_EYE ? grid.blockers : []),
-  ]);
+  const peoplePlates = createPlates(
+    canvasHost,
+    camera,
+    () => [...allPickables(), ...(camera.position.y < STREET_EYE ? grid.blockers : [])],
+    plateTravel,
+  );
   const observer = new ResizeObserver(resize);
   observer.observe(canvasHost);
 
@@ -2396,6 +2503,12 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
     onPick(fn) {
       pickListeners.push(fn);
     },
+    onTravel(fn) {
+      travelListeners.push(fn);
+    },
+    travel: (center, distance) => travelTo(center, distance),
+    travelPoint: (point) => travelToPoint(point),
+    moving: () => ({ keys: rig.keyMoving(), travel: rig.travelling() }),
     ready,
     view: (eye, target) => rig.view(eye, target),
     stats: () => ({ ...lastFrame }),
@@ -2561,6 +2674,11 @@ export function createCity(canvasHost: HTMLElement, opts: CityOptions): City {
       observer.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
       renderer.domElement.removeEventListener('pointerup', onPointerUp);
+      renderer.domElement.removeEventListener('dblclick', onDoubleClick);
+      removeEventListener('keydown', onKeyDown);
+      removeEventListener('keyup', onKeyUp);
+      removeEventListener('blur', letGo);
+      document.removeEventListener('visibilitychange', onVisibility);
       quarterBatch?.dispose();
       schoolTowers?.dispose();
       towerPlains.dispose();

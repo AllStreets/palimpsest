@@ -200,6 +200,8 @@ export function createPlates(
   host: HTMLElement,
   camera: THREE.PerspectiveCamera,
   occluders: () => THREE.Object3D[],
+  /** A double-click on a plate: the plate, and where it stands now (the camera travels there, locomotion.ts). */
+  onTravel?: (plate: Plate, at: THREE.Vector3) => void,
 ): Plates {
   const layer = document.createElement('div');
   layer.className = 'plates';
@@ -254,6 +256,7 @@ export function createPlates(
           l = { plate, el, name, sub, hidden: false, words: 0, flipped: false, tested: false, clipped: false };
           const self = l;
           el.addEventListener('click', () => self.plate.onActivate?.());
+          if (onTravel) el.addEventListener('dblclick', () => onTravel(self.plate, anchor(self.plate, new THREE.Vector3())));
         }
         if (l.name.textContent !== plate.name || l.sub.textContent !== plate.sub) l.words = 0;
         l.name.textContent = plate.name;

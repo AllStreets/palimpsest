@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
+import { glideStep, intentMoves, keyIntent, LOCO, motionMoves, stepMotion, stillMotion, travelLift, travelPose, travelSeconds, type KeyIntent } from './locomotion.js';
+
 /** The eye never drops below standing height. */
 const MIN_EYE_HEIGHT = 1.7;
 const FLIGHT_SECONDS = 1.6;
@@ -51,6 +53,23 @@ export interface CameraRig {
   scripted(): boolean;
   /** The close mode the scripted path holds the lens in (the ride's, the tour's), or null. */
   scriptFocus(): 'ride' | 'tour' | null;
+  /**
+   * Travels to an eye and target on Chicago-Open-World's eased arc (the
+   * double-click): longer the further it goes, the eye lifted over the
+   * middle. `still` (prefers-reduced-motion) jumps there instead.
+   */
+  travel(eye: THREE.Vector3, target: THREE.Vector3, still?: boolean): void;
+  /** A movement key went down (KeyboardEvent.code; locomotion.ts says which move): held until release(). */
+  press(code: string): void;
+  release(code: string): void;
+  /** Lets go of every held key (the window lost focus, a field took it). */
+  releaseAll(): void;
+  /** Whether the keys are moving the view now, the ease out included. */
+  keyMoving(): boolean;
+  /** Whether a double-click's travel is under way. */
+  travelling(): boolean;
+  /** The ground the keys keep the target over: a circle round the city. */
+  setKeyBounds(cx: number, cz: number, radius: number): void;
   update(dt: number): void;
   setAspect(aspect: number): void;
   dispose(): void;
@@ -112,6 +131,20 @@ export function createCameraRig(dom: HTMLElement, aspect: number): CameraRig {
     toTarget: THREE.Vector3;
   } | null = null;
 
+  /** A double-click's travel: an arc of its own length, its eye lifted over the middle (locomotion.ts). */
+  let travel: { t: number; seconds: number; lift: number } | null = null;
+  const travelFrom = { eye: new THREE.Vector3(), target: new THREE.Vector3() };
+  const travelTo = { eye: new THREE.Vector3(), target: new THREE.Vector3() };
+
+  // The keys held, and the speeds they have eased to; scratch for the frame, so moving allocates nothing.
+  const held = new Set<string>();
+  const intent: KeyIntent = { fwd: 0, right: 0, turn: 0, tilt: 0, climb: 0, zoom: 0, boost: false };
+  const motion = stillMotion();
+  const step = new THREE.Vector3();
+  const offset = new THREE.Vector3();
+  const spherical = new THREE.Spherical();
+  const bounds = { cx: 0, cz: 0, radius: Infinity };
+
   let follow: { pose: () => FollowPose | null; onRelease?: () => void; heading: number; started: boolean; last: THREE.Vector3 } | null = null;
   const release = (): void => {
     if (!follow) return;
@@ -129,6 +162,7 @@ export function createCameraRig(dom: HTMLElement, aspect: number): CameraRig {
   };
   const stopFlight = (): void => {
     flight = null;
+    travel = null;
     // A drag or a scroll is the user taking the camera back.
     release();
     unscript('user');
@@ -136,10 +170,52 @@ export function createCameraRig(dom: HTMLElement, aspect: number): CameraRig {
   dom.addEventListener('pointerdown', stopFlight);
   dom.addEventListener('wheel', stopFlight, { passive: true });
 
+  /** One frame of the keys' eased motion: glide, rise, turn, tilt and zoom, the target kept over the city. */
+  const moveByKeys = (dt: number): void => {
+    const eye = camera.position;
+    const target = controls.target;
+    if (motion.fwd || motion.right) {
+      glideStep(eye, target, motion, dt, step);
+      eye.add(step);
+      target.add(step);
+    }
+    if (motion.climb) {
+      const dy = motion.climb * LOCO.climb * Math.max(0.6, eye.y / 300) * dt;
+      const ty = Math.max(0, target.y + dy);
+      eye.y += ty - target.y;
+      target.y = ty;
+    }
+    // Held inside the bounds: the eye moves with the target, so the view keeps its angle at the edge.
+    const ox = target.x - bounds.cx;
+    const oz = target.z - bounds.cz;
+    const r = Math.hypot(ox, oz);
+    if (r > bounds.radius) {
+      const k = bounds.radius / r;
+      const dx = bounds.cx + ox * k - target.x;
+      const dz = bounds.cz + oz * k - target.z;
+      target.x += dx;
+      target.z += dz;
+      eye.x += dx;
+      eye.z += dz;
+    }
+    if (motion.turn || motion.tilt || motion.zoom) {
+      offset.subVectors(eye, target);
+      spherical.setFromVector3(offset);
+      // Q, or Shift and Left, turns the view left: the eye orbits the target the other way (Chicago-Open-World's sign).
+      spherical.theta -= motion.turn * LOCO.turn * dt;
+      // Shift and Up tilts toward the horizon.
+      spherical.phi = Math.max(0.05, Math.min(controls.maxPolarAngle, spherical.phi + motion.tilt * LOCO.tilt * dt));
+      spherical.radius = Math.max(controls.minDistance, Math.min(controls.maxDistance, spherical.radius - motion.zoom * LOCO.zoom * Math.max(0.5, spherical.radius / 800) * dt));
+      offset.setFromSpherical(spherical);
+      eye.copy(target).add(offset);
+    }
+  };
+
   return {
     camera,
     controls,
     flyTo(target, distance) {
+      travel = null;
       const dir = camera.position.clone().sub(controls.target);
       if (dir.lengthSq() < 1e-6) dir.set(1, 0.5, 1);
       dir.normalize();
@@ -153,11 +229,13 @@ export function createCameraRig(dom: HTMLElement, aspect: number): CameraRig {
       flight.toEye.y = Math.max(flight.toEye.y, MIN_EYE_HEIGHT);
     },
     flyView(eye, target) {
+      travel = null;
       flight = { t: 0, fromEye: camera.position.clone(), fromTarget: controls.target.clone(), toEye: eye.clone(), toTarget: target.clone() };
       flight.toEye.y = Math.max(flight.toEye.y, MIN_EYE_HEIGHT);
     },
     view(eye, target) {
       flight = null;
+      travel = null;
       // A capture may stand closer than the orbit's nearest: the limit gives way to the view asked for.
       controls.minDistance = Math.min(12, Math.max(0.5, eye.distanceTo(target)));
       camera.position.copy(eye);
@@ -166,6 +244,7 @@ export function createCameraRig(dom: HTMLElement, aspect: number): CameraRig {
     },
     follow(pose, onRelease) {
       flight = null;
+      travel = null;
       unscript('end');
       follow = { pose, onRelease, heading: 0, started: false, last: new THREE.Vector3() };
     },
@@ -173,6 +252,7 @@ export function createCameraRig(dom: HTMLElement, aspect: number): CameraRig {
     following: () => follow !== null,
     script(path, onRelease, focus) {
       flight = null;
+      travel = null;
       release();
       unscript('end');
       script = { path, onRelease, focus: focus ?? null };
@@ -182,7 +262,56 @@ export function createCameraRig(dom: HTMLElement, aspect: number): CameraRig {
     unscript: () => unscript('end'),
     scripted: () => script !== null,
     scriptFocus: () => script?.focus ?? null,
+    travel(eye, target, still) {
+      flight = null;
+      release();
+      unscript('user');
+      travelTo.eye.copy(eye);
+      travelTo.target.copy(target);
+      travelTo.eye.y = Math.max(travelTo.eye.y, MIN_EYE_HEIGHT);
+      if (still) {
+        travel = null;
+        camera.position.copy(travelTo.eye);
+        controls.target.copy(travelTo.target);
+        controls.update();
+        return;
+      }
+      travelFrom.eye.copy(camera.position);
+      travelFrom.target.copy(controls.target);
+      travel = { t: 0, seconds: travelSeconds(travelFrom.eye, travelFrom.target, travelTo.eye, travelTo.target), lift: travelLift(travelFrom.target, travelTo.target) };
+    },
+    press(code) {
+      held.add(code);
+    },
+    release(code) {
+      held.delete(code);
+    },
+    releaseAll() {
+      held.clear();
+    },
+    keyMoving: () => motionMoves(motion) || intentMoves(keyIntent(held, intent)),
+    travelling: () => travel !== null,
+    setKeyBounds(cx, cz, radius) {
+      bounds.cx = cx;
+      bounds.cz = cz;
+      bounds.radius = radius;
+    },
     update(dt) {
+      if (script) {
+        // The ride and the tour hold the camera: the keys wait, and what they had eased to is let go.
+        held.clear();
+        motion.fwd = motion.right = motion.turn = motion.tilt = motion.climb = motion.zoom = 0;
+      } else {
+        keyIntent(held, intent);
+        // A movement key takes the camera back, as in Chicago-Open-World: a flight, a travel or a follow lets go.
+        if (intentMoves(intent)) {
+          flight = null;
+          travel = null;
+          release();
+        }
+        stepMotion(motion, intent, dt);
+        if (motionMoves(motion)) moveByKeys(dt);
+      }
       if (script) {
         const p = script.path(dt);
         if (!p) unscript('end');
@@ -224,6 +353,11 @@ export function createCameraRig(dom: HTMLElement, aspect: number): CameraRig {
           camera.position.lerp(eye, ke);
           controls.target.lerp(target, kt);
         }
+      }
+      if (travel) {
+        travel.t = Math.min(travel.t + dt / travel.seconds, 1);
+        travelPose(travelFrom, travelTo, travel.t, travel.lift, camera.position, controls.target);
+        if (travel.t >= 1) travel = null;
       }
       if (flight) {
         flight.t = Math.min(flight.t + dt / FLIGHT_SECONDS, 1);

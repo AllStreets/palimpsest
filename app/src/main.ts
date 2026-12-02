@@ -92,6 +92,12 @@ interface DebugHandle {
   /** Districts built since load: a refresh rebuilds only what changed. */
   builds: number;
   lastPick: PickHit | null;
+  /** What the last double-click travelled to: a pick's kind, or 'ground'. */
+  lastTravel: string | null;
+  /** What the view looks at now (the orbit's centre). */
+  cameraTarget(): number[];
+  /** Whether the keys are moving the view, or a double-click's travel is under way. */
+  moving(): { keys: boolean; travel: boolean };
   /** Opens the inspector on a repo's tower, as clicking its plate does. */
   inspect(repo: string): void;
   /** Opens an agent's page and comes to its tower, as clicking the tower does. */
@@ -598,6 +604,9 @@ async function main(): Promise<void> {
     sites: 0,
     builds: 0,
     lastPick: null,
+    lastTravel: null,
+    cameraTarget: () => city.viewTarget().toArray(),
+    moving: () => city.moving(),
     inspect: (repo) => inspect(repo, null),
     openAgent: (agentId) => openAgent(agentId),
     highlight: null,
@@ -1142,6 +1151,23 @@ async function main(): Promise<void> {
     else if (hit.kind === 'observatory') openSchool(hit.route);
     else if (hit.kind === 'campus') inspectCampus();
     else openFirm(hit.firmId);
+  });
+
+  // A double-click travels there (city/locomotion.ts): a tower, an agent's tower, a firm's quarter or the university
+  // framed as the inspector's flights frame them, a figure from close by, anything else (the ground, a wall) from the
+  // angle the eye has now. The clicks before it still pick, so a tower's double-click opens its inspector too.
+  city.onTravel((hit, point) => {
+    debug.lastTravel = hit ? hit.kind : 'ground';
+    const tower = hit?.kind === 'tower' ? city.towerFrame(hit.repo) : null;
+    if (tower) return city.travel(tower.center, Math.max(160, tower.height * 2.3));
+    const agent = hit?.kind === 'agent' ? city.agentFrame(hit.agentId) : null;
+    if (agent) return city.travel(agent.center, Math.max(120, agent.height * 2.4));
+    const quarter = hit?.kind === 'firm' ? quarterFrame(hit.firmId) : null;
+    if (quarter) return city.travel(quarter.center, Math.max(160, quarter.size * 2.6));
+    const campus = hit?.kind === 'campus' ? city.campusFrame('library') : null;
+    if (campus) return city.travel(campus.center, Math.max(140, campus.height * 2.4));
+    if (hit?.kind === 'person') return city.travel(point, 40);
+    city.travelPoint(point);
   });
 
   // ---------------------------------------------------------------- the school (Phase 4 Task 36)
