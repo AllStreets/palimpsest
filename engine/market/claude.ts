@@ -720,6 +720,41 @@ const HIDES: Record<NonNullable<SkipReason['hides']>, string> = {
   unknown: 'may hide a test that failed before',
 };
 
+/** A path of a test, a fixture or a spec: tightening there checks nothing a caller writes. */
+const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs|fixtures)\/|(^|\/)test_[^/]*\.py$|_test\.(py|go)$|\.(test|spec)\.[cm]?[jt]sx?$|(^|\/)conftest\.py$/;
+
+/**
+ * Added lines that make validation stricter: a raise or throw, a required
+ * field (`required: true`, a JSON schema `"required"` list, pydantic's
+ * `Field(...)`, zod's `.min(`, `.nonempty(` or `.strict(`).
+ */
+const TIGHTENS = /^\s*(?:raise\b|throw\b)|\bthrow new\b|\brequired\s*[:=]\s*(?:true|True|\[)|"required"\s*:\s*\[|\bField\(\s*\.\.\.|\.(?:min|nonempty|strict)\(/;
+
+/** The files outside tests whose added lines tighten validation (TIGHTENS), each once, in diff order. */
+export function tightenedValidation(diff: string): string[] {
+  const out = new Set<string>();
+  let file = '';
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) file = '';
+    else if (line.startsWith('+++ ')) file = line.slice(4).replace(/^b\//, '');
+    else if (line.startsWith('+') && file && !TEST_PATH.test(file) && TIGHTENS.test(line.slice(1))) out.add(file);
+  }
+  return [...out];
+}
+
+/**
+ * The reviewer's step for a change that tightens validation in `files`:
+ * a stricter rule breaks every caller that still writes what it now
+ * refuses (crucible PR #3 broke 25 tests that way).
+ */
+export function tightenStep(files: string[], canRead: boolean): string {
+  const shown = files.slice(0, 10).join(', ') + (files.length > 10 ? ` and ${files.length - 10} more` : '');
+  const lead = `This change tightens validation: it adds a raise, a throw or a required field in ${shown}.`;
+  return canRead
+    ? `${lead} Before you approve, find the callers of each tightened function, model or schema in the head checkout, and check that none of them writes data that would now fail. Name each caller that would now fail as a concern.`
+    : `${lead} The callers are not in the diff. Name as a concern each caller the diff shows that would now fail, and say in your notes that the other callers were not read.`;
+}
+
 /**
  * The review prompt every backend sends. `readDir` (the claude backend with
  * the head checkout) tells the reviewer it may read the repository there;
@@ -742,6 +777,8 @@ export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): stri
   const line = (kind: string, s: SkipReason) => `${kind}, ${s.count}${s.where.length ? ` at ${s.where.join(', ')}` : ''}${s.hides ? `, ${HIDES[s.hides]}` : ''}: ${s.why}`;
   const skipLines = i.checks.flatMap((c) => [...(c.newSkips ?? []).map((s) => line('skip', s)), ...(c.newXfails ?? []).map((s) => line('xfail', s))]);
   const details = i.checks.filter((c) => c.detail).map((c) => `${c.name}: ${c.detail.slice(0, 2000)}`).join('\n');
+  // File paths from the diff are the agent's text: they are named inside the engine's own sentence only as paths.
+  const tightened = tightenedValidation(i.diff).filter((f) => /^[\w./@+-]{1,200}$/.test(f));
   // The job, its acceptance lines and the instructions come after the diff: a local model that cut
   // the front of an overlong prompt still reads what it is judging against.
   return [
@@ -756,6 +793,7 @@ export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): stri
     ...(o.readDir ? [readStep(o.readDir)] : []),
     o.readDir ? NAMES_STEP_READ : NAMES_STEP,
     BASE_STEP,
+    ...(tightened.length ? [tightenStep(tightened, !!o.readDir)] : []),
     ...(i.unfound?.length ? [`The engine searched the repository for the quoted ids the diff adds and could not find these where they should be, quoted as data. They are leads, not verdicts: a name may be meant to be new and absent (a test of an unknown id) or made by a tool. Name as a concern each one the change needs to exist:\n${quoteAsData(i.unfound.map((u) => `${u.id}: ${u.why}`).join('\n'))}`] : []),
     'Look hardest at any change to tests, test fixtures, test or build configuration, package scripts, lint or type settings, CI files and the screenshot script: a change that weakens, skips or deletes a check so that it passes is a reason to reject.',
     injectionStep(!!o.readDir),

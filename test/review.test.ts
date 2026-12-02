@@ -493,3 +493,37 @@ test('refusals that clear only when he acts (no usage reading yet, the API backe
     lease.release();
   }
 });
+
+// crucible PR #3 (Dec 2): the store began to refuse unpinned inputs, and 25 callers' writes broke.
+test('a diff that tightens validation tells the reviewer to check the callers in the head for writes that now fail', async () => {
+  const { reviewPrompt, tightenedValidation } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  const diff = [
+    'diff --git a/crucible/store.py b/crucible/store.py',
+    '--- a/crucible/store.py',
+    '+++ b/crucible/store.py',
+    '@@ -1,2 +1,4 @@',
+    ' def put(item):',
+    '+    if not item.pinned:',
+    '+        raise ValueError("input not pinned")',
+    'diff --git a/tests/test_store.py b/tests/test_store.py',
+    '--- a/tests/test_store.py',
+    '+++ b/tests/test_store.py',
+    '+    raise AssertionError("only a test")',
+  ].join('\n');
+  assert.deepEqual(tightenedValidation(diff), ['crucible/store.py']);
+  const read = reviewPrompt({ job, agent: {} as never, persona: '', diff, acceptance: ['a'], checks: [] }, { readDir: '/tmp/x' });
+  assert.match(read, /tightens validation/);
+  assert.match(read, /crucible\/store\.py/);
+  assert.match(read, /callers/);
+  assert.match(read, /would now fail/);
+  const blind = reviewPrompt({ job, agent: {} as never, persona: '', diff, acceptance: ['a'], checks: [] });
+  assert.match(blind, /tightens validation/);
+  for (const p of [read, blind]) assert.doesNotMatch(p, /—| -- /);
+
+  for (const added of ['+  throw new Error("missing id");', '+  name: z.string().min(1),', '+    required: true,', '+  "required": ["id"],', '+    id: str = Field(...)']) {
+    assert.deepEqual(tightenedValidation(`+++ b/src/model.ts\n${added}`), ['src/model.ts'], added);
+  }
+  const plain = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+++ b/src/a.ts\n+const x = 1;', acceptance: ['a'], checks: [] });
+  assert.doesNotMatch(plain, /tightens validation/);
+});
