@@ -105,7 +105,7 @@ import { reapRun, runQuiet } from './reaper.js';
 import { sandboxOff } from './sandbox.js';
 import { sandboxCheckBin } from './sandbox-check.js';
 import { layScar, ship as defaultShip, type ShipContext } from './ship.js';
-import { commitAll, diffOf, removeRunDir, removeTree, createRunDir } from './worktree.js';
+import { commitAll, diffOf, removeRunDir, removeTree, createRunDir, sweepRunDirs } from './worktree.js';
 import { failInterruptedAudits, killAudit, killLiveAudits, liveAuditsNow, liveAuditRoots, resetAudits, startQueuedAudit, watchAudits } from '../audit/run.js';
 
 // ---------------------------------------------------------------- constants
@@ -1404,6 +1404,18 @@ export async function failInterruptedRuns(opts: { reap?: (runRoot: string) => Pr
   await failInterruptedAudits({ reap });
   // And the school's test checks (verify-* run roots): their result is simply not recorded, so a later night retries.
   await reapVerifyRuns({ reap });
+  // What earlier cleanups had to leave (a tree set aside, a folder a straggler kept writing into) goes now.
+  try {
+    sweepRunDirs({
+      now: Date.now(),
+      runOf: (id) => {
+        const r = run(id);
+        return r ? { endedAt: r.endedAt, keep: r.stage === AWAITING_REVIEWER } : null;
+      },
+    });
+  } catch (err) {
+    console.warn(`palimpsest: sweeping the runs dir failed: ${errText(err)}`);
+  }
   return out;
 }
 

@@ -909,7 +909,7 @@ async function pushMode(
     // The recheck: install (registries only), then the test and the build (nothing reachable), under the tool profile.
     await (ctx.reap ?? reapRun)(runRoot);
     stop();
-    wipeScratch(runRoot, log);
+    if (!wipeScratch(runRoot, log)) return new Fallback('the scratch folders could not be emptied before the recheck after the merge');
     const rctx: RunContext = { runId: r.id, runRoot, dir: ship, log: runLog, signal, side: 'head', ...(ctx.egress ? { egress: ctx.egress } : {}) };
     const install = await (ctx.installDeps ?? defaultInstallDeps)(rctx, repo);
     ctx.egress?.setStage('checks', []);

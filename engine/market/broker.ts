@@ -612,10 +612,15 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
   registerRunPorts(runId, [port]);
 
   const stopCommands = async (): Promise<number> => {
-    const now = [...running];
-    for (const e of now) e.stop.abort(new Error('the agent\'s pass ended'));
-    await Promise.allSettled(now.map((e) => e.done));
-    return now.length;
+    // A request accepted while the stopped ones wind down is stopped too: the loop ends only once none is left.
+    let stopped = 0;
+    while (running.size) {
+      const now = [...running];
+      for (const e of now) e.stop.abort(new Error('the agent\'s pass ended'));
+      await Promise.allSettled(now.map((e) => e.done));
+      stopped += now.length;
+    }
+    return stopped;
   };
 
   return {

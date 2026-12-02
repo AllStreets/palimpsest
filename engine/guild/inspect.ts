@@ -57,7 +57,7 @@ import { installDeps as defaultInstallDeps, needsReinstall, type InstallDeps, ty
 import type { RunLogLine } from '../market/provider.js';
 import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
-import { clearTree, createShipDir, engineGit, removeOwned } from '../market/worktree.js';
+import { CleanupError, clearTree, createShipDir, engineGit, removeOwned } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
 import { cachedCiSteps, ciCapMs, compareCiStep, compareLoggedCheck, runCiStep } from './ci.js';
 import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseFailedCount, parseFailingTests, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
@@ -226,19 +226,30 @@ function fileLog(runRoot: string): (line: RunLogLine) => void {
  * of the run is alive to write there), so what one side's code left there
  * (the agent's work, the head's checks) never reaches the next install.
  * Never throws: a folder a straggler still writes into is logged and set
- * aside for the reaper (clearTree), and the install gets a fresh one.
+ * aside (clearTree), and the install gets a fresh one. False when a folder
+ * could be neither removed nor set aside, or not made again: the caller must
+ * not install over it (an engine problem, never the change's).
  */
-export function wipeScratch(runRoot: string, warn?: (text: string) => void): void {
+export function wipeScratch(runRoot: string, warn?: (text: string) => void): boolean {
+  let ok = true;
   for (const d of SCRATCH) {
     const p = join(runRoot, d);
-    clearTree(p, warn);
+    if (!clearTree(p, warn)) {
+      ok = false;
+      continue;
+    }
     try {
       mkdirSync(p, { recursive: true });
     } catch (err) {
       (warn ?? console.warn)(`palimpsest: ${p} could not be made again: ${err instanceof Error ? err.message : String(err)}`);
+      ok = false;
     }
   }
+  return ok;
 }
+
+/** Why an inspection could not start for want of clean scratch folders. */
+export const SCRATCH_STUCK = "Not judged: the run's scratch folders (its home, caches or tmp, or its last clone) could not be emptied before the clean install, so nothing was installed over them";
 
 /** Attributes come from the base commit (never the head's .gitattributes), and no driver, textconv or binary flag hides a line. */
 function diffArgs(base: string): string[] {
@@ -777,17 +788,20 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   let files: ChangedFile[] = [];
   let moved: string | null = null;
   let ship = '';
+  // Scratch the engine could not empty: the inspection is inconclusive (the engine's problem), never run over it.
+  let stuck: string | null = null;
   if (!base || !head) moved = 'The run has no committed change to inspect.';
   else {
     // The agent's processes are gone and its scratch dirs (fake home, caches, tmp) are emptied before the clean install.
     await (ictx.reap ?? reapRun)(runRoot);
     halt();
-    wipeScratch(runRoot, note);
+    if (!wipeScratch(runRoot, note)) stuck = SCRATCH_STUCK;
     try {
-      ship = await createShipDir(repo, run.id, dir, run.branch, head);
+      if (!stuck) ship = await createShipDir(repo, run.id, dir, run.branch, head);
     } catch (err) {
       halt();
-      moved = `The change could not be taken from the engine's commit: ${err instanceof Error ? err.message : String(err)}`;
+      if (err instanceof CleanupError) stuck = `${SCRATCH_STUCK} (${err.message})`;
+      else moved = `The change could not be taken from the engine's commit: ${err instanceof Error ? err.message : String(err)}`;
     }
     if (ship) {
       files = await changedFiles(ship, base, head);
@@ -803,6 +817,10 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   if (moved) {
     // Nothing that does not match the commit is run or reviewed.
     done(check('scope', 'fail', moved));
+  } else if (stuck) {
+    // No verdict either way: nothing is installed, run or reviewed over the old scratch.
+    note(stuck);
+    done({ ...check('install', 'fail', `${stuck}.`), inconclusive: 'refused' });
   } else if (resumed) {
     // The checks ran before the wait for a reviewer: kept as they were, never run or recorded again.
     checks.push(...resumed.checks);
@@ -898,7 +916,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   // 4. The review, by another firm, of the committed diff. A failed check already fails the
   //    inspection, so no review call is spent on it; scope and design alone still get one.
   const checkFailed = checks.some((c) => CHECK_NAMES.has(c.name) && c.status === 'fail');
-  if (!moved && !checkFailed) {
+  if (!moved && !stuck && !checkFailed) {
     const unfound = await namesPrecheck(ship, base as string, head as string, patch, note);
     halt();
     // A push-mode repo merges only past a Claude review, so it asks for one first (ship.ts).
@@ -938,7 +956,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   } else if (checkFailed) note('a check failed: no review call is made');
 
   // 5. The design check, for a UI change. A head that did not build cannot be shown, so it is not judged.
-  if (!moved && files.some((f) => !f.gitlink && UI_FILES.test(f.path))) {
+  if (!moved && !stuck && files.some((f) => !f.gitlink && UI_FILES.test(f.path))) {
     if (statusOf(checks, 'build') === 'fail') {
       design = { before: null, after: 0, diffOnly: false, shots: [] };
       done(check('design', 'fail', 'Not judged: the change does not build, so it cannot be shown.'));
@@ -1176,7 +1194,7 @@ async function deployCheck(ctx: RunContext, run: Run, repo: Repo, plan: DeployPl
     try {
       removeOwned(dir);
     } catch {
-      // a scratch copy left behind is replaced by the next inspection of this run
+      // a scratch copy left behind is replaced by the next inspection of this run, or swept at the next engine start
     }
   }
 }

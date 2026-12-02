@@ -79,7 +79,7 @@ import { DEPENDENCY_FILES, installDeps, type RunContext } from '../market/instal
 import { redact } from '../market/jobs.js';
 import type { RunLogLine } from '../market/provider.js';
 import { BASE_SCRATCH } from '../market/sandbox.js';
-import { controlFiles, createBaseDir, engineGit, ENGINE_GIT_FLAGS, recordGitConfig, removeOwned } from '../market/worktree.js';
+import { controlFiles, createBaseDir, engineGit, ENGINE_GIT_FLAGS, recordGitConfig, removeOwned, STALE_MARK } from '../market/worktree.js';
 import { getRepo, listRepos } from '../repos.js';
 import { getSettings } from '../settings.js';
 import type { BeagleApi, BeagleArena, BeagleGenome, BeagleSplit, BeagleToolSpec } from './beagle-api.js';
@@ -454,7 +454,8 @@ async function grade(id: string, repo: Repo, prepare: Prepare | null, timeoutMs:
   for (const d of ['tmp', 'ctmp', 'home', 'cache', 'ctl']) mkdirSync(join(runRoot, d), { recursive: true });
   controlFilesFor(runId);
   const dir = join(runRoot, 'repo');
-  removeOwned(dir);
+  // A clone the last grade left that cannot be removed is never copied over: this grade is skipped.
+  if (!removeOwned(dir)) return { skipped: true, failed: false, passed: false, aborted: false, ms: 0, output: 'the last grade\'s clone could not be removed' };
   // An APFS clone of each file where the disk can; links stay links, never pointed back at the base.
   cpSync(arenaBase(id), dir, { recursive: true, mode: constants.COPYFILE_FICLONE, verbatimSymlinks: true });
   // No code has run in this clone yet: its .git/config is the base's, recorded so engine git trusts it.
@@ -728,8 +729,9 @@ async function freshHistory(dir: string): Promise<string | null> {
   const ls = await engineGit(dir, ['ls-files', '-z']);
   if (ls.code !== 0) return `could not list the task's files: ${ls.stderr.trim()}`;
   const files = ls.stdout.split('\0').filter(Boolean);
-  removeOwned(join(dir, '.git'));
-  if (existsSync(join(dir, '.git'))) return 'the clone history could not be removed';
+  // Removed whole or not at all: nothing of the old history is ever set aside inside the task's tree.
+  if (!removeOwned(join(dir, '.git')) || existsSync(join(dir, '.git'))) return 'the clone history could not be removed';
+  if (readdirSync(dir).some((e) => e.startsWith(`.git${STALE_MARK}`))) return 'an old copy of the clone history is still in the task\'s tree';
   const init = await getRunner()('git', [...ENGINE_GIT_FLAGS, '-C', dir, 'init', '--quiet'], { timeoutMs: 60_000 });
   if (init.code !== 0) return `could not start the task's history: ${init.stderr.trim()}`;
   recordGitConfig(dir);

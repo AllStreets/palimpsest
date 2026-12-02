@@ -26,7 +26,7 @@ import type { ReviewInput } from '../engine/market/provider.js';
 import type { CheckResult } from '../shared/types.js';
 import { addAgent, checks, FULL, git, makeRepo, makeRun, noReading, postJob, reading, setUp, suite, tearDown, tempDir, workLease, write } from './guild-fixtures.js';
 import { mirrorDir } from '../engine/mirror.js';
-import { setTreeRemoverForTests } from '../engine/market/worktree.js';
+import { setTreeRemoverForTests, setTreeRenamerForTests } from '../engine/market/worktree.js';
 
 let reviewed: ReviewInput[] = [];
 
@@ -1449,11 +1449,64 @@ test('wipeScratch carries on past a scratch dir a straggler keeps writing into, 
   });
   const warned: string[] = [];
   try {
-    assert.doesNotThrow(() => wipeScratch(runRoot, (t) => warned.push(t)));
+    assert.equal(wipeScratch(runRoot, (t) => warned.push(t)), true);
   } finally {
     setTreeRemoverForTests(null);
   }
   assert.ok(warned.some((w) => /ENOTEMPTY/.test(w)));
   for (const d of ['home', 'cache', 'tmp']) assert.ok(existsSync(join(runRoot, d)), `${d} is there for the install`);
   assert.deepEqual(readdirSync(join(runRoot, 'tmp')), [], 'the install gets an empty tmp');
+});
+
+test('a scratch dir that can be neither removed nor set aside makes the inspection inconclusive, never a clean install over it', { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks({ test: null, build: null }), { 'src/header.ts': 'export const header = 1;\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/header.ts', 'export const header = 2;\n'));
+  const tmp = join(paths().runs, run.id, 'tmp');
+  mkdirSync(join(tmp, 'old'), { recursive: true });
+  let installs = 0;
+  setTreeRemoverForTests((path, opts) => {
+    if (path === tmp) throw Object.assign(new Error('ENOTEMPTY: directory not empty'), { code: 'ENOTEMPTY' });
+    rmSync(path, opts);
+  });
+  setTreeRenamerForTests(() => {
+    throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+  });
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, { ...repo, checks: { ...repo.checks!, install: 'npm ci' } }, diff, lease, {
+      reap: async () => [],
+      installDeps: async () => {
+        installs += 1;
+        return { name: 'install', status: 'pass', detail: 'ok', durationMs: 0, logPath: null, testsRun: null };
+      },
+    });
+    assert.equal(installs, 0, 'no install over the old scratch');
+    assert.equal(insp.passed, false);
+    assert.match(insp.inconclusive ?? '', /scratch/);
+    assert.equal(reviewed.length, 0);
+  } finally {
+    setTreeRemoverForTests(null);
+    setTreeRenamerForTests(null);
+    lease.release();
+  }
+});
+
+test('wipeScratch says false when a scratch dir can be neither removed nor set aside', () => {
+  const runRoot = join(tempDir, 'wipe-stuck');
+  mkdirSync(join(runRoot, 'cache', 'old'), { recursive: true });
+  setTreeRemoverForTests((path, opts) => {
+    if (path === join(runRoot, 'cache')) throw new Error('ENOTEMPTY');
+    rmSync(path, opts);
+  });
+  setTreeRenamerForTests(() => {
+    throw new Error('EPERM');
+  });
+  try {
+    assert.equal(wipeScratch(runRoot, () => {}), false);
+  } finally {
+    setTreeRemoverForTests(null);
+    setTreeRenamerForTests(null);
+  }
 });

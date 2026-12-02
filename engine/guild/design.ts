@@ -38,7 +38,7 @@ import { installDeps as defaultInstallDeps, type InstallDeps, type RunContext } 
 import type { JudgeInput, RunLogLine, Usage } from '../market/provider.js';
 import { providerFor } from '../market/providers.js';
 import { BASE_SCRATCH } from '../market/sandbox.js';
-import { createBaseDir, engineGit, removeOwned } from '../market/worktree.js';
+import { CleanupError, clearTree, createBaseDir, engineGit } from '../market/worktree.js';
 import { designBar, VISION_JUDGE } from './design-bar.js';
 import { understudyStatements } from '../school/understudy.js';
 import { getSettings } from '../settings.js';
@@ -423,7 +423,9 @@ export async function prepareBase(
   o: { egress?: Pick<Egress, 'setStage'>; installDeps?: InstallDeps } = {},
 ): Promise<RunContext> {
   // A base clone and scratch dirs left by an earlier inspection of this run are replaced, never reused.
-  for (const d of ['base', ...Object.values(BASE_SCRATCH)]) removeOwned(join(ctx.runRoot, d));
+  for (const d of ['base', ...Object.values(BASE_SCRATCH)]) {
+    if (!clearTree(join(ctx.runRoot, d))) throw new CleanupError(`Not judged: the base side's ${d} folder from an earlier inspection could not be cleared`);
+  }
   for (const d of Object.values(BASE_SCRATCH)) mkdirSync(join(ctx.runRoot, d), { recursive: true });
   const dir = await createBaseDir(repo, ctx.runId, baseSha);
   const base: RunContext = { ...ctx, dir, side: 'base', egress: o.egress ?? ctx.egress };
