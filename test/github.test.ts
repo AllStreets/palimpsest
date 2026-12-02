@@ -164,6 +164,44 @@ test('GhError kind auth when gh auth fails', async () => {
   });
 });
 
+test('GhError kind network, in plain words, when gh auth status fails offline', async () => {
+  for (const out of [
+    'error connecting to api.github.com',
+    'dial tcp: lookup api.github.com: no such host',
+    'dial tcp 140.82.112.5:443: connect: no route to host',
+    'Get "https://api.github.com/": context deadline exceeded: i/o timeout',
+    'dial tcp 140.82.112.5:443: connect: connection refused',
+    'read tcp: read: connection reset by peer',
+  ]) {
+    setRunner(async (cmd, args) => {
+      if (args[0] === 'auth') return { stdout: '', stderr: out, code: 1 };
+      return { stdout: '', stderr: 'some repo list failure', code: 1 };
+    });
+
+    await assert.rejects(availableRepos(), (err) => {
+      assert.ok(err instanceof GhError);
+      assert.equal(err.kind, 'network', out);
+      assert.match(err.message, /network/i);
+      assert.doesNotMatch(err.message, /logged in|gh auth login/);
+      return true;
+    });
+  }
+});
+
+test('GhError kind other when gh fails for another reason and auth is fine', async () => {
+  setRunner(async (cmd, args) => {
+    if (args[0] === 'auth') return { stdout: '', stderr: '', code: 0 };
+    return { stdout: '', stderr: 'HTTP 500: server broke', code: 1 };
+  });
+
+  await assert.rejects(availableRepos(), (err) => {
+    assert.ok(err instanceof GhError);
+    assert.equal(err.kind, 'other');
+    assert.match(err.message, /HTTP 500/);
+    return true;
+  });
+});
+
 test('GhError kind notfound when gh cannot resolve the repo', async () => {
   setRunner(async (cmd, args) => {
     if (args[0] === 'auth') {

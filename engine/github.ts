@@ -5,7 +5,11 @@ import { mirrorDir, syncMirror, type Commit } from './mirror.js';
 
 const TIMEOUT_MS = 120_000;
 
-export type GhErrorKind = 'missing' | 'auth' | 'notfound' | 'other';
+export type GhErrorKind = 'missing' | 'auth' | 'notfound' | 'network' | 'other';
+
+/** What gh, git and Go's net package print when GitHub cannot be reached at all. */
+const NETWORK_FAILURE =
+  /no route to host|network is unreachable|no such host|could not resolve host|temporary failure in name resolution|dial tcp.*lookup|error connecting to|timed? ?out|i\/o timeout|connection refused|connection reset|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i;
 
 /** A gh CLI failure, classified so callers can show a readable, specific error. */
 export class GhError extends Error {
@@ -77,6 +81,9 @@ export async function classifyGhFailure(
     () => ({ stdout: '', stderr: '', code: 1 }),
   );
   if (auth.code !== 0) {
+    if (NETWORK_FAILURE.test(`${auth.stderr}\n${auth.stdout}\n${result.stderr}`)) {
+      return new GhError('network', 'Cannot reach GitHub: the network appears to be down. Check your connection, then try again.');
+    }
     return new GhError('auth', 'Not logged in to the GitHub CLI. Run `gh auth login`, then try again.');
   }
 
