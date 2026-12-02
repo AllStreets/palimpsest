@@ -7,7 +7,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
 import { entries, record } from '../engine/ledger.js';
-import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolingOffUntil, eligibleAgents, firmExamples, heldByBudget, openBidding } from '../engine/market/bids.js';
+import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolOff, coolingOffUntil, eligibleAgents, firmExamples, heldByBudget, openBidding, tierRecord } from '../engine/market/bids.js';
 import { acquire, LOCAL_PLAN_FLOOR, noteSseClients, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, resetBudget, treasury, type Lease } from '../engine/market/budget.js';
 import { planPrompt } from '../engine/market/claude.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
@@ -1669,6 +1669,75 @@ test('a kept plan is priced again only for an agent with merged work on the tier
     assert.equal(w?.repriced, undefined);
     assert.equal(u?.repriced, undefined);
   }
+});
+
+// ---------------------------------------------------------------- who may win the award (Dec 2)
+
+/** Wren of Dec 2: no overclaim on her own record, and 0 merged of 3 finished low runs (a smoothed 0.2). */
+function poorWren(): Agent {
+  history('sparrow', 'wren-sparrow', 0.6, true, 12);
+  history('sparrow', 'wren-sparrow', 0.6, false, 8);
+  const w = addAgent('wren-sparrow', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow', bidsOn: ['low'] });
+  pastRuns('wren-sparrow', 'sparrow', 'low', [0, 0, 0]);
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'wren-sparrow'").run();
+  return w;
+}
+
+const awardSatOut = (jobId: string) => (awardEntry(jobId) as unknown as { satOut: Array<{ agentId: string; reason: string }> }).satOut;
+
+test('an agent whose record on the tier is poor cannot win even at a positive expected value; the next bid does, and satOut says why', async () => {
+  poorWren();
+  sabine();
+  pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'merged') WHERE json_extract(json, '$.agentId') = 'sabine'").run();
+  script({ 'wren-sparrow': { price: 1, confidence: 0.9 }, sabine: { price: 8, confidence: 0.78 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  const placed = Object.fromEntries(bidList(j.id).bids.map((b) => [b.agentId, b]));
+  assert.equal(placed['wren-sparrow'].ev, 17, 'the best EV in the round');
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.equal(chosen?.agentId, 'sabine');
+  assert.deepEqual(awardSatOut(j.id), [{ agentId: 'wren-sparrow', reason: 'could not win: 0 of 3 low runs merged, a smoothed pass rate of 0.2, under 0.4' }]);
+  assert.match(awardEntry(j.id).why, /Could not win: Wren Sparrow \(0 of 3 low runs merged, a smoothed pass rate of 0\.2, under 0\.4\)\./);
+});
+
+test('alone, an agent with a poor record leaves the job unawarded, and the round still counts as empty', async () => {
+  poorWren();
+  script({ 'wren-sparrow': { price: 1, confidence: 0.9 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  assert.equal(award(job(j.id) as Job, NOW + 1), null);
+  assert.equal(job(j.id)?.status, 'open');
+  assert.equal(awardSatOut(j.id)[0].reason, 'could not win: 0 of 3 low runs merged, a smoothed pass rate of 0.2, under 0.4');
+  assert.equal(coolOff(j.id).budgetHeld, undefined, 'a barred bidder is not a budget hold');
+});
+
+test('on a job with one attempt left a bid needs a calibrated chance of at least one half to win', async () => {
+  // Juno: no record of her own, so 0.5 calibrates to 0.425, at a price that leaves EV 7.5.
+  const juno = addAgent('juno-pike', 'sparrow', 'ollama:qwen', { name: 'Juno Pike', bidsOn: ['low'] });
+  script({ 'juno-pike': { price: 1, confidence: 0.5 } });
+  const last = bidding('low', { attempts: 1 });
+  await collectBid(last, juno, NOW);
+  assert.equal(bidList(last.id).bids[0].calibrated, 0.425);
+  assert.equal(award(job(last.id) as Job, NOW + 1), null);
+  assert.deepEqual(awardSatOut(last.id), [{ agentId: 'juno-pike', reason: 'could not win: the job has one attempt left and a calibrated chance of 0.425 is under 0.5' }]);
+  // With both attempts left the same bid wins.
+  const fresh = bidding('low');
+  await collectBid(fresh, juno, NOW);
+  assert.equal(award(job(fresh.id) as Job, NOW + 1)?.agentId, 'juno-pike');
+});
+
+test("tierRecord does not count the engine's failures: crashed, killed, or a run whose job the engine settled", () => {
+  addAgent('sabine', 'meridian', 'claude:sonnet');
+  pastRuns('sabine', 'meridian', 'low', [1, 1, 1, 1, 1]);
+  const ids = (openDb().prepare("SELECT id FROM runs WHERE json_extract(json, '$.agentId') = 'sabine' ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
+  const set = (id: string, patch: string) => openDb().prepare(`UPDATE runs SET json = json_set(json, ${patch}) WHERE id = ?`).run(id);
+  set(ids[0], "'$.outcome', 'merged'");
+  set(ids[1], "'$.outcome', 'failed'");
+  set(ids[2], "'$.outcome', 'crashed'");
+  set(ids[3], "'$.outcome', 'killed'");
+  set(ids[4], "'$.outcome', 'capped', '$.engineFault', json('true')");
+  assert.deepEqual(tierRecord('sabine', 'low'), { runs: 2, merges: 1 });
 });
 
 test('an agent with merges on the tier but a smoothed rate there under 0.4 keeps its kept price too', async () => {

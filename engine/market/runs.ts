@@ -626,7 +626,7 @@ function checkpoint(st: LiveRun): void {
 }
 
 function end(st: LiveRun, outcome: RunOutcome, reason: string | null, o: { job: 'reopen' | 'engine' | 'fail' | 'none'; exclude?: boolean; scar?: boolean; summary?: string }): Run {
-  st.run = { ...st.run, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: !!o.scar, summary: st.summary };
+  st.run = { ...st.run, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: !!o.scar, summary: st.summary, ...(o.job === 'engine' ? { engineFault: true as const } : {}) };
   saveRun(st.run);
   record('run.ended', { runId: st.run.id, jobId: st.run.jobId, outcome, reason, summary: st.summary, run: st.run });
   emit('run.ended', { runId: st.run.id, outcome, reason });
@@ -1118,7 +1118,7 @@ export function parkedRuns(): Run[] {
  * down and its run dir removed (its log, diff and inspection kept).
  */
 function endParked(r: Run, outcome: Exclude<RunOutcome, null>, reason: string, how: 'reopen' | 'engine' | 'none'): Run {
-  const ended: Run = { ...r, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: false };
+  const ended: Run = { ...r, outcome, endedReason: reason, endedAt: iso(), stage: 'done', scar: false, ...(how === 'engine' ? { engineFault: true as const } : {}) };
   saveRun(ended);
   record('run.ended', { runId: r.id, jobId: r.jobId, outcome, reason, summary: ended.summary ?? null, run: ended });
   emit('run.ended', { runId: r.id, outcome, reason });
@@ -1384,7 +1384,7 @@ export async function failInterruptedRuns(opts: { reap?: (runRoot: string) => Pr
   const out: Run[] = [];
   for (const r of listRuns()) {
     if (r.outcome !== null || !LIVE_STAGES.includes(r.stage)) continue;
-    const ended: Run = { ...r, outcome: 'crashed', endedReason: INTERRUPTED_RUN, endedAt: new Date().toISOString(), stage: 'done' };
+    const ended: Run = { ...r, outcome: 'crashed', endedReason: INTERRUPTED_RUN, endedAt: new Date().toISOString(), stage: 'done', engineFault: true };
     saveRun(ended);
     record('run.ended', { runId: r.id, jobId: r.jobId, outcome: 'crashed', reason: INTERRUPTED_RUN, summary: r.summary ?? null, run: ended });
     emit('run.ended', { runId: r.id, outcome: 'crashed', reason: INTERRUPTED_RUN });

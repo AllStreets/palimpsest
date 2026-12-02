@@ -425,6 +425,13 @@ export interface Run {
   scar: boolean;
   unattended: boolean;
   /**
+   * The run ended as the engine's own failure (Dec 2): its job was settled
+   * `engine` (back on the board, counted toward a halt, no attempt spent).
+   * It never counts against the agent's record on the tier (bids.ts
+   * tierRecord). Absent on runs ended before Dec 2 and on the firm's failures.
+   */
+  engineFault?: true;
+  /**
    * The inspection parked for a reviewer (stage `awaiting-reviewer`): since when, why, the
    * checks already done (kept, never run again) and the change, so the review can be taken up
    * where it stopped. Kept on the run once the review has been taken up, for the record.

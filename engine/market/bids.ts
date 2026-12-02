@@ -70,7 +70,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 
-import { benched, BID_COOL_OFF, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, counterRecordOk, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck, smoothedPassRate } from '../../shared/market-rules.js';
+import { benched, BID_COOL_OFF, COUNTER_MIN_P, MAX_ATTEMPTS, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, counterRecordOk, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck, smoothedPassRate } from '../../shared/market-rules.js';
 import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -762,6 +762,31 @@ function shade(j: Job, b: Bid, p: number, cost: (b: Bid) => Cost): Shaded {
   };
 }
 
+/** Why a bid may not win the award (Dec 2): its agent's record on the tier, or its chance on the job's last attempt. */
+interface Barred {
+  kind: 'record' | 'chance';
+  reason: string;
+}
+
+/**
+ * Whether a bid may win the award at all (Dec 2). The counteroffer's record
+ * guard holds for every award: an agent with COUNTER_MIN_RUNS or more
+ * finished runs on the tier and a smoothed pass rate there under
+ * COUNTER_MIN_RECORD cannot win. And on a job with one attempt left
+ * (attempts at MAX_ATTEMPTS - 1), a bid needs a calibrated chance of at
+ * least COUNTER_MIN_P, since one more failure ends the job. Null when it may.
+ */
+export function winBar(j: Pick<Job, 'tier' | 'attempts'>, b: Pick<Bid, 'agentId' | 'calibrated'>, lastAttempt: boolean = j.attempts >= MAX_ATTEMPTS - 1): Barred | null {
+  const rec = tierRecord(b.agentId, j.tier);
+  if (!counterRecordOk(rec.merges, rec.runs)) {
+    return { kind: 'record', reason: `${rec.merges} of ${rec.runs} ${j.tier} runs merged, a smoothed pass rate of ${smoothedPassRate(rec.merges, rec.runs)}, under ${COUNTER_MIN_RECORD}` };
+  }
+  if (lastAttempt && b.calibrated < COUNTER_MIN_P) {
+    return { kind: 'chance', reason: `the job has one attempt left and a calibrated chance of ${b.calibrated} is under ${COUNTER_MIN_P}` };
+  }
+  return null;
+}
+
 /** One counteroffer the city made at the award (Dec 2), as `job.awarded` keeps it under `counteroffers`. */
 export interface Counteroffer {
   bidId: string;
@@ -789,9 +814,11 @@ export const PARDONS = ['toolless-review', 'local-refusal'] as const;
 /**
  * The agent's own finished runs on a tier and how many of them merged, for
  * the counteroffer's record guard: runs that are done with an outcome, on jobs
- * of that tier. A run still waiting on his merge is not finished. A run a
- * repair took back from the firm (PARDONS: a reviewer with no tools, or a
- * lone local refusal before the second opinion) is not counted against it.
+ * of that tier. A run still waiting on his merge is not finished. The
+ * engine's own failures are not counted (Dec 2): a run that crashed or was
+ * killed, or one whose job the engine settled as its fault (`engineFault`).
+ * Nor is a run a repair took back from the firm (PARDONS: a reviewer with no
+ * tools, or a lone local refusal before the second opinion).
  */
 export function tierRecord(agentId: string, tier: Tier): { runs: number; merges: number } {
   const pardons = PARDONS.map(() => '?').join(', ');
@@ -800,6 +827,7 @@ export function tierRecord(agentId: string, tier: Tier): { runs: number; merges:
       `SELECT COUNT(*) AS runs, COALESCE(SUM(CASE WHEN json_extract(r.json, '$.outcome') = 'merged' THEN 1 ELSE 0 END), 0) AS merges
        FROM runs r JOIN jobs j ON j.id = r.job_id
        WHERE json_extract(r.json, '$.agentId') = ? AND r.stage = 'done' AND json_extract(r.json, '$.outcome') IS NOT NULL AND json_extract(j.json, '$.tier') = ?
+         AND json_extract(r.json, '$.outcome') NOT IN ('crashed', 'killed') AND json_extract(r.json, '$.engineFault') IS NOT 1
          AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.kind = 'run.note' AND l.run_id = r.id AND json_extract(l.json, '$.repair') IN (${pardons}))`,
     )
     .get(agentId, tier, ...PARDONS) as { runs: number; merges: number };
@@ -815,11 +843,13 @@ export function tierRecord(agentId: string, tier: Tier): { runs: number; merges:
  * first that takes it wins at the agreed price; the stored bid keeps what it
  * asked. Every offer made, taken or declined, is returned for the ledger.
  */
-function counter(j: Job, bids: ReadonlyArray<{ bid: Bid; p: number }>, cost: (b: Bid) => Cost): { chosen: Bid | null; offers: Counteroffer[]; lines: string[] } {
+function counter(j: Job, bids: ReadonlyArray<{ bid: Bid; p: number }>, cost: (b: Bid) => Cost, barred: ReadonlyMap<string, Barred> = new Map()): { chosen: Bid | null; offers: Counteroffer[]; lines: string[] } {
   const order = [...bids].sort((x, y) => y.p - x.p || x.bid.price - y.bid.price || x.bid.at.localeCompare(y.bid.at) || x.bid.id.localeCompare(y.bid.id));
   const offers: Counteroffer[] = [];
   const lines: string[] = [];
   for (const { bid: b, p } of order) {
+    // A bid under even odds on the job's last attempt may not win (winBar): it is offered nothing.
+    if (barred.get(b.id)?.kind === 'chance') continue;
     // Whether an offer could be made at all, before its cost or the agent's record is read.
     const could = counterOffer(p, j.value, b.price, () => 0);
     // In order of chance: once one is under even odds, so is every bid after it.
@@ -883,15 +913,22 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
   const costOf = (b: Bid): Cost => costs.get(b.id) ?? (costs.set(b.id, expectedCost(cur, b)), costs.get(b.id)!);
   const phase2Shaded = bids.map((b) => shade(cur, b, b.calibrated, costOf));
   const phase2 = phase2Shaded.map((s) => s.bid).sort(better);
-  const plain = phase2.find((b) => b.ev > 0) ?? null;
+  // Who may not win at all (Dec 2, winBar): a poor record on the tier, or under even odds on the last attempt.
+  const lastAttempt = cur.attempts >= MAX_ATTEMPTS - 1;
+  const barred = new Map<string, Barred>();
+  for (const b of bids) {
+    const why = winBar(cur, b, lastAttempt);
+    if (why) barred.set(b.id, why);
+  }
+  const plain = phase2.find((b) => b.ev > 0 && !barred.has(b.id)) ?? null;
   // Decision 14: with a trusted appraiser and the school on, each bid's pass probability is the mean of its calibrated confidence and the appraisal.
   const school = weighed(cur, bids)?.map((w) => shade(cur, w.bid, w.p, costOf)) ?? null;
   const schoolRanked = school ? [...school].sort(betterWeighed) : null;
-  const schoolBest = schoolRanked ? (schoolRanked.find((w) => w.ev > 0)?.bid ?? null) : null;
+  const schoolBest = schoolRanked ? (schoolRanked.find((w) => w.ev > 0 && !barred.has(w.bid.id))?.bid ?? null) : null;
   // The counteroffer (Dec 2): no bid worth its price, even shaded, so the city offers the best chances a break-even price, on the same pass probability.
   // Phase 2's own counteroffer is worked out under the appraiser too, so `moved` compares like with like.
-  const plainCounter = plain ? null : counter(cur, phase2Shaded, costOf);
-  const schoolCounter = schoolRanked && !schoolBest ? counter(cur, schoolRanked, costOf) : null;
+  const plainCounter = plain ? null : counter(cur, phase2Shaded, costOf, barred);
+  const schoolCounter = schoolRanked && !schoolBest ? counter(cur, schoolRanked, costOf, barred) : null;
   const countered = schoolRanked ? schoolCounter : plainCounter;
   const plainChoice = plain ?? plainCounter?.chosen ?? null;
   const chosen = schoolRanked ? (schoolBest ?? schoolCounter?.chosen ?? null) : plainChoice;
@@ -911,6 +948,10 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
   const cs = chosen ? null : coolState(cur.id);
   const emptyRounds = cs ? cs.rounds + (budgetHeld ? 0 : 1) : 0;
   const wait = cs ? coolOffMs(budgetHeld ? cs.streak + 1 : emptyRounds) : 0;
+  const barredOut = bids.flatMap((b) => {
+    const w = barred.get(b.id);
+    return w ? [{ agentId: b.agentId, why: w.reason }] : [];
+  });
   const parts: string[] = [];
   if (chosen?.countered) {
     // The counteroffers first, declined ones included, then the choice at the price agreed.
@@ -937,6 +978,7 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
     parts.push(...(countered?.lines ?? []));
   }
   parts.push(...shadeLines);
+  if (barredOut.length) parts.push(`Could not win: ${barredOut.map((s) => `${nameOf(s.agentId)} (${s.why})`).join('; ')}.`);
   if (satOut.length) parts.push(`Sat out: ${satOut.map((s) => `${nameOf(s.agentId)} (${s.reason})`).join('; ')}.`);
   if (moved) parts.push(`The appraiser moved the award: without it, ${plainChoice ? describe(plainChoice) : 'no bid'} would have been chosen.`);
   const why = parts.join(' ');
@@ -945,7 +987,8 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
     jobId: cur.id,
     tier: cur.tier,
     considered: ranked,
-    satOut: satOut.map((s) => ({ agentId: s.agentId, reason: s.reason })),
+    // The bidders the award would not let win (winBar) follow those that sat the round out, each with why.
+    satOut: [...satOut.map((s) => ({ agentId: s.agentId, reason: s.reason })), ...barredOut.map((s) => ({ agentId: s.agentId, reason: `could not win: ${s.why}` }))],
     chosen,
     why,
     at: new Date(now).toISOString(),
