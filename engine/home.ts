@@ -9,6 +9,8 @@ export interface Paths {
   usage: string;
   logs: string;
   stop: string;
+  /** The drain file (Dec 2): while it is set no new run or audit starts, so a restart finds a quiet moment (engine/drain.ts). */
+  drain: string;
   dist: string;
   /** One directory per market run (worktree, logs, control files). */
   runs: string;
@@ -64,7 +66,7 @@ export function onRealDataHome(env: NodeJS.ProcessEnv = process.env): boolean {
 /**
  * Resolves every data path under the home, creating the directories that
  * hold files (mirrors, usage, logs, runs, reports, and the school with its
- * subdirectories). `db` and `stop` are file paths whose
+ * subdirectories). `db`, `stop` and `drain` are file paths whose
  * parent (the home itself) is created, but the files are not. `dist` is
  * the built UI's output directory, resolved from this module's own location
  * (not the data home), overridable with PALIMPSEST_DIST.
@@ -76,6 +78,7 @@ export function paths(): Paths {
   const logs = join(base, 'logs');
   const db = join(base, 'palimpsest.db');
   const stop = join(base, 'STOP');
+  const drain = join(base, 'DRAIN');
   const runs = join(base, 'runs');
   const reports = join(base, 'reports');
   const school = join(base, 'school');
@@ -90,7 +93,7 @@ export function paths(): Paths {
   const engineDir = dirname(fileURLToPath(import.meta.url));
   const dist = process.env.PALIMPSEST_DIST ?? join(engineDir, '..', 'dist');
 
-  return { db, mirrors, usage, logs, stop, dist, runs, reports, school };
+  return { db, mirrors, usage, logs, stop, drain, dist, runs, reports, school };
 }
 
 /**

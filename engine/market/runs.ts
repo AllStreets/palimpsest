@@ -63,6 +63,7 @@ import type {
   Tier,
 } from '../../shared/types.js';
 import { openDb } from '../db.js';
+import { draining } from '../drain.js';
 import { emit } from '../events.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { onRealDataHome, paths } from '../home.js';
@@ -1649,9 +1650,12 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
 
     // A change waiting for a reviewer is taken up before new runs take the slots; one whose wait ran out ends.
     await resumeParked(now, eligible);
-    await startRuns(now, eligible);
+    // While the engine drains for a restart (engine/drain.ts) no new run or audit starts: awarded jobs wait in
+    // the queue, and everything already under way (runs, parked reviews, PR polls, deploy watches) goes on.
+    const drained = draining(now);
+    if (!drained) await startRuns(now, eligible);
     // The README audits (Phase 3) start outside the market-on filter, so an on-demand audit on a market-off repo runs.
-    track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));
+    if (!drained) track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));
 
     for (const step of [config.pollPRs, config.watchDeploys, config.watchReverts, config.pollFixPRs]) {
       try {

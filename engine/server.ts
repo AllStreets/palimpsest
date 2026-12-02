@@ -6,6 +6,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import type { Repo, RepoChecks, RootStyle, Settings } from '../shared/types.js';
+import { clearDrain, draining, setDraining } from './drain.js';
 import type { Event } from './events.js';
 import { emit, subscribe } from './events.js';
 import { HttpError, readJsonBody, sendJson } from './http.js';
@@ -388,7 +389,7 @@ async function handleApi(
     if (await handleMarketApi(req, res, pathname, method, search, { keychain })) return;
 
     if (pathname === '/api/health' && method === 'GET') {
-      sendJson(res, 200, { ok: true, version: VERSION, stopped: existsSync(paths().stop) });
+      sendJson(res, 200, { ok: true, version: VERSION, stopped: existsSync(paths().stop), draining: draining() });
       return;
     }
 
@@ -397,6 +398,15 @@ async function handleApi(
       const on = (body as { on?: unknown } | null)?.on;
       if (typeof on !== 'boolean') throw new HttpError(400, { error: 'expected { on: boolean }' });
       sendJson(res, 200, { stopped: setStopped(on) });
+      return;
+    }
+
+    // The drain (engine/drain.ts): tools/restart-engine.sh sets it so no new run or audit starts while it waits.
+    if (pathname === '/api/drain' && method === 'POST') {
+      const body = await readJsonBody(req);
+      const on = (body as { on?: unknown } | null)?.on;
+      if (typeof on !== 'boolean') throw new HttpError(400, { error: 'expected { on: boolean }' });
+      sendJson(res, 200, { draining: setDraining(on) });
       return;
     }
 
@@ -630,6 +640,8 @@ function enterSampleMode(): () => void {
 export async function startServer(opts: StartServerOptions = {}): Promise<StartedServer> {
   const requestedPort = opts.port ?? enginePort();
   const claudeSettingsPath = opts.claudeSettingsPath;
+  // A fresh engine never starts drained: the restart the drain was set for has happened (or its script died).
+  clearDrain();
   const stopSample = isSampleHome() ? enterSampleMode() : () => {};
   const sseClients = new Set<ServerResponse>();
 

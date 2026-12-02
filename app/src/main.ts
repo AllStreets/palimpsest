@@ -902,7 +902,10 @@ async function main(): Promise<void> {
   const settings = createSettings(document.body, { listen, onDismiss: toCity, onStopped: setStopped, drawn: () => ({ quality: city.quality(), drop: droppedAt }), city: osCity });
   // The job board on the screens' shell (stage 4 Task 6): each job in flight pinned over its floor in the city.
   const jobBoard = createJobs(document.body, { listen, onDismiss: toCity, city: osCity });
-  void api.health().then((h) => setStopped(h.stopped), () => {});
+  void api.health().then((h) => {
+    setStopped(h.stopped);
+    runhead.setDraining(h.draining === true);
+  }, () => {});
 
   // ---------------------------------------------------------------- the inspector
   const inspector = createInspector(document.body, {
@@ -1523,7 +1526,10 @@ async function main(): Promise<void> {
         takeRepos(list);
         place();
       }, () => {});
-      void api.health().then((h) => setStopped(h.stopped), () => {});
+      void api.health().then((h) => {
+        setStopped(h.stopped);
+        runhead.setDraining(h.draining === true);
+      }, () => {});
       refresh();
       readBoard();
       readLive();
@@ -1546,6 +1552,7 @@ async function main(): Promise<void> {
       place();
     }
     if (e.type === 'engine.stopped' || e.type === 'engine.resumed') setStopped(e.type === 'engine.stopped');
+    if (e.type === 'engine.drain') runhead.setDraining((e.data as { draining?: boolean } | null)?.draining === true);
     if (BOARD_ON.has(e.type)) readBoard();
     if (e.type === 'site.changed') {
       const s = (e.data as { site?: SiteState } | null)?.site;

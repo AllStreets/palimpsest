@@ -13,6 +13,8 @@ export interface Runhead {
   setRoute(route: Route): void;
   setConnected(n: number): void;
   setStopped(stopped: boolean): void;
+  /** The drain (engine/drain.ts): no new run starts while a restart waits for a quiet moment. */
+  setDraining(draining: boolean): void;
   /** The city once it stands, for the palette's lock (stage 4 Task 10). */
   setCity(city: OsCity): void;
 }
@@ -68,6 +70,11 @@ export function createRunhead(parent: HTMLElement): Runhead {
   stopped.title = 'The kill switch is on. Open Settings to turn it off.';
   stopped.hidden = true;
   nav.append(stopped);
+  // Dressed as Stopped is, as a plain word: there is nothing to turn off by hand, it lifts with the restart.
+  const draining = el('span', 'runhead-stopped runhead-draining', 'Draining for a restart');
+  draining.title = 'No new run starts until the engine restarts. Runs under way go on.';
+  draining.hidden = true;
+  nav.append(draining);
   parent.append(nav);
   // No name plate shows half past an open sheet's edge (plate-guard.ts).
   guardPlates(parent.ownerDocument);
@@ -90,6 +97,9 @@ export function createRunhead(parent: HTMLElement): Runhead {
     },
     setStopped(on) {
       stopped.hidden = !on;
+    },
+    setDraining(on) {
+      draining.hidden = !on;
     },
     setCity: (city) => palette.setCity(city),
   };

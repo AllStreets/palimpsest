@@ -16,6 +16,7 @@ import { openDb } from '../engine/db.js';
 import { subscribe, type Event } from '../engine/events.js';
 import { realSpawner, setSpawner, type Spawned } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
+import { setDraining } from '../engine/drain.js';
 import { entries, record } from '../engine/ledger.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { acquire, claimLocalForSchool, noteSseClients, resetBudget, treasury } from '../engine/market/budget.js';
@@ -555,6 +556,65 @@ test('clearing the stop file resumes the next tick without a restart', async () 
   assert.equal(job(posted.id)?.status, 'bidding');
   assert.deepEqual(calls.polled, [FULL]);
   s.stop();
+  await s.idle();
+});
+
+test('while the engine drains for a restart jobs are bid on and awarded but no run starts, and clearing it starts the run', async () => {
+  makeRepo();
+  addAgent('a1', 'alpha', 'claude:sonnet');
+  useScript({ plan: (i) => ({ ...fakeDefaults.plan(i), price: 10, confidence: 0.8 }) });
+  const posted = postJob();
+  setDraining(true, clock);
+  const { deps: d, calls } = deps();
+  const s = createScheduler(d);
+  await s.tick();
+  assert.equal(job(posted.id)?.status, 'bidding', 'bidding goes on');
+  await s.idle();
+  await s.tick();
+  await s.idle();
+  assert.equal(job(posted.id)?.status, 'awarded', 'the award goes on');
+  assert.deepEqual(runsOf(posted.id), [], 'no run starts while draining');
+  assert.deepEqual(calls.polled, [FULL], 'the poll goes on');
+  clock += 10 * MIN;
+  await s.tick();
+  await s.idle();
+  assert.deepEqual(runsOf(posted.id), []);
+
+  setDraining(false, clock);
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(posted.id);
+  assert.ok(r, 'the run starts once the drain is cleared');
+  assert.equal(storedRun(r.id)?.stage, 'waiting');
+});
+
+test('a drain lets a run under way finish and ship, and lifts itself after 3 hours', async () => {
+  const held = heldWork();
+  useScript({ work: held.work });
+  makeRepo();
+  const { job: j } = awarded(FULL, addAgent('c1', 'alpha', 'claude:sonnet'));
+  const { deps: d, calls } = deps({ watchMs: 20 });
+  const s = createScheduler(d);
+  await s.tick();
+  await until(() => held.started.length === 1);
+  const runId = held.started[0].runId;
+  setDraining(true, clock);
+  const second = awarded(makeRepo('acme/two').fullName, addAgent('c2', 'beta', 'claude:sonnet')).job;
+  await s.tick();
+  assert.equal(storedRun(runId)?.outcome, null, 'the drain kills nothing');
+  held.release(runId);
+  await until(() => storedRun(runId)?.stage === 'waiting' && !liveRunIds().includes(runId));
+  assert.equal(calls.shipped.length, 1, 'the run under way shipped');
+  assert.equal(job(j.id)?.status, 'waiting');
+  await s.tick();
+  await s.idle();
+  assert.equal(job(second.id)?.status, 'awarded', 'the second job waits for the drain');
+
+  clock += 3 * HOUR;
+  await s.tick();
+  await until(() => held.started.length === 2);
+  assert.equal(existsSync(paths().drain), false, 'the drain lifted itself');
+  held.release(held.started[1].runId);
   await s.idle();
 });
 
@@ -1968,6 +2028,17 @@ test("the restart script's live count leaves out a change waiting for a reviewer
     // A run under way still counts.
     openDb().prepare('UPDATE runs SET json = json_set(json, \'$.stage\', \'working\') WHERE id = ?').run(r.id);
     assert.equal(count(sql!), 1);
+    // An audit in the queue survives a restart and never starts while the engine drains, so it never blocks one;
+    // an audit preparing, installing or reading would die in a restart, so it counts.
+    const audit = (id: string, status: string) =>
+      openDb().prepare('INSERT INTO audits (id, repo, status, started_at, json) VALUES (?, ?, ?, ?, ?)').run(id, FULL, status, new Date(clock).toISOString(), JSON.stringify({ id, repo: FULL, status }));
+    audit('au-waiting', 'waiting');
+    audit('au-done', 'done');
+    assert.equal(count(sql!), 1, 'a waiting audit and a finished one do not count');
+    for (const [i, st] of ['preparing', 'installing', 'reading'].entries()) {
+      audit(`au-${st}`, st);
+      assert.equal(count(sql!), 2 + i, `an audit ${st} counts`);
+    }
   } finally {
     letGo();
   }

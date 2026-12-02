@@ -120,6 +120,8 @@ export interface Health {
   ok: boolean;
   version: string;
   stopped: boolean;
+  /** True while the engine drains for a restart (no new run starts). */
+  draining?: boolean;
 }
 
 export interface UsageState {
@@ -150,6 +152,8 @@ const EVENT_TYPES = [
   'repo.disconnected',
   'engine.stopped',
   'engine.resumed',
+  // Dec 2: the drain for a restart set, cleared or lifted by its own time.
+  'engine.drain',
   // The market (Task 20): everything the engine emits about jobs, runs, floors, firms and the city.
   'job.posted',
   'job.proposed',
