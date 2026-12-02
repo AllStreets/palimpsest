@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 import type { Floor } from '../../../shared/types.js';
 import { marketKey } from '../ui/inspector.js';
+import { CAMPUS_HALF } from './campus/site.js';
 
 /** A district's or a firm's quarter's name plate: what it says, where it stands, what clicking it does. */
 export interface Plate {
@@ -129,6 +130,35 @@ export interface Plates {
   /** Repositions every plate for the current camera. Call once per frame, after the camera moves. */
   update(): void;
   dispose(): void;
+}
+
+/** The campus's plate stands on the street this far past its wall, and this far to the side of its stair well's axis, clear of the steps. */
+const CAMPUS_PLATE_OUT = 4;
+const CAMPUS_PLATE_SIDE = 12;
+
+/**
+ * The school's plate on its campus (Dec 1): a hairline on the street at the
+ * foot of the campus's front, beside the stair well that leads up to the
+ * gate, named "School" with the school's own figures under it. Its foot is
+ * worked out once here; the plate only copies it each frame.
+ */
+export function campusPlate(campus: { origin: { x: number; z: number }; anchors: { gate: { x: number; z: number } } }, sub: string, onActivate?: () => void): Plate {
+  const o = campus.origin;
+  let dx = campus.anchors.gate.x - o.x;
+  let dz = campus.anchors.gate.z - o.z;
+  const len = Math.hypot(dx, dz) || 1;
+  dx /= len;
+  dz /= len;
+  const out = CAMPUS_HALF + CAMPUS_PLATE_OUT;
+  const foot = new THREE.Vector3(o.x + dx * out + dz * CAMPUS_PLATE_SIDE, 0.5, o.z + dz * out - dx * CAMPUS_PLATE_SIDE);
+  return {
+    key: 'campus',
+    origin: { x: o.x, z: o.z },
+    name: 'School',
+    sub,
+    at: (v) => v.copy(foot),
+    ...(onActivate ? { onActivate } : {}),
+  };
 }
 
 /** Plates stand this far out from the district's centre, on the side facing the eye, at street level. */

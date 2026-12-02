@@ -12,7 +12,7 @@ import { setClusterCulling } from './city/batch';
 import { homeKey } from './city/camera';
 import { api } from './api';
 import { coalesced } from './coalesce';
-import { bandKey, type Plate } from './city/labels';
+import { bandKey, campusPlate, type Plate } from './city/labels';
 import { dropText } from './city/governor';
 import { boardLabel, type BoardJob, type BoardSlot, JOBS_ROUTE, makeExchange } from './city/exchange';
 import { EMPTY_LIFE, foldLifeEvent, lifeAfter, lifeVoyage, type CampusLifeView, type LifeState } from './city/campus/life';
@@ -55,6 +55,7 @@ import { createFirmPage } from './ui/firm';
 import { createFirms } from './ui/firms';
 import { createTreasury } from './ui/treasury';
 import { createSchool, type SchoolRoute } from './ui/school';
+import { campusPlateLine } from './ui/school-words';
 import { createInspectionPage } from './ui/inspection';
 import { createJobPage } from './ui/job';
 import { createJobs } from './ui/jobs';
@@ -764,6 +765,7 @@ async function main(): Promise<void> {
       heldLife = s;
       city.setLife(heldLife ?? life);
       showCampusInspector();
+      setPlates();
     },
     campusLife: () => city.campusLife(),
     inspectCampus: () => inspectCampus(),
@@ -1032,6 +1034,8 @@ async function main(): Promise<void> {
     api.campus().then(
       (c) => {
         city.setCampus(c.origin);
+        // The campus stands: its plate with it.
+        setPlates();
         // The voyage sailing when the page opened (events before it are not replayed): the library lights by it.
         const v = c.voyage ?? null;
         const next: LifeState = v && (v.status === 'sailing' || v.status === 'paused') ? { ...life, voyage: lifeVoyage(v, c.voyageRepo ?? null, life.voyage?.id === v.id ? life.voyage : null) } : life.voyage && !v ? { ...life, voyage: null } : life;
@@ -1172,6 +1176,8 @@ async function main(): Promise<void> {
     life = next;
     if (!heldLife) city.setLife(life);
     showCampusInspector();
+    // The campus's plate says the school's figures: a net trained or trusted, or a graduate, changes its line.
+    setPlates();
   };
   const foldLife = (e: EngineEvent): void => setLife(foldLifeEvent(life, e));
   /**
@@ -1349,6 +1355,17 @@ async function main(): Promise<void> {
     city.whenBuilt(() => shown(occ));
   }
 
+  /** The districts', sites', quarters' and exchange's plates as last shown; the campus's is added to them by setPlates. */
+  let standingPlates: Plate[] = [];
+  /**
+   * Sets the city's plates: the standing ones, and the school's on its campus once the campus stands, its second
+   * line from the school's own figures (the nets trained and trusted, the graduates), so it follows them as they change.
+   */
+  function setPlates(): void {
+    const c = city.campus();
+    city.setPlates(c ? [...standingPlates, campusPlate(c, campusPlateLine(heldLife ?? life), () => openSchool('#/school'))] : standingPlates);
+  }
+
   /** The plates, the inspector and the district list for the occupancy now drawn. */
   function shown(occ: ReturnType<typeof occupancy>): void {
     districts = occ.districts;
@@ -1397,7 +1414,8 @@ async function main(): Promise<void> {
       sub: posted.length === 0 ? 'No jobs posted' : `${plural(posted.length, 'job')} posted, ${taking} taking bids`,
       onActivate: openJobs,
     });
-    city.setPlates(plates);
+    standingPlates = plates;
+    setPlates();
 
     const open = inspector.repo ? byRepo(inspector.repo) : undefined;
     if (inspector.repo && !open) inspector.close();

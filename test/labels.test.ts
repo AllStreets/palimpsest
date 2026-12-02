@@ -231,3 +231,50 @@ test('the plates use the shared projection', () => {
     g.document = had;
   }
 });
+
+// ---------------------------------------------------------------- the school's plate on its campus (Dec 1)
+
+import { createCampus } from '../app/src/city/campus/index.js';
+import { EMPTY_LIFE, lifeFromSchool } from '../app/src/city/campus/life.js';
+import { CAMPUS_HALF } from '../app/src/city/campus/site.js';
+import { campusPlateLine } from '../app/src/ui/school-words.js';
+import { DISTRICT_PITCH, districtOrigin } from '../shared/district-layout.js';
+
+test("the school's plate says its live figures: nets trained, how many trusted, and its graduates", () => {
+  assert.equal(campusPlateLine(EMPTY_LIFE), 'No net trained yet');
+  const net = (name: string, trusted: boolean[]) => ({ net: name, history: trusted.map((t, i) => ({ version: i + 1, trusted: t, at: '2026-11-30T10:00:00Z' })) });
+  const grad = (id: string) => ({ id, model: 'qwen-lora', base: 'qwen', agentId: null, at: '2026-11-30T10:00:00Z', vsBase: { diff: 0.1, lo: 0.02, hi: 0.18 }, examples: 40 });
+  // Each net's newest version counts once; a net trusted at v1 but not at v2 is trained, not trusted.
+  const life = lifeFromSchool(EMPTY_LIFE, { nets: [net('router', [true]), net('triage', [false]), net('taste', [true, true]), net('master', [true, false])], graduates: [grad('g1'), grad('g2')] });
+  assert.equal(campusPlateLine(life), '4 nets trained, 2 trusted, 2 graduates');
+  assert.equal(campusPlateLine({ nets: [{ trusted: false }], graduates: [] }), '1 net trained');
+  assert.equal(campusPlateLine({ nets: [], graduates: [grad('g1')] }), 'No net trained yet, 1 graduate');
+  for (const s of [campusPlateLine(life), campusPlateLine(EMPTY_LIFE)]) assert.ok(!/—|--/.test(s), 'plain words');
+});
+
+test("the campus's plate is named School and stands on the street before its gate, beside the steps", () => {
+  const origin = districtOrigin(5);
+  const campus = createCampus({ quality: 'medium', materials: new Proxy({} as never, { get: () => new THREE.MeshStandardMaterial() }), masonry: new THREE.MeshStandardMaterial({ vertexColors: true }) });
+  campus.set(origin);
+  const anchors = campus.anchors();
+  let opened = 0;
+  const plate = labels.campusPlate({ origin, anchors }, '3 nets trained, 1 trusted', () => opened++);
+  assert.equal(plate.key, 'campus');
+  assert.equal(plate.name, 'School');
+  assert.equal(plate.sub, '3 nets trained, 1 trusted');
+  plate.onActivate?.();
+  assert.equal(opened, 1, 'a click opens the school');
+  assert.ok(plate.at, 'the plate stands at its own point, not round the campus centre (which is inside its walls)');
+  const foot = plate.at!(new THREE.Vector3());
+  const again = plate.at!(new THREE.Vector3(9, 9, 9));
+  assert.ok(foot.equals(again), 'the same foot every frame');
+  // Outside the campus's wall on the gate's side, within its own block, at the street.
+  const dx = anchors.gate.x - origin.x;
+  const dz = anchors.gate.z - origin.z;
+  const len = Math.hypot(dx, dz);
+  const along = ((foot.x - origin.x) * dx + (foot.z - origin.z) * dz) / len;
+  const across = Math.abs(((foot.x - origin.x) * dz - (foot.z - origin.z) * dx) / len);
+  assert.ok(along > CAMPUS_HALF && along < DISTRICT_PITCH / 2, `past the wall toward the city, inside the block (${along.toFixed(1)} m out)`);
+  assert.ok(across > 7.5 && across < 20, `beside the stair well, not on its steps (${across.toFixed(1)} m to the side)`);
+  assert.ok(foot.y > 0 && foot.y < 1, 'at the street');
+});

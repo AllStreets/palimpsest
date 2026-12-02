@@ -4264,6 +4264,7 @@ async function plateChecks(page: Page): Promise<void> {
   const cx = city.reduce((a, d) => a + d.origin.x, 0) / city.length;
   const cz = city.reduce((a, d) => a + d.origin.z, 0) / city.length;
   const home = await debug(page, (d) => d.limits().home);
+  const campus = (await debug(page, (d) => d.campus())) !== null;
   for (const [name, eye, target] of [
     ['overview', [cx + BEARING.x * 900, 300, cz + BEARING.z * 900], [cx, 70, cz]],
     ['home', home.eye, home.target],
@@ -4320,7 +4321,24 @@ async function plateChecks(page: Page): Promise<void> {
     check(plates.length >= 3 && worstName >= PLATE_CONTRAST, `at ${name} every shown tower plate's name stands at least ${PLATE_CONTRAST}:1 against the bright tenth of the city behind it (${plates.length} plates, the least ${worstName.toFixed(2)})`);
     check(plates.length >= 3 && worstSub >= PLATE_CONTRAST, `at ${name} every shown tower plate's second line stands at least ${PLATE_CONTRAST}:1 against the bright tenth of the city behind it (the least ${worstSub.toFixed(2)})`);
     check(plates.length >= 3 && whole, `at ${name} every shown tower plate's name is whole on screen`);
+    // The school's campus has its plate too (Dec 1), counted in the contrast above whenever it shows.
+    if (campus) console.log(`info  the school's plate at ${name}: ${plates.some((p) => p.name.text === 'School') ? 'shown' : 'not shown from here'}`);
   }
+  if (!campus) return;
+  // The campus's plate: named School, its second line the school's own figures, and a click on it opens the school.
+  const school = (await page.evaluate(`(() => {
+    const p = [...document.querySelectorAll('.plates .plate')].find((e) => e.querySelector('.plate-name')?.textContent === 'School');
+    return p ? { sub: p.querySelector('.plate-sub')?.textContent ?? '', label: p.getAttribute('aria-label') ?? '', disabled: p.disabled } : null;
+  })()`)) as { sub: string; label: string; disabled: boolean } | null;
+  check(!!school && /^(No net trained yet|\d+ nets? trained(, \d+ trusted)?)(, \d+ graduates?)?$/.test(school.sub), `the campus has its plate, School, with the school's figures under it (${school ? school.sub : 'none'})`);
+  if (!school) return;
+  check(!school.disabled, 'the school plate can be clicked');
+  await page.evaluate(`[...document.querySelectorAll('.plates .plate')].find((e) => e.querySelector('.plate-name')?.textContent === 'School').click()`);
+  check((await debug(page, (x) => x.opened)) === '#/school', `the school plate opens the school (${await debug(page, (x) => x.opened)})`);
+  await page.evaluate(() => {
+    location.hash = '#/';
+  });
+  await page.waitForTimeout(600);
 }
 
 async function hazeChecks(page: Page): Promise<void> {

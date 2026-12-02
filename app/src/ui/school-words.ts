@@ -141,6 +141,19 @@ export function netLine(card: NetCard): string {
   }
 }
 
+/**
+ * The campus's plate in the city, its second line: the nets the school has
+ * trained and how many of them are trusted, and its graduates ("4 nets
+ * trained, 2 trusted, 1 graduate"); "No net trained yet" before any.
+ */
+export function campusPlateLine(life: { nets: ReadonlyArray<{ trusted: boolean }>; graduates: ReadonlyArray<unknown> }): string {
+  const trained = life.nets.length;
+  const trusted = life.nets.filter((n) => n.trusted).length;
+  const graduates = life.graduates.length;
+  const nets = trained === 0 ? 'No net trained yet' : `${plural(trained, 'net')} trained${trusted ? `, ${trusted} trusted` : ''}`;
+  return graduates ? `${nets}, ${plural(graduates, 'graduate')}` : nets;
+}
+
 // ---------------------------------------------------------------- the gate
 
 /** A window's edge as Settings stores it, "01:00", "23:30": already the app's clock (time-words.ts). */
