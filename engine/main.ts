@@ -9,6 +9,7 @@ import { inspect } from './guild/inspect.js';
 import { installDeps } from './market/install.js';
 import { backfillMilestones, installMilestones } from './market/milestones.js';
 import { pollPRs, ship, watchReverts } from './market/ship.js';
+import { pollFixPRs } from './fix-prs.js';
 import { watchDeploys } from './market/deploy-watch.js';
 import { bankruptcyTick, dailyTick, DAY_MS, HOUR_MS, installTreasury } from './market/treasury.js';
 import { backfillReports, ensureDailyReport, latestReportDay } from './market/report.js';
@@ -125,6 +126,8 @@ async function main(): Promise<void> {
     ship,
     // Task 16: every waiting PR every five minutes, every repo with lit floors every thirty for a revert.
     pollPRs,
+    // Dec 1: his maintenance fix PRs (fix/palimpsest-*) for the Brief, one read per repo every 10 minutes at most.
+    pollFixPRs,
     watchReverts,
     // Dec 1: a city merge's production deploy, read from GitHub's deployment statuses for 20 minutes after it.
     watchDeploys,

@@ -218,6 +218,21 @@ test('the brief lends only what still waits: a row he settled or a PR he merged 
   assert.equal(src.stale('merge.detected'), true, 'a merge seen reads the brief again');
 });
 
+test('the brief lends his open maintenance fix PRs too, and drops one merged or closed', async () => {
+  const at = '2026-12-01T09:14:00Z';
+  const waiting = [
+    { id: 'fixpr:AllStreets/crucible#4', title: 'Revert the pinning rule', kind: 'fix', repo: 'AllStreets/crucible', acted: null },
+    { id: 'fixpr:AllStreets/SMADP#37', title: 'Merged fix', kind: 'fix', repo: 'AllStreets/SMADP', acted: null, merged: { pr: 37, at } },
+    { id: 'fixpr:AllStreets/AUSPEX#10', title: 'Closed fix', kind: 'fix', repo: 'AllStreets/AUSPEX', acted: null, closed: { pr: 10, at } },
+  ];
+  const { api, ways } = world({ brief: { sections: { waiting, overnight: [], recommendations: [], city: [] } } });
+  const src = paletteSources(api, ways).find((s) => s.kind === 'brief')!;
+  const list = await src.read();
+  assert.deepEqual(list.map((e) => [e.name, e.state]), [['Revert the pinning rule', 'Waiting in the brief']]);
+  assert.ok(list[0].keys?.includes('crucible'));
+  assert.equal(src.stale('brief.fixprs'), true, 'a fresh read of the fix PRs reads the brief again');
+});
+
 test('readAll reads every source at once and a source that fails leaves the others standing', async () => {
   const data = { repos: [repo('acme/harbor-ledger')], firms: [firm('f1', 'Lodestar')] };
   const { api, ways } = world(data);

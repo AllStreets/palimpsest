@@ -575,6 +575,9 @@ function itemFacts(id: string, jobs: Map<string, Job>, runs: Map<string, Run>, e
 
 const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
+/** A brief item for a fix PR his maintenance sessions opened (engine/fix-prs.ts): never school data. */
+const isFixItem = (itemId: string): boolean => itemId.startsWith('fixpr:');
+
 /** Each day's first `brief.opened`, oldest first. */
 function briefDays(): Array<{ day: string; at: string; items: string[] }> {
   const seen = new Set<string>();
@@ -656,7 +659,8 @@ function triageRows(now: number, teach: DistilPredict | null): Row[] {
     for (; next < acceptDays.length && acceptDays[next] < b.day; next++) {
       for (const itemId of acceptsByDay.get(acceptDays[next]) ?? []) pastRepos.push(facts(itemId).repo);
     }
-    b.items.forEach((itemId, position) => {
+    // A maintenance fix PR (fixpr:) is no decision of the city's to learn from: left out, and out of the positions too.
+    b.items.filter((itemId) => !isFixItem(itemId)).forEach((itemId, position) => {
       const f = facts(itemId);
       const acted = actedOn.has(`${b.day}\n${itemId}`);
       const at = ms(f.at);

@@ -36,6 +36,7 @@ import { repoAcceptShare } from './school/datasets.js';
 import { agreement, predict } from './school/decisions.js';
 import { getSettings, patchSettings } from './settings.js';
 import { LOOKS } from '../shared/brief-actions.js';
+import { fixPRsNow } from './fix-prs.js';
 import { briefHandled, FINISHING } from '../shared/brief-rules.js';
 
 const DAY_MS = 24 * 3_600_000;
@@ -113,6 +114,8 @@ interface Draft {
   figures?: BriefFigures | null;
   /** A city PR he merged on GitHub (BriefItem.merged). */
   merged?: { pr: number; at: string };
+  /** A fix PR closed on GitHub without a merge (BriefItem.closed). */
+  closed?: { pr: number; at: string };
 }
 
 function toItem(d: Draft): BriefItem {
@@ -129,6 +132,7 @@ function toItem(d: Draft): BriefItem {
     acted: null,
     figures: d.figures ?? null,
     ...(d.merged ? { merged: d.merged } : {}),
+    ...(d.closed ? { closed: d.closed } : {}),
   };
 }
 
@@ -365,6 +369,31 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
       merged: { pr: d.pr, at },
     });
   }
+  // Dec 1: the fix PRs his maintenance sessions opened outside the market (fix-prs.ts reads them), open ones waiting
+  // on him and the ones merged or closed in this window under Handled today. No firm's work: no job, no run, no firm.
+  for (const p of fixPRsNow()) {
+    const done = p.state === 'MERGED' ? p.mergedAt : p.state === 'CLOSED' ? p.closedAt : null;
+    if (p.state !== 'OPEN' && (!done || Date.parse(done) < Date.parse(since))) continue;
+    const url = /^https:\/\/github\.com\//.test(p.url) ? redact(p.url) : null;
+    drafts.push({
+      id: `fixpr:${p.repo}#${p.number}`,
+      kind: 'fix',
+      repo: p.repo,
+      title: p.title || `Fix PR #${p.number}`,
+      text:
+        p.state === 'MERGED'
+          ? `You merged fix PR #${p.number}, opened by a maintenance session outside the market.`
+          : p.state === 'CLOSED'
+            ? `Fix PR #${p.number}, opened by a maintenance session outside the market, was closed without a merge.`
+            : `Fix PR #${p.number} waits for your review. A maintenance session opened it outside the market; the city never merges it.`,
+      at: p.createdAt,
+      refs: url ? { prUrl: url } : {},
+      actions: [...(url ? (['open-pr', 'diff'] as const) : [])],
+      figures: { kind: 'pr', pr: p.number },
+      ...(p.state === 'MERGED' && done ? { merged: { pr: p.number, at: done } } : {}),
+      ...(p.state === 'CLOSED' && done ? { closed: { pr: p.number, at: done } } : {}),
+    });
+  }
   // Proposals waiting now, and the ones he already answered in this window (they keep their line, with his answer on it).
   // Only an answer counts: a look (Why, Diff, ...) at an item he already answered must not carry it into every later window.
   const answered = new Set(
@@ -553,6 +582,8 @@ const SECTION: Record<BriefItemKind, keyof Brief['sections']> = {
   autonomy: 'waiting',
   acted: 'overnight',
   graduate: 'city',
+  // Dec 1: a maintenance fix PR waits on him like the city's own.
+  fix: 'waiting',
 };
 
 /** The stored report data of each day, newest written last. */
@@ -667,7 +698,8 @@ const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 function triage(sections: Brief['sections'], now: number): void {
   try {
     if (!getSettings().school.enabled) return;
-    const all = [...sections.waiting, ...sections.overnight, ...sections.recommendations, ...sections.city];
+    // A maintenance fix PR is never put to a net, nor counted in the positions it reads (school/datasets.ts leaves it out too).
+    const all = [...sections.waiting, ...sections.overnight, ...sections.recommendations, ...sections.city].filter((it) => it.kind !== 'fix');
     const position = new Map(all.map((it, i) => [it.id, i]));
     const d = new Date(now);
     const day = localDay(now);

@@ -382,3 +382,26 @@ test('every string brief-words exports keeps his voice: no em dash, no "--", no 
   const words = exportedStrings(voiceOf);
   assertVoice(words, 'brief-words');
 });
+
+test("a maintenance fix PR reads as a fix, never as a firm's work or a review", () => {
+  const at = new Date(2026, 11, 1, 14, 49).toISOString();
+  const open = item({ id: 'fixpr:AllStreets/crucible#4', kind: 'fix', repo: 'AllStreets/crucible', title: 'Revert the pinning rule', text: 'Fix PR #4 waits for your review. A maintenance session opened it outside the market; the city never merges it.', refs: { prUrl: 'https://github.com/AllStreets/crucible/pull/4' }, actions: ['open-pr', 'diff'], ...figs({ kind: 'pr', pr: 4 }) });
+  assert.deepEqual(itemReadouts(open, names), [{ v: '#4', k: 'PR' }, { v: 'Fix', tone: 'warn' }]);
+  assert.ok(itemReadouts(open, names).every((r) => r.v !== 'review'), 'no review readout');
+  assert.equal(toneOf('fix'), 'warn');
+  assert.equal(actedLine(open), '');
+  assert.equal(briefMeta(open, Date.parse(at)).where, 'crucible');
+  assert.equal(itemSentence(open, names), open.text);
+  const merged = { ...open, merged: { pr: 4, at } };
+  assert.deepEqual(itemReadouts(merged, names), [{ v: '#4', k: 'PR' }, { v: 'Fix', tone: 'quiet' }, { v: 'merged', tone: 'ok' }]);
+  assert.equal(actedLine(merged), 'Merged by you, PR #4 14:49');
+  const closed = { ...open, closed: { pr: 4, at } };
+  assert.deepEqual(itemReadouts(closed, names), [{ v: '#4', k: 'PR' }, { v: 'Fix', tone: 'quiet' }, { v: 'closed', tone: 'quiet' }]);
+  assert.equal(actedLine(closed), 'Closed, PR #4 14:49');
+  // A stray firm id never puts a firm's name on a fix row.
+  const stray = { ...open, refs: { ...open.refs, firmId: 'quickset' } };
+  assert.ok(itemReadouts(stray, names).every((r) => r.v !== 'Quickset'));
+  assert.equal(voiceOf.FIX_LABEL, 'Fix');
+  assert.equal(voiceOf.FIX_TAG, 'Maintenance fix');
+  assertVoice([actedLine(merged), actedLine(closed), voiceOf.FIX_TAG, open.text], 'fix rows');
+});

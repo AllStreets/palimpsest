@@ -568,6 +568,68 @@ export async function prState(fullName: string, number: number): Promise<PRState
   };
 }
 
+/** The head branch prefix of the fix PRs his maintenance sessions open outside the market. */
+export const FIX_HEAD_PREFIX = 'fix/palimpsest-';
+
+/** A fix PR a maintenance session opened (head `fix/palimpsest-*`): read only, never acted on by the city. */
+export interface FixPR {
+  number: number;
+  /** Untrusted: whoever opened the PR wrote it. */
+  title: string;
+  url: string;
+  headRefName: string;
+  state: 'OPEN' | 'MERGED' | 'CLOSED';
+  createdAt: string;
+  mergedAt: string | null;
+  closedAt: string | null;
+}
+
+/**
+ * The repo's fix PRs from maintenance sessions, newest first: one `gh pr list`
+ * over every state, so the same call that finds an open one also sees it
+ * merged or closed. GitHub's `head:` search matches the prefix; the head is
+ * checked here again, so nothing else slips in.
+ */
+export async function fixPRs(fullName: string): Promise<FixPR[]> {
+  checkName(fullName);
+  const result = await runGh([
+    'pr',
+    'list',
+    '-R',
+    fullName,
+    '--state',
+    'all',
+    '--search',
+    `head:${FIX_HEAD_PREFIX}`,
+    '--limit',
+    '50',
+    '--json',
+    'number,title,url,headRefName,state,createdAt,mergedAt,closedAt',
+  ]);
+  const rows = JSON.parse(result.stdout || '[]') as Array<Partial<Record<keyof FixPR, unknown>>>;
+  // Every time as the ledger writes one (2026-12-01T14:49:00.000Z), so the Brief compares and sorts them as text.
+  const time = (v: unknown): string | null => (typeof v === 'string' && v && Number.isFinite(Date.parse(v)) ? new Date(Date.parse(v)).toISOString() : null);
+  const out: FixPR[] = [];
+  for (const r of Array.isArray(rows) ? rows : []) {
+    if (typeof r.headRefName !== 'string' || !r.headRefName.startsWith(FIX_HEAD_PREFIX)) continue;
+    if (typeof r.number !== 'number' || !Number.isInteger(r.number) || r.number <= 0) continue;
+    const createdAt = time(r.createdAt);
+    if (!createdAt) continue;
+    const mergedAt = time(r.mergedAt);
+    out.push({
+      number: r.number,
+      title: typeof r.title === 'string' ? r.title : '',
+      url: typeof r.url === 'string' ? r.url : '',
+      headRefName: r.headRefName,
+      state: r.state === 'MERGED' || mergedAt ? 'MERGED' : r.state === 'CLOSED' ? 'CLOSED' : 'OPEN',
+      createdAt,
+      mergedAt,
+      closedAt: time(r.closedAt),
+    });
+  }
+  return out;
+}
+
 /** The numbers of open pull requests whose head is the city's branch `head`. */
 export async function openPRsFrom(fullName: string, head: string): Promise<number[]> {
   checkName(fullName);

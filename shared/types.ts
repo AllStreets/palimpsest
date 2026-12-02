@@ -685,7 +685,8 @@ export interface Audit {
 /** An audit as the API sends it: the page inline, its proposals as jobs, no path of this Mac. */
 export type AuditView = Omit<Audit, 'markdownPath'> & { markdown: string | null; proposals: Job[] };
 
-export type BriefItemKind = 'merged' | 'failed' | 'pr' | 'proposal' | 'halt' | 'revert' | 'note' | 'audit' | 'audit-due' | 'usage' | 'stale' | 'milestone' | 'tour' | 'autonomy' | 'graduate' | 'acted';
+/** `fix`: a fix PR his maintenance sessions opened outside the market (head `fix/palimpsest-*`), no firm's work. */
+export type BriefItemKind = 'merged' | 'failed' | 'pr' | 'proposal' | 'halt' | 'revert' | 'note' | 'audit' | 'audit-due' | 'usage' | 'stale' | 'milestone' | 'tour' | 'autonomy' | 'graduate' | 'acted' | 'fix';
 export type BriefAction = 'accept' | 'tier' | 'dismiss' | 'why' | 'diff' | 'fly' | 'retry' | 'resume' | 'open-pr' | 'cap' | 'audit' | 'tour' | 'grant' | 'decline' | 'revoke';
 
 /**
@@ -726,6 +727,8 @@ export interface BriefItem {
   acted: { action: BriefAction; at: string } | null;
   /** A city PR he merged on GitHub, once the engine has seen the merge: the row leaves Waiting on you for Handled today. */
   merged?: { pr: number; at: string };
+  /** A fix PR closed on GitHub without a merge: the row leaves Waiting on you for Handled today. */
+  closed?: { pr: number; at: string };
   /** Phase 4: a quiet line from a trusted triage net, such as the tier it would suggest; the tier itself stays his. */
   suggestion?: string;
   /** The item's numbers as fields; null for a kind with none. */
