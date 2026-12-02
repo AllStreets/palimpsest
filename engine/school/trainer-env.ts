@@ -40,8 +40,20 @@ export function trainerOverride(): { given: string; ok: boolean } | null {
   return { given, ok: runnable(given) };
 }
 
+/**
+ * Where the venv is looked for when no folder is named: the trainer folder,
+ * or what a test set with setVenvRoot, so a checkout where `npm run
+ * trainer:setup` ran (his own) never gives a test a real Python.
+ */
+let venvRoot: string | null = null;
+
+/** Looks for the venv under `dir` instead of TRAINER_DIR (tests); null puts it back. */
+export function setVenvRoot(dir: string | null): void {
+  venvRoot = dir;
+}
+
 /** `trainer/.venv/bin/python`, which only `npm run trainer:setup` makes, when it is there. */
-export function venvPython(trainerDir: string = TRAINER_DIR): string | null {
+export function venvPython(trainerDir: string = venvRoot ?? TRAINER_DIR): string | null {
   const own = join(trainerDir, '.venv', 'bin', 'python');
   return existsSync(own) && runnable(own) ? own : null;
 }
@@ -51,7 +63,7 @@ export function venvPython(trainerDir: string = TRAINER_DIR): string | null {
  * absolute path to an executable file (a wrong override is never quietly
  * replaced by the venv), else the venv's Python, else null.
  */
-export function trainerPython(trainerDir: string = TRAINER_DIR): string | null {
+export function trainerPython(trainerDir: string = venvRoot ?? TRAINER_DIR): string | null {
   const o = trainerOverride();
   if (o) return o.ok ? o.given : null;
   return venvPython(trainerDir);

@@ -17,7 +17,7 @@ import { paths } from '../engine/home.js';
 import { entries, record } from '../engine/ledger.js';
 import { verifyReplay } from '../engine/market/replay.js';
 import { trainerProfile } from '../engine/market/sandbox.js';
-import { TRAINER_DIR } from '../engine/school/trainer-env.js';
+import { setVenvRoot, TRAINER_DIR, trainerPython } from '../engine/school/trainer-env.js';
 import { ENGINE_STOPPED_REASON, failInterruptedTrains, liveTrains, pauseAll, setGate, setKill, startTrain, type StartTrain } from '../engine/school/trainer.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { localCredits } from '../shared/credits.js';
@@ -125,6 +125,9 @@ beforeEach(() => {
   setUp('school-trainer');
   saved = Object.fromEntries(['PALIMPSEST_PYTHON', ...KEYS].map((k) => [k, process.env[k]]));
   process.env.PALIMPSEST_PYTHON = fakePython();
+  // Never the checkout's own trainer/.venv: on his Mac `npm run trainer:setup` made one, and a real Python
+  // there sent the no-Python test on to spawn and wait for ever, cancelling every test after it.
+  setVenvRoot(join(tempDir, 'no-trainer'));
   spawned = [];
   gate = ok();
   gateCalls = [];
@@ -137,6 +140,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  setVenvRoot(null);
   await pauseAll('the test ended');
   for (const f of spawned) f.end(null, 'SIGKILL');
   await flush();
@@ -195,6 +199,7 @@ test('a train starts only when the gate holds', async (t) => {
 
 test('a train without a trainer Python fails before anything starts', async () => {
   delete process.env.PALIMPSEST_PYTHON;
+  assert.equal(trainerPython(), null, "the checkout's own venv is not looked at");
   const r = await startTrain(input());
   assert.equal(r.status, 'failed');
   assert.equal(r.reason, 'The trainer is not set up on this Mac');
