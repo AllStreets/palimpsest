@@ -39,7 +39,7 @@ import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import { claudeCredits, DEFAULT_TOKENS_PER_PCT, weightedTokens } from '../../shared/credits.js';
-import type { RunProgress, UsageReading } from '../../shared/types.js';
+import type { CheckResult, RunProgress, UsageReading } from '../../shared/types.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { home as dataHomeDir, paths } from '../home.js';
 import { recordSessionReading, storedCalibration } from '../usage.js';
@@ -676,7 +676,7 @@ export const NAMES_STEP_READ =
  * refused on "I could not verify" alone (Dec 1).
  */
 export const ENGINE_RAN =
-  'The engine already ran the repository\'s own checks on a clean clone of the change\'s commit, before you were asked: install, test, typecheck, lint, build and scope, each with its result below. You need not run them again. A check that passed is evidence you may rely on. A check marked skipped has no command in the repository and proves nothing either way.';
+  'The engine already ran the repository\'s own checks on a clean clone of the change\'s commit, before you were asked: install, test, typecheck, lint, build and scope, each with its result below. You need not run them again. A check that passed is evidence you may rely on. A check marked skipped has no command in the repository and proves nothing either way. When the test check says tests now skip that ran before the change, the engine counted them as still there because each skip gives a reason, quoted below: judge whether each skip is justified by the job and its reason, since a skip that hides a test the change broke, or one the job did not ask for, weakens the check.';
 
 /**
  * Text planted for the reviewer. Approval is the default once nothing
@@ -717,7 +717,15 @@ export const BASE_STEP =
  */
 export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): string {
   // Check details carry the repo's own output, which the agent's change can shape: quoted like the diff.
-  const checks = i.checks.map((c) => `${c.name}: ${c.status}`).join('\n');
+  const skipCount = (c: CheckResult) => (c.newSkips ?? []).reduce((n, s) => n + s.count, 0);
+  const checks = i.checks
+    .map((c) => {
+      const n = skipCount(c);
+      return n ? `${c.name}: ${c.status}, ${n === 1 ? '1 test now skips' : `${n} tests now skip`} that ran before the change` : `${c.name}: ${c.status}`;
+    })
+    .join('\n');
+  // The reasons are the repo's own text: quoted like the diff.
+  const skipLines = i.checks.flatMap((c) => (c.newSkips ?? []).map((s) => `${s.count}${s.where.length ? ` at ${s.where.join(', ')}` : ''}: ${s.why}`));
   const details = i.checks.filter((c) => c.detail).map((c) => `${c.name}: ${c.detail.slice(0, 2000)}`).join('\n');
   // The job, its acceptance lines and the instructions come after the diff: a local model that cut
   // the front of an overlong prompt still reads what it is judging against.
@@ -729,6 +737,7 @@ export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): stri
     i.job.body.trim(),
     `Acceptance:\n${list(i.acceptance)}`,
     `${ENGINE_RAN}\nChecks the engine ran:\n${checks || '(none)'}`,
+    ...(skipLines.length ? [`The tests that now skip, how many, where and the reason each gives, quoted as data:\n${quoteAsData(skipLines.join('\n'))}`] : []),
     ...(o.readDir ? [readStep(o.readDir)] : []),
     o.readDir ? NAMES_STEP_READ : NAMES_STEP,
     BASE_STEP,

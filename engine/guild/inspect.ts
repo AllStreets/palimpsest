@@ -19,7 +19,8 @@
  * 2. every configured check (test, typecheck, lint, build) after the
  *    change, compared with the baseline at the base commit (ruling 12): a
  *    check failing before and after is `preexisting`; a missing command is
- *    `skipped`, never a pass; fewer tests than the baseline ran is a fail;
+ *    `skipped`, never a pass; fewer tests than the baseline ran is a fail,
+ *    a test that now skips with a reason counting as still there;
  * 3. scope: every changed file matches one of the job's globs and none
  *    matches DENY_SCOPE; a lockfile rides along only with its manifest; a
  *    gitlink (a nested repo) and any `.gitattributes` are always out;
@@ -37,12 +38,12 @@
  * row halt the repo (`repo.halted`); a pass resets the strikes.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import { DENY_SCOPE, denied, globRegex } from '../../shared/market-rules.js';
-import type { CheckName, CheckResult, Inspection, Job, ModelRef, Repo, Run } from '../../shared/types.js';
+import type { CheckName, CheckResult, Inspection, Job, ModelRef, Repo, Run, SkipReason } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { paths } from '../home.js';
@@ -56,7 +57,7 @@ import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
-import { CHECK_ORDER, checkCapMs, MAX_RERUN, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
+import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -327,20 +328,96 @@ function named(names: string[]): string {
   return names.length > MAX_NAMED ? `${shown}; and ${names.length - MAX_NAMED} more` : shown;
 }
 
+/** Characters the note of the tests that now skip may take in a check's detail. */
+const MAX_NEW_SKIP_NOTE = 1200;
+
+/**
+ * The reasons tests skip for at head that they did not skip for at the
+ * baseline (`reasons`, each with how many more skip for it), and how many of
+ * those count as tests still there (`credit`): only for a runner whose test
+ * count leaves its skips out (pytest), never more than the skips added since
+ * the baseline in all, and none when the baseline's skips are not known (a
+ * baseline cached before they were counted, whose log says nothing). A skip
+ * with no reason never counts.
+ */
+export function newSkips(r: CheckResult, was: CheckResult | undefined): { reasons: SkipReason[]; credit: number } {
+  const head = r.testSkips;
+  const base = was?.testSkips;
+  // Without the baseline's skips, no skip is known to be new.
+  if (!head || !base) return { reasons: [], credit: 0 };
+  const before = new Map(base.reasons.map((s) => [s.why, s.count]));
+  const reasons: SkipReason[] = [];
+  for (const s of head.reasons) {
+    const more = s.count - (before.get(s.why) ?? 0);
+    if (more > 0) reasons.push({ ...s, count: more });
+  }
+  if (base.total === null || head.total === null || head.inRun || base.inRun) return { reasons, credit: 0 };
+  const named = reasons.reduce((n, s) => n + s.count, 0);
+  return { reasons, credit: Math.max(0, Math.min(named, head.total - base.total)) };
+}
+
+/** "N tests now skip (reasons named)", then each reason with how many skip for it and where, in a bounded line. */
+function skipNote(reasons: SkipReason[]): string {
+  const n = reasons.reduce((s, x) => s + x.count, 0);
+  let text = `${n === 1 ? '1 test now skips' : `${n} tests now skip`} (reasons named):`;
+  let shown = 0;
+  for (const s of reasons) {
+    const part = ` ${s.why} (${s.count}${s.where.length ? `: ${s.where.join(', ')}` : ''});`;
+    if (text.length + part.length > MAX_NEW_SKIP_NOTE) break;
+    text += part;
+    shown++;
+  }
+  text = text.replace(/;$/, '.');
+  return shown < reasons.length ? `${text.replace(/[:.;]$/, '')}; and ${reasons.length - shown} more reasons, in the test log.` : text;
+}
+
+/**
+ * Fewer tests at head than ran at the baseline, once each test that now
+ * skips with a reason (newSkips' credit) is counted as still there. A test
+ * deleted, renamed away, or skipped with no reason still disappears.
+ */
+export function testsDisappeared(r: CheckResult, was: CheckResult | undefined): boolean {
+  if (r.testsRun === null || typeof was?.testsRun !== 'number') return false;
+  return r.testsRun + newSkips(r, was).credit < was.testsRun;
+}
+
+/** Bytes of a baseline's test log read for its skips at most. */
+const MAX_SKIP_LOG_BYTES = 8 * 1024 * 1024;
+
+/**
+ * A baseline test check cached before skips were counted, with its skips
+ * read from the test log it left (`logPath`, the engine's own file). Left as
+ * it was when it has them, or when the log is gone or names no runner.
+ */
+export function withLoggedSkips(was: CheckResult): CheckResult {
+  if (was.name !== 'test' || was.testSkips || !was.logPath) return was;
+  try {
+    if (statSync(was.logPath).size > MAX_SKIP_LOG_BYTES) return was;
+    const skips = parseTestSkips(readFileSync(was.logPath, 'utf8'));
+    return skips.total === null ? was : { ...was, testSkips: skips };
+  } catch {
+    return was;
+  }
+}
+
 /**
  * The test check at head read against the baseline's (`was`, absent when
  * there is no baseline). Tests that ran before and no longer run fail it,
- * whatever the exit code says. A test that fails at head and not at base
+ * whatever the exit code says; a test that now skips with a reason still
+ * runs for this count, and the detail and `newSkips` name each such reason
+ * for the reviewer. A test that fails at head and not at base
  * fails it and is named, even when the base failed too. When every test
  * failing at head failed at base, it is `preexisting`. A baseline cached
  * before failing tests were named cannot be compared by name: a failure at
  * both is read as preexisting, as it was, and the detail says so.
  */
-export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): CheckResult {
+export function compareTestCheck(head: CheckResult, was: CheckResult | undefined): CheckResult {
   const cut = (detail: string) => detail.slice(0, 4000);
-  const disappeared = r.testsRun !== null && typeof was?.testsRun === 'number' && r.testsRun < was.testsRun;
-  if (disappeared) {
-    return { ...r, status: 'fail', detail: cut(`${was!.testsRun} tests ran before the change, ${r.testsRun} after: tests disappeared. ${r.detail}`) };
+  const skips = newSkips(head, was);
+  const r: CheckResult = skips.reasons.length ? { ...head, newSkips: skips.reasons, detail: cut(`${skipNote(skips.reasons)} ${head.detail}`) } : head;
+  if (testsDisappeared(head, was)) {
+    const now = skips.credit ? `${r.testsRun} after, and ${skips.credit} now skip` : `${r.testsRun} after`;
+    return { ...r, status: 'fail', detail: cut(`${was!.testsRun} tests ran before the change, ${now}: tests disappeared. ${r.detail}`) };
   }
   if (r.status !== 'fail') return r;
   if (!was) return sandboxRefusedOnly(r, r.failingTests ?? []);
@@ -374,7 +451,7 @@ export function compareTestCheck(r: CheckResult, was: CheckResult | undefined): 
  */
 export function newFailures(r: CheckResult, was: CheckResult | undefined): string[] {
   if (r.status !== 'fail' || !was?.failingTests || !r.failingTests?.length) return [];
-  if (r.testsRun !== null && typeof was.testsRun === 'number' && r.testsRun < was.testsRun) return [];
+  if (testsDisappeared(r, was)) return [];
   const old = new Set(was.failingTests);
   return r.failingTests.filter((n) => !old.has(n));
 }
@@ -650,7 +727,8 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
       halt();
       const was = before?.find((b) => b.name === name);
       if (name === 'test') {
-        const t = await testCheckWithRerun(headCtx, command, r, was, capMs, files.filter((f) => !f.gitlink).map((f) => f.path), log, note);
+        // A baseline cached before skips were counted reads them from its own test log.
+        const t = await testCheckWithRerun(headCtx, command, r, was && withLoggedSkips(was), capMs, files.filter((f) => !f.gitlink).map((f) => f.path), log, note);
         halt();
         done(t);
       }

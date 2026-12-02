@@ -485,6 +485,12 @@ describe('wrap and the child environment', () => {
     for (const stage of ['working', 'install', undefined] as const) assert.ok(!(IN_TOOL_SANDBOX_ENV in childEnv(root, { toolchains: [], stage })), String(stage));
   });
 
+  test("childEnv has a check's pytest name each skip and its reason, and keeps the failures it names by default", () => {
+    const root = '/private/tmp/palimpsest-run-root';
+    assert.equal(childEnv(root, { toolchains: [], stage: 'checks' }).PYTEST_ADDOPTS, '-rsfE');
+    for (const stage of ['working', 'install', undefined] as const) assert.ok(!('PYTEST_ADDOPTS' in childEnv(root, { toolchains: [], stage })), String(stage));
+  });
+
   test('childEnv points the proxy at a closed port when the run has none', () => {
     const env = childEnv('/private/tmp/palimpsest-no-proxy', { toolchains: [] });
     assert.match(env.HTTPS_PROXY, /@127\.0\.0\.1:9$/);

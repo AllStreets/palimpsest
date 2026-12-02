@@ -12,7 +12,7 @@ import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, read
 import { join } from 'node:path';
 
 import { unanswered } from '../../shared/market-rules.js';
-import type { CheckName, CheckResult, RepoChecks } from '../../shared/types.js';
+import type { CheckName, CheckResult, RepoChecks, SkipReason, TestSkips } from '../../shared/types.js';
 import { getRunner } from '../exec.js';
 import { mirrorReadEnv } from '../mirror.js';
 import { execTool } from '../market/broker.js';
@@ -280,6 +280,73 @@ export function parseTestsRun(output: string): number | null {
   return null;
 }
 
+/** Skip reasons a check keeps at most, places named per reason, and characters of each. */
+const MAX_SKIP_REASONS = 50;
+const MAX_SKIP_WHERE = 10;
+const MAX_SKIP_TEXT = 300;
+
+/** What pytest says of a skip that gave no reason of its own. */
+const NO_REASON = /^(?:|unconditional skip|skipped|skip)$/i;
+
+/**
+ * The tests a runner skipped: `total` from its own summary (null when it
+ * printed none), whether its test count already holds them (`inRun`: node
+ * --test, vitest and jest count a skip as a test; pytest does not), and each
+ * reason a skip gave, with how many skipped for it and where. pytest names
+ * its reasons in its `-rs` lines (`SKIPPED [2] tests/x.py:7: reason`, which
+ * childEnv asks for), the node test runner on each skipped test's TAP (`ok 1
+ * - name # SKIP reason`) or spec (`﹣ name (1ms) # reason`) line. A skip with
+ * no reason of its own (`# SKIP`, pytest's "unconditional skip" or bare
+ * "Skipped") is counted and named under none. vitest and jest name none.
+ */
+export function parseTestSkips(output: string): TestSkips {
+  const text = output.replace(ANSI, '');
+  const last = (re: RegExp) => {
+    const all = [...text.matchAll(re)];
+    return all.length ? all[all.length - 1] : null;
+  };
+  const reasons = new Map<string, SkipReason>();
+  const add = (rawWhy: string, count: number, rawWhere: string) => {
+    const why = rawWhy.trim().slice(0, MAX_SKIP_TEXT);
+    if (NO_REASON.test(why)) return;
+    let r = reasons.get(why);
+    if (!r) {
+      if (reasons.size >= MAX_SKIP_REASONS) return;
+      r = { why, count: 0, where: [] };
+      reasons.set(why, r);
+    }
+    r.count += count;
+    const where = rawWhere.trim().slice(0, MAX_SKIP_TEXT);
+    if (where && !r.where.includes(where) && r.where.length < MAX_SKIP_WHERE) r.where.push(where);
+  };
+  const lines = text.split('\n');
+
+  const node = last(/^\s*(?:#|ℹ)\s*skipped\s+(\d+)\s*$/gm);
+  if (node) {
+    for (const l of lines) {
+      const tap = /^\s*ok \d+ - (.*?) # SKIP\b\s*(.*)$/.exec(l);
+      const spec = /^\s*﹣ (.*?) \([\d.]+m?s\) # (.*)$/.exec(l);
+      const m = tap ?? spec;
+      if (m) add(m[2], 1, m[1]);
+    }
+    return { total: Number(node[1]), inRun: true, reasons: [...reasons.values()] };
+  }
+  // jest: "Tests:       2 skipped, 11 passed, 13 total"; vitest: "Tests  2 skipped | 11 passed (13)".
+  const jest = last(/^\s*Tests:\s+(.*?)\d+\s+total/gm);
+  if (jest) return { total: Number(/(\d+) skipped/.exec(jest[1])?.[1] ?? 0), inRun: true, reasons: [] };
+  const vitest = last(/^\s*Tests\s+(.*)\(\d+\)\s*$/gm);
+  if (vitest) return { total: Number(/(\d+) skipped/.exec(vitest[1])?.[1] ?? 0), inRun: true, reasons: [] };
+  const pytest = last(/^=+ (.*?) in [\d.]+s.*=+\s*$/gm);
+  if (pytest && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)/.test(pytest[1])) {
+    for (const l of lines) {
+      const m = /^SKIPPED \[(\d+)\] (.+?:\d+): (.*)$/.exec(l) ?? /^SKIPPED \[(\d+)\] ([^:]+): (.*)$/.exec(l);
+      if (m) add(m[3], Number(m[1]), m[2]);
+    }
+    return { total: Number(/(\d+) skipped/.exec(pytest[1])?.[1] ?? 0), inRun: false, reasons: [...reasons.values()] };
+  }
+  return { total: null, inRun: false, reasons: [] };
+}
+
 /** Failing test names a check keeps at most, and characters of each. */
 const MAX_FAILING = 5000;
 const MAX_FAILING_NAME = 300;
@@ -531,7 +598,8 @@ export async function runCheck(
   // Which tests failed, so the inspection can compare head's failures with the baseline's by name.
   // And which of them the tool sandbox refused a nested sandbox-exec or /bin/ps, so compareTestCheck can excuse those alone.
   const refused = name === 'test' ? parseSandboxRefused(output) : [];
-  const failing = name === 'test' ? { failingTests: parseFailingTests(output), ...(refused.length ? { sandboxRefused: refused } : {}), ...(opts.keepPassing ? { passingTests: parsePassingTests(output) } : {}) } : {};
+  // And which tests skipped and why, so a test that now skips with a reason is not read as gone.
+  const failing = name === 'test' ? { failingTests: parseFailingTests(output), testSkips: parseTestSkips(output), ...(refused.length ? { sandboxRefused: refused } : {}), ...(opts.keepPassing ? { passingTests: parsePassingTests(output) } : {}) } : {};
   // What the suite did not exercise in the sandbox, bounded so the cut at 4000 characters never drops it.
   const skipped = name === 'test' ? sandboxSkipNote(parseSandboxSkips(output)) : '';
   if (r.refused) return { name, status: 'fail', detail: `Refused: ${r.refused}`, durationMs, logPath, testsRun: null, inconclusive: 'refused' };

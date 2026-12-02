@@ -15,7 +15,7 @@ import { realSpawner, setSpawner } from '../engine/exec.js';
 import { entries } from '../engine/ledger.js';
 import { paths } from '../engine/home.js';
 import { baseline } from '../engine/guild/baseline.js';
-import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, touchedTestFiles } from '../engine/guild/inspect.js';
+import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, touchedTestFiles, withLoggedSkips } from '../engine/guild/inspect.js';
 import { abortLease, claimLocalForSchool } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
@@ -832,6 +832,91 @@ test('tests that disappear still fail the check', () => {
   const d = compareTestCheck(testCheck('fail', OLD, 700), testCheck('fail', OLD, 900));
   assert.notEqual(d.status, 'preexisting');
   assert.match(d.detail, /tests disappeared/);
+});
+
+// crucible issue #2 (Dec 1): two correct changes that skip the smadp and launchctl tests failed on "199 before, 197 after".
+const SMADP = { why: "could not import 'smadp': No module named 'smadp'", count: 2, where: ['tests/test_dependency.py:7'] };
+const LAUNCHCTL = { why: 'launchctl is refused here', count: 3, where: ['tests/test_schedule.py:21'] };
+const pyCheck = (status: CheckResult['status'], testsRun: number, total: number | null, reasons: Array<{ why: string; count: number; where: string[] }> = []): CheckResult => ({
+  name: 'test',
+  status,
+  detail: '.venv/bin/python -m pytest',
+  durationMs: 1,
+  logPath: null,
+  testsRun,
+  failingTests: [],
+  testSkips: { total, inRun: false, reasons },
+});
+const CRUCIBLE_BASE = pyCheck('fail', 199, 0);
+
+test('a test that now skips with a reason has not disappeared, and the check names the reasons', () => {
+  const c = compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), CRUCIBLE_BASE);
+  assert.equal(c.status, 'pass');
+  assert.doesNotMatch(c.detail, /disappeared/);
+  assert.match(c.detail, /^5 tests now skip \(reasons named\): /);
+  assert.ok(c.detail.includes(SMADP.why) && c.detail.includes(LAUNCHCTL.why), c.detail);
+  assert.match(c.detail, /tests\/test_schedule\.py:21/);
+  assert.doesNotMatch(c.detail, /—|--/);
+  assert.deepEqual(c.newSkips, [SMADP, LAUNCHCTL]);
+  // The first attempt: three launchctl tests still failing as at the base, the smadp ones skipped.
+  const first = compareTestCheck({ ...pyCheck('fail', 197, 3, [{ ...SMADP, count: 3 }]) }, CRUCIBLE_BASE);
+  assert.equal(first.status, 'preexisting');
+  assert.match(first.detail, /^Failing before the change too\./);
+  assert.match(first.detail, /3 tests now skip \(reasons named\)/);
+});
+
+test('a test deleted, or skipped with no reason, still disappears', () => {
+  const deleted = compareTestCheck(pyCheck('pass', 194, 0), CRUCIBLE_BASE);
+  assert.equal(deleted.status, 'fail');
+  assert.match(deleted.detail, /^199 tests ran before the change, 194 after: tests disappeared\./);
+  const bare = compareTestCheck(pyCheck('pass', 194, 5), CRUCIBLE_BASE);
+  assert.equal(bare.status, 'fail');
+  assert.match(bare.detail, /tests disappeared/);
+  // Skips cover only what they are: one deleted beside five skipped is still one gone.
+  const mixed = compareTestCheck(pyCheck('pass', 193, 5, [SMADP, LAUNCHCTL]), CRUCIBLE_BASE);
+  assert.equal(mixed.status, 'fail');
+  assert.match(mixed.detail, /199 tests ran before the change, 193 after, and 5 now skip: tests disappeared/);
+  // Reasons named on three skips and none on two: only three count.
+  const part = compareTestCheck(pyCheck('pass', 194, 5, [{ ...LAUNCHCTL }]), CRUCIBLE_BASE);
+  assert.equal(part.status, 'fail');
+});
+
+test('a skip already there at the baseline does not cover a test gone now', () => {
+  const gpu = (count: number) => ({ why: 'no gpu', count, where: ['t.py:3'] });
+  const base = pyCheck('pass', 100, 2, [gpu(2)]);
+  assert.equal(compareTestCheck(pyCheck('pass', 98, 4, [gpu(4)]), base).status, 'pass');
+  assert.equal(compareTestCheck(pyCheck('pass', 97, 4, [gpu(4)]), base).status, 'fail');
+  // A baseline whose skips are not known (cached before they were counted) excuses none.
+  const { testSkips: _s, ...old } = CRUCIBLE_BASE;
+  const c = compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), old);
+  assert.equal(c.status, 'fail');
+  assert.match(c.detail, /tests disappeared/);
+});
+
+test("a runner that counts its skips among its tests gets nothing for them, and its new skips are still named", () => {
+  const node = (testsRun: number, total: number, reasons: Array<{ why: string; count: number; where: string[] }>): CheckResult => ({ ...pyCheck('pass', testsRun, total, reasons), testSkips: { total, inRun: true, reasons } });
+  const why = { why: 'launchctl is refused here', count: 1, where: ['needs launchctl'] };
+  const gone = compareTestCheck(node(9, 1, [why]), node(10, 0, []));
+  assert.equal(gone.status, 'fail');
+  assert.match(gone.detail, /tests disappeared/);
+  const kept = compareTestCheck(node(10, 1, [why]), node(10, 0, []));
+  assert.equal(kept.status, 'pass');
+  assert.match(kept.detail, /^1 test now skips \(reasons named\): launchctl is refused here \(1: needs launchctl\)\./);
+  assert.deepEqual(kept.newSkips, [why]);
+});
+
+test("a baseline cached before skips were counted reads them from its test log", () => {
+  const dir = join(paths().runs, 'baseline-skips-log', 'inspection');
+  mkdirSync(dir, { recursive: true });
+  const logPath = join(dir, 'test.log');
+  writeFileSync(logPath, '$ .venv/bin/python -m pytest\n======================== 5 failed, 194 passed in 3.43s =========================\n');
+  const { testSkips: _s, ...old } = CRUCIBLE_BASE;
+  const was = withLoggedSkips({ ...old, logPath });
+  assert.deepEqual(was.testSkips, { total: 0, inRun: false, reasons: [] });
+  assert.equal(compareTestCheck(pyCheck('pass', 194, 5, [SMADP, LAUNCHCTL]), was).status, 'pass');
+  // No log, or one that names no runner: nothing is known, as before.
+  assert.equal(withLoggedSkips({ ...old, logPath: join(dir, 'missing.log') }).testSkips, undefined);
+  assert.equal(newFailures(pyCheck('fail', 194, 5, [SMADP, LAUNCHCTL]), was).length, 0);
 });
 
 test('a new failing test among old failures fails the inspection', { timeout: 120_000 }, async () => {

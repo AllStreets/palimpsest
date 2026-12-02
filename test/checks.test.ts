@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { realRunner, setRunner } from '../engine/exec.js';
-import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, checkCapMs, detectChecks, detectChecksInMirror, parseFailingTests, parsePassingTests, unansweredWhy, parseSandboxRefused, parseSandboxSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
+import { CHECK_CAP_FACTOR, CHECK_MAX_MS, CHECK_MS, checkCapMs, detectChecks, detectChecksInMirror, parseFailingTests, parsePassingTests, unansweredWhy, parseSandboxRefused, parseSandboxSkips, parseTestSkips, parseTestsRun, sandboxSkipNote } from '../engine/guild/checks.js';
 import { sampleGh } from '../engine/sample.js';
 import type { CheckResult } from '../shared/types.js';
 
@@ -391,4 +391,57 @@ test("the passing tests are named from the node test runner's TAP and spec outpu
   assert.deepEqual(parsePassingTests(tap), ['inner one (x)', 'top']);
   const spec = ['▶ suite a', '  ✔ inner one (x) (0.18ms)', '  ✖ inner bad (0.1ms)', '✔ top (1.2ms)', '﹣ skipped (0.01ms) # no ps'].join('\n');
   assert.deepEqual(parsePassingTests(spec), ['inner one (x)', 'top']);
+});
+
+// crucible issue #2 (Dec 1): the smadp and launchctl tests skip with a reason under pytest -rs.
+const CRUCIBLE_HEAD = [
+  'tests/test_dependency.py ss                                              [ 14%]',
+  'tests/test_schedule.py sss                                               [ 91%]',
+  '=========================== short test summary info ============================',
+  "SKIPPED [2] tests/test_dependency.py:7: could not import 'smadp': No module named 'smadp'",
+  'SKIPPED [3] tests/test_schedule.py:21: launchctl is refused here',
+  '======================== 194 passed, 5 skipped in 3.27s ========================',
+].join('\n');
+
+test("pytest's skips are counted from its summary and named from its -rs lines, with where they are", () => {
+  const s = parseTestSkips(CRUCIBLE_HEAD);
+  assert.equal(s.total, 5);
+  assert.equal(s.inRun, false);
+  assert.deepEqual(s.reasons, [
+    { why: "could not import 'smadp': No module named 'smadp'", count: 2, where: ['tests/test_dependency.py:7'] },
+    { why: 'launchctl is refused here', count: 3, where: ['tests/test_schedule.py:21'] },
+  ]);
+  // The same reason at two places is one reason.
+  const two = parseTestSkips(['SKIPPED [1] a.py:3: no gpu', 'SKIPPED [2] b.py:9: no gpu', '=== 3 skipped in 0.1s ==='].join('\n'));
+  assert.deepEqual(two.reasons, [{ why: 'no gpu', count: 3, where: ['a.py:3', 'b.py:9'] }]);
+});
+
+test('a pytest skip with no reason of its own names none', () => {
+  const s = parseTestSkips(['SKIPPED [1] t.py:5: unconditional skip', 'SKIPPED [1] t.py:7: Skipped', 'SKIPPED [1] t.py:9: ', '==== 1 passed, 3 skipped in 0.03s ===='].join('\n'));
+  assert.equal(s.total, 3);
+  assert.deepEqual(s.reasons, []);
+  // Without -rs the summary still counts them.
+  const bare = parseTestSkips('=================== 3 failed, 194 passed, 3 skipped in 3.02s ===================');
+  assert.equal(bare.total, 3);
+  assert.deepEqual(bare.reasons, []);
+  assert.equal(parseTestSkips('======================== 5 failed, 194 passed in 3.43s =========================').total, 0);
+  // No runner summary at all: nothing is known.
+  assert.equal(parseTestSkips('make: *** [test] Error 1').total, null);
+});
+
+test("the node test runner's skips are named from TAP and spec, and counted inside its tests", () => {
+  const tap = ['ok 1 - a', 'ok 2 - needs launchctl # SKIP launchctl is refused here', 'ok 3 - bare # SKIP', '# tests 3', '# skipped 2'].join('\n');
+  const t = parseTestSkips(tap);
+  assert.equal(t.total, 2);
+  assert.equal(t.inRun, true);
+  assert.deepEqual(t.reasons, [{ why: 'launchctl is refused here', count: 1, where: ['needs launchctl'] }]);
+  const spec = ['✔ a (1ms)', '﹣ needs launchctl (0.1ms) # launchctl is refused here', '﹣ bare (0.1ms) # SKIP', 'ℹ tests 3', 'ℹ skipped 2'].join('\n');
+  const s = parseTestSkips(spec);
+  assert.equal(s.total, 2);
+  assert.deepEqual(s.reasons, [{ why: 'launchctl is refused here', count: 1, where: ['needs launchctl'] }]);
+});
+
+test('vitest and jest skips are counted inside their tests and name no reason', () => {
+  assert.deepEqual(parseTestSkips('      Tests  1 failed | 2 skipped | 11 passed (14)\n'), { total: 2, inRun: true, reasons: [] });
+  assert.deepEqual(parseTestSkips('Tests:       1 failed, 2 skipped, 11 passed, 14 total\n'), { total: 2, inRun: true, reasons: [] });
 });

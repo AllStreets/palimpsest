@@ -367,6 +367,23 @@ export interface Run {
 export type CheckName = 'install' | 'test' | 'typecheck' | 'lint' | 'build' | 'review' | 'scope' | 'design';
 export type CheckStatus = 'pass' | 'fail' | 'skipped' | 'preexisting';
 
+/** One reason tests skipped for, as the runner printed it: how many skipped for it, and where (a file and line, or a test's name). */
+export interface SkipReason {
+  why: string;
+  count: number;
+  where: string[];
+}
+
+/** The tests a runner skipped (checks.ts parseTestSkips). */
+export interface TestSkips {
+  /** Skips in the runner's own summary, null when it printed none. */
+  total: number | null;
+  /** The runner's test count already holds its skips (node --test, vitest, jest); pytest's does not. */
+  inRun: boolean;
+  /** Each reason a skip gave; a skip with no reason is counted in `total` and named here under none. */
+  reasons: SkipReason[];
+}
+
 export interface CheckResult {
   name: CheckName;
   status: CheckStatus;
@@ -374,6 +391,10 @@ export interface CheckResult {
   durationMs: number;
   logPath: string | null;
   testsRun: number | null;
+  /** Test: the tests the runner skipped, and why. Absent on rows from before they were counted. */
+  testSkips?: TestSkips;
+  /** Test, read against the baseline: the reasons tests skip for now that they did not skip for before (inspect.ts compareTestCheck), for the reviewer to judge. */
+  newSkips?: SkipReason[];
   /** Test: the names of the tests that failed, from the runner's TAP or spec output, so a baseline can tell old failures from new ones. */
   failingTests?: string[];
   /** Test: the failing tests whose output shows the tool sandbox refused them a nested sandbox-exec or the setuid /bin/ps (checks.ts parseSandboxRefused). */

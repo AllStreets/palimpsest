@@ -198,6 +198,27 @@ test('the review prompt points at changes to checks and tests', async () => {
   assert.match(prompt, /tests, test fixtures/);
 });
 
+// crucible issue #2 (Dec 1): a change that skips tests passes the count, and the reviewer judges the skips.
+test("the review prompt counts the tests that now skip and quotes their reasons, so the reviewer can judge them", async () => {
+  const { reviewPrompt, ENGINE_RAN } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  const newSkips = [
+    { why: "could not import 'smadp': No module named 'smadp'", count: 2, where: ['tests/test_dependency.py:7'] },
+    { why: 'launchctl is refused here', count: 3, where: ['tests/test_schedule.py:21'] },
+  ];
+  const test = { name: 'test' as const, status: 'pass' as const, detail: 'x', durationMs: 1, logPath: null, testsRun: 194, newSkips };
+  const prompt = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [test] });
+  assert.match(prompt, /^test: pass, 5 tests now skip that ran before the change$/m);
+  assert.match(prompt, /^> 2 at tests\/test_dependency\.py:7: could not import 'smadp': No module named 'smadp'$/m);
+  assert.match(prompt, /^> 3 at tests\/test_schedule\.py:21: launchctl is refused here$/m);
+  assert.match(ENGINE_RAN, /now skip/);
+  assert.ok(prompt.includes(ENGINE_RAN));
+  assert.doesNotMatch(prompt, /—/);
+  const none = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [{ ...test, newSkips: undefined }] });
+  assert.match(none, /^test: pass$/m);
+  assert.doesNotMatch(none, /launchctl is refused here/);
+});
+
 test('the review prompt asks the reviewer to check that every new name the change relies on exists', async () => {
   const { reviewPrompt } = await import('../engine/market/claude.js');
   const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;

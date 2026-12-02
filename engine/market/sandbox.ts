@@ -801,6 +801,9 @@ export interface ChildEnvExtra {
  */
 export const IN_TOOL_SANDBOX_ENV = 'PALIMPSEST_IN_TOOL_SANDBOX';
 
+/** pytest's options for a check: its short summary lists skips with their reasons, then failures and errors. */
+export const PYTEST_CHECK_OPTS = '-rsfE';
+
 /** The URL a run's children use for their egress proxy, carrying the run's token. */
 export function proxyUrl(port: number, token: string): string {
   return `http://palimpsest:${encodeURIComponent(token)}@127.0.0.1:${port}`;
@@ -869,6 +872,11 @@ export function childEnv(runRoot: string, extra: ChildEnvExtra = {}): Record<str
   if (rustup) env.RUSTUP_HOME = rustup;
   const pyenv = toolchains.find((t) => t.endsWith('/.pyenv'));
   if (pyenv) env.PYENV_ROOT = pyenv;
-  if (extra.stage === 'checks') env[IN_TOOL_SANDBOX_ENV] = '1';
+  if (extra.stage === 'checks') {
+    env[IN_TOOL_SANDBOX_ENV] = '1';
+    // pytest names each skip and its reason (checks.ts parseTestSkips), after which its default fE still names
+    // what failed last. It changes what pytest prints, never what passes or fails.
+    env.PYTEST_ADDOPTS = PYTEST_CHECK_OPTS;
+  }
   return { ...env, ...(extra.env ?? {}) };
 }
