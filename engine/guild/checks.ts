@@ -264,11 +264,11 @@ export function parseTestsRun(output: string): number | null {
   const cargo = [...text.matchAll(/test result: \w+\. (\d+) passed; (\d+) failed/g)];
   if (cargo.length) return cargo.reduce((s, m) => s + Number(m[1]) + Number(m[2]), 0);
   // pytest: "===== 5 passed, 2 failed, 1 skipped in 0.31s =====".
-  const pytest = last(/^=+ (.*?) in [\d.]+s.*=+\s*$/gm);
-  if (pytest) {
+  const pytest = pytestSummary(text);
+  if (pytest !== null) {
     let n = 0;
     let found = false;
-    for (const m of pytest[1].matchAll(/(\d+) (passed|failed|errors?|xfailed|xpassed)/g)) {
+    for (const m of pytest.matchAll(/(\d+) (passed|failed|errors?|xfailed|xpassed)/g)) {
       n += Number(m[1]);
       found = true;
     }
@@ -336,8 +336,8 @@ export function parseTestSkips(output: string): TestSkips {
   if (jest) return { total: Number(/(\d+) skipped/.exec(jest[1])?.[1] ?? 0), inRun: true, reasons: [] };
   const vitest = last(/^\s*Tests\s+(.*)\(\d+\)\s*$/gm);
   if (vitest) return { total: Number(/(\d+) skipped/.exec(vitest[1])?.[1] ?? 0), inRun: true, reasons: [] };
-  const pytest = last(/^=+ (.*?) in [\d.]+s.*=+\s*$/gm);
-  if (pytest && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)/.test(pytest[1])) {
+  const pytest = pytestSummary(text);
+  if (pytest !== null && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed)/.test(pytest)) {
     const xfails = new Map<string, SkipReason>();
     const failedAt = new Set<string>();
     for (const l of lines) {
@@ -354,10 +354,10 @@ export function parseTestSkips(output: string): TestSkips {
           if (r.where.length < MAX_SKIP_WHERE) r.where.push(x[1].slice(0, MAX_SKIP_TEXT));
         }
       }
-      const f = /^(?:FAILED|ERROR) (\S+)/.exec(l);
+      const f = PYTEST_FAILED.exec(l);
       if (f && failedAt.size < MAX_FAILING) failedAt.add(f[1].slice(0, MAX_FAILING_NAME));
     }
-    const count = (what: string) => Number(new RegExp(`(\\d+) ${what}`).exec(pytest[1])?.[1] ?? 0);
+    const count = (what: string) => Number(new RegExp(`(\\d+) ${what}`).exec(pytest)?.[1] ?? 0);
     return { total: count('skipped'), inRun: false, reasons: [...reasons.values()], xfailed: count('xfailed'), xfails: [...xfails.values()], failedAt: [...failedAt] };
   }
   return { total: null, inRun: false, reasons: [] };
@@ -429,6 +429,18 @@ export function parseFailingTests(output: string): string[] {
 
 /** pytest's closing summary line: "=== 2 failed, 40 passed in 3.21s ===". */
 const PYTEST_SUMMARY = /^=+ (.*?) in [\d.]+s.*=+\s*$/gm;
+/** pytest -q's summary, with no fences: "2 failed, 1 passed in 0.10s". Read only beside its FAILED or ERROR lines. */
+const PYTEST_QUIET = /^(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected)\b.*?) in [\d.]+s\b.*$/gm;
+/** A pytest FAILED or ERROR line's id: up to the first space, or past the end of a parameter's brackets. */
+export const PYTEST_FAILED = /^(?:FAILED|ERROR) ([^\s\[]+(?:\[[^\]\n]*\])?)/;
+
+/** pytest's closing summary, fenced, or quiet when the output has its FAILED or ERROR lines; null when neither. */
+export function pytestSummary(text: string): string | null {
+  const fenced = lastMatch(text, PYTEST_SUMMARY);
+  if (fenced && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)/.test(fenced[1])) return fenced[1];
+  if (!/^(?:FAILED|ERROR) /m.test(text)) return null;
+  return lastMatch(text, PYTEST_QUIET)?.[1] ?? null;
+}
 /** jest's summary: "Tests:       1 failed, 11 passed, 12 total". */
 const JEST_SUMMARY = /^\s*Tests:\s+(.*?)\d+\s+total/gm;
 /** vitest's summary: "Tests  1 failed | 11 passed (12)". */
@@ -450,10 +462,9 @@ function lastMatch(text: string, re: RegExp): RegExpMatchArray | null {
  */
 function otherRunnerFailures(text: string, add: (name: string) => void): void {
   const lines = text.split('\n');
-  const pytest = lastMatch(text, PYTEST_SUMMARY);
-  if (pytest && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)/.test(pytest[1])) {
+  if (pytestSummary(text) !== null) {
     for (const l of lines) {
-      const m = /^(?:FAILED|ERROR) (\S+)/.exec(l);
+      const m = PYTEST_FAILED.exec(l);
       if (m) add(m[1]);
     }
     return;
@@ -502,9 +513,9 @@ export function parseFailedCount(output: string): number | null {
   if (jest) return Number(/(\d+) failed/.exec(jest[1])?.[1] ?? 0);
   const vitest = lastMatch(text, VITEST_SUMMARY);
   if (vitest) return Number(/(\d+) failed/.exec(vitest[1])?.[1] ?? 0);
-  const pytest = lastMatch(text, PYTEST_SUMMARY);
-  if (pytest && /\d+ (?:passed|failed|errors?|skipped|xfailed|xpassed|deselected)/.test(pytest[1])) {
-    return Number(/(\d+) failed/.exec(pytest[1])?.[1] ?? 0) + Number(/(\d+) errors?/.exec(pytest[1])?.[1] ?? 0);
+  const pytest = pytestSummary(text);
+  if (pytest !== null) {
+    return Number(/(\d+) failed/.exec(pytest)?.[1] ?? 0) + Number(/(\d+) errors?/.exec(pytest)?.[1] ?? 0);
   }
   const cargo = [...text.matchAll(/test result: \w+\. \d+ passed; (\d+) failed/g)];
   if (cargo.length) return cargo.reduce((s, m) => s + Number(m[1]), 0);

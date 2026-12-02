@@ -69,15 +69,27 @@ export interface BaselineOptions {
 
 const inFlight = new Map<string, Promise<CheckResult[]>>();
 
+/** How long after trying a baseline's CI steps the engine leaves them be, whatever came of it. */
+export const CI_RETRY_MS = 24 * 60 * 60_000;
+
+/** Notes that `fullName`'s CI steps at `sha` were tried at `at`, so a failed try is not repeated on every baseline call. */
+export function markCiTried(fullName: string, sha: string, at: number = Date.now()): void {
+  openDb().prepare('INSERT OR REPLACE INTO ci_tried (repo, sha, at) VALUES (?, ?, ?)').run(fullName, sha, at);
+}
+
 /**
  * Whether a cached baseline still lacks its CI steps: the workflows at the
  * sha were never read, or they hold steps and the baseline ran none of them
  * (it was cached before CI steps were read, or a run of them was stopped).
+ * A try at most once a day: a mirror that cannot be read, or steps that
+ * never answer, do not cost a clone and an install on every call.
  */
-function needsCiSteps(repo: Repo, sha: string, cached: CheckResult[]): boolean {
+export function needsCiSteps(repo: Repo, sha: string, cached: CheckResult[], now: number = Date.now()): boolean {
   if (!repo.checks) return false;
   const steps = cachedCiSteps(repo.fullName, sha);
-  return steps === null || (steps.length > 0 && !cached.some((c) => c.name === 'ci'));
+  if (steps !== null && (steps.length === 0 || cached.some((c) => c.name === 'ci'))) return false;
+  const tried = openDb().prepare('SELECT at FROM ci_tried WHERE repo = ? AND sha = ?').get(repo.fullName, sha) as { at: number } | undefined;
+  return !tried || now - tried.at >= CI_RETRY_MS;
 }
 
 class Stopped extends Error {
@@ -171,6 +183,7 @@ async function compute(repo: Repo, sha: string, opts: BaselineOptions, kept: Che
     }
     // The CI steps of the workflows at this sha. One that never answered is left out, so the head never
     // runs it against nothing; the rest of the baseline is still cached.
+    markCiTried(repo.fullName, sha);
     const steps = await ciStepsAt(repo.fullName, sha, checks);
     stopped();
     for (const [i, step] of (steps ?? []).entries()) {

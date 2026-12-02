@@ -16,7 +16,7 @@ import { openDb } from '../engine/db.js';
 import { realSpawner, setSpawner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { mirrorDir } from '../engine/mirror.js';
-import { baseline, baselineRunId, cachedBaseline, ensureHarnessProposal } from '../engine/guild/baseline.js';
+import { baseline, baselineRunId, cachedBaseline, ensureHarnessProposal, markCiTried, needsCiSteps } from '../engine/guild/baseline.js';
 import { entries } from '../engine/ledger.js';
 import { acceptProposed, dismissProposed, listJobs, transition } from '../engine/market/jobs.js';
 import { SANDBOX_EXEC } from '../engine/market/sandbox.js';
@@ -262,4 +262,16 @@ test('legacy keyless harness rows are backfilled on open, so a proposed, dismiss
     assert.equal(row.key, HARNESS_KEY(full), `${full}: the key column is filled`);
   }
   assert.equal(entries().filter((e) => e.kind === 'job.proposed').length, 0, 'nothing was proposed');
+});
+
+// Review of Dec 2: a mirror that cannot be read, or CI steps that never answer, must not re-run on every baseline call.
+test('a baseline whose CI steps were tried is not tried again for a day', () => {
+  const { repo, first } = makeRepo(checks({ test: 'node --test' }));
+  const cached = [{ name: 'install' as const, status: 'skipped' as const, detail: '', durationMs: 0, logPath: null, testsRun: null }];
+  const t0 = Date.parse('2026-12-02T00:00:00.000Z');
+  assert.equal(needsCiSteps(repo, first, cached, t0), true, 'never read');
+  markCiTried(repo.fullName, first, t0);
+  assert.equal(needsCiSteps(repo, first, cached, t0 + 60_000), false);
+  assert.equal(needsCiSteps(repo, first, cached, t0 + 23 * 3600_000), false);
+  assert.equal(needsCiSteps(repo, first, cached, t0 + 25 * 3600_000), true, 'once a day at most');
 });

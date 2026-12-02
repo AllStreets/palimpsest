@@ -202,3 +202,24 @@ test("the repo's own lint check failing at both is told apart by its findings", 
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// Review of Dec 2: write flags given with `=`, and fixing scripts by other names, are never run.
+test('a write flag given with = and a script that fixes under another name are refused', () => {
+  const ok = (cmd: string) => allowedCommand(cmd.split(' '))?.tool ?? null;
+  assert.equal(ok('ruff check --unsafe-fixes=true .'), null);
+  assert.equal(ok('ruff check . --output-file=x.txt'), null);
+  assert.equal(ok('eslint --fix=true .'), null);
+  for (const s of ['lint:apply', 'lint:autofix', 'lint:format', 'format:write', 'style:fix']) assert.equal(ok(`npm run ${s}`), null, s);
+  assert.equal(ok('npm run format:check'), 'npm-script');
+  assert.equal(ok('npm run lint:ci'), 'npm-script');
+});
+
+test('a command after a cd in the same run block is never run from the root', () => {
+  const steps = parseWorkflow(`jobs:\n  a:\n    steps:\n      - run: |\n          ruff check pkg_a\n          cd sub && ruff check .\n          ruff format --check .\n      - run: cd web\n      - run: ruff check pkg_b\n`, 'a.yml');
+  assert.deepEqual(steps.map((s) => s.id), ['ruff check pkg_a', 'ruff check pkg_b']);
+});
+
+test('stored diagnostics are bounded', () => {
+  const many = Array.from({ length: 500 }, (_, i) => `src/f${i}.py:1:1: E1 bad`).join('\n');
+  assert.equal(diagnostics(many, '/w').length, 200);
+});

@@ -527,3 +527,13 @@ test("the failed count is read from the node test runner's summary", () => {
   assert.equal(parseFailedCount('ℹ tests 4\nℹ fail 1\n'), 1);
   assert.equal(parseFailedCount('nothing here'), null);
 });
+
+// Review of Dec 2: `pytest -q` prints its summary with no `=` fences.
+test("pytest's quiet summary is read when its FAILED lines are there, and ids with spaces stay whole", () => {
+  const quiet = ['..F.F', 'FAILED tests/t.py::test_x[a b] - assert 0', 'FAILED tests/t.py::test_x[a c]', 'ERROR tests/u.py - ImportError', '2 failed, 1 passed, 1 error in 0.10s'].join('\n');
+  assert.deepEqual(parseFailingTests(quiet), ['tests/t.py::test_x[a b]', 'tests/t.py::test_x[a c]', 'tests/u.py']);
+  assert.equal(parseFailedCount(quiet), 3);
+  assert.deepEqual(parseTestSkips(quiet).failedAt, ['tests/t.py::test_x[a b]', 'tests/t.py::test_x[a c]', 'tests/u.py']);
+  // A bare "N failed ... in Ns" line with no FAILED line is not taken for pytest.
+  assert.equal(parseFailedCount('3 failed in 1.0s'), null);
+});

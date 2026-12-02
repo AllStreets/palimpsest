@@ -83,7 +83,8 @@ function dropPrefix(argv: string[]): string[] {
 export function allowedCommand(argv0: string[]): { tool: string; kind: CiStep['kind']; argv: string[] } | null {
   const argv = dropPrefix(argv0);
   const [cmd, ...rest] = argv;
-  if (!cmd || rest.some((t) => WRITES.has(t) || /^--(?:fix|write|apply)(?:=|$)/.test(t))) return null;
+  // A flag counts by its name, with any `=value` taken off (`--output-file=x` writes as `--output-file x` does).
+  if (!cmd || rest.some((t) => WRITES.has(t.split('=')[0]) || /^--(?:fix|write|apply)/.test(t))) return null;
   const has = (...f: string[]) => rest.some((t) => f.includes(t));
   switch (cmd) {
     case 'ruff':
@@ -108,7 +109,7 @@ export function allowedCommand(argv0: string[]): { tool: string; kind: CiStep['k
     case 'yarn': {
       const script = rest[0] === 'run' || rest[0] === 'run-script' ? rest[1] : cmd === 'npm' ? undefined : rest[0];
       const extra = rest[0] === 'run' || rest[0] === 'run-script' ? rest.slice(2) : rest.slice(1);
-      if (!script || !SCRIPT.test(script) || /fix|write/i.test(script) || (/^(?:format|fmt|prettier|biome)$/.test(script))) return null;
+      if (!script || !SCRIPT.test(script) || /fix|apply|autofix|write|format(?!:check)/i.test(script) || /^(?:fmt|prettier|biome)$/.test(script)) return null;
       if (extra.length) return null;
       return { tool: 'npm-script', kind: 'lint', argv: [cmd, 'run', script] };
     }
@@ -128,12 +129,16 @@ function token(raw: string): string | null {
 function commandsOf(run: string): string[][] {
   const joined = run.replace(/\\\n\s*/g, ' ');
   const out: string[][] = [];
+  // After a `cd` the commands run somewhere the engine does not follow: none of them is kept.
+  let moved = false;
   for (const line of joined.split('\n')) {
     const l = line.replace(/(^|\s)#.*$/, '').trim();
     if (!l) continue;
     for (const part of l.split('&&')) {
       const words = part.trim().split(/\s+/).filter(Boolean);
       if (!words.length) continue;
+      if (/^(?:cd|pushd|popd)$/.test(words[0])) moved = true;
+      if (moved) continue;
       const toks = words.map(token);
       if (toks.some((t) => t === null)) {
         out.push([]);
@@ -309,7 +314,7 @@ export async function ciStepsAt(fullName: string, sha: string, own: OwnChecks = 
 const MISSING = /exited 127\b|command not found|No module named (?:ruff|mypy|black|flake8|pytest)\b|not found: (?:ruff|mypy|eslint|prettier|biome|black|flake8|pytest)\b/;
 
 /** Diagnostics a step keeps at most, and characters of each. */
-const MAX_DIAG = 2000;
+const MAX_DIAG = 200;
 const MAX_DIAG_CHARS = 300;
 /** A path to a source or config file, as a linter names one. */
 const FILE_REF = /[\w@.-]*[\w-]\.(?:py|pyi|[cm]?[jt]sx?|json|jsonc|css|scss|less|md|mdx|vue|svelte|astro|html?|ya?ml|toml|graphql)\b/;

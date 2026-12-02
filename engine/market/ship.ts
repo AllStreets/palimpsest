@@ -732,6 +732,8 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   record('pr.opened', { runId: r.id, jobId: job.id, repo: repo.fullName, number: pr.number, url: pr.url, branch, headSha: head, at });
 
   if (queue && checkedTip) queueMerge(r, job, repo, pr, checkedTip, Date.parse(at), expects);
+  // Held at ship time for red CI: final, so no later act (the school's self-merge) merges it.
+  if (held && note) record('merge.held', { runId: r.id, jobId: job.id, repo: repo.fullName, pr: pr.number, prUrl: pr.url, why: note, at: iso() });
   if (mergeIt) {
     stop();
     // The city merges only what was checked: the change on the tip the checks ran on. A main that moved
@@ -765,6 +767,9 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
 }
 
 type Merged = Run;
+
+/** What gh says of a PR already in GitHub's merge queue. */
+const MERGE_QUEUED = /already (?:queued|enqueued|in the merge queue)|added to the merge queue|queued to merge/i;
 
 /** A merge the city queued for the PR poll: it waits for GitHub's checks on the PR. */
 interface QueuedMerge {
@@ -824,6 +829,8 @@ async function tryQueuedMerge(r: Run, s: PRState, now: number): Promise<void> {
   } catch (err) {
     res = { merged: false, detail: errText(err) };
   }
+  // GitHub took it into its merge queue: the merge is in flight, so it waits for the next poll.
+  if (!res.merged && MERGE_QUEUED.test(res.detail)) return;
   if (!res.merged) return hold(`GitHub would not merge PR #${q.pr} by itself (${res.detail.replace(/\s*\(mergePullRequest\)\s*$/, '').replace(/^GraphQL:\s*/, '')})`);
   const after = await prState(r.repo, q.pr);
   if (after.state !== 'MERGED') return;

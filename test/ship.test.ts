@@ -1236,6 +1236,11 @@ test('push mode never pushes past red CI on the change: the PR waits for him, un
   assert.match(String(note.data.note), /ruff/);
   assert.match(String(note.data.note), /waits for you/);
   assert.doesNotMatch(String(note.data.note), /—|--/);
+  // The hold is final: written as merge.held, so no later act merges it.
+  const held = kinds('merge.held');
+  assert.equal(held.length, 1);
+  assert.equal(held[0].data.runId, ready.run.id);
+  assert.equal(held[0].data.pr, 12);
 });
 
 test('a protected main merges its PR only once its checks pass, on the PR poll', async () => {
@@ -1324,4 +1329,18 @@ test('a repo with workflows never merges the moment its PR opens: it waits for t
   await pollPRs(Date.now() + 6 * 60_000);
   assert.equal(merges().length, 1);
   assert.equal(storedJob(ready.job.id)?.status, 'merged');
+});
+
+test('a queued merge GitHub has put in its merge queue waits, and is not held', async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true, protectedBranch: { branch: 'main', at: new Date().toISOString(), detail: 'GH006' } });
+  ciRuns = 'tests\tin_progress\t\n';
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run), ctl(), { reap: async () => [] });
+  saveRun(out);
+  prStates.set(12, openPr(ready.run.headSha as string));
+  ciRuns = 'tests\tcompleted\tsuccess\n';
+  mergeAnswer = () => ({ stdout: '', stderr: 'X Pull request acme/widgets#12 is already queued to merge\n', code: 1 });
+  await pollPRs(Date.now() + 6 * 60_000);
+  assert.ok(merges().length >= 1);
+  assert.equal(kinds('merge.held').length, 0, 'in flight on GitHub: it waits');
+  assert.equal(storedJob(ready.job.id)?.status, 'waiting');
 });
