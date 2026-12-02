@@ -16,9 +16,9 @@ import { realRunner, realSpawner, setRunner, setSpawner, type Runner, type Spawn
 import { paths } from '../engine/home.js';
 import { record } from '../engine/ledger.js';
 import { mirrorDir } from '../engine/mirror.js';
-import { rowsFor, type Row, type VoyageRun } from '../engine/school/datasets.js';
+import { readVoyageRuns, rowsFor, type Row, type VoyageRun } from '../engine/school/datasets.js';
 import { historyRows, mineHistory } from '../engine/school/history-rows.js';
-import { baselineFor, capSources, netCard, split, trainNet } from '../engine/school/nets.js';
+import { baselineFor, capSources, evaluate, netCard, split, trainNet } from '../engine/school/nets.js';
 import { setGate } from '../engine/school/trainer.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
@@ -49,24 +49,40 @@ afterEach(async () => {
   await tearDown();
 });
 
+/** Who commits: by default him, as the owner of `acme/widgets` signs his commits. */
+interface Author {
+  name: string;
+  email: string;
+}
+const HIM: Author = { name: 'acme', email: 'me@acme.dev' };
+
 function gitAt(cwd: string, date: string, ...args: string[]): string {
+  return gitAs(HIM, cwd, date, ...args);
+}
+
+function gitAs(who: Author, cwd: string, date: string, ...args: string[]): string {
   const r = spawnSync('git', args, {
     cwd,
     encoding: 'utf8',
-    env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
+    env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: who.name, GIT_AUTHOR_EMAIL: who.email, GIT_COMMITTER_NAME: who.name, GIT_COMMITTER_EMAIL: who.email, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date },
   });
   assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
   return r.stdout.trim();
 }
 
-function commit(work: string, days: number, files: Record<string, string>, message: string): string {
+function commit(work: string, days: number, files: Record<string, string>, message: string, who: Author = HIM): string {
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(dirname(join(work, name)), { recursive: true });
     writeFileSync(join(work, name), text);
   }
-  gitAt(work, ago(days), 'add', '.');
-  gitAt(work, ago(days), 'commit', '-q', '-m', message);
-  return gitAt(work, ago(days), 'rev-parse', 'HEAD');
+  gitAs(who, work, ago(days), 'add', '.');
+  gitAs(who, work, ago(days), 'commit', '-q', '-m', message);
+  return gitAs(who, work, ago(days), 'rev-parse', 'HEAD');
+}
+
+/** Sixty numbered lines, with the given lines changed. */
+function bigFile(changed: Record<number, string> = {}): string {
+  return Array.from({ length: 60 }, (_, i) => changed[i + 1] ?? `export const v${i + 1} = ${i + 1};`).join('\n') + '\n';
 }
 
 function putRepo(over: Partial<Repo> = {}): Repo {
@@ -107,6 +123,15 @@ interface History {
   young: string;
   youngFixed: string;
   youngFix: string;
+  lock: string;
+  head: string;
+  tailFix: string;
+  mid: string;
+  bot: string;
+  other: string;
+  noreply: string;
+  learned: string;
+  work: string;
 }
 
 /** His repo, as the mirror holds it: changes that held, one reverted, one a fix followed, a docs change, a city commit, and young ones. */
@@ -124,13 +149,28 @@ function history(): History {
   const fixed = commit(work, 90, { 'src/d.ts': 'export const d = 1;\n' }, 'Add the dates');
   const fix = commit(work, 85, { 'src/d.ts': 'export const d = 2;\n' }, 'Fix the dates');
   const docs = commit(work, 80, { 'README.md': 'widgets\n' }, 'Say what it is');
+  // a fix of the lockfile they share is no fix of this change
+  const lock = commit(work, 79, { 'src/l.ts': 'export const l = 1;\n', 'package-lock.json': '{"v":1}\n' }, 'Add l');
+  commit(work, 78, { 'package-lock.json': '{"v":2}\n' }, 'Fix the lockfile');
+  // a fix far down the same file is no fix of a change at its head; one beside it is
+  commit(work, 77, { 'src/big.ts': bigFile() }, 'Add big');
+  const head = commit(work, 76, { 'src/big.ts': bigFile({ 5: 'export const v5 = 50;' }) }, 'Tune the head');
+  const tailFix = commit(work, 75, { 'src/big.ts': bigFile({ 5: 'export const v5 = 50;', 55: 'export const v55 = 0;' }) }, 'Fix the tail');
+  const mid = commit(work, 74, { 'src/big.ts': bigFile({ 5: 'export const v5 = 50;', 55: 'export const v55 = 0;', 30: 'export const v30 = 3;' }) }, 'Tune the middle');
+  commit(work, 73, { 'src/big.ts': bigFile({ 5: 'export const v5 = 50;', 55: 'export const v55 = 0;', 30: 'export const v30 = 3;', 32: 'export const v32 = 0;' }) }, 'Fix the middle');
+  // only his own changes: never a bot's or a collaborator's
+  const bot = commit(work, 72.5, { 'src/dep.ts': 'export const dep = 2;\n' }, 'Bump dep', { name: 'dependabot[bot]', email: '49699333+dependabot[bot]@users.noreply.github.com' });
+  const other = commit(work, 72.2, { 'src/sam.ts': 'export const sam = 1;\n' }, 'Add sam', { name: 'Sam Other', email: 'sam@else.dev' });
+  const noreply = commit(work, 72, { 'src/n.ts': 'export const n = 1;\n' }, 'Add n', { name: 'Connor', email: '98432404+acme@users.noreply.github.com' });
+  const learned = commit(work, 71.8, { 'src/m.ts': 'export const m = 1;\n' }, 'Add m', { name: 'Connor Evans', email: 'me@acme.dev' });
+  const work2 = commit(work, 71.6, { 'src/w.ts': 'export const w = 1;\n' }, 'Add w', { name: 'CE', email: 'connor@work.dev' });
   const city = commit(work, 70, { 'src/g.ts': 'export const g = 1;\n' }, 'Add g\n\nPalimpsest-Job: job-c1');
   const young = commit(work, 10, { 'src/y.ts': 'export const y = 1;\n' }, 'Add y');
   const youngFixed = commit(work, 8, { 'src/z.ts': 'export const z = 1;\n' }, 'Add z');
   const youngFix = commit(work, 6, { 'src/z.ts': 'export const z = 2;\n' }, 'Fix z');
   mkdirSync(paths().mirrors, { recursive: true });
   gitAt(tempDir, ago(0), 'clone', '-q', '--bare', work, mirrorDir(FULL));
-  return { first, kept, claude, reverted, revert, fixed, fix, docs, city, young, youngFixed, youngFix };
+  return { first, kept, claude, reverted, revert, fixed, fix, docs, city, young, youngFixed, youngFix, lock, head, tailFix, mid, bot, other, noreply, learned, work: work2 };
 }
 
 const col = (name: string) => FEATURES.durability.indexOf(name);
@@ -155,6 +195,14 @@ test('mining labels each settled change of his: held, reverted, or followed by a
   assert.equal(row(h.docs), undefined, 'a change with no source is not');
   assert.equal(row(h.city), undefined, "the city's own commits are the market's rows, never history's");
   assert.equal(row(h.first), undefined, 'the root commit has no parent to read against');
+  assert.equal(row(h.lock)?.y, 1, 'a fix of a lockfile it shares is not a fix of it');
+  assert.equal(row(h.head)?.y, 1, 'a fix 50 lines away in the same file is not a fix of it');
+  assert.equal(row(h.tailFix)?.y, 1);
+  assert.equal(row(h.mid)?.y, 0, 'a fix two lines from what it changed is');
+  assert.equal(row(h.bot), undefined, "a bot's change is not his");
+  assert.equal(row(h.other), undefined, "a collaborator's change is not his");
+  assert.equal(row(h.noreply)?.y, 1, "his GitHub noreply address is his");
+  assert.equal(row(h.learned)?.y, 1, 'an email his own commits use is his, whatever name it goes by');
   for (const r of rows) {
     assert.equal(r.source, 'real');
     assert.equal(r.origin, 'history');
@@ -211,6 +259,67 @@ test('mining is bounded per pass and per repo', async () => {
   assert.equal(historyRows(NOW, { perRepo: 2 }).length, 2, 'reading keeps the newest rows of each repo');
 });
 
+test('an email he lists in his settings is his too', async () => {
+  const h = history();
+  await mineHistory(NOW);
+  assert.equal(historyRows(NOW).find((r) => r.id.endsWith(h.work)), undefined, 'an email the school cannot tie to him is not his');
+  patchSettings({ school: { ...getSettings().school, historyAuthors: ['Connor@Work.dev'] } });
+  await mineHistory(NOW);
+  assert.equal(historyRows(NOW).find((r) => r.id.endsWith(h.work))?.y, 1);
+});
+
+/** A repo of `n` commits of his, one a day back from `days` ago, each changing one of 40 files, built at once with fast-import. */
+function bigRepo(n: number, days: number): void {
+  putRepo();
+  const work = join(tempDir, 'big-work');
+  mkdirSync(work, { recursive: true });
+  gitAt(work, ago(0), 'init', '-q', '--bare', '-b', 'main');
+  let stream = '';
+  for (let i = 0; i < n; i++) {
+    const t = Math.floor((NOW - (days - (i * days) / n) * DAY) / 1000);
+    const text = `export const v = ${i};\n`;
+    const msg = `Change ${i}\n`;
+    stream += `commit refs/heads/main\nmark :${i + 1}\nauthor acme <me@acme.dev> ${t} +0000\ncommitter acme <me@acme.dev> ${t} +0000\ndata ${Buffer.byteLength(msg)}\n${msg}`;
+    if (i > 0) stream += `from :${i}\n`;
+    stream += `M 100644 inline src/f${i % 40}.ts\ndata ${Buffer.byteLength(text)}\n${text}\n`;
+  }
+  const r = spawnSync('git', ['fast-import', '--quiet'], { cwd: work, input: stream, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+  assert.equal(r.status, 0, r.stderr);
+  mkdirSync(paths().mirrors, { recursive: true });
+  gitAt(tempDir, ago(0), 'clone', '-q', '--bare', work, mirrorDir(FULL));
+}
+
+const logArgs = () => gitCalls.filter((a) => a.includes('log'));
+
+test('a large repo is read only as far as it needs: at most maxRead commits, then only since the newest stored', async () => {
+  bigRepo(3000, 900);
+  // a change stored once and no longer on the branch (rewritten history) is dropped when its span is read
+  const gone = 'f'.repeat(40);
+  openDb().prepare('INSERT INTO history_rows (repo, sha, at, json) VALUES (?, ?, ?, ?)').run(FULL, gone, ago(100), JSON.stringify({ at: ago(100), y: 1, raw: {} }));
+  const t = Date.now();
+  const got = await mineHistory(NOW, { maxRead: 1000, perRepo: 200 });
+  assert.ok(Date.now() - t < 30_000, 'quick');
+  assert.equal(got.dropped, 1);
+  assert.equal((openDb().prepare('SELECT COUNT(*) AS n FROM history_rows WHERE sha = ?').get(gone) as { n: number }).n, 0);
+  assert.equal(got.mined, 200, 'the newest 200 settled changes');
+  assert.ok(logArgs()[0].includes('-n1000'), 'the read is capped');
+  assert.ok(!logArgs()[0].some((a) => a.startsWith('--since=')), 'the first read has no stored change to start from');
+  const rows = historyRows(NOW);
+  assert.equal(rows.length, 200);
+  assert.ok(rows.every((r) => Date.parse(r.at) <= NOW - 30 * DAY));
+  const newest = rows.at(-1)!.at;
+  gitCalls = [];
+  const again = await mineHistory(NOW, { maxRead: 1000, perRepo: 200 });
+  assert.equal(again.mined, 0);
+  const since = logArgs()[0].find((a) => a.startsWith('--since='));
+  assert.equal(since, `--since=${newest}`, 'once the repo has its 200, only what came after the newest is read');
+  assert.equal(again.dropped, 0);
+  // the table stays bounded: a month on, new settled changes push the oldest out
+  const later = await mineHistory(NOW + 30 * DAY, { maxRead: 1000, perRepo: 200 });
+  assert.ok(later.mined > 0);
+  assert.equal((openDb().prepare('SELECT COUNT(*) AS n FROM history_rows').get() as { n: number }).n, 200);
+});
+
 test('a disconnected repo gives no rows, and durability reads the market and history together', async () => {
   const h = history();
   await mineHistory(NOW);
@@ -253,6 +362,21 @@ test("the router learns from a voyage's race and breeding runs, never a sealed o
   }
   // the appraiser reads bids; a voyage run has none, so it never gets one
   assert.equal(rowsFor('appraiser-pass', NOW, { voyageRuns: () => runs }).filter((r) => r.origin === 'voyage').length, 0);
+});
+
+test("a voyages' store that cannot be read gives no rows and says so", () => {
+  mkdirSync(join(paths().school, 'beagle'), { recursive: true });
+  writeFileSync(join(paths().school, 'beagle', 'beagle.db'), 'not a database at all, padded out past a header'.repeat(20));
+  const warn = console.warn;
+  const said: string[] = [];
+  console.warn = (m: unknown) => void said.push(String(m));
+  try {
+    assert.deepEqual(readVoyageRuns(), []);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(said.length, 1);
+  assert.match(said[0], /voyages' store could not be read/);
 });
 
 // ---------------------------------------------------------------- the split, the cap and the baseline
@@ -347,6 +471,62 @@ test('a durability train sends history capped, holds out only market rows for th
     const newestSent = sent.map((x) => x.at).sort().at(-1)!;
     assert.ok(newestSent < ago(200 - 80), 'nothing trained on is newer than what is set aside');
     assert.match(netCard('durability', NOW).reason ?? '', /0 of the 10 market rows/);
+  } finally {
+    setGate(null);
+    setSpawner(realSpawner);
+    if (savedPy === undefined) delete process.env.PALIMPSEST_PYTHON;
+    else process.env.PALIMPSEST_PYTHON = savedPy;
+  }
+});
+
+test('12 market rows and 1,800 history rows stay untrusted: the gate wants 30 market rows to train on', async () => {
+  putRepo();
+  patchSettings({ school: { ...getSettings().school, enabled: true } });
+  const py = join(tempDir, 'venv', 'bin', 'python');
+  mkdirSync(join(py, '..'), { recursive: true });
+  writeFileSync(py, '#!/bin/sh\nexit 99\n');
+  chmodSync(py, 0o755);
+  const savedPy = process.env.PALIMPSEST_PYTHON;
+  process.env.PALIMPSEST_PYTHON = py;
+  setGate(async (kind) => ({ kind, ok: true, reason: null, power: 'ac', powerMode: 0, idleMin: 60, inWindow: true, trainNowUntil: null, freeGB: 300, thermal: 'nominal' }));
+  // a net that says 0.2 whatever it sees: on the held-out rows below (8 broken, 2 held) it beats a baseline of 1 by far
+  setSpawner((_cmd, _args, opts): Spawned => {
+    const c = JSON.parse(String(opts.stdin)) as { id: string; out_path: string; version: number };
+    writeFileSync(c.out_path, JSON.stringify(constant('durability', c.version, 0.2)));
+    const lines: SpawnLine[] = [{ stream: 'stdout', line: JSON.stringify({ id: c.id, ok: true, epochs: 1, best_epoch: 1, val_loss: 0.1, rows: { fit: 1, val: 1 }, stopped: false }) }];
+    return {
+      pid: 4245,
+      lines: (async function* () {
+        yield* lines;
+      })(),
+      kill: () => {},
+      done: Promise.resolve({ code: 0, signal: null }),
+    };
+  });
+  try {
+    // 12 city merges, 100 to 89 days old: the oldest two held, of the newest ten eight were reverted
+    for (let i = 0; i < 12; i++) {
+      const job = `job-g${i}`;
+      const run = `run-g${i}`;
+      storeJobRow(job, { status: 'merged', repo: FULL, tier: 'normal' });
+      storeRunRow(run, job, FULL, { stage: 'done', outcome: 'merged', endedAt: ago(100 - i), prNumber: null });
+      record('merge.detected', { jobId: job, runId: run, repo: FULL, pr: null, mergeSha: null, mergedAt: ago(100 - i), at: ago(100 - i) });
+      if (i >= 2 && i < 10) record('merge.reverted', { jobId: job, runId: run, repo: FULL, at: ago(99 - i) });
+    }
+    const put = openDb().prepare('INSERT INTO history_rows (repo, sha, at, json) VALUES (?, ?, ?, ?)');
+    for (let i = 0; i < 1800; i++) put.run(FULL, i.toString(16).padStart(40, '0'), ago(900 - i / 3), JSON.stringify({ at: ago(900 - i / 3), y: i % 2, raw: { diff_files: 1, diff_lines: 5, his_changes: true } }));
+    const rows = rowsFor('durability', NOW);
+    const s = split(rows);
+    assert.equal(s.heldOut.length, 10);
+    assert.equal(s.train.filter((r) => (r.origin ?? 'market') === 'market').length, 2, 'two market rows left to train on');
+    // without the rule on market training rows, this net would pass the gate on a baseline of two labels
+    const loose = evaluate('durability', constant('durability', 1, 0.2), s.heldOut, baselineFor('durability', s.train, s.heldOut), { marketTrain: 30 });
+    assert.equal(loose.trusted, true);
+    const r = await trainNet('durability', NOW);
+    assert.equal(r.status, 'trained', r.reason ?? '');
+    assert.equal(r.version?.trusted, false, 'two market rows to train on are too few to judge a baseline by');
+    assert.ok((r.version?.vsBaseline.hi ?? 0) < 0, 'it did beat that baseline');
+    assert.match(netCard('durability', NOW).reason ?? '', /2 of the 30 market rows/);
   } finally {
     setGate(null);
     setSpawner(realSpawner);

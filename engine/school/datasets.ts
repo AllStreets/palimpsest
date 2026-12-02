@@ -347,7 +347,10 @@ export function readVoyageRuns(): VoyageRun[] {
         at: r.at,
       };
     });
-  } catch {
+  } catch (err) {
+    // never silent: a read-only open of a store in WAL mode fails without its shared-memory file, and the router would quietly lose these rows
+    const wal = existsSync(`${file}-wal`) && !existsSync(`${file}-shm`) ? ' (its write-ahead log has no -shm file, which a read-only open needs)' : '';
+    warnOnce(`palimpsest: the voyages' store could not be read${wal}: ${err instanceof Error ? err.message : String(err)}`);
     return [];
   } finally {
     try {
@@ -356,6 +359,14 @@ export function readVoyageRuns(): VoyageRun[] {
       // best effort
     }
   }
+}
+
+const warned = new Set<string>();
+/** Logs a warning once per process: the school screen reads the rows often. */
+function warnOnce(message: string): void {
+  if (warned.has(message)) return;
+  warned.add(message);
+  console.warn(message);
 }
 
 /**

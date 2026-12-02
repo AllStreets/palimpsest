@@ -176,6 +176,12 @@ export interface SchoolSettings {
   designer: ModelRef;
   understudy: boolean;
   commitsAsWork: boolean;
+  /**
+   * Author emails that are his, beyond what the school finds itself (his
+   * repos' owner login and its GitHub noreply address): the durability net
+   * learns only from his own changes. Absent means none listed.
+   */
+  historyAuthors?: string[];
   baseModel: string;
   baseModelReady: boolean;
 }

@@ -53,10 +53,12 @@ export const SOURCE_CAP = { ratio: 1, floor: 30, heldOut: 0.2 } as const;
 /**
  * Mining his repos' history for durability rows: at most `perRepo` changes
  * per repo (the newest whose label is settled) and `perCall` new ones per
- * pass, read from the mirror as it is (never fetched), each git read cut at
+ * pass, at most `maxRead` commits read per repo, a fix counted only within
+ * `near` lines of what the change changed, read from the mirror as it is
+ * (never fetched), each git read cut at
  * `gitMs`.
  */
-export const HISTORY_MINE = { perRepo: 400, perCall: 2000, gitMs: 60_000 } as const;
+export const HISTORY_MINE = { perRepo: 400, perCall: 2000, maxRead: 5000, near: 10, gitMs: 60_000 } as const;
 /** Soft labels from the master, at this weight, while a net has fewer than `under` rows of its own (ruling 13). */
 export const DISTIL = { weight: 0.3, under: 100 } as const;
 /** The training gate (ruling 6): re-read every `pollMs`, `minFreeGB` free, "Train now" for `trainNowHours`, SIGKILL `killGraceMs` after SIGTERM. */
