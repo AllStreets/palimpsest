@@ -377,6 +377,24 @@ test('a scope failure alone still gets a review', { timeout: 60_000 }, async () 
   }
 });
 
+test("a graduate's change is reviewed by a Claude reviewer even where a local one ranks higher", { timeout: 60_000 }, async () => {
+  const repo = makeRepo(checks(), { 'src/header.ts': 'export const header = 1;\n' });
+  const school = { origin: 'school' as const, parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' };
+  const worker = addAgent('grad-qwen25c7-1', 'alpha', 'mlx:grad-qwen25c7-1', { lineage: school });
+  addAgent('gus', 'beta', 'ollama:coder:7b');
+  addAgent('cal', 'gamma', 'claude:sonnet');
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/header.ts', 'export const header = 2;\n'));
+  const lease = await workLease('ollama:coder:7b');
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    assert.equal(insp.reviewerModel, 'claude:sonnet');
+    assert.deepEqual(reviewed.map((r) => r.agent.id), ['cal']);
+  } finally {
+    lease.release();
+  }
+});
+
 test('an agent-tampered ignored file does not affect the checks', { timeout: 120_000 }, async () => {
   // The install makes the test runner under node_modules (ignored); the agent breaks a test and replaces the runner.
   const install = "mkdir -p node_modules/.bin && printf '#!/bin/sh\\nexec node --test\\n' > node_modules/.bin/runner && chmod +x node_modules/.bin/runner";

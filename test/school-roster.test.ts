@@ -93,6 +93,9 @@ test('a school-bred champion appears on the roster with origin school', () => {
   assert.equal(grad.model, 'mlx:qwen2.5-coder-7b-lora-1');
   assert.equal(grad.origin, 'school');
   assert.ok(grad.name.length > 0);
+  // a graduate works its sheltered lane (Dec 2): low-tier jobs whose scope is tests alone
+  assert.deepEqual(grad.bidsOn, ['low']);
+  assert.equal(grad.specialty, 'tests');
 
   // the roster reads them after the hand-written specialists
   const all = rosterSeeds();

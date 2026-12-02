@@ -53,6 +53,7 @@ import { record } from '../ledger.js';
 import { getRepo, updateRepoMarket } from '../repos.js';
 import type { Lease } from '../market/budget.js';
 import type { Egress } from '../market/egress.js';
+import { agent as storedAgent, isGraduateAgent } from '../market/firms.js';
 import { installDeps as defaultInstallDeps, needsReinstall, type InstallDeps, type RunContext } from '../market/install.js';
 import type { RunLogLine } from '../market/provider.js';
 import { haltRepo, type RunDiff } from '../market/runs.js';
@@ -926,7 +927,10 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     // A local reviewer's refusal of an otherwise green change goes to a Claude reviewer first (review.ts reviewChange);
     // a review taken up after waiting for that second opinion asks only the Claude reviewer.
     const second = resumed?.secondOpinion ?? null;
-    const rv = await reviewChange(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode || onSkips, dir: ship, second });
+    // A graduate of the Institute works in its sheltered lane (Dec 2): only a Claude reviewer reads its change.
+    const worker = storedAgent(run.agentId);
+    const claudeOnly = !!worker && isGraduateAgent(worker);
+    const rv = await reviewChange(run, job, patch, checks.slice(), lease, { unfound, preferClaude: repo.pushMode || onSkips, dir: ship, second, claudeOnly });
     halt();
     // Every reviewer who could read it was busy or paused for now, and nothing else failed: no verdict yet.
     // The runner parks the run with these checks and takes the review up once a reviewer is free.

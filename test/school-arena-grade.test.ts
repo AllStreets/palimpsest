@@ -371,6 +371,36 @@ test('a test file in any spelling is refused, and a source file only in its own 
   assert.equal(readFileSync(join(dir, 'src/math.js'), 'utf8'), 'y\n');
 });
 
+test('an empty find creates a new source file, in a new folder too, and later edits may change it', () => {
+  const dir = looseTree({ 'src/math.js': 'x\n' });
+  const command = 'node --test test/';
+  const edits = [
+    { file: 'src/lib/half.js', find: '', replace: 'export const half = (n) => n / 2;\n' },
+    { file: 'src/lib/half.js', find: 'n / 2', replace: 'n * 0.5' },
+    { file: 'src/math.js', find: 'x', replace: "export * from './lib/half.js';" },
+  ];
+  assert.equal(arenas.applyEdits(dir, edits, command), null);
+  assert.equal(readFileSync(join(dir, 'src/lib/half.js'), 'utf8'), 'export const half = (n) => n * 0.5;\n');
+  assert.equal(readFileSync(join(dir, 'src/math.js'), 'utf8'), "export * from './lib/half.js';\n");
+});
+
+test('an empty find never overwrites a file in any spelling, never creates a test or a non-source file, and never goes through a link', () => {
+  const dir = looseTree({ 'src/math.js': 'x\n', 'notes.txt': 'n\n' });
+  const outside = mkdtempSync(join(tempDir, 'outside-'));
+  symlinkSync(outside, join(dir, 'src', 'out'));
+  const command = 'node --test test/';
+  const create = (file: string) => [{ file, find: '', replace: 'boom\n' }];
+  assert.match(arenas.applyEdits(dir, create('src/math.js'), command) ?? '', /already exists/);
+  assert.match(arenas.applyEdits(dir, create('SRC/Math.js'), command) ?? '', /already exists/, 'APFS ignores case: another spelling of a file is that file');
+  assert.equal(readFileSync(join(dir, 'src/math.js'), 'utf8'), 'x\n');
+  assert.equal(arenas.applyEdits(dir, create('test/new.test.js'), command), 'the tests may not be changed');
+  assert.equal(existsSync(join(dir, 'test')), false, 'no folder is made for a refused file');
+  assert.match(arenas.applyEdits(dir, create('docs/new.txt'), command) ?? '', /not a source file/);
+  assert.match(arenas.applyEdits(dir, create('src/out/evil.js'), command) ?? '', /link/);
+  assert.equal(existsSync(join(outside, 'evil.js')), false, 'nothing is written through a link');
+  assert.match(arenas.applyEdits(dir, create('../escape.js'), command) ?? '', /not a file of the repository/);
+});
+
 test('test configuration, runner files and whatever the test command names are refused', () => {
   const files = [
     'conftest.py', 'pkg/conftest.py', 'jest.config.js', 'vite.config.ts', 'Vitest.Config.mts', '.mocharc.js', '.eslintrc.cjs', 'mocharc.yml', 'eslintrc.json', 'Babelrc.js',

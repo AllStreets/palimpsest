@@ -142,6 +142,27 @@ test('for a push-mode repo a Claude reviewer is preferred over a better-ranked l
   }
 });
 
+test("a graduate's change is reviewed by Claude alone: a better-ranked local reviewer is never asked, and with Claude paused nobody reviews it", { timeout: 60_000 }, async () => {
+  const { job, run, diff } = await setting({ id: 'ann', firmId: 'aaa', model: 'ollama:coder:7b' });
+  addAgent('gus', 'bbb', 'ollama:coder:7b');
+  addAgent('cal', 'ccc', 'claude:sonnet');
+  const lease = await workLease('ollama:coder:7b');
+  try {
+    const out = await review(run, job, diff.patch, [], lease, { claudeOnly: true });
+    assert.equal(out.reviewerAgentId, 'cal');
+    assert.equal(out.reviewerModel, 'claude:sonnet');
+    assert.deepEqual(reviewed.map((r) => r.agent.id), ['cal']);
+    noReading();
+    reviewed = [];
+    const paused = await review(run, job, diff.patch, [], lease, { claudeOnly: true });
+    assert.equal(paused.reviewerAgentId, null, 'no local reviewer stands in for Claude');
+    assert.equal(paused.result.status, 'fail');
+    assert.deepEqual(reviewed, []);
+  } finally {
+    lease.release();
+  }
+});
+
 test('for a push-mode repo a paused claude pool still gets a local review', { timeout: 60_000 }, async () => {
   const { job, run, diff } = await setting({ id: 'ann', firmId: 'aaa', model: 'ollama:coder:7b' });
   addAgent('gus', 'bbb', 'ollama:coder:7b');

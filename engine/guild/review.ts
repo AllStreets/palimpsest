@@ -239,9 +239,10 @@ export function reviewerCandidates(run: Pick<Run, 'firmId'>): Agent[] {
  * The candidates a review may ask: every one, or for a second opinion on
  * `second` (a refusal), only the Claude reviewers other than its author.
  */
-function candidatesFor(run: Pick<Run, 'firmId'>, second?: ReviewVerdict | null): Agent[] {
+function candidatesFor(run: Pick<Run, 'firmId'>, second?: ReviewVerdict | null, claudeOnly = false): Agent[] {
   const all = reviewerCandidates(run);
-  return second ? all.filter((a) => claudeReviewed(a.model) && a.id !== second.agentId) : all;
+  if (second) return all.filter((a) => claudeReviewed(a.model) && a.id !== second.agentId);
+  return claudeOnly ? all.filter((a) => claudeReviewed(a.model)) : all;
 }
 
 /**
@@ -250,8 +251,8 @@ function candidatesFor(run: Pick<Run, 'firmId'>, second?: ReviewVerdict | null):
  * reviewers first when `preferClaude` (a push-mode repo). For a second
  * opinion on `second`, only the Claude reviewers other than its author.
  */
-export function reviewOrder(run: Pick<Run, 'firmId'>, chars: number, preferClaude = false, second?: ReviewVerdict | null): Agent[] {
-  const fitting = candidatesFor(run, second).filter((a) => chars <= reviewWindow(a.model));
+export function reviewOrder(run: Pick<Run, 'firmId'>, chars: number, preferClaude = false, second?: ReviewVerdict | null, claudeOnly = false): Agent[] {
+  const fitting = candidatesFor(run, second, claudeOnly).filter((a) => chars <= reviewWindow(a.model));
   return preferClaude ? [...fitting.filter((a) => claudeReviewed(a.model)), ...fitting.filter((a) => !claudeReviewed(a.model))] : fitting;
 }
 
@@ -296,6 +297,8 @@ export interface ReviewPre {
   dir?: string;
   /** A second opinion on this refusal: only a Claude reviewer other than its author is asked. */
   second?: ReviewVerdict | null;
+  /** Only a Claude reviewer may review (a graduate's change, Dec 2): no local reviewer stands in, even with Claude paused. */
+  claudeOnly?: boolean;
 }
 
 export interface ReviewOutcome {
@@ -361,8 +364,8 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   let tries = 0;
   let tooLarge = false;
   const shown = checksForReviewer(checks);
-  const candidates = candidatesFor(run, pre.second);
-  const fits = reviewOrder(run, diff.length, pre.preferClaude, pre.second);
+  const candidates = candidatesFor(run, pre.second, pre.claudeOnly);
+  const fits = reviewOrder(run, diff.length, pre.preferClaude, pre.second, pre.claudeOnly);
   // Reviewers turned away for now, each with why: a budget pause, the school's hold, no slot free.
   const refused: string[] = [];
   // Whether any of them was turned away for a reason that passes on its own.

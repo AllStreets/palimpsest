@@ -16,6 +16,7 @@ import { realRunner, setRunner, type Runner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { getRepo } from '../engine/repos.js';
+import { applyEdits } from '../engine/school/arenas.js';
 import { buildLoraData, estimateTokens, hunksToEdits, secretPath, type LoraExample } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
@@ -307,6 +308,41 @@ test('a token in a test diff or a commit message, or a .env change, is skipped a
     assert.ok(secretPath(p), `${p} is secret`);
   }
   for (const p of ['src/env.ts', 'src/keyboard.ts', 'src/config/gh.ts', 'src/secret_sauce.ts', 'environment.md']) assert.ok(!secretPath(p), `${p} is not secret`);
+});
+
+test('a change that creates a source file is an example whose answer creates it with an empty find; one that removes a source file is still not-unique', async () => {
+  const HALF = 'export function half(n: number): number {\n  return n / 2;\n}\n';
+  let creates = '';
+  let removes = '';
+  world((work) => {
+    creates = commit(work, 80, { 'src/lib/half.ts': HALF, 'src/util.ts': UTIL_AFTER.replace('return 2;', 'return 3;'), 'test/half.test.ts': "test('half', () => {});\n" }, 'Add half');
+    gitAt(work, ago(79), 'rm', '-q', 'src/s.ts');
+    gitAt(work, ago(79), 'commit', '-q', '-m', 'Drop s');
+    removes = gitAt(work, ago(79), 'rev-parse', 'HEAD');
+  });
+  const got = await buildLoraData(NOW);
+  const shas = got.examples.map(shaOf);
+  assert.ok(shas.includes(creates), 'the change that creates a file is an example');
+  assert.ok(!shas.includes(removes), 'the change that removes a file is not');
+  assert.equal(got.skipped['not-unique'], 1);
+
+  const ex = got.examples.find((e) => e.sha === creates)!;
+  const reads = ex.messages.filter((m) => m.role === 'assistant' && m.content.includes('"read_file"')).map((m) => JSON.parse(m.content).args.file);
+  assert.deepEqual(reads, ['src/util.ts'], 'only the file that was there is read');
+  const answer = JSON.parse(ex.messages.at(-1)!.content) as { answer: { edits: Array<{ file: string; find: string; replace: string }> } };
+  const made = answer.answer.edits.filter((e) => e.file === 'src/lib/half.ts');
+  assert.deepEqual(made, [{ file: 'src/lib/half.ts', find: '', replace: HALF }]);
+  assert.ok(!answer.answer.edits.some((e) => e.file.startsWith('test/')), 'the test it added is shown, never written');
+  assert.match(ex.messages[1].content, /test\/half\.test\.ts/);
+
+  // The arena's own applyEdits turns the tree before the change into the tree after it.
+  const dir = join(tempDir, 'apply-created');
+  mkdirSync(join(dir, 'src'), { recursive: true });
+  writeFileSync(join(dir, 'src/util.ts'), UTIL_AFTER);
+  assert.equal(applyEdits(dir, answer.answer.edits, ''), null);
+  assert.equal(readFileSync(join(dir, 'src/lib/half.ts'), 'utf8'), HALF);
+  assert.equal(readFileSync(join(dir, 'src/util.ts'), 'utf8'), UTIL_AFTER.replace('return 2;', 'return 3;'));
+  assert.match(ex.messages[0].content, /To create a new source file, give an empty find/);
 });
 
 test('a merged PR that edits no source (a data refresh of many files) is skipped as no-edit without reading the size of each file', async () => {

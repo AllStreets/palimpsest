@@ -576,6 +576,40 @@ test('the nightly tick trains a LoRA once the base is ready, and tries a refused
   }
 });
 
+test('the LoRA and its sealed race come before the voyage, so a voyage that takes the whole window never starves them (Dec 2)', async () => {
+  const order: string[] = [];
+  const s = startSchool({
+    intervalMs: 3_600_000,
+    gate: async (kind) => ({ ...ok(), kind }),
+    labels: () => ({ 'appraiser-pass': 0, 'appraiser-cost': 0, router: 0, durability: 0, triage: 0, taste: 0, master: 0 }),
+    ask: () => [],
+    act: async () => 0,
+    resume: async () => {
+      order.push('resume');
+      return null;
+    },
+    sail: async () => {
+      order.push('sail');
+      return null;
+    },
+    lora: async () => {
+      order.push('lora');
+      return { status: 'refused' };
+    },
+    graduate: async () => {
+      order.push('graduate');
+      return null;
+    },
+  });
+  try {
+    baseReady();
+    await s.tick(NIGHT);
+    assert.deepEqual(order, ['resume', 'lora', 'graduate', 'sail']);
+  } finally {
+    s.stop();
+  }
+});
+
 test('the school view counts the examples trainLora would use, from the same build, and says when it was read', async () => {
   baseReady();
   examples = 25;

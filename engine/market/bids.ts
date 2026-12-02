@@ -72,6 +72,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import { benched, BID_COOL_OFF, COUNTER_MIN_P, MAX_ATTEMPTS, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, counterRecordOk, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck, smoothedPassRate } from '../../shared/market-rules.js';
 import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
+import { isTestFile } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { query, record } from '../ledger.js';
@@ -80,7 +81,7 @@ import { appraise, appraiseCost } from '../school/hooks.js';
 import { getSettings } from '../settings.js';
 import { chargesItself } from './anthropic-api.js';
 import { acquire, callPaused, charge, creditsFor, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, SPEND_KINDS, unattended } from './budget.js';
-import { agent as agentById, firm, listAgents } from './firms.js';
+import { agent as agentById, firm, isGraduateAgent, listAgents } from './firms.js';
 import { job as storedJob, transition } from './jobs.js';
 import { EXCHANGE, siteOf, startTrip, whereIs } from './trips.js';
 import type { Usage } from './provider.js';
@@ -279,11 +280,32 @@ function budgetOpenedFor(agentIds: readonly string[], now: number): boolean {
   return false;
 }
 
-/** Agents that may bid: working, in an active firm that is not benched and the job has not excluded, bidding on its tier. */
+/** Whether one scope glob names test files alone: a test folder or a test name by `isTestFile`, never a climb out (`..`) or an absolute path. */
+function testOnlyGlob(glob: string): boolean {
+  const g = glob.trim().replace(/^\.\//, '');
+  if (!g || g.startsWith('/') || g.split('/').some((p) => p === '..' || p === '.')) return false;
+  return isTestFile(g) || isTestFile(g.toLowerCase());
+}
+
+/**
+ * Why a graduate of the Institute may not bid on `j` (Dec 2, the engine
+ * plan's step 2), or null: its sheltered lane is low-tier jobs whose every
+ * scope glob names test files alone, so the scope check keeps its change
+ * out of the source. A Claude review and no push mode go with it
+ * (review.ts, ship.ts), and the record guard (`winBar`) holds as for anyone.
+ */
+export function graduateLaneRefusal(j: Pick<Job, 'tier' | 'scope'>): string | null {
+  if (j.tier !== 'low') return 'a graduate bids only on low-tier jobs';
+  if (!j.scope.length || !j.scope.every(testOnlyGlob)) return 'a graduate bids only on jobs whose scope is test files alone';
+  return null;
+}
+
+/** Agents that may bid: working, in an active firm that is not benched and the job has not excluded, bidding on its tier; a graduate only in its lane. */
 export function eligibleAgents(j: Job): Agent[] {
   const excluded = new Set(j.excludedFirms ?? []);
   return listAgents().filter((a) => {
     if (a.retired || excluded.has(a.firmId) || !a.bidsOn.includes(j.tier)) return false;
+    if (isGraduateAgent(a) && graduateLaneRefusal(j)) return false;
     const f = firm(a.firmId);
     return f?.status === 'active' && !benched(f);
   });

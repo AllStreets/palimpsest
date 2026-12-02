@@ -26,7 +26,7 @@ import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { AGREE } from '../shared/school-rules.js';
 import type { Floor, Inspection, Job, Repo, RepoChecks, Run, WorkKind } from '../shared/types.js';
-import { checks, FULL, git, setUp, tearDown, tempDir } from './guild-fixtures.js';
+import { addAgent, checks, FULL, git, setUp, tearDown, tempDir } from './guild-fixtures.js';
 import { agreedDecisions, constant, installNet, storeJobRow, storeRunRow } from './school-fixtures.js';
 
 const OTHER = 'acme/gadgets';
@@ -539,6 +539,11 @@ test('mayAct refuses a merge not passed, not pushable, a closed PR, a moved head
   await refused('merge:normal', FULL, unknown.job.id, 'run-ur was reviewed by a model not on record, not a Claude model; only a Claude review can merge a change by itself.');
   const none = waitingPR('ni', { inspection: null });
   await refused('merge:normal', FULL, none.job.id, 'No inspection of run-ni is on record.');
+  // A graduate's change (Dec 2) waits for him whatever the grant: the run's worker is w1, made a graduate here.
+  const grad = waitingPR('gr');
+  addAgent('w1', 'alpha', 'mlx:grad-qwen25c7-1', { lineage: { origin: 'school', parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' } });
+  await refused('merge:normal', FULL, grad.job.id, 'run-gr is the work of a graduate of the Institute, which the city never merges by itself.');
+  openDb().prepare("DELETE FROM agents WHERE id = 'w1'").run();
   const a = waitingPR('a');
   prStates.set(9, { state: 'CLOSED', headRefOid: HEAD });
   await refused('merge:normal', FULL, a.job.id, 'PR #9 on acme/widgets is closed.');

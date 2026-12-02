@@ -27,15 +27,16 @@
  *   the same night.
  * - After the nets, a tick resumes any arena build a gate loss paused
  *   (`resumeArenas`, each behind the heavy gate); it never starts one.
- *   Then it sails a voyage (`sailDue`, voyages.ts): the unfinished one
- *   first, behind the heavy gate. A sailing voyage holds a train, so the
- *   nets and the voyage never run at once. Last, once the base model is
- *   downloaded and no train is live, the LoRA trains or resumes
- *   (`trainLora`, ruling 24); a refusal or a finished LoRA waits for the
- *   next night, a gate or a pause is tried again at a later tick. Then, at
- *   most once a night and with no train live, a trained adapter is raced
- *   against its base on the sealed tasks and graduates if it wins
- *   (`graduateDue`, ruling 25).
+ *   Then, once the base model is downloaded and no train is live, the LoRA
+ *   trains or resumes (`trainLora`, ruling 24); a refusal or a finished
+ *   LoRA waits for the next night, a gate or a pause is tried again at a
+ *   later tick. Then, at most once a night and with no train live, a
+ *   trained adapter is raced against its base on the sealed tasks and
+ *   graduates if it wins (`graduateDue`, ruling 25). Last it sails a voyage
+ *   (`sailDue`, voyages.ts): the unfinished one first, behind the heavy
+ *   gate. A sailing voyage holds a train, so the nets and the voyage never
+ *   run at once. The voyage comes last (Dec 2) because it sails until the
+ *   window closes: ahead of the LoRA, an unfinished one starved it.
  * - `schoolOff(now)` is the switch going off, from `patchSettings` or
  *   anywhere else: it records `school.enabled { on: false }`, pauses every
  *   live train at once (no poll waited for) and calls every abort registered
@@ -288,16 +289,7 @@ export function startSchool(o: SchoolOptions = {}): School {
           console.error('palimpsest: the school could not resume an arena build:', err);
         }
       }
-      // Then a voyage (ruling 22): the unfinished one first, resumed where it stopped. It holds a
-      // train while it sails, so later ticks find a train running and train no net meanwhile.
-      if (!stopped && getSettings().school.enabled) {
-        try {
-          await sail(later());
-        } catch (err) {
-          console.error('palimpsest: the school could not sail a voyage:', err);
-        }
-      }
-      // Last, the LoRA (ruling 24), once he has downloaded the base and nothing else holds a train. A refusal
+      // Then the LoRA (ruling 24), once he has downloaded the base and nothing else holds a train. A refusal
       // (too few examples), a failure or a finished LoRA is not tried again tonight; a gate or a pause is.
       const loraKey = `${night}\nlora`;
       if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && liveTrains().length === 0 && !tried.has(loraKey)) {
@@ -318,6 +310,17 @@ export function startSchool(o: SchoolOptions = {}): School {
           await graduate(later());
         } catch (err) {
           console.error('palimpsest: the school could not score its adapter:', err);
+        }
+      }
+      // Last, a voyage (ruling 22): the unfinished one first, resumed where it stopped. It holds a
+      // train while it sails, so later ticks find a train running and train no net meanwhile. It comes
+      // after the LoRA and its sealed race (Dec 2): a voyage sails until the window closes, and while one
+      // stood unfinished before them the LoRA was never reached from Nov 23 to Dec 2.
+      if (!stopped && getSettings().school.enabled) {
+        try {
+          await sail(later());
+        } catch (err) {
+          console.error('palimpsest: the school could not sail a voyage:', err);
         }
       }
       return out;

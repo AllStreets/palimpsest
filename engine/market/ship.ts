@@ -73,7 +73,7 @@ import { notePending, noteRevert } from '../school/hooks.js';
 import { bidById } from './bids.js';
 import { ciGate, expectsChecks } from './ci-gate.js';
 import type { Egress } from './egress.js';
-import { agent as storedAgent, agentTowerId } from './firms.js';
+import { agent as storedAgent, agentTowerId, isGraduateAgent } from './firms.js';
 import { installDeps as defaultInstallDeps, type InstallDeps, type RunContext } from './install.js';
 import { isDependencyJob, job as storedJob, publicSummary, supersededList, transition } from './jobs.js';
 import type { RunLogLine } from './provider.js';
@@ -679,10 +679,15 @@ export async function ship(r: Run, job: Job, repoIn: Repo, inspection: Inspectio
   // A major dependency update (Dec 2) may break what no check covers: push mode never merges one by itself.
   const dep = storedJob(job.id) ?? job;
   const majorDependency = isDependencyJob(dep) && dep.dependency?.bump !== 'patch' && dep.dependency?.bump !== 'minor';
-  const pushGate = repo.pushMode && clean && hasChecks && claudeReview && !majorDependency;
+  // A graduate of the Institute works in its sheltered lane (Dec 2): its change always waits for him.
+  const worker = storedAgent(r.agentId);
+  const graduate = !!worker && isGraduateAgent(worker);
+  const pushGate = repo.pushMode && clean && hasChecks && claudeReview && !majorDependency && !graduate;
   let note: string | null = null;
   if (repo.pushMode && !pushGate) {
-    note = majorDependency
+    note = graduate
+      ? 'the change is the work of a graduate of the Institute, which the city never merges by itself; this change goes up as a PR and waits for you'
+      : majorDependency
       ? 'a major dependency update is never merged by the city itself; this change goes up as a PR and waits for you'
       : !hasChecks
       ? 'push mode waits for a test and a build command; this change goes up as a PR'

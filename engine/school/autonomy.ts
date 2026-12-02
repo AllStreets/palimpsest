@@ -49,6 +49,7 @@ import { emit, subscribe } from '../events.js';
 import { MergeMethodError, mergePR, prState } from '../github.js';
 import { paths } from '../home.js';
 import { query, record } from '../ledger.js';
+import { agent as storedAgent, isGraduateAgent } from '../market/firms.js';
 import { acceptProposed, hisAlone, isDependencyJob, job as storedJob, listJobs } from '../market/jobs.js';
 import { listRuns, run as storedRun, STOP_REASON } from '../market/runs.js';
 import { ciGate, expectsChecks } from '../market/ci-gate.js';
@@ -411,6 +412,9 @@ async function check(kind: WorkKind, repo: string, jobId: string, now: number): 
     if (!claudeReviewed(inspection.reviewerModel)) {
       return no(`${run.id} was reviewed by ${inspection.reviewerModel ?? 'a model not on record'}, not a Claude model; only a Claude review can merge a change by itself.`);
     }
+    // A graduate of the Institute works in its sheltered lane (Dec 2): its change always waits for him, as in push mode (ship.ts).
+    const worker = storedAgent(run.agentId);
+    if (worker && isGraduateAgent(worker)) return no(`${run.id} is the work of a graduate of the Institute, which the city never merges by itself.`);
     const pr = await prState(repo, run.prNumber as number);
     if (pr.state !== 'OPEN') return no(`PR #${run.prNumber} on ${repo} is ${pr.state.toLowerCase()}.`);
     if (!run.headSha || pr.headRefOid !== run.headSha) return no(`The head of PR #${run.prNumber} on ${repo} moved: it is ${short(pr.headRefOid)}, not the inspected ${short(run.headSha)}.`);

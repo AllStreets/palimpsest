@@ -18,6 +18,14 @@
  *   npx tsx tools/grant-hire.ts           (a dry run: prints the plan, writes nothing)
  *   npx tsx tools/grant-hire.ts --apply   (backs the database up, then hires)
  *
+ * The Institute's graduate (Dec 2, the engine plan's step 2) is hired the
+ * same way into a firm he names, once lora.ts graduate() has made it: its
+ * roster seed is the school's (roster.ts schoolRoster), `mlx:grad-...`,
+ * low tier only, and its sheltered lane is enforced by the market
+ * (bids.ts graduateLaneRefusal, review.ts claudeOnly, ship.ts):
+ *
+ *   npx tsx tools/grant-hire.ts --graduate grad-qwen25c7-1 --firm sparrow [--apply]
+ *
  * A seed already hired, a firm missing or bankrupt, or a quarter with four
  * towers standing is left alone, so a second run does nothing. --apply
  * copies the database first (`VACUUM INTO`) and refuses while the engine
@@ -29,8 +37,9 @@ import { fileURLToPath } from 'node:url';
 import { openDb } from '../engine/db.js';
 import { home, paths } from '../engine/home.js';
 import { enginePort } from '../engine/market/broker.js';
-import { agent, firm, hireSeed, MAX_TOWERS, quarters, ROSTER } from '../engine/market/firms.js';
+import { agent, firm, hireSeed, MAX_TOWERS, quarters, ROSTER, type RosterSeed } from '../engine/market/firms.js';
 import { balances } from '../engine/market/treasury.js';
+import { graduateId, schoolRoster } from '../engine/school/roster.js';
 import { portAnswers } from './restate-economy.js';
 
 /** The hires this grant is for. */
@@ -41,6 +50,20 @@ export const TARGETS: ReadonlyArray<{ firmId: string; seedId: string; reason: st
     reason: "Kiln's agents are local models with poor records; a Claude worker on every tier lets a third firm compete with Meridian's Sabine Okoro",
   },
 ];
+
+/** Why a graduate is hired on a city grant: the reason its `agent.hired` carries. */
+export const GRADUATE_REASON =
+  "The Institute's graduate, a local model that beat its base on sealed tasks, works a sheltered lane: low-tier jobs whose scope is tests alone, a Claude review, never push mode";
+
+/** The one hire `--graduate <id> --firm <firmId>` asks for. */
+export function graduateTargets(id: string, firmId: string): Array<{ firmId: string; seedId: string; reason: string }> {
+  return [{ firmId, seedId: graduateId(id), reason: GRADUATE_REASON }];
+}
+
+/** A hand-written roster seed, or one the school made (a graduate or a bred champion). */
+function seedOf(id: string): RosterSeed | undefined {
+  return ROSTER.find((r) => r.id === id) ?? schoolRoster().find((r) => r.id === id);
+}
 
 export interface GrantPlan {
   hires: Array<{ firmId: string; firmName: string; seedId: string; name: string; model: string; specialty: string; bidsOn: string[]; towers: number; balance: number; reason: string }>;
@@ -53,7 +76,7 @@ export function planGrant(targets: ReadonlyArray<{ firmId: string; seedId: strin
   const skipped: GrantPlan['skipped'] = [];
   const b = balances();
   for (const t of targets) {
-    const seed = ROSTER.find((r) => r.id === t.seedId);
+    const seed = seedOf(t.seedId);
     const f = firm(t.firmId);
     const towers = quarters().find((q) => q.firmId === t.firmId)?.towers.length ?? 0;
     const why = !seed
@@ -83,7 +106,7 @@ export function applyGrant(plan: GrantPlan, now: number = Date.now(), backup: st
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const h of plan.hires) {
-      const seed = ROSTER.find((r) => r.id === h.seedId);
+      const seed = seedOf(h.seedId);
       // hireSeed reads everything again inside the transaction: a seed hired since the plan is left alone.
       if (seed) hireSeed(h.firmId, seed, new Date(now), { grant: { by: 'city', reason: h.reason } });
     }
@@ -108,13 +131,26 @@ export function describe(plan: GrantPlan): string {
 }
 
 export async function main(args: string[] = process.argv.slice(2), log: (s: string) => void = console.log, now: number = Date.now()): Promise<number> {
-  const apply = args.includes('--apply');
-  if (args.some((a) => a !== '--apply' && a !== '--dry-run') || (apply && args.includes('--dry-run'))) {
-    log('Usage: grant-hire [--dry-run | --apply]. A dry run is the default.');
+  const usage = () => {
+    log('Usage: grant-hire [--graduate <grad-id> --firm <firm-id>] [--dry-run | --apply]. A dry run is the default.');
     return 2;
-  }
+  };
+  const rest = [...args];
+  /** Takes `--name <value>` out of the arguments: undefined when absent, null when it has no value. */
+  const take = (name: string): string | null | undefined => {
+    const i = rest.indexOf(name);
+    if (i < 0) return undefined;
+    const v = rest[i + 1];
+    rest.splice(i, 2);
+    return v && !v.startsWith('--') ? v : null;
+  };
+  const grad = take('--graduate');
+  const firmId = take('--firm');
+  const apply = rest.includes('--apply');
+  if (rest.some((a) => a !== '--apply' && a !== '--dry-run') || (apply && rest.includes('--dry-run'))) return usage();
+  if (grad === null || firmId === null || (grad === undefined) !== (firmId === undefined)) return usage();
   log(`Data home: ${home()}`);
-  const plan = planGrant();
+  const plan = planGrant(grad && firmId ? graduateTargets(grad, firmId) : TARGETS);
   log(describe(plan));
   if (!apply) {
     log('\nDry run: nothing written. Run again with --apply, the engine stopped, to hire.');

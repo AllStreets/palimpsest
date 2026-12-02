@@ -11,10 +11,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
+import { openDb } from '../engine/db.js';
 import { entries } from '../engine/ledger.js';
 import { agent, firm, hireSeed, retireFirm, ROSTER, seedFirms } from '../engine/market/firms.js';
 import { balances } from '../engine/market/treasury.js';
-import { applyGrant, main as grantMain, planGrant } from '../tools/grant-hire.js';
+import { applyGrant, graduateTargets, main as grantMain, planGrant } from '../tools/grant-hire.js';
 import { applyRetier, main as retierMain, planRetier } from '../tools/retier-agent.js';
 
 const INSTALLED = ['qwen3-coder:30b-a3b-q4_K_M', 'qwen2.5-coder:7b', 'qwen3:1.7b'];
@@ -123,6 +124,54 @@ test('the grant leaves a quarter of four towers alone', () => {
   hireSeed('kiln', ROSTER[0]);
   hireSeed('kiln', ROSTER[1]);
   assert.deepEqual(planGrant().skipped, [{ firmId: 'kiln', seedId: 'tamsin-hale', why: 'its quarter already stands 4 towers' }]);
+});
+
+// ---------------------------------------------------------------- a graduate (Dec 2, step 2)
+
+/** A graduate row as lora.ts graduate() writes it, once its sealed race beat its base. */
+function graduated(id = 'grad-qwen25c7-1'): void {
+  const g = {
+    id,
+    model: `mlx:${id}`,
+    base: 'mlx-community/Qwen2.5-Coder-7B-Instruct-4bit',
+    loraId: 'lora-0a1b2c3d',
+    sealed: { value: 0.58, lo: 0.42, hi: 0.75, n: 12 },
+    baseSealed: { value: 0.25, lo: 0.08, hi: 0.42, n: 12 },
+    vsBase: { diff: 0.33, lo: 0.08, hi: 0.58 },
+    examples: 109,
+    arenas: ['planted-allstreets-palimpsest-f6afca'],
+    at: '2026-12-05T05:00:00.000Z',
+    agentId: null,
+  };
+  openDb().prepare('INSERT INTO graduates (id, json) VALUES (?, ?)').run(id, JSON.stringify(g));
+}
+
+test('--graduate hires the Institute’s graduate into the named firm on a city grant: its mlx model, low tier only, origin school', async () => {
+  graduated();
+  const plan = planGrant(graduateTargets('grad-qwen25c7-1', 'sparrow'));
+  assert.deepEqual(plan.skipped, []);
+  const h = plan.hires[0];
+  assert.deepEqual([h.firmId, h.seedId, h.model, h.specialty, h.bidsOn], ['sparrow', 'grad-qwen25c7-1', 'mlx:grad-qwen25c7-1', 'tests', ['low']]);
+  const before = balances();
+  const out: string[] = [];
+  assert.equal(await grantMain(['--graduate', 'grad-qwen25c7-1', '--firm', 'sparrow', '--apply'], (s) => out.push(s), NOW), 0);
+  const a = agent('grad-qwen25c7-1');
+  assert.equal(a?.firmId, 'sparrow');
+  assert.equal(a?.model, 'mlx:grad-qwen25c7-1');
+  assert.equal(a?.lineage.origin, 'school');
+  assert.deepEqual(a?.bidsOn, ['low']);
+  const row = entries().filter((e) => e.kind === 'agent.hired').at(-1)?.data as { agent: { id: string }; fee: number; grant: { by: string; reason: string } };
+  assert.equal(row.agent.id, 'grad-qwen25c7-1');
+  assert.equal(row.fee, 0);
+  assert.match(row.grant.reason, /sheltered lane/);
+  assert.deepEqual(balances(), before);
+});
+
+test('--graduate leaves a graduate that does not exist alone, and needs a firm', async () => {
+  assert.deepEqual(planGrant(graduateTargets('grad-nobody-1', 'sparrow')).skipped, [{ firmId: 'sparrow', seedId: 'grad-nobody-1', why: 'no such roster seed' }]);
+  const out: string[] = [];
+  assert.equal(await grantMain(['--graduate', 'grad-qwen25c7-1'], (s) => out.push(s)), 2);
+  assert.equal(await grantMain(['--firm', 'sparrow'], (s) => out.push(s)), 2);
 });
 
 // ---------------------------------------------------------------- Anselm's tiers

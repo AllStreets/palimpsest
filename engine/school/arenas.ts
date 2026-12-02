@@ -1301,8 +1301,9 @@ export function protectedReason(rel: string, command: string): string | null {
  * only, never a test file, test configuration or a file the test command
  * names (`protectedReason`), never through a link, outside the clone or in
  * another case than the file's own, and each `find` exactly once in its
- * file. Null when all applied, else why not (and the clone is thrown away
- * by the caller).
+ * file. An empty `find` creates a new source file whose whole text is the
+ * `replace` (`createSource`, Dec 2), never over a file that is there. Null
+ * when all applied, else why not (and the clone is thrown away by the caller).
  */
 export function applyEdits(dir: string, edits: unknown, command: string): string | null {
   if (!Array.isArray(edits)) return 'edits must be a list';
@@ -1314,6 +1315,11 @@ export function applyEdits(dir: string, edits: unknown, command: string): string
     const asked = protectedReason(file, command);
     if (asked) return asked;
     if (!isSourceFile(file)) return `${file} is not a source file; only source files may be edited`;
+    if (e.find === '') {
+      const bad = createSource(dir, file, e.replace);
+      if (bad) return bad;
+      continue;
+    }
     // The file as it is spelled on disk must be the file asked for, case and all.
     if (!underClone(dir, file, 'file')) return `there is no ${file} (in that spelling), or it is a link`;
     const p = insideClone(dir, file);
@@ -1325,6 +1331,51 @@ export function applyEdits(dir: string, edits: unknown, command: string): string
     writeFileSync(p, text.replace(e.find, () => e.replace!));
   }
   return null;
+}
+
+/**
+ * Creates the new source file `file` (relative, already checked as a source
+ * file nobody protects) holding `text`, for an edit with an empty find
+ * (Dec 2). Nothing may stand at its path in any spelling (APFS ignores
+ * case, so an existing file in another case is that file); each folder on
+ * the way must be a real folder of the clone, never a link, and a missing
+ * one is made one level at a time inside it; the file is opened exclusive,
+ * so a link put in its place is never followed. Null when made, else why not.
+ */
+function createSource(dir: string, file: string, text: string): string | null {
+  const parts = file.split('/');
+  try {
+    lstatSync(join(dir, file));
+    return `${file} already exists; an empty find only creates a new file`;
+  } catch {
+    // nothing there, as it must be
+  }
+  let at = '';
+  for (const part of parts.slice(0, -1)) {
+    at = at ? `${at}/${part}` : part;
+    const p = join(dir, at);
+    let st: ReturnType<typeof lstatSync> | null = null;
+    try {
+      st = lstatSync(p);
+    } catch {
+      st = null;
+    }
+    if (st && !st.isDirectory()) return `there is no folder ${at} (in that spelling), or it is a link`;
+    if (!st) {
+      try {
+        mkdirSync(p);
+      } catch {
+        return `the folder ${at} could not be made`;
+      }
+    }
+    if (!underClone(dir, at, 'dir')) return `there is no folder ${at} (in that spelling), or it is a link`;
+  }
+  try {
+    writeFileSync(join(dir, file), text, { flag: 'wx' });
+  } catch {
+    return `${file} could not be created`;
+  }
+  return underClone(dir, file, 'file') ? null : `${file} could not be created in that spelling`;
 }
 
 /** Folders a walk for protected files never enters: history and installed dependencies. */
@@ -1684,6 +1735,7 @@ function noLocalPaths(text: string): string {
 const DESCRIBE =
   "A repository's test suite has started to fail. Find the cause in its source and fix it with as small a change as you can. " +
   'You may not change the tests. Answer with find-and-replace edits to the repository\'s source files: each find must be text that appears exactly once in its file, and is replaced whole. ' +
+  'To create a new source file, give an empty find and the whole file as the replace. ' +
   'Your fix scores 1 when the whole suite passes, 0.5 when the failing tests pass but another test now fails, and 0 otherwise.';
 
 /** What a task shows a racer: the failing tests and how they fail (and for a past change, the tests it added), never the fix or a path of this Mac. */

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
 import { entries, record } from '../engine/ledger.js';
-import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolOff, coolingOffUntil, eligibleAgents, firmExamples, heldByBudget, openBidding, tierRecord } from '../engine/market/bids.js';
+import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolOff, coolingOffUntil, eligibleAgents, firmExamples, graduateLaneRefusal, heldByBudget, openBidding, tierRecord } from '../engine/market/bids.js';
 import { acquire, LOCAL_PLAN_FLOOR, noteSseClients, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, resetBudget, treasury, type Lease } from '../engine/market/budget.js';
 import { planPrompt } from '../engine/market/claude.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
@@ -196,6 +196,27 @@ test('openBidding opens a window of bidWindowSec and eligibleAgents filters by f
   assert.equal(j.status, 'bidding');
   assert.equal(j.bidsCloseAt, new Date(NOW + 120_000).toISOString());
   assert.deepEqual(eligibleAgents(j).map((a) => a.id), ['a1']);
+});
+
+test('a graduate bids only in its sheltered lane: low-tier jobs whose scope is test files alone', () => {
+  const school = { origin: 'school' as const, parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' };
+  addAgent('grad-qwen25c7-1', 'alpha', 'mlx:grad-qwen25c7-1' as ModelRef, { bidsOn: ['low', 'normal'], lineage: school });
+  addAgent('wren', 'beta', 'ollama:qwen', { bidsOn: ['low', 'normal'] });
+  const ids = (j: Job) => eligibleAgents(j).map((a) => a.id).sort();
+  assert.deepEqual(ids(bidding('low', { scope: ['tests/**'] })), ['grad-qwen25c7-1', 'wren']);
+  assert.deepEqual(ids(bidding('low', { scope: ['tests/integration/**', 'tests/api/**'] })), ['grad-qwen25c7-1', 'wren']);
+  assert.deepEqual(ids(bidding('low', { scope: ['test/review.test.ts', 'src/**/*.spec.ts'] })), ['grad-qwen25c7-1', 'wren']);
+  // A source file, the whole repo, a test config, a climb out of the folder or no scope at all is outside the lane.
+  assert.deepEqual(ids(bidding('low', { scope: ['tests/**', 'pipeline/ranking.py'] })), ['wren']);
+  assert.deepEqual(ids(bidding('low', { scope: ['**'] })), ['wren']);
+  assert.deepEqual(ids(bidding('low', { scope: ['vitest.config.js'] })), ['wren']);
+  assert.deepEqual(ids(bidding('low', { scope: ['tests/../src/**'] })), ['wren']);
+  assert.deepEqual(ids(bidding('low', { scope: [] })), ['wren']);
+  // Normal tier, even with a test-only scope, is outside it too.
+  assert.deepEqual(ids(bidding('normal', { scope: ['tests/**'] })), ['wren']);
+  assert.equal(graduateLaneRefusal({ tier: 'low', scope: ['tests/**'] }), null);
+  assert.match(graduateLaneRefusal({ tier: 'normal', scope: ['tests/**'] }) ?? '', /low-tier/);
+  assert.match(graduateLaneRefusal({ tier: 'low', scope: ['src/a.ts'] }) ?? '', /test files/);
 });
 
 test('a boastful firm loses to a calibrated one at the same price', async () => {

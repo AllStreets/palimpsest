@@ -575,6 +575,20 @@ test('push mode waits for a Claude review: a local reviewer sends the change up 
   assert.doesNotMatch(String(notes[0].data.note), /—|--/);
 });
 
+test("push mode never merges a graduate's change by itself, even past a Claude review: it goes up as a PR and says why", async () => {
+  const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
+  addAgent('w1', 'quickset', 'mlx:grad-qwen25c7-1', { lineage: { origin: 'school', parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' } });
+  const oldMain = remoteRef(ready.remote, 'refs/heads/main');
+  const out = await ship(ready.run, ready.job, ready.repo, inspectionOf(ready.run, { reviewerModel: 'claude:sonnet' }), ctl(), { reap: async () => [] });
+  assert.equal(out.stage, 'waiting');
+  assert.equal(out.outcome, null);
+  assert.equal(remoteRef(ready.remote, 'refs/heads/main'), oldMain, 'main never moved');
+  assert.equal(kinds('pushed').length, 0);
+  assert.equal(ghCalls.filter((a) => a[0] === 'pr' && a[1] === 'merge').length, 0, 'the city never merges the PR itself');
+  const body = (ghCalls.find((a) => a[1] === 'create') as string[]).find((a) => a.startsWith('--body=')) as string;
+  assert.match(body, /a graduate of the Institute/);
+});
+
 test('push mode waits for a Claude review: an inspection with no reviewer model on record goes up as a PR', async () => {
   const ready = await readyRun(checks({ test: 'true', build: 'true' }), { pushMode: true });
   const oldMain = remoteRef(ready.remote, 'refs/heads/main');

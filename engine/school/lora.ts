@@ -16,7 +16,10 @@
  *   user turn with its result, as the arena's read_file returns it (numbered
  *   lines, at most 400 at once);
  * - assistant: `{"action":"answer","answer":{"edits":[...]}}`, the edits
- *   built from the change's hunks by `hunksToEdits`.
+ *   built from the change's hunks by `hunksToEdits`; a source file the
+ *   change created is one edit with an empty find and its whole text as
+ *   the replace, as the arena's applyEdits creates a file (Dec 2), and is
+ *   never read first.
  *
  * Only source files the arena would let a racer edit are in the answer;
  * test files are shown as the tests' diff, never edited, and other files
@@ -31,7 +34,7 @@
  * - `too-long`: the example is over LORA.maxSeq tokens by `estimateTokens`,
  *   or needs more edits than an answer may hold;
  * - `not-unique`: its hunks cannot be written as find-and-replace edits
- *   (a source file created or removed, or a find that stays repeated);
+ *   (a source file removed, or a find that stays repeated);
  * - `no-edit`: it changed no source file a racer may edit;
  * - `secret`: it touches a file that holds credentials by its name
  *   (`secretPath`), or anything in the example is something `redact()`
@@ -451,6 +454,13 @@ async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sys
   const reads: ChatMessage[] = [];
   const edits: ArenaEdit[] = [];
   for (const f of sources) {
+    // A source file the change created is answered as the arena creates one: an empty find, its whole text the replace.
+    if (f.status === 'A' && f.oldMode === '000000' && f.oldBlob === ZERO && f.newBlob !== ZERO) {
+      const after = await blobText(repo, f.newBlob);
+      if (after === null) return { error: `a file of ${c.ref} is not text or could not be read` };
+      edits.push({ file: f.path, find: '', replace: after });
+      continue;
+    }
     if (f.status !== 'M' || f.oldBlob === ZERO || f.newBlob === ZERO) return { skip: 'not-unique' };
     const before = await blobText(repo, f.oldBlob);
     const after = await blobText(repo, f.newBlob);
@@ -492,6 +502,11 @@ async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sys
   const tokens = estimateTokens(messages);
   if (tokens > LORA.maxSeq) return { skip: 'too-long' };
   return { example: { repo: repo.fullName, ref: c.ref, sha: c.sha, at: c.at, tokens, messages } };
+}
+
+/** One verified change as an example, or why it is skipped (a dry count of what a build would find, read only). */
+export function loraExampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string> = sealedRefs()): Promise<Built> {
+  return exampleOf(repo, c, sealed, systemOf(repo));
 }
 
 /** A test file's diff with its own name in the headers (blob diffs name the blobs). */
