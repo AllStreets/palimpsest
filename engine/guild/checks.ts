@@ -372,9 +372,10 @@ const MAX_FAILING_NAME = 300;
  * name`, leaving out a suite, whose YAML block says `type: 'suite'`) or
  * spec output (its "failing tests:" summary, which lists each failed test
  * once and no suite). Each name once, in the order first seen; empty when
- * the output names none.
+ * the output names none. The node test runner's alone (the arena reads the
+ * other runners its own way, school/arenas.ts).
  */
-export function parseFailingTests(output: string): string[] {
+export function parseNodeFailingTests(output: string): string[] {
   const lines = output.replace(ANSI, '').split('\n');
   const out = new Set<string>();
   const add = (name: string) => {
@@ -406,8 +407,23 @@ export function parseFailingTests(output: string): string[] {
     }
     if (!suite) add(m[2]);
   }
-  if (out.size) return [...out];
-  otherRunnerFailures(output.replace(ANSI, ''), add);
+  return [...out];
+}
+
+/**
+ * The ids of the tests that failed, for the test check: the node test
+ * runner's names (parseNodeFailingTests), else pytest's, jest's, vitest's,
+ * go test's or cargo test's (otherRunnerFailures). Each once, in the order
+ * first seen; empty when the output names none.
+ */
+export function parseFailingTests(output: string): string[] {
+  const node = parseNodeFailingTests(output);
+  if (node.length) return node;
+  const out = new Set<string>();
+  otherRunnerFailures(output.replace(ANSI, ''), (name) => {
+    const n = name.trim().slice(0, MAX_FAILING_NAME);
+    if (n && out.size < MAX_FAILING) out.add(n);
+  });
   return [...out];
 }
 

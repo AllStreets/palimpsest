@@ -71,7 +71,7 @@ import { paths } from '../home.js';
 import { record } from '../ledger.js';
 import { mirrorDir, mirrorReadEnv, syncMirror } from '../mirror.js';
 import { charge, unattended } from '../market/budget.js';
-import { CHECK_MS, parseFailingTests } from '../guild/checks.js';
+import { CHECK_MS, parseNodeFailingTests } from '../guild/checks.js';
 import { execFileTool, execTool, forgetRun, MAX_RETURN_BYTES, reapRun, type FileOp } from '../market/broker.js';
 import { listAgents, toGenome } from '../market/firms.js';
 import { startEgress, type Egress } from '../market/egress.js';
@@ -386,7 +386,7 @@ function controlFilesFor(runId: string): void {
 
 /**
  * The names of the tests that failed, at most 50, each once in the order first seen.
- * Node's TAP and spec output go through the guild's parseFailingTests, so the arena
+ * Node's TAP and spec output go through the guild's parseNodeFailingTests, so the arena
  * and the test check agree on a name: no suites, no TODO or SKIP tests, no timings.
  * The lines of Jest (`✕`), Vitest (`×`), pytest (`FAILED path::name`) and Go
  * (`--- FAIL: name`) are read here, and node spec `✖` lines only when the output has
@@ -395,7 +395,7 @@ function controlFilesFor(runId: string): void {
 export function failingTests(output: string): string[] {
   const text = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
   const lines = text.split('\n');
-  const out = new Set(parseFailingTests(text));
+  const out = new Set(parseNodeFailingTests(text));
   const summary = lines.some((l) => /^✖ failing tests:\s*$/.test(l));
   const suites = new Set(lines.map((l) => /^\s*▶ (.+?)\s*$/.exec(l)?.[1]).filter((s) => s !== undefined));
   for (const line of lines) {
