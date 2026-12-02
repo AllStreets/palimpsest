@@ -255,7 +255,7 @@ test('refused under 100 examples with the count', async () => {
   assert.equal((await trainLora(NIGHT)).reason, '0 of 100 verified changes');
 });
 
-test('the argv carries --max-seq-length 4096, the ruling\'s flags, the trainer profile and HF_HUB_OFFLINE', async () => {
+test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer profile and HF_HUB_OFFLINE', async () => {
   delete process.env.PALIMPSEST_SANDBOX;
   baseReady();
   const p = trainLora(NIGHT);
@@ -286,7 +286,7 @@ test('the argv carries --max-seq-length 4096, the ruling\'s flags, the trainer p
     '--batch-size', '2',
     '--iters', '600',
     '--learning-rate', '1e-5',
-    '--max-seq-length', '4096',
+    '--max-seq-length', '8192',
     '--mask-prompt',
     '--grad-checkpoint',
     '--save-every', '50',

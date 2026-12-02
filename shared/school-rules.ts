@@ -64,8 +64,12 @@ export const HISTORY_MINE = { perRepo: 400, perCall: 2000, maxRead: 5000, near: 
 export const DISTIL = { weight: 0.3, under: 100 } as const;
 /** The training gate (ruling 6): re-read every `pollMs`, `minFreeGB` free, "Train now" for `trainNowHours`, SIGKILL `killGraceMs` after SIGTERM. */
 export const GATE = { pollMs: 30_000, minFreeGB: 20, trainNowHours: 3, killGraceMs: 10_000 } as const;
-/** LoRA training (ruling 24) and its dataset (ruling 23); `gb` is the base model's size, for its local credits. */
-export const LORA = { min: 100, iters: 600, saveEvery: 50, layers: 16, batch: 2, lr: 1e-5, maxSeq: 4096, maxFileBytes: 24_000, gb: 4.3 } as const;
+/**
+ * LoRA training (ruling 24) and its dataset (ruling 23); `gb` is the base model's size, for its local credits.
+ * `maxSeq` was 4,096 until Dec 2: at 8,192 the verified set gives 109 examples instead of 79 (a dry count on
+ * the live data), and a 7B 4-bit base with gradient checkpointing at batch 2 fits his 64 GB Mac.
+ */
+export const LORA = { min: 100, iters: 600, saveEvery: 50, layers: 16, batch: 2, lr: 1e-5, maxSeq: 8192, maxFileBytes: 24_000, gb: 4.3 } as const;
 /** Arenas (rulings 20 and 21). */
 export const ARENA = { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24 } as const;
 /** The repo the engine imports as a library: never asked about, granted or acted on (ruling 1). */

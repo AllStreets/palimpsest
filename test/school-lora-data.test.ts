@@ -68,7 +68,7 @@ const UTIL = 'export function a() {\n  return 1;\n}\nexport function b() {\n  re
 const UTIL_AFTER = 'export function a() {\n  return 1;\n}\nexport function b() {\n  return 2;\n}\n';
 /** 30 KB: over LORA.maxFileBytes. */
 const BIG = Array.from({ length: 750 }, (_, i) => `export const big${String(i).padStart(4, '0')} = 'abcdefghijklmnop';\n`).join('');
-/** 20 KB: under the byte cap, over 4,096 tokens once shown. */
+/** 20 KB: under the byte cap; two of them are over LORA.maxSeq tokens once shown. */
 const LONG = Array.from({ length: 500 }, (_, i) => `export const v${String(i).padStart(4, '0')} = 'abcdefghijklmnopq';\n`).join('');
 
 interface World {
@@ -107,12 +107,12 @@ function world(extra?: (work: string) => void): World {
   const work = join(tempDir, 'his-work');
   mkdirSync(work, { recursive: true });
   gitAt(work, ago(200), 'init', '-q', '-b', 'main');
-  const root: Record<string, string> = { 'README.md': 'widgets\n', 'src/util.ts': UTIL, 'src/big.ts': BIG, 'src/long.ts': LONG, 'src/p.ts': 'export const p = 1;\n', 'src/q.ts': 'export const q = 1;\n', 'src/s.ts': 'export const s = 1;\n' };
+  const root: Record<string, string> = { 'README.md': 'widgets\n', 'src/util.ts': UTIL, 'src/big.ts': BIG, 'src/long.ts': LONG, 'src/long2.ts': LONG.replace(/ = 'a/g, " = 'b"), 'src/p.ts': 'export const p = 1;\n', 'src/q.ts': 'export const q = 1;\n', 'src/s.ts': 'export const s = 1;\n' };
   for (let i = 0; i < 10; i++) root[`src/n${i}.ts`] = `export const n${i} = 1;\n`;
   commit(work, 200, root, 'first');
   const util = commit(work, 150, { 'src/util.ts': UTIL_AFTER, 'test/util.test.ts': "test('b is 2', () => {});\n" }, 'Make b answer two\n\nThe callers want two.');
   const big = commit(work, 140, { 'src/big.ts': BIG.replace('big0001', 'big0001b') }, 'Rename one big constant');
-  const long = commit(work, 130, { 'src/long.ts': LONG.replace("v0007 = 'abcdefghijklmnopq'", "v0007 = 'changed'") }, 'Change one long constant');
+  const long = commit(work, 130, { 'src/long.ts': LONG.replace("v0007 = 'abcdefghijklmnopq'", "v0007 = 'changed'"), 'src/long2.ts': LONG.replace(/ = 'a/g, " = 'b").replace("v0009 = 'bbcdefghijklmnopq'", "v0009 = 'changed'") }, 'Change one constant in each long file');
   gitAt(work, ago(121), 'checkout', '-q', '-b', 'feature');
   const prSide = commit(work, 121, { 'src/p.ts': 'export const p = 2;\n' }, 'Make p two');
   gitAt(work, ago(120), 'checkout', '-q', 'main');
@@ -244,7 +244,7 @@ test('a 30 KB file skips the change', async () => {
   assert.equal(got.skipped['too-large'], 1);
 });
 
-test('an example over 4,096 tokens is skipped', async () => {
+test('an example over LORA.maxSeq tokens is skipped', async () => {
   const w = world();
   assert.ok(Buffer.byteLength(LONG) < LORA.maxFileBytes);
   const got = await buildLoraData(NOW);
