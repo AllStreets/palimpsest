@@ -21,6 +21,12 @@ export interface PlanInput {
   examples: string[];
   /** What the repo taught the city (Repo.lessons), read into the prompt; absent or empty when it has none. */
   lessons?: string[];
+  /**
+   * The firm's expected cost for this work (Dec 2): the same figure shading
+   * and the counteroffer read (bids.ts expectedCost), and where it came from,
+   * so the plan prices near it. Absent from callers that do not know it.
+   */
+  cost?: { credits: number; words: string };
 }
 
 export interface WorkInput {

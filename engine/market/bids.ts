@@ -31,6 +31,15 @@
  * estimate and its EV are worked out fresh. His edit of the job, or the
  * school changing the agent, changes the key and buys a new plan.
  *
+ * The plan call is told its firm's expected cost (Dec 2): the same
+ * `expectedCost` shading and the counteroffer read, with the award rule in
+ * plain words, so a price is anchored on cost, not on the job's value. A
+ * kept plan that went unawarded in REPRICE_AFTER rounds at one price is
+ * priced again with no plan call (cheaper than a new plan): the whole credit
+ * that covers that cost, never above what it asked, and only for an agent
+ * with merged work on the tier whose record there passes the counteroffer's
+ * guard (`repriced` on the bid; later rounds bid the new price).
+ *
  * Price shading (Dec 1): at the award, a bid, fresh or kept, whose expected
  * value is not above zero at its asked price is shaded down to the largest
  * whole price that leaves SHADE_MARGIN, if its pass probability is at least
@@ -429,7 +438,8 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
     if (held) return sitOut(cur, round, a, refusalText(held), clock());
     // A kept bid the award shaded is bid again at what the agent asked; the award shades it afresh.
     const again = { plan: kept.plan, price: kept.askedPrice ?? kept.price, confidence: kept.confidence };
-    return place(cur, round, a, again, { planKey, reusedFrom: kept.reusedFrom ?? kept.id, cost: 0, calls: 0, by: 'budget' }, clock);
+    const reprice = unawardedRounds(cur.id, a.id, planKey) >= REPRICE_AFTER;
+    return place(cur, round, a, again, { planKey, reusedFrom: kept.reusedFrom ?? kept.id, cost: 0, calls: 0, by: 'budget', ...(reprice ? { reprice } : {}) }, clock);
   }
 
   const n = votes(a);
@@ -457,6 +467,8 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
       repoSummary: summary,
       examples: firmExamples(a.firmId, a.memory?.examples ?? 0),
       lessons,
+      // The firm's expected cost, as the counteroffer reads it, so the plan prices near it (Dec 2).
+      cost: planCost(cur, a),
     };
     for (let k = 0; k < n; k++) {
       if (lease.signal.aborted) break;
@@ -516,11 +528,66 @@ interface Paid {
   cost: number;
   calls: number;
   by: 'budget' | 'provider';
+  /** A kept plan unawarded in REPRICE_AFTER rounds: the city prices it again by its cost rule (repriceKept). */
+  reprice?: true;
+}
+
+/** Rounds a kept plan goes unawarded, at one price, before the city prices it again (Dec 2). */
+export const REPRICE_AFTER = 2;
+
+/** The firm's expected cost for an agent's work on a job before it has planned: expectedCost on a bid with no plan yet, at the job's value. */
+function planCost(j: Job, a: Agent): { credits: number; words: string } {
+  const c = expectedCost(j, { firmId: a.firmId, agentId: a.id, plan: '', price: j.value, confidence: 0 });
+  return { credits: c.cost, words: c.words };
+}
+
+/**
+ * How many rounds the agent's plan under `planKey` has gone unawarded at the
+ * price it bids now: its bids under that key since the last one the city
+ * priced again (that one counted), none of them chosen. A round it sat out
+ * has no bid, so it does not count.
+ */
+function unawardedRounds(jobId: string, agentId: string, planKey: string): number {
+  const db = openDb();
+  const chosen = new Set(
+    (db.prepare("SELECT json_extract(json, '$.chosen.id') AS id FROM ledger WHERE kind = 'job.awarded' AND job_id = ? AND json_extract(json, '$.chosen.id') IS NOT NULL").all(jobId) as Array<{ id: string }>).map((r) => r.id),
+  );
+  const mine = (db.prepare('SELECT json FROM bids WHERE job_id = ?').all(jobId) as Array<{ json: string }>)
+    .map((r) => JSON.parse(r.json) as Row)
+    .flatMap((r) => ('bid' in r && r.bid.agentId === agentId && r.bid.planKey === planKey ? [r.bid] : []))
+    .sort((x, y) => x.at.localeCompare(y.at));
+  let n = 0;
+  for (const b of mine) {
+    if (chosen.has(b.id)) n = 0;
+    else if (b.repriced) n = 1;
+    else n++;
+  }
+  return n;
+}
+
+/**
+ * A kept plan priced again (Dec 2), with no plan call: the whole credit that
+ * covers the firm's expected cost (the counteroffer's figure), never above
+ * what it asked or the job's value. Only for an agent with merged work on
+ * the tier whose record there passes the counteroffer's guard
+ * (counterRecordOk): the city lowers no price for an agent that has not
+ * shown it can do this kind of work, so Wren (0 of 3 low runs merged) and
+ * Juno (0 of 1) keep the prices they asked. Null when it stays as it is.
+ */
+function repriceKept(j: Job, b: Pick<Bid, 'firmId' | 'agentId' | 'plan' | 'price' | 'confidence'>): { price: number; repriced: NonNullable<Bid['repriced']> } | null {
+  const rec = tierRecord(b.agentId, j.tier);
+  if (rec.merges < 1 || !counterRecordOk(rec.merges, rec.runs)) return null;
+  const c = expectedCost(j, b);
+  const price = Math.min(j.value, Math.max(MIN_PRICE, Math.ceil(tidy(c.cost))));
+  if (price >= b.price) return null;
+  return { price, repriced: { from: b.price, cost: c.cost, costSource: c.source } };
 }
 
 /** Enters a bid on the round if the round still takes it, priced by the agent's own record and the job's estimate as they are now. */
 function place(cur: Job, round: string, a: Agent, answer: { plan: string; price: number; confidence: number }, paid: Paid, clock: () => number): Bid | null {
-  const { plan, price, confidence } = answer;
+  const { plan, confidence } = answer;
+  const again = paid.reprice ? repriceKept(cur, { firmId: a.firmId, agentId: a.id, plan, price: answer.price, confidence }) : null;
+  const price = again?.price ?? answer.price;
   // The job may have been awarded, withdrawn or reopened while the call ran; a late bid is not entered.
   const still = storedJob(cur.id);
   if (!still || still.status !== 'bidding' || still.bidsCloseAt !== round) return null;
@@ -549,6 +616,7 @@ function place(cur: Job, round: string, a: Agent, answer: { plan: string; price:
     at: new Date(clock()).toISOString(),
     planKey: paid.planKey,
     ...(paid.reusedFrom ? { reusedFrom: paid.reusedFrom } : {}),
+    ...(again ? { repriced: again.repriced } : {}),
   };
   saveRow(bid.id, cur.id, { round, bid });
   record('bid.placed', { bid, calls: paid.calls, charged: { kind: 'bid', credits: paid.cost, by: paid.by } });
@@ -715,19 +783,26 @@ export interface Counteroffer {
   excluded?: { reason: 'record'; runs: number; merges: number; rate: number };
 }
 
+/** The repairs (their `run.note` `repair`) that took a failed run back from its firm: it no longer counts against the agent's record. */
+export const PARDONS = ['toolless-review', 'local-refusal'] as const;
+
 /**
  * The agent's own finished runs on a tier and how many of them merged, for
  * the counteroffer's record guard: runs that are done with an outcome, on jobs
- * of that tier. A run still waiting on his merge is not finished.
+ * of that tier. A run still waiting on his merge is not finished. A run a
+ * repair took back from the firm (PARDONS: a reviewer with no tools, or a
+ * lone local refusal before the second opinion) is not counted against it.
  */
 export function tierRecord(agentId: string, tier: Tier): { runs: number; merges: number } {
+  const pardons = PARDONS.map(() => '?').join(', ');
   const row = openDb()
     .prepare(
       `SELECT COUNT(*) AS runs, COALESCE(SUM(CASE WHEN json_extract(r.json, '$.outcome') = 'merged' THEN 1 ELSE 0 END), 0) AS merges
        FROM runs r JOIN jobs j ON j.id = r.job_id
-       WHERE json_extract(r.json, '$.agentId') = ? AND r.stage = 'done' AND json_extract(r.json, '$.outcome') IS NOT NULL AND json_extract(j.json, '$.tier') = ?`,
+       WHERE json_extract(r.json, '$.agentId') = ? AND r.stage = 'done' AND json_extract(r.json, '$.outcome') IS NOT NULL AND json_extract(j.json, '$.tier') = ?
+         AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.kind = 'run.note' AND l.run_id = r.id AND json_extract(l.json, '$.repair') IN (${pardons}))`,
     )
-    .get(agentId, tier) as { runs: number; merges: number };
+    .get(agentId, tier, ...PARDONS) as { runs: number; merges: number };
   return { runs: Number(row.runs), merges: Number(row.merges) };
 }
 
@@ -783,7 +858,8 @@ function nameOf(agentId: string): string {
 }
 
 function describe(b: Bid): string {
-  return `${nameOf(b.agentId)} (${b.firmId}) at ${b.price} credits${b.askedPrice !== undefined ? ` (asked ${b.askedPrice})` : ''}, confidence ${b.confidence}, calibrated ${b.calibrated}, EV ${b.ev}`;
+  const again = b.repriced ? ` (priced again from ${b.repriced.from} at its cost of ${creditsText(b.repriced.cost)})` : '';
+  return `${nameOf(b.agentId)} (${b.firmId}) at ${b.price} credits${again}${b.askedPrice !== undefined ? ` (asked ${b.askedPrice})` : ''}, confidence ${b.confidence}, calibrated ${b.calibrated}, EV ${b.ev}`;
 }
 
 /**

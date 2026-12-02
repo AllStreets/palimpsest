@@ -117,9 +117,11 @@ export type ClawbackReason = 'closed' | 'withdrawn' | 'reverted' | 'deploy faile
 /**
  * Why the city booked a correction: the restatement of Nov 19, or the
  * repair of runs failed by a reviewer that had no tools (Dec 1,
- * tools/repair-toolless-reviews.ts).
+ * tools/repair-toolless-reviews.ts), or of runs only a local reviewer
+ * refused before such a refusal went to a Claude second opinion (Dec 2,
+ * tools/repair-local-refusals.ts).
  */
-export type CorrectionReason = 'restatement' | 'toolless-review';
+export type CorrectionReason = 'restatement' | 'toolless-review' | 'local-refusal';
 
 /** What a correction carries on its row and its `credits.moved`. */
 export interface RestatementNote {

@@ -373,6 +373,13 @@ export interface Bid {
   shadeCost?: number;
   /** Where `shadeCost` came from: the trusted cost appraiser, the agent's own runs on the tier, or the tier's default. */
   shadeCostSource?: 'appraiser' | 'record' | 'default';
+  /**
+   * A kept plan priced again (Dec 2): the agent's kept plan went unawarded
+   * in two rounds in a row, so the city bid it at the whole credit that
+   * covers the firm's expected cost, with no plan call. `from` is the price
+   * the plan asked before; `price` is the new one, and later rounds bid it.
+   */
+  repriced?: { from: number; cost: number; costSource: 'appraiser' | 'record' | 'default' };
 }
 
 /**
@@ -962,7 +969,7 @@ export interface BookRow {
   agentId: string | null;
   /** The job's title, when the movement was for a job. */
   title: string | null;
-  /** Why a correction was booked: `restatement` or `toolless-review`. */
+  /** Why a correction was booked: `restatement`, `toolless-review` or `local-refusal`. */
   reason?: string;
 }
 

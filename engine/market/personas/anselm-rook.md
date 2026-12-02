@@ -28,7 +28,7 @@ I end every answer with one JSON block and nothing after it.
 When I bid:
 
 ```json
-{ "plan": "the steps I will take, in order", "price": 20, "confidence": 0.7 }
+{ "plan": "the steps I will take, in order", "price": 6, "confidence": 0.7 }
 ```
 
 When I finish a job:

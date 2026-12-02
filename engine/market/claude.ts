@@ -39,6 +39,7 @@ import { homedir, userInfo } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import { claudeCredits, DEFAULT_TOKENS_PER_PCT, weightedTokens } from '../../shared/credits.js';
+import { creditsText } from '../../shared/market-rules.js';
 import type { CheckResult, RunProgress, SkipReason, UsageReading } from '../../shared/types.js';
 import { getSpawner, type Spawned } from '../exec.js';
 import { home as dataHomeDir, paths } from '../home.js';
@@ -661,8 +662,24 @@ export function planPrompt(i: PlanInput): string {
     `The repository:\n${i.repoSummary.trim()}`,
     ...[lessonsSection(i.lessons)].filter((x): x is string => x !== null),
     ...(i.examples.length ? [`Earlier work of your firm that merged:\n${list(i.examples)}`] : []),
+    ...(i.cost ? [priceSection(i.job.value, i.cost)] : []),
     `Bid on this job. The job is worth at most ${i.job.value} credits. Reply with a short numbered plan, your price in credits (no more than the value), and your confidence from 0 to 1 that your change passes inspection.`,
   ].join('\n\n') + '\n';
+}
+
+/**
+ * How to price a bid (Dec 2): the firm's own expected cost and the award
+ * rule, in plain words. Asked prices were anchored on the job's value (a
+ * median of 43.5 on normal jobs whose runs cost 5 to 7) and on the persona's
+ * example price, so no bid cleared and the same rounds ran empty.
+ */
+function priceSection(value: number, cost: { credits: number; words: string }): string {
+  const n = creditsText(cost.credits);
+  return [
+    `Your price. Your firm's real cost for this work is about ${n} credits (${cost.words}).`,
+    `The city awards the bid with the highest expected value, p x value - price; a price near your real cost of about ${n} credits wins more often.`,
+    `Here p is your chance of passing as the city calibrates it from your own record. Keep your price at or below the job's value of ${value} credits. A price in your instructions' example is only an example.`,
+  ].join(' ');
 }
 
 /** The reviewer's step for names the change relies on (PR #13 named a walker id the roster does not have). */

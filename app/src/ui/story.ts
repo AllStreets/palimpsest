@@ -93,6 +93,7 @@ function bookText(r: BookRow, count: number, names: StoryNames): string {
     case 'commission':
       return 'Paid the Institute to sail a voyage';
     case 'correction':
+      if (r.reason === 'local-refusal') return title ? `Refund: only a local reviewer refused the work on ${title}` : 'Refund: only a local reviewer refused the work';
       if (r.reason === 'toolless-review') return title ? `Refund: a reviewer with no tools failed the work on ${title}` : 'Refund: a reviewer with no tools failed the work';
       return 'Restated: last week’s bids and work charged again under the new rules';
     case 'refund':

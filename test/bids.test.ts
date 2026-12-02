@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -9,6 +9,7 @@ import { paths } from '../engine/home.js';
 import { entries, record } from '../engine/ledger.js';
 import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolingOffUntil, eligibleAgents, firmExamples, heldByBudget, openBidding } from '../engine/market/bids.js';
 import { acquire, LOCAL_PLAN_FLOOR, noteSseClients, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, resetBudget, treasury, type Lease } from '../engine/market/budget.js';
+import { planPrompt } from '../engine/market/claude.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
 import { job, postManualJob, settleJobEffects } from '../engine/market/jobs.js';
 import type { PlanInput, Provider, Usage } from '../engine/market/provider.js';
@@ -1553,4 +1554,134 @@ test('an agent with fewer than 3 finished runs on the tier is not judged by its 
   const chosen = award(job(j.id) as Job, NOW + 1);
   assert.equal(chosen?.agentId, 'wren');
   assert.equal(chosen?.price, 17);
+});
+
+// ---------------------------------------------------------------- the price the plan call is told (Dec 2)
+
+test('the plan call is told its firm’s expected cost on the tier and how the city awards, and the prompt says both in plain words', async () => {
+  reading();
+  addAgent('sabine', 'meridian', 'claude:sonnet', { name: 'Sabine Okoro' });
+  pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
+  const seen = script({ sabine: { price: 8, confidence: 0.7 } });
+  const j = bidding('low');
+  await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.equal(seen.length, 1);
+  // The same expectedCost the counteroffer and shading read: the mean of her last 3 low runs.
+  assert.deepEqual(seen[0].cost, { credits: 6, words: "the mean of the agent's last 3 low runs" });
+  const prompt = planPrompt(seen[0]);
+  assert.match(prompt, /The city awards the bid with the highest expected value, p x value - price; a price near your real cost of about 6 credits wins more often\./);
+  assert.match(prompt, /Your firm's real cost for this work is about 6 credits \(the mean of the agent's last 3 low runs\)\./);
+  assert.match(prompt, /Keep your price at or below the job's value of 20 credits\./);
+  assert.match(prompt, /A price in your instructions' example is only an example\./);
+  assert.doesNotMatch(prompt, /—|--|\p{Extended_Pictographic}/u);
+});
+
+test('an agent with no runs on the tier is told the tier default as its cost', async () => {
+  reading();
+  addAgent('anselm', 'sparrow', 'claude:sonnet');
+  const seen = script({ anselm: { price: 25, confidence: 0.7 } });
+  const j = bidding('normal');
+  await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.deepEqual(seen[0].cost, { credits: 30, words: 'the default for a normal job' });
+  assert.match(planPrompt(seen[0]), /a price near your real cost of about 30 credits wins more often/);
+});
+
+test('no persona’s example price is a fixed 20, and none is above a low job’s value', () => {
+  const dir = join(import.meta.dirname, '..', 'engine', 'market', 'personas');
+  const prices: number[] = [];
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.md'))) {
+    const m = /"price":\s*(\d+(?:\.\d+)?)/.exec(readFileSync(join(dir, f), 'utf8'));
+    assert.ok(m, `${f} has an example price`);
+    const p = Number(m[1]);
+    assert.notEqual(p, 20, `${f} still shows a price of 20`);
+    assert.ok(p >= 1 && p <= TIER_VALUE.low, `${f}: ${p}`);
+    prices.push(p);
+  }
+  assert.ok(new Set(prices).size > 1, 'the examples are not one fixed price');
+});
+
+// ---------------------------------------------------------------- a kept plan priced again (Dec 2)
+
+/**
+ * Anselm Rook on a normal job: 0.475 calibrates to 0.38 (overclaim 0.2), he
+ * asks 35 (EV -12.2) and is under even odds, so the counteroffer passes him
+ * by. His normal runs cost 5, 6 and 6.3 (mean 5.77); the first `merged` of them merged.
+ */
+function anselmNormal(merged: number): { a: Agent; seen: PlanInput[]; j: Job } {
+  history('sparrow', 'anselm', 0.8, true, 12);
+  history('sparrow', 'anselm', 0.8, false, 8);
+  const a = addAgent('anselm', 'sparrow', 'ollama:qwen', { name: 'Anselm Rook' });
+  pastRuns('anselm', 'sparrow', 'normal', [5, 6, 6.3]);
+  const ids = (openDb().prepare("SELECT id FROM runs WHERE json_extract(json, '$.agentId') = 'anselm' ORDER BY id").all() as Array<{ id: string }>).map((r) => r.id);
+  ids.forEach((id, k) => openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', ?) WHERE id = ?").run(k < merged ? 'merged' : 'failed', id));
+  const seen = script({ anselm: { price: 35, confidence: 0.475 } });
+  return { a, seen, j: bidding('normal') };
+}
+
+test('a kept plan that went unawarded twice is priced again at its firm’s cost, with no plan call, and then wins', async () => {
+  const { a, seen, j } = anselmNormal(2);
+  const first = await collectBid(j, a, NOW);
+  assert.equal(first?.price, 35);
+  assert.equal(first?.ev, -12.2);
+  const t2 = reopen(j, NOW + 1);
+  const second = await collectBid(job(j.id) as Job, a, t2);
+  assert.equal(second?.reusedFrom, first?.id);
+  assert.equal(second?.price, 35, 'one unawarded round: the kept price stands');
+  assert.equal(second?.repriced, undefined);
+  const t3 = reopen(j, t2 + 1);
+  const third = await collectBid(job(j.id) as Job, a, t3);
+  assert.equal(seen.length, 1, 'no plan call: the city prices the kept plan by its cost rule');
+  assert.equal(third?.reusedFrom, first?.id);
+  assert.equal(third?.plan, first?.plan);
+  assert.equal(third?.cost, 0);
+  // The mean of 5, 6 and 6.3 is 5.77; the price is the whole credit that covers it.
+  assert.equal(third?.price, 6);
+  assert.deepEqual(third?.repriced, { from: 35, cost: 5.77, costSource: 'record' });
+  assert.equal(third?.ev, expectedValue(0.38, 60, 6));
+  const chosen = award(job(j.id) as Job, t3 + 1);
+  assert.equal(chosen?.id, third?.id);
+  assert.equal(chosen?.price, 6);
+  assert.equal(job(j.id)?.status, 'awarded');
+  const placed = entries().filter((e) => e.kind === 'bid.placed').at(-1)!.data as { bid: Bid };
+  assert.equal(placed.bid.price, 6);
+  assert.match(awardEntry(j.id).why, /Anselm Rook \(sparrow\) at 6 credits \(priced again from 35 at its cost of 5\.77\)/);
+});
+
+test('a kept plan is priced again only for an agent with merged work on the tier: Wren and Juno of Dec 2 keep their prices', async () => {
+  // Wren: 0 of 3 low runs merged.
+  history('sparrow', 'wren', 0.6, true, 12);
+  history('sparrow', 'wren', 0.6, false, 8);
+  const wren = addAgent('wren-sparrow', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow', bidsOn: ['low'] });
+  pastRuns('wren-sparrow', 'sparrow', 'low', [0, 0, 0]);
+  // Juno: one low run, failed. Fewer than 3, but nothing merged on the tier either.
+  const juno = addAgent('juno-pike', 'sparrow', 'ollama:qwen', { name: 'Juno Pike', bidsOn: ['low'] });
+  pastRuns('juno-pike', 'sparrow', 'low', [0.01]);
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed')").run();
+  script({ 'wren-sparrow': { price: 15, confidence: 0.55 }, 'juno-pike': { price: 20, confidence: 0.5 } });
+  const j = bidding('low');
+  let t = NOW;
+  for (let round = 0; round < 4; round++) {
+    if (round > 0) t = reopen(j, t + 1);
+    const w = await collectBid(job(j.id) as Job, wren, t);
+    const u = await collectBid(job(j.id) as Job, juno, t);
+    assert.equal(w?.price, 15, `round ${round + 1}`);
+    assert.equal(u?.price, 20, `round ${round + 1}`);
+    assert.equal(w?.repriced, undefined);
+    assert.equal(u?.repriced, undefined);
+  }
+});
+
+test('an agent with merges on the tier but a smoothed rate there under 0.4 keeps its kept price too', async () => {
+  // Anselm at 1 merged of 5 normal runs: (1 + 1) / (5 + 2) = 0.29.
+  const { a, j } = anselmNormal(1);
+  pastRuns('anselm', 'sparrow', 'normal', [6, 6], NOW - 20 * HOUR);
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'anselm' AND json_extract(json, '$.outcome') IS NULL").run();
+  let t = NOW;
+  let last: Bid | null = null;
+  for (let round = 0; round < 3; round++) {
+    if (round > 0) t = reopen(j, t + 1);
+    last = await collectBid(job(j.id) as Job, a, t);
+  }
+  assert.equal(last?.price, 35);
+  assert.equal(last?.repriced, undefined);
 });
