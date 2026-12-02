@@ -217,7 +217,9 @@ test('held-out rows are the newest 20% and never in rows.json', async () => {
   const ids = sent.map((x) => x.id);
   for (let i = 0; i < 48; i++) assert.ok(ids.includes(`merge:low:job-${i}`));
   for (let i = 48; i < 60; i++) assert.ok(!ids.includes(`merge:low:job-${i}`), `held-out row ${i} reached the trainer`);
-  assert.deepEqual(r.version?.rows, { train: 48, heldOut: 12, distilled: 0 });
+  assert.deepEqual(r.version?.rows, { train: 48, heldOut: 12, distilled: 0, aside: 0, bySource: { market: 60 } });
+  assert.equal(r.version?.aside, null, 'no other source, nothing set aside');
+  assert.ok(sent.every((x) => x.origin === 'market'), 'every row the trainer reads names its source');
   assert.equal(r.version?.score.n, 12);
 });
 

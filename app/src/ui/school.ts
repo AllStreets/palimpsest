@@ -1031,7 +1031,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
 
   /** A version's sentence: its baseline and margin, its rows and how long it took to train. */
   function versionLine(x: Omit<NetVersion, 'path'>): string {
-    return `Baseline ${fixed(x.baseline.value)}, a difference of ${signed(x.vsBaseline.diff)}, 95% interval ${signed(x.vsBaseline.lo)} to ${signed(x.vsBaseline.hi)}. ${x.rows.train} train and ${x.rows.heldOut} held-out rows${x.rows.distilled ? `, ${x.rows.distilled} distilled` : ''}; ${duration(x.seconds)} to train.`;
+    return `Baseline ${fixed(x.baseline.value)}, a difference of ${signed(x.vsBaseline.diff)}, 95% interval ${signed(x.vsBaseline.lo)} to ${signed(x.vsBaseline.hi)}. ${x.rows.train} train and ${x.rows.heldOut} held-out rows${x.rows.distilled ? `, ${x.rows.distilled} distilled` : ''}${x.rows.aside ? `, ${x.rows.aside} from your history or the voyages set aside` : ''}; ${duration(x.seconds)} to train.`;
   }
 
   function netModel(d: NetDetail, v: SchoolView, st: Standing, now: number): PageModel {

@@ -199,6 +199,32 @@ test('the tick retrains only nets with new labels, master last', async () => {
   }
 });
 
+test('the tick mines his history before it counts labels, and a failed mine still trains', async () => {
+  const steps: string[] = [];
+  const order: NetName[] = [];
+  const school = startSchool({
+    train: fakeTrain(order),
+    mine: async () => {
+      steps.push('mine');
+      throw new Error('the mirror is busy');
+    },
+    labels: () => {
+      steps.push('labels');
+      return { ...all(0), durability: 50 };
+    },
+  });
+  try {
+    const r = await school.tick(NOW);
+    assert.deepEqual(steps, ['mine', 'labels']);
+    assert.deepEqual(r.trained, ['durability']);
+    // once a night: a later tick the same night counts labels without reading the history again
+    await school.tick(NOW + 10 * MIN);
+    assert.deepEqual(steps, ['mine', 'labels', 'labels']);
+  } finally {
+    school.stop();
+  }
+});
+
 test('not outside the window or on battery', async () => {
   decide(50);
   const school = startSchool();

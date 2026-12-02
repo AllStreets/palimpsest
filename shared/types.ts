@@ -1038,11 +1038,32 @@ export interface Interval {
   n: number;
 }
 /** One trained version of a net, as `nets.json` stores it; `path` is its weights under `paths().school/nets`. */
+/**
+ * Where a net's labelled row came from: `market` is the city's own ledger
+ * (his decisions, the runs he merged or closed); `history` is his repos'
+ * past changes read from the mirrors; `voyage` is a school voyage's run on an
+ * arena's race or breeding task, never a sealed one.
+ */
+export type RowOrigin = 'market' | 'history' | 'voyage';
+/** A net scored on the rows set aside from sources other than the market: reported, never the trust gate. */
+export interface AsideScore {
+  rows: number;
+  score: Interval;
+  baseline: Interval;
+  vsBaseline: { diff: number; lo: number; hi: number };
+}
 export interface NetVersion {
   net: NetName;
   version: number;
   at: string;
-  rows: { train: number; heldOut: number; distilled: number };
+  /**
+   * `train` and `heldOut` count real rows; `aside` the rows of other sources
+   * held back by repo and time (scored in `aside`, never the gate); `bySource`
+   * every real row by where it came from.
+   */
+  rows: { train: number; heldOut: number; distilled: number; aside?: number; bySource?: Partial<Record<RowOrigin, number>> };
+  /** The score on the set-aside rows of other sources, or null when there were none. */
+  aside?: AsideScore | null;
   metric: 'brier' | 'mae';
   score: Interval;
   baseline: Interval;

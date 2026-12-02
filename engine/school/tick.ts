@@ -12,7 +12,9 @@
  *   first claims the local slot (`claimLocalForSchool`): no new market local
  *   run starts until the pass ends, a run in flight is waited for and never
  *   killed, and a waiting local award no longer closes the gate, so a market
- *   backlog cannot starve the school. Then it trains, one at a time and in
+ *   backlog cannot starve the school. Then it mines his repos' settled
+ *   history for durability rows (`mineHistory`: the mirrors as they are,
+ *   never fetched, cached and bounded), and trains, one at a time and in
  *   `TRAIN_ORDER` (appraiser, router, durability, triage, taste, master
  *   last, so the master is trained on the other nets as they stand), every
  *   net that has at least `NEEDS` labels and more of them than its last
@@ -146,6 +148,8 @@ export interface SchoolOptions {
   lora?: (now: number) => Promise<{ status: string }>;
   /** Scores a trained adapter against its base on a sealed race and graduates it if it wins (ruling 25); defaults to `graduateDue`. */
   graduate?: (now: number) => Promise<unknown>;
+  /** Mines his repos' history for durability rows (offline, cached, bounded) before the labels are counted; defaults to `mineHistory`. */
+  mine?: (now: number) => Promise<unknown>;
   deps?: DatasetDeps;
 }
 
@@ -171,7 +175,7 @@ export interface School {
 /** The real labels the last recorded version of `net` was trained and scored on, or 0. */
 function lastLabels(net: NetName): number {
   const last = versions(net).at(-1);
-  return last ? last.rows.train + last.rows.heldOut : 0;
+  return last ? last.rows.train + last.rows.heldOut + (last.rows.aside ?? 0) : 0;
 }
 
 function trainedTonight(net: NetName, night: string): boolean {
@@ -196,6 +200,7 @@ export function startSchool(o: SchoolOptions = {}): School {
   // loaded when first used, like the voyages (lora.ts reaches back here through arenas.ts)
   const lora = o.lora ?? (async (now: number) => (await import('./lora.js')).trainLora(now));
   const graduate = o.graduate ?? (async (now: number) => (await import('./lora.js')).graduateDue(now));
+  const mine = o.mine ?? (async (now: number) => (await import('./history-rows.js')).mineHistory(now));
   /** Nets tried tonight that came back thin or failed: not tried again until the next night. */
   const tried = new Set<string>();
   let busy = false;
@@ -250,6 +255,16 @@ export function startSchool(o: SchoolOptions = {}): School {
       const began = Date.now();
       const later = (): number => now + (Date.now() - began);
       for (const key of tried) if (!key.startsWith(`${night}\n`)) tried.delete(key);
+      // His repos' settled history first, once a night (read from the mirrors as they are, never fetched): a failure trains on what is stored.
+      const mineKey = `${night}\nmine`;
+      if (!tried.has(mineKey)) {
+        tried.add(mineKey);
+        try {
+          await mine(now);
+        } catch (err) {
+          console.error('palimpsest: the school could not read his repos\' history:', err);
+        }
+      }
       const counts = labels(now, deps);
       const due = TRAIN_ORDER.filter((net) => {
         const n = counts[net] ?? 0;

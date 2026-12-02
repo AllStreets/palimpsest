@@ -133,7 +133,7 @@ const PHASE3_SCHEMA = `
  * columns are what queries filter on. A prediction's `id` is the ledger id
  * of its `master.predicted` entry; `decisions` keeps every resolution of a
  * key in order (a revert supersedes an approve). `arena_tasks` and
- * `verified` are derived from his repos and are not replayed.
+ * `verified` and `history_rows` are derived from his repos and are not replayed.
  */
 const SCHOOL_SCHEMA = `
   CREATE TABLE IF NOT EXISTS nets (
@@ -198,6 +198,13 @@ const SCHOOL_SCHEMA = `
   CREATE TABLE IF NOT EXISTS verified (
     repo TEXT NOT NULL,
     sha TEXT NOT NULL,
+    json TEXT NOT NULL,
+    PRIMARY KEY (repo, sha)
+  );
+  CREATE TABLE IF NOT EXISTS history_rows (
+    repo TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    at TEXT NOT NULL,
     json TEXT NOT NULL,
     PRIMARY KEY (repo, sha)
   );

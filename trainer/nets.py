@@ -7,7 +7,9 @@ the fitted rows' (not the early-stop slice's) weighted mean and population std, 
 0 changes nothing; a constant column's std is 1.
 
 Rows arrive as JSON lines, one per line, as the engine's `Row` from engine/school/datasets.ts:
-{"id", "at", "x": [numbers], "y": number, "weight": number, "source": "real" | "distilled"}.
+{"id", "at", "x": [numbers], "y": number, "weight": number, "source": "real" | "distilled",
+"origin": "market" | "history" | "voyage", "group"?}. The origin and group are the engine's record of
+where a row came from; the trainer reads the weight alone, which the engine has already capped.
 
 The weights file is JSON, read by shared/nets.ts with no Python:
 { net, version, features, norm: { mean, std }, layers: [{ W, b }, { W, b }], out }

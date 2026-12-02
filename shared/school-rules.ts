@@ -41,6 +41,22 @@ export const AGREE = { window: 50, rate: 0.95, repoMin: 10, repoLast: 10, actP: 
 export const NET_MIN = { train: 30, heldOut: 10 } as const;
 /** The newest share of rows held out (ruling 11). */
 export const HELD_OUT = 0.2;
+/**
+ * A source other than the market never swamps the market's own labels: in
+ * training, each such source's rows together weigh at most `ratio` times the
+ * market's own training weight, or `ratio` times `floor` while the market
+ * has less (each row at most 1). Its newest `heldOut` share per repo (or
+ * arena) is set aside by time and scored apart; the trust gate reads the
+ * market's held-out rows alone.
+ */
+export const SOURCE_CAP = { ratio: 1, floor: 30, heldOut: 0.2 } as const;
+/**
+ * Mining his repos' history for durability rows: at most `perRepo` changes
+ * per repo (the newest whose label is settled) and `perCall` new ones per
+ * pass, read from the mirror as it is (never fetched), each git read cut at
+ * `gitMs`.
+ */
+export const HISTORY_MINE = { perRepo: 400, perCall: 2000, gitMs: 60_000 } as const;
 /** Soft labels from the master, at this weight, while a net has fewer than `under` rows of its own (ruling 13). */
 export const DISTIL = { weight: 0.3, under: 100 } as const;
 /** The training gate (ruling 6): re-read every `pollMs`, `minFreeGB` free, "Train now" for `trainNowHours`, SIGKILL `killGraceMs` after SIGTERM. */
