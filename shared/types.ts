@@ -359,9 +359,17 @@ export interface Bid {
    * not above zero there, so the award took the largest whole price that
    * keeps SHADE_MARGIN, no lower than `shadeCost`. `price` is then the
    * shaded price, the one the firm is paid. Absent on a bid not shaded.
+   * Also set on a bid that won by the city's counteroffer (Dec 2, `countered`).
    */
   askedPrice?: number;
-  /** The firm's expected cost for the work that floored the shading. */
+  /**
+   * The bid won by the city's counteroffer (Dec 2): no bid was worth its own
+   * price, so the city offered this one the largest whole price that keeps
+   * SHADE_MARGIN at its chance, and its firm took it because it covers
+   * `shadeCost`. `price` is the agreed price; `askedPrice` what it asked.
+   */
+  countered?: true;
+  /** The firm's expected cost for the work that floored the shading or the counteroffer. */
   shadeCost?: number;
   /** Where `shadeCost` came from: the trusted cost appraiser, the agent's own runs on the tier, or the tier's default. */
   shadeCostSource?: 'appraiser' | 'record' | 'default';

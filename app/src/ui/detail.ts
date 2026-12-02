@@ -551,7 +551,13 @@ function awardProse(chosen: Bid | null, bids: Bid[], names: Names, worth: number
   const firm = names.firm(chosen.firmId);
   // In the table's own units, percentages, so the prose and the columns read alike.
   const stated = pct(chosen.calibrated) === pct(chosen.confidence) ? '(as it stated)' : `(it stated ${pct(chosen.confidence)}; its record trims that)`;
-  const parts = [`${firm} won at ${money(chosen.price)} credits, an expected value of ${money(chosen.ev)}: the ${worth} credit job, times the ${pct(chosen.calibrated)} chance the city gives its work of passing ${stated}, less ${chosen.askedPrice !== undefined ? `the ${money(chosen.price)} it is paid. It asked ${money(chosen.askedPrice)}, a little more than the work was worth at that chance, so the city shaded it to the highest whole price still worth awarding, which still covers what the work is expected to cost` : `the ${money(chosen.price)} it asked`}.`];
+  const parts = [`${firm} won at ${money(chosen.price)} credits, an expected value of ${money(chosen.ev)}: the ${worth} credit job, times the ${pct(chosen.calibrated)} chance the city gives its work of passing ${stated}, less ${
+      chosen.askedPrice === undefined
+        ? `the ${money(chosen.price)} it asked`
+        : chosen.countered
+          ? `the ${money(chosen.price)} it is paid. It asked ${money(chosen.askedPrice)}, and no bid was worth its price, so the city offered it the highest whole price still worth awarding at that chance, and the firm took it because it covers what the work is expected to cost`
+          : `the ${money(chosen.price)} it is paid. It asked ${money(chosen.askedPrice)}, a little more than the work was worth at that chance, so the city shaded it to the highest whole price still worth awarding, which still covers what the work is expected to cost`
+    }.`];
   parts.push(`${names.agent(chosen.agentId)} ${current ? 'does' : 'did'} the work.`);
   // The next best is another firm's best bid. A firm can bid more than once (one bid per agent),
   // so the winner's own other bids are told apart by agent, never named as its rival.

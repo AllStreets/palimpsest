@@ -212,6 +212,42 @@ export function shadeCheck(p: number, value: number, asked: number, cost: () => 
   return { kind: 'shaded', price: reach };
 }
 
+/**
+ * The counteroffer (Dec 2): the least pass probability a bidder must have to
+ * be offered a price when no bid is worth its own. The same bar as shading:
+ * the city does not buy work more likely to fail than pass, however cheap.
+ */
+export const COUNTER_MIN_P = SHADE_MIN_P;
+
+/** What became of a counteroffer to one bid (Dec 2): `accepted` or `declined` at `price` against the firm's `cost`; else why none was made. */
+export type CounterOffer =
+  | { kind: 'positive' }
+  | { kind: 'hopeless' }
+  | { kind: 'chance' }
+  | { kind: 'declined'; price: number; cost: number }
+  | { kind: 'accepted'; price: number; cost: number };
+
+/**
+ * The counteroffer (Dec 2). When a round ends with no bid worth its asked
+ * price, even after shading, the city offers a bidder the largest whole price
+ * that keeps SHADE_MARGIN of expected value at its chance `p` (the same reach
+ * as shadeCheck, with no limit on the cut). None is made to a bid already
+ * above zero (`positive`), one whose reach is under 1 (`hopeless`), or one
+ * under COUNTER_MIN_P (`chance`; its cost is not read). The firm answers by a
+ * fixed rule, with no model call: it takes the offer when it covers `cost()`,
+ * its expected cost for the work, and declines it otherwise. So the city's
+ * expected value at the agreed price is above zero, and the firm is never
+ * paid below its cost.
+ */
+export function counterOffer(p: number, value: number, asked: number, cost: () => number): CounterOffer {
+  if (expectedValue(p, value, asked) > 0) return { kind: 'positive' };
+  const reach = Math.floor(tidy(p * value - SHADE_MARGIN));
+  if (!Number.isFinite(reach) || reach < 1 || reach >= asked) return { kind: 'hopeless' };
+  if (p < COUNTER_MIN_P) return { kind: 'chance' };
+  const c = cost();
+  return reach >= c ? { kind: 'accepted', price: reach, cost: c } : { kind: 'declined', price: reach, cost: c };
+}
+
 /** The price a bid is shaded to at the award, or null when it is not shaded (shadeCheck). */
 export function shadedPrice(p: number, value: number, asked: number, cost: number): number | null {
   const c = shadeCheck(p, value, asked, () => cost);

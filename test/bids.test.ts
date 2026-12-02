@@ -1370,7 +1370,8 @@ test('with a trusted appraiser the shading reads the school-weighed pass probabi
 
 test('only a near-miss is shaded: not a bid more likely to fail than pass, and not a cut of more than a tenth', async () => {
   sabine();
-  pastRuns('sabine', 'meridian', 'low', [2, 2, 2]);
+  // Her low runs cost 12, so the city's counteroffer of 11 (Dec 2) is below her cost and Meridian declines it.
+  pastRuns('sabine', 'meridian', 'low', [12, 12, 12]);
   // Wren of Dec 1: ten failures of his own put 0.8 at about 0.25, so 15 would need shading to 4.
   history('sparrow', 'wren', 0.9, false, 10);
   addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
@@ -1385,4 +1386,125 @@ test('only a near-miss is shaded: not a bid more likely to fail than pass, and n
   assert.match(d.why, /Sabine Okoro asked 14 and was not shaded: 11 would cut more than a tenth off the price\./);
   assert.match(d.why, /Wren Sparrow asked 15 and was not shaded: at a \d+% chance of passing, the work is more likely to fail than pass\./);
   assert.doesNotMatch(d.why, /—|--|\p{Extended_Pictographic}/u);
+});
+
+// ---------------------------------------------------------------- the counteroffer (Dec 2)
+
+/**
+ * The round of job-bed23020ef82 on Dec 2, the ninth in a row with no award:
+ * twenty resolved bids each put every agent's overclaim where it stood, so
+ * the four bids calibrate to the live numbers. Oskar Kiln's normal runs cost
+ * Kiln 1.35, 1.5 and 3.03 credits (mean 1.96).
+ */
+function bed23020(oskarCosts = [1.35, 1.5, 3.03]): Job {
+  // Overclaim 0.24: 0.85 calibrates to 0.646.
+  history('kiln', 'oskar', 0.84, true, 12);
+  history('kiln', 'oskar', 0.84, false, 8);
+  addAgent('oskar', 'kiln', 'ollama:qwen', { name: 'Oskar Kiln' });
+  // Overclaim 0.2: 0.475 calibrates to 0.38.
+  history('sparrow', 'anselm', 0.8, true, 12);
+  history('sparrow', 'anselm', 0.8, false, 8);
+  addAgent('anselm', 'sparrow', 'ollama:qwen', { name: 'Anselm Rook' });
+  // Overclaim 0.5: 0.86 calibrates to 0.43.
+  history('kiln', 'bruno', 0.9, true, 8);
+  history('kiln', 'bruno', 0.9, false, 12);
+  addAgent('bruno', 'kiln', 'ollama:qwen', { name: 'Bruno Kiln' });
+  // Overclaim 0.05: 0.4 calibrates to 0.38.
+  history('meridian', 'sabine', 0.65, true, 12);
+  history('meridian', 'sabine', 0.65, false, 8);
+  addAgent('sabine', 'meridian', 'ollama:qwen', { name: 'Sabine Okoro' });
+  pastRuns('oskar', 'kiln', 'normal', oskarCosts);
+  pastRuns('anselm', 'sparrow', 'normal', [5, 6, 6.3]);
+  pastRuns('bruno', 'kiln', 'normal', [0.2, 0.2, 0.2]);
+  pastRuns('sabine', 'meridian', 'normal', [6, 6, 6]);
+  script({
+    oskar: { price: 45, confidence: 0.85 },
+    anselm: { price: 35, confidence: 0.475 },
+    bruno: { price: 40, confidence: 0.86 },
+    sabine: { price: 40, confidence: 0.4 },
+  });
+  return bidding('normal');
+}
+
+type Offer = { bidId: string; agentId: string; firmId: string; askedPrice: number; offered: number; p: number; cost: number; costSource: string; accepted: boolean };
+const offersOf = (jobId: string) => (awardEntry(jobId) as unknown as { counteroffers?: Offer[] }).counteroffers;
+
+test('job-bed23020ef82: no bid is worth its price and none can be shaded, so the city offers Oskar Kiln 38, the break-even at his chance, and Kiln takes it', async () => {
+  const j = bed23020();
+  await collectBids(j, NOW);
+  const placed = Object.fromEntries(bidList(j.id).bids.map((b) => [b.agentId, b]));
+  assert.equal(placed.oskar.calibrated, 0.646);
+  assert.equal(placed.oskar.ev, -6.24);
+  assert.equal(placed.anselm.calibrated, 0.38);
+  assert.equal(placed.anselm.ev, -12.2);
+  assert.equal(placed.bruno.calibrated, 0.43);
+  assert.equal(placed.sabine.calibrated, 0.38);
+  assert.ok(Object.values(placed).every((b) => b.ev < 0));
+
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.ok(chosen);
+  assert.equal(chosen.agentId, 'oskar');
+  assert.equal(chosen.price, 38);
+  assert.equal(chosen.askedPrice, 45);
+  assert.equal(chosen.countered, true);
+  // The city's EV at the agreed price is above zero, and the firm is paid above its cost.
+  assert.equal(chosen.ev, 0.76);
+  assert.equal(chosen.shadeCost, 1.96);
+  assert.equal(chosen.shadeCostSource, 'record');
+  assert.equal(job(j.id)?.status, 'awarded');
+
+  const d = awardEntry(j.id);
+  assert.equal(d.chosen?.price, 38);
+  assert.deepEqual(offersOf(j.id), [{ bidId: placed.oskar.id, agentId: 'oskar', firmId: 'kiln', askedPrice: 45, offered: 38, p: 0.646, cost: 1.96, costSource: 'record', accepted: true }]);
+  // Shading still refused each one; the offer is a separate step, and the why says both.
+  assert.match(d.why, /Oskar Kiln asked 45 and was not shaded: 38 would cut more than a tenth off the price\./);
+  assert.match(d.why, /Bruno Kiln asked 40 and was not shaded: at a 43% chance of passing, the work is more likely to fail than pass\./);
+  assert.match(d.why, /No bid had a positive expected value at its price, so the city offered Oskar Kiln 38 credits, the most at which a 65% chance of passing is still worth awarding\. Kiln took it: 38 covers its expected cost of 1\.96 \(the mean of the agent's last 3 normal runs\)\./);
+  assert.doesNotMatch(d.why, /—|--|\p{Extended_Pictographic}/u);
+
+  // The treasury pays the agreed price, its advance half of it, and replay rebuilds the stored bid.
+  const { winningBid, advanceMicro } = await import('../engine/market/treasury.js');
+  assert.equal(winningBid(job(j.id) as Job)?.price, 38);
+  assert.equal(advanceMicro(38), 19_000_000);
+  const { verifyReplay } = await import('../engine/market/replay.js');
+  assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
+});
+
+test('a firm whose expected cost is above the offer declines it, and a bidder under even odds is offered nothing', async () => {
+  // Oskar's runs cost 40 a time: 38 is below that, so Kiln declines. The other three are under one half.
+  const j = bed23020([40, 40, 40]);
+  await collectBids(j, NOW);
+  assert.equal(award(job(j.id) as Job, NOW + 1), null);
+  assert.equal(job(j.id)?.status, 'open');
+  const d = awardEntry(j.id);
+  assert.equal(d.chosen, null);
+  assert.deepEqual(
+    offersOf(j.id)?.map((o) => [o.agentId, o.offered, o.cost, o.accepted]),
+    [['oskar', 38, 40, false]],
+  );
+  assert.ok(d.considered.every((b) => b.askedPrice === undefined && b.countered === undefined));
+  assert.match(d.why, /The city offered Oskar Kiln 38 credits; Kiln declined: below its expected cost of 40 \(the mean of the agent's last 3 normal runs\)\./);
+});
+
+test('when the best bidder declines, the city offers the next at even odds or better, in order of its chance', async () => {
+  // Oskar declines at cost 40; Sabine at 0.6 (overclaim 0.05 on 0.632) is offered 35 and takes it.
+  const j = bed23020([40, 40, 40]);
+  script({
+    oskar: { price: 45, confidence: 0.85 },
+    anselm: { price: 35, confidence: 0.475 },
+    bruno: { price: 40, confidence: 0.86 },
+    sabine: { price: 45, confidence: 0.632 },
+  });
+  await collectBids(j, NOW);
+  const chosen = award(job(j.id) as Job, NOW + 1);
+  assert.equal(chosen?.agentId, 'sabine');
+  assert.equal(chosen?.price, 35);
+  assert.equal(chosen?.askedPrice, 45);
+  assert.deepEqual(
+    offersOf(j.id)?.map((o) => [o.agentId, o.offered, o.accepted]),
+    [
+      ['oskar', 38, false],
+      ['sabine', 35, true],
+    ],
+  );
 });

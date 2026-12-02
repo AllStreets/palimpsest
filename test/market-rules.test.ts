@@ -11,6 +11,8 @@ import {
   AUDIT_TEXT_CAPS,
   calibrated,
   canHire,
+  COUNTER_MIN_P,
+  counterOffer,
   CREDITS_PER_USD,
   eraForScore,
   expectedValue,
@@ -439,6 +441,28 @@ test('a benched firm is never bankrupt, and its clock stands where the bench beg
   assert.equal(isBankrupt(since, now), true);
   assert.equal(isBankrupt(since, now, new Date(now - 50 * H).toISOString()), false, 'benched: the clock is paused');
   assert.equal(isBankrupt(since, now, null), true);
+});
+
+test('counterOffer: with no bid worth its price, the city offers the break-even price less the margin, and the firm takes it only at or above its expected cost', () => {
+  assert.equal(COUNTER_MIN_P, 0.5);
+  // job-bed23020ef82 of Dec 2: Oskar Kiln asked 45 at a calibrated 0.646 on a 60 credit job, EV -6.24.
+  // 0.646 x 60 - 0.5 is 38.26, so the city offers 38 (EV 0.76); his normal runs cost 1.96, so Kiln takes it.
+  assert.deepEqual(counterOffer(0.646, 60, 45, () => 1.96), { kind: 'accepted', price: 38, cost: 1.96 });
+  assert.ok(expectedValue(0.646, 60, 38) >= SHADE_MARGIN);
+  // Exactly at its cost it still takes it: the firm is never paid below its cost, and at cost it loses nothing.
+  assert.deepEqual(counterOffer(0.646, 60, 45, () => 38), { kind: 'accepted', price: 38, cost: 38 });
+  // Below its cost the firm declines, by its own number and no model call.
+  assert.deepEqual(counterOffer(0.646, 60, 45, () => 38.01), { kind: 'declined', price: 38, cost: 38.01 });
+  // A bid more likely to fail than pass is never offered anything (Bruno Kiln at 0.43, Sabine Okoro and Anselm Rook at 0.38); its cost is not read.
+  let read = 0;
+  assert.deepEqual(counterOffer(0.43, 60, 40, () => ++read), { kind: 'chance' });
+  assert.deepEqual(counterOffer(0.38, 60, 35, () => ++read), { kind: 'chance' });
+  assert.equal(read, 0);
+  // A bid already worth its price needs no offer, and one whose break-even is under 1 gets none.
+  assert.deepEqual(counterOffer(0.646, 60, 30, () => 0), { kind: 'positive' });
+  assert.deepEqual(counterOffer(0.5, 2, 5, () => 0), { kind: 'hopeless' });
+  // Never above what it asked: a near-miss is offered the same price shading reaches.
+  assert.deepEqual(counterOffer(0.6, 20, 12, () => 0), { kind: 'accepted', price: 11, cost: 0 });
 });
 
 test('shadedPrice shades a bid just short of break-even to the largest whole price that keeps the margin, never below cost', () => {
