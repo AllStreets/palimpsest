@@ -97,11 +97,13 @@ export function prsToPoll<T extends { id: string; startedAt: string }>(runs: Rea
     const every = Number.isFinite(since) && now - since > PR_STALE_AFTER_MS ? PR_STALE_POLL_MS : PR_POLL_MS;
     return now - asked(r) >= every;
   });
-  // Never asked first, then by when each was last asked.
+  // Never asked first, then by when each was last asked; among equals the newest run first, since a fresh PR is
+  // the one he most likely just merged.
   due.sort((a, b) => {
     const x = asked(a);
     const y = asked(b);
-    return x === y ? 0 : x < y ? -1 : 1;
+    if (x !== y) return x < y ? -1 : 1;
+    return (Date.parse(b.startedAt) || 0) - (Date.parse(a.startedAt) || 0);
   });
   return due.slice(0, PR_POLL_PER_PASS);
 }
