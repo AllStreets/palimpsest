@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -15,7 +15,7 @@ import { realSpawner, setSpawner } from '../engine/exec.js';
 import { entries } from '../engine/ledger.js';
 import { paths } from '../engine/home.js';
 import { baseline } from '../engine/guild/baseline.js';
-import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, newFailures, notClearable, rerunClears, scopeCheck, skipsReviewed, touchedTestFiles, withLoggedSkips } from '../engine/guild/inspect.js';
+import { canOpenPR, canPush, compareTestCheck, DENY_SCOPE, inspect, inspectionSummary, cleanForRerun, markFlaky, wipeScratch, newFailures, notClearable, rerunClears, scopeCheck, skipsReviewed, touchedTestFiles, withLoggedSkips } from '../engine/guild/inspect.js';
 import { abortLease, claimLocalForSchool } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
@@ -26,6 +26,7 @@ import type { ReviewInput } from '../engine/market/provider.js';
 import type { CheckResult } from '../shared/types.js';
 import { addAgent, checks, FULL, git, makeRepo, makeRun, noReading, postJob, reading, setUp, suite, tearDown, tempDir, workLease, write } from './guild-fixtures.js';
 import { mirrorDir } from '../engine/mirror.js';
+import { setTreeRemoverForTests } from '../engine/market/worktree.js';
 
 let reviewed: ReviewInput[] = [];
 
@@ -1435,4 +1436,24 @@ test('a baseline cached before CI steps were read runs them once, without its te
   assert.deepEqual(got.map((c) => [c.name, c.status]), [['install', 'skipped'], ['ci', 'pass']]);
   // Now read, it comes from the cache.
   assert.deepEqual(await baseline(repo, sha), got);
+});
+
+test('wipeScratch carries on past a scratch dir a straggler keeps writing into, and the install still gets an empty one', () => {
+  const runRoot = join(tempDir, 'wipe-run');
+  mkdirSync(join(runRoot, 'tmp', 'palimpsest-school-voyages-test-x', 'home'), { recursive: true });
+  writeFileSync(join(runRoot, 'tmp', 'palimpsest-school-voyages-test-x', 'home', 'f'), 'x');
+  mkdirSync(join(runRoot, 'home'), { recursive: true });
+  setTreeRemoverForTests((path) => {
+    if (path === join(runRoot, 'tmp')) throw Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${path}/x/home'`), { code: 'ENOTEMPTY' });
+    rmSync(path, { recursive: true, force: true });
+  });
+  const warned: string[] = [];
+  try {
+    assert.doesNotThrow(() => wipeScratch(runRoot, (t) => warned.push(t)));
+  } finally {
+    setTreeRemoverForTests(null);
+  }
+  assert.ok(warned.some((w) => /ENOTEMPTY/.test(w)));
+  for (const d of ['home', 'cache', 'tmp']) assert.ok(existsSync(join(runRoot, d)), `${d} is there for the install`);
+  assert.deepEqual(readdirSync(join(runRoot, 'tmp')), [], 'the install gets an empty tmp');
 });

@@ -51,7 +51,7 @@ import { AUDIT_PERSONA, AUDIT_SCHEMA, AUDIT_TOOLS, auditPrompt } from '../audit/
 import type { AuditInput, AuditResult, CompleteInput, CompleteResult, JudgeInput, PlanInput, Provider, ReviewInput, RunLogLine, Usage, WorkInput } from './provider.js';
 import { judgeBar, withSpent } from './provider.js';
 import { CLAUDE_TMP, detectToolchains, proxyUrl, realish, SYSTEM_PATH, wrap, type CliProfileInput } from './sandbox.js';
-import { controlFiles } from './worktree.js';
+import { controlFiles, removeTree } from './worktree.js';
 import { diffSection, lessonsSection, planSection, quoteAsData } from './quote.js';
 
 /* ------------------------------------------------------------------ */
@@ -1223,7 +1223,7 @@ export function claudeProvider(o: ClaudeOptions = {}): Provider {
       } catch {
         // the root goes either way; a survivor is bounded by the call's own profile
       }
-      rmSync(root, { recursive: true, force: true });
+      removeTree(root);
     }
   }
 

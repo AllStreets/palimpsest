@@ -40,7 +40,6 @@
  * which the treasury pays from, Task 17). Three failed inspections in a
  * row halt the repo (`repo.halted`); a pass resets the strikes.
  */
-import { spawnSync } from 'node:child_process';
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -58,7 +57,7 @@ import { installDeps as defaultInstallDeps, needsReinstall, type InstallDeps, ty
 import type { RunLogLine } from '../market/provider.js';
 import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
-import { createShipDir, engineGit, removeOwned } from '../market/worktree.js';
+import { clearTree, createShipDir, engineGit, removeOwned } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
 import { cachedCiSteps, ciCapMs, compareCiStep, compareLoggedCheck, runCiStep } from './ci.js';
 import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseFailedCount, parseFailingTests, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
@@ -226,18 +225,18 @@ function fileLog(runRoot: string): (line: RunLogLine) => void {
  * Empties the run's fake home, caches and tmp (after the reap, so nothing
  * of the run is alive to write there), so what one side's code left there
  * (the agent's work, the head's checks) never reaches the next install.
+ * Never throws: a folder a straggler still writes into is logged and set
+ * aside for the reaper (clearTree), and the install gets a fresh one.
  */
-export function wipeScratch(runRoot: string): void {
+export function wipeScratch(runRoot: string, warn?: (text: string) => void): void {
   for (const d of SCRATCH) {
     const p = join(runRoot, d);
+    clearTree(p, warn);
     try {
-      rmSync(p, { recursive: true, force: true });
-    } catch {
-      // A folder the code made unwritable: make it writable, then remove it.
-      spawnSync('/bin/chmod', ['-R', 'u+rwx', p]);
-      rmSync(p, { recursive: true, force: true });
+      mkdirSync(p, { recursive: true });
+    } catch (err) {
+      (warn ?? console.warn)(`palimpsest: ${p} could not be made again: ${err instanceof Error ? err.message : String(err)}`);
     }
-    mkdirSync(p, { recursive: true });
   }
 }
 
@@ -783,7 +782,7 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
     // The agent's processes are gone and its scratch dirs (fake home, caches, tmp) are emptied before the clean install.
     await (ictx.reap ?? reapRun)(runRoot);
     halt();
-    wipeScratch(runRoot);
+    wipeScratch(runRoot, note);
     try {
       ship = await createShipDir(repo, run.id, dir, run.branch, head);
     } catch (err) {

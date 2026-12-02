@@ -8,6 +8,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -1279,6 +1280,49 @@ test('a self-check agent makes a second work call', async () => {
   assert.match(seen[1].job.body, /> .*src\/header\.ts/, 'the first diff is quoted as data');
   assert.ok(seen[1].caps.maxTurns <= seen[0].caps.maxTurns);
   assert.equal(runsOf(j.id)[0].stage, 'waiting');
+});
+
+test('a command the self-check left running when it reached its cap is stopped before the inspection wipes its tmp', async () => {
+  // run-4d053ecf346b: the self-check's `npm test` went on writing under the run's TMPDIR after the pass was capped,
+  // the inspection's wipe of tmp failed with ENOTEMPTY, and the finished change ended crashed.
+  const beatOf = (runId: string) => join(paths().runs, runId, 'tmp', 'beat');
+  let passes = 0;
+  useScript({
+    work: async (i) => {
+      passes += 1;
+      if (passes === 1) return fakeDefaults.work(i);
+      const ctl = join(paths().runs, i.runId, 'ctl');
+      const { port } = JSON.parse(readFileSync(join(ctl, 'broker.json'), 'utf8')) as { port: number };
+      const token = readFileSync(join(ctl, 'broker.token'), 'utf8').trim();
+      const body = JSON.stringify({ command: 'while :; do date +%s%N > "$TMPDIR/beat"; sleep 0.05; done', timeoutMs: 60_000 });
+      const req = httpRequest({ host: '127.0.0.1', port, path: '/run', method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } });
+      req.on('error', () => {});
+      req.end(body);
+      await until(() => existsSync(beatOf(i.runId)), 10_000);
+      return { ended: 'capped' as const, reason: 'time cap of 3 minutes', summary: '', usage: { weightedTokens: 0, seconds: 0, usd: 0, credits: 0 } };
+    },
+  });
+  makeRepo();
+  const { job: j } = awarded(FULL, addAgent('k1', 'alpha', 'claude:sonnet', { workflow: { shape: 'self-check' } }));
+  let stillWriting: boolean | null = null;
+  const s = createScheduler(
+    deps({
+      inspect: async (r) => {
+        const beat = beatOf(r.id);
+        const last = readFileSync(beat, 'utf8');
+        await new Promise((res) => setTimeout(res, 400));
+        stillWriting = readFileSync(beat, 'utf8') !== last;
+        return inspection(r, true);
+      },
+    }).deps,
+  );
+  await s.tick();
+  await s.idle();
+  assert.equal(passes, 2);
+  assert.equal(stillWriting, false, 'the capped pass\'s command was still writing when the inspection began');
+  const [r] = runsOf(j.id);
+  assert.equal(r.outcome, null);
+  assert.equal(r.stage, 'waiting');
 });
 
 test('interrupted runs crash at startup and reopen their jobs', async () => {

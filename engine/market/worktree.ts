@@ -7,7 +7,7 @@
  */
 import { execFile, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { constants, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { constants, chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, type RmOptions } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 import type { Repo } from '../../shared/types.js';
@@ -251,25 +251,78 @@ export async function createBaseDir(repo: Repo, runId: string, sha: string): Pro
   return dir;
 }
 
+type Remover = (path: string, opts: RmOptions) => void;
+let remover: Remover = rmSync;
+
+/** For tests: replaces the rmSync removeTree uses (null restores it). */
+export function setTreeRemoverForTests(r: Remover | null): void {
+  remover = r ?? rmSync;
+}
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+function warnConsole(text: string): void {
+  console.warn(`palimpsest: ${text}`);
+}
+
+/**
+ * Removes a tree the engine made in a run root (its clone, home, caches,
+ * tmp), and never throws: a process of the run that outlived its step may
+ * still be writing there, which makes rmdir fail (ENOTEMPTY). The failure is
+ * logged and the removal retried with rmSync's own retries, the tree made
+ * writable first; a tree still there after that is left for the reaper and
+ * the next removal of the run dir. True when the tree is gone.
+ */
+export function removeTree(path: string, warn: (text: string) => void = warnConsole): boolean {
+  try {
+    remover(path, { recursive: true, force: true });
+    return true;
+  } catch (err) {
+    warn(`removing ${path} failed (${errText(err)}); retrying`);
+  }
+  try {
+    spawnSync('/bin/chmod', ['-R', 'u+rwx', path]);
+    remover(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    return true;
+  } catch (err) {
+    warn(`${path} could not be removed (${errText(err)}); it is left for the reaper`);
+    return false;
+  }
+}
+
+/**
+ * Frees `path` for a fresh tree: removes it (removeTree), else moves what is
+ * left aside to `<path>.stale-<stamp>` beside it, where removeRunDir takes it
+ * with the rest of the run dir. True when `path` is free.
+ */
+export function clearTree(path: string, warn: (text: string) => void = warnConsole): boolean {
+  if (removeTree(path, warn)) return true;
+  try {
+    renameSync(path, `${path}.stale-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`);
+    return true;
+  } catch (err) {
+    warn(`${path} could not be set aside either (${errText(err)})`);
+    return false;
+  }
+}
+
 /**
  * Removes a directory the engine made in a run root (a clone or scratch dir
  * an earlier inspection left), never following a symlink: a symlink at the
  * path is unlinked, not its target. A tree its code made unwritable is made
- * writable first.
+ * writable first; one that still cannot be removed is set aside (clearTree),
+ * so a fresh clone can take its place.
  */
-export function removeOwned(path: string): void {
+export function removeOwned(path: string, warn: (text: string) => void = warnConsole): void {
   const st = lstatOrNull(path);
   if (!st) return;
   if (st.isSymbolicLink() || !st.isDirectory()) {
     rmSync(path, { force: true });
     return;
   }
-  try {
-    rmSync(path, { recursive: true, force: true });
-  } catch {
-    spawnSync('/bin/chmod', ['-R', 'u+rwx', path]);
-    rmSync(path, { recursive: true, force: true });
-  }
+  clearTree(path, warn);
 }
 
 /**
@@ -344,8 +397,12 @@ export async function commitAll(dir: string, message: string, jobId: string): Pr
 /** What removeRunDir keeps in a run root. */
 export const KEPT = ['log.jsonl', 'diff.patch', 'inspection'] as const;
 
-/** Removes a run's clones, home, caches and control files, keeping its log, its patch and its inspection. */
-export function removeRunDir(runId: string): void {
+/**
+ * Removes a run's clones, home, caches and control files, keeping its log,
+ * its patch and its inspection. Never throws: an entry that cannot be removed
+ * (a straggler still writing into it) is logged and left for the reaper.
+ */
+export function removeRunDir(runId: string, warn: (text: string) => void = warnConsole): void {
   const runRoot = join(paths().runs, runId);
   let entries: string[];
   try {
@@ -355,6 +412,6 @@ export function removeRunDir(runId: string): void {
   }
   for (const e of entries) {
     if ((KEPT as readonly string[]).includes(e)) continue;
-    rmSync(join(runRoot, e), { recursive: true, force: true });
+    removeTree(join(runRoot, e), warn);
   }
 }

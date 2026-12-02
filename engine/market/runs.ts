@@ -105,7 +105,7 @@ import { reapRun, runQuiet } from './reaper.js';
 import { sandboxOff } from './sandbox.js';
 import { sandboxCheckBin } from './sandbox-check.js';
 import { layScar, ship as defaultShip, type ShipContext } from './ship.js';
-import { commitAll, diffOf, removeRunDir, createRunDir } from './worktree.js';
+import { commitAll, diffOf, removeRunDir, removeTree, createRunDir } from './worktree.js';
 import { failInterruptedAudits, killAudit, killLiveAudits, liveAuditsNow, liveAuditRoots, resetAudits, startQueuedAudit, watchAudits } from '../audit/run.js';
 
 // ---------------------------------------------------------------- constants
@@ -715,7 +715,7 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
     caps,
   });
 
-  const first = await guarded(st, provider.work(input(st.job, shape === 'plan-then-answer' ? st.bid.plan : null, { maxTurns: a.maxTurns, maxMinutes, maxCredits }, null)));
+  const first = await pass(st, () => provider.work(input(st.job, shape === 'plan-then-answer' ? st.bid.plan : null, { maxTurns: a.maxTurns, maxMinutes, maxCredits }, null)));
   const spent = chargeRun(st, provider, first.usage);
   if (first.ended !== 'finished' || shape !== 'self-check') return first;
   checkpoint(st);
@@ -734,7 +734,7 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
     return first;
   }
   engineLog(st, '[palimpsest] self-check: a second pass reviews the change against the acceptance list');
-  const second = await guarded(st, provider.work(input({ ...st.job, body: selfCheckBody(st.job, sofar.patch) }, null, caps, { ...st.run.progress })));
+  const second = await pass(st, () => provider.work(input({ ...st.job, body: selfCheckBody(st.job, sofar.patch) }, null, caps, { ...st.run.progress })));
   chargeRun(st, provider, second.usage);
   if (second.ended === 'finished') return { ...second, summary: second.summary || first.summary };
   if (second.ended === 'capped') {
@@ -742,6 +742,30 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
     return first;
   }
   return second;
+}
+
+/**
+ * One pass of the agent's work. However the pass ends (finished, capped at
+ * its turns, minutes or credits, crashed or killed), every command it left
+ * running through the broker is stopped, with every process it started,
+ * before the run goes on: an orphaned test suite must never keep writing into
+ * the run's tmp while the engine commits, diffs or wipes it for the checks.
+ */
+async function pass(st: LiveRun, work: () => Promise<WorkOut>): Promise<WorkOut> {
+  try {
+    return await guarded(st, work());
+  } finally {
+    await stopAgentCommands(st);
+  }
+}
+
+async function stopAgentCommands(st: LiveRun): Promise<void> {
+  try {
+    const n = (await st.broker?.stopCommands()) ?? 0;
+    if (n) engineLog(st, `[palimpsest] the agent's pass ended with ${n} command(s) still running: stopped with every process they started`);
+  } catch (err) {
+    engineLog(st, `[palimpsest] stopping the agent's commands failed: ${errText(err)}`);
+  }
 }
 
 /**
@@ -943,7 +967,7 @@ async function closeRun(st: LiveRun): Promise<void> {
   }
   forgetRun(st.run.id);
   // A run parked for a reviewer keeps its clone and its change: the review is taken up from them.
-  if (st.run.stage !== AWAITING_REVIEWER) removeRunDir(st.run.id);
+  if (st.run.stage !== AWAITING_REVIEWER) removeRunDir(st.run.id, (t) => engineLog(st, `[palimpsest] ${t}`));
   // The slot and the lease go only once the proxy, the broker and the run's processes are gone.
   live.delete(st.run.id);
   st.lease.release();
@@ -1408,7 +1432,7 @@ export async function reapVerifyRuns(opts: { reap?: (runRoot: string) => Promise
     } catch (err) {
       console.warn(`palimpsest: reaping leftover verify run ${name} failed: ${errText(err)}`);
     }
-    rmSync(runRoot, { recursive: true, force: true });
+    removeTree(runRoot);
     out.push(name);
   }
   return out;

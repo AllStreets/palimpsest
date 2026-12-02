@@ -624,6 +624,56 @@ describe('the reaper', () => {
   });
 });
 
+describe('the agent\'s commands when its pass ends', () => {
+  /** Waits until `file` exists. */
+  async function until(file: string, ms = 10_000): Promise<void> {
+    const t0 = Date.now();
+    while (!existsSync(file)) {
+      if (Date.now() - t0 > ms) throw new Error(`${file} never appeared`);
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+
+  // A test suite the agent started that keeps writing under the run's TMPDIR after its pass was capped.
+  const WRITER = 'while :; do date +%s%N > "$TMPDIR/beat"; sleep 0.05; done';
+
+  test('stopCommands ends a command still running and returns only once nothing of it writes', async () => {
+    const a = makeRun('run-stop');
+    const broker = await startBroker(a.runId, { runRoot: a.runRoot, dir: a.dir, log: () => {}, signal: new AbortController().signal });
+    open.push(broker);
+    const token = readFileSync(join(a.runRoot, 'ctl', 'broker.token'), 'utf8').trim();
+    const reply = post(broker.port, '/run', { command: WRITER, timeoutMs: 60_000 }, { authorization: `Bearer ${token}` });
+    const beat = join(a.runRoot, 'tmp', 'beat');
+    await until(beat);
+    const started = Date.now();
+    assert.equal(await broker.stopCommands(), 1);
+    assert.ok(Date.now() - started < 6000, 'stopCommands outlived the command');
+    const r = await reply;
+    assert.equal(r.status, 200);
+    assert.match(JSON.parse(r.body).stderr, /aborted/);
+    const last = readFileSync(beat, 'utf8');
+    await new Promise((res) => setTimeout(res, 400));
+    assert.equal(readFileSync(beat, 'utf8'), last, 'the command still wrote after stopCommands returned');
+    // The broker still serves the next pass.
+    const next = await post(broker.port, '/run', { command: 'echo again', timeoutMs: 5000 }, { authorization: `Bearer ${token}` });
+    assert.equal(JSON.parse(next.body).stdout, 'again\n');
+    assert.equal(await broker.stopCommands(), 0);
+  });
+
+  test('closing the broker stops its commands before it returns', async () => {
+    const a = makeRun('run-close');
+    const broker = await startBroker(a.runId, { runRoot: a.runRoot, dir: a.dir, log: () => {}, signal: new AbortController().signal });
+    const token = readFileSync(join(a.runRoot, 'ctl', 'broker.token'), 'utf8').trim();
+    post(broker.port, '/run', { command: WRITER, timeoutMs: 60_000 }, { authorization: `Bearer ${token}` }).catch(() => {});
+    const beat = join(a.runRoot, 'tmp', 'beat');
+    await until(beat);
+    await broker.close();
+    const last = readFileSync(beat, 'utf8');
+    await new Promise((res) => setTimeout(res, 400));
+    assert.equal(readFileSync(beat, 'utf8'), last, 'the command still wrote after close returned');
+  });
+});
+
 describe('the reaper by sandbox membership', () => {
   const skip = process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec') || !existsSync('/usr/bin/cc') ? 'sandbox-exec or cc is missing' : outsideToolSandbox(NEEDS.nestedSandbox);
 

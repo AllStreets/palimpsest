@@ -470,6 +470,14 @@ export interface BrokerContext {
 
 export interface Broker {
   port: number;
+  /**
+   * Stops every command still running for the agent (one it started before
+   * its pass was capped or ended) and resolves once each has returned, its
+   * process group killed and reaped. Resolves to how many it stopped. The
+   * broker keeps serving: a later pass may run commands again.
+   */
+  stopCommands(): Promise<number>;
+  /** Stops the commands (stopCommands), then closes the server. */
   close(): Promise<void>;
 }
 
@@ -511,6 +519,8 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
 
   const note = (text: string) => ctx.log({ at: now(), kind: 'refused', text: `broker: ${text}` });
   let inFlight = 0;
+  // Each command in flight, with its own stop: the run's signal ends them all with the run, this ends them with a pass.
+  const running = new Set<{ stop: AbortController; done: Promise<unknown> }>();
 
   const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     if (req.headers.origin !== undefined) {
@@ -564,14 +574,17 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
         return;
       }
       inFlight += 1;
-      execTool({
+      const stop = new AbortController();
+      const entry = { stop, done: Promise.resolve() as Promise<unknown> };
+      running.add(entry);
+      entry.done = execTool({
         runId,
         runRoot: ctx.runRoot,
         dir: ctx.dir,
         command: body.command,
         timeoutMs,
         stage: ctx.stage?.() ?? 'working',
-        signal: ctx.signal,
+        signal: AbortSignal.any([ctx.signal, stop.signal]),
         log: ctx.log,
         ...(ctx.allowedCommands ? { allowedCommands: ctx.allowedCommands } : {}),
       })
@@ -579,8 +592,12 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
           (r) => send(res, 200, r),
           (err: unknown) => send(res, 500, { error: err instanceof Error ? err.message : String(err) }),
         )
+        .catch(() => {
+          // The caller is gone (its pass ended): the reply has nowhere to go.
+        })
         .finally(() => {
           inFlight -= 1;
+          running.delete(entry);
         });
     });
   });
@@ -594,9 +611,19 @@ export async function startBroker(runId: string, ctx: BrokerContext): Promise<Br
   writeFileSync(join(ctl, 'broker.json'), JSON.stringify({ port }) + '\n');
   registerRunPorts(runId, [port]);
 
+  const stopCommands = async (): Promise<number> => {
+    const now = [...running];
+    for (const e of now) e.stop.abort(new Error('the agent\'s pass ended'));
+    await Promise.allSettled(now.map((e) => e.done));
+    return now.length;
+  };
+
   return {
     port,
+    stopCommands,
     async close() {
+      // Nothing the agent started outlives the broker: each command returns with its process group reaped first.
+      await stopCommands();
       unregisterRunPorts(runId, [port]);
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
