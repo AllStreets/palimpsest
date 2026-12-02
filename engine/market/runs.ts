@@ -70,7 +70,7 @@ import { record } from '../ledger.js';
 import { cachedBaseline, latestBaseline } from '../guild/baseline.js';
 import { CHECK_MS, CHECK_ORDER, checkCapMs, detectChecks, unanswered } from '../guild/checks.js';
 import { SYNC_FAILED, syncMirror } from '../mirror.js';
-import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, listRepos, updateRepoMarket } from '../repos.js';
+import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, lessonTexts, listRepos, updateRepoMarket } from '../repos.js';
 import { getSettings } from '../settings.js';
 import { chargesItself } from './anthropic-api.js';
 import { award, bidById, collectBids, firmExamples, openBidding } from './bids.js';
@@ -202,6 +202,8 @@ export interface SchedulerDeps {
   /** Task 16: the open PRs and the revert watch, called every tick (they keep their own pace). */
   pollPRs?: (now: number) => Promise<void>;
   watchReverts?: (now: number) => Promise<void>;
+  /** Dec 1: each city merge's production deploy, read for DEPLOY_WATCH_MS after it (deploy-watch.ts), called every tick. */
+  watchDeploys?: (now: number) => Promise<void>;
   /** Tasks 17 and 18: the daily tick, called once a local day has ended, with that day (YYYY-MM-DD). */
   daily?: (day: string) => Promise<void>;
   /** The last local day already seen (the newest daily report's day after a restart), so the day that ended while the engine was down still gets its daily call. */
@@ -236,7 +238,7 @@ export interface Scheduler {
   watch(): void;
 }
 
-type Optional = 'baseline' | 'pollPRs' | 'watchReverts' | 'daily' | 'runWallMs' | 'lastDay';
+type Optional = 'baseline' | 'pollPRs' | 'watchReverts' | 'watchDeploys' | 'daily' | 'runWallMs' | 'lastDay';
 type Config = Required<Omit<SchedulerDeps, Optional>> & Pick<SchedulerDeps, Optional>;
 
 let preflightOk: Promise<string | null> | null = null;
@@ -690,6 +692,7 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
   const maxMinutes = maxMinutesOf(a);
   const maxCredits = round(st.bid.price * CREDIT_CAP_FACTOR);
   const examples = firmExamples(a.firmId, a.memory?.examples ?? 0);
+  const lessons = lessonTexts(st.job.repo);
   const t0 = Date.now();
   const input = (j: Job, plan: string | null, caps: WorkInput['caps'], offset: RunProgress | null): WorkInput => ({
     job: j,
@@ -700,6 +703,7 @@ async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOu
     branch: st.run.branch,
     plan,
     examples,
+    lessons,
     log: logTo(st),
     onProgress: onProgress(st, offset),
     signal: st.lease.signal,
@@ -1639,7 +1643,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     // The README audits (Phase 3) start outside the market-on filter, so an on-demand audit on a market-off repo runs.
     track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));
 
-    for (const step of [config.pollPRs, config.watchReverts]) {
+    for (const step of [config.pollPRs, config.watchDeploys, config.watchReverts]) {
       try {
         await step?.(now);
       } catch (err) {

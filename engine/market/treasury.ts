@@ -20,8 +20,10 @@
  *   record pays the advance first, then the rest.
  * - `clawback`: the advance given back, from the firm to the city, when the
  *   PR closes without a merge (or the waiting job is withdrawn), or when the
- *   merge is reverted within SURVIVE_DAYS of it (debit). The firm may go
- *   below zero by it; the bench and bankruptcy rules apply as usual.
+ *   merge is reverted within SURVIVE_DAYS of it (debit). When the production
+ *   deploy fails after a city merge (deploy-watch.ts), the advance and the
+ *   pay both come back in one row. The firm may go below zero by it; the
+ *   bench and bankruptcy rules apply as usual.
  * - `review-pay`: REVIEWER_SHARE of the job's value, from the city, to the
  *   reviewer's firm, once per inspection (credit). The review and judge
  *   calls themselves are `review` and `judge` rows charged to the city;
@@ -105,8 +107,12 @@ export interface CreditsMoved {
   restartClock?: boolean;
 }
 
-/** Why an advance was taken back: the PR closed unmerged, the waiting job was withdrawn, or the merge was reverted. */
-export type ClawbackReason = 'closed' | 'withdrawn' | 'reverted';
+/**
+ * Why an advance was taken back: the PR closed unmerged, the waiting job was
+ * withdrawn, the merge was reverted, or the production deploy failed after
+ * the merge (Dec 1), which takes back the pay too.
+ */
+export type ClawbackReason = 'closed' | 'withdrawn' | 'reverted' | 'deploy failed';
 
 /**
  * Why the city booked a correction: the restatement of Nov 19, or the
@@ -339,14 +345,25 @@ export function advanceMicro(price: number): number {
   return Math.floor(toMicro(price) * ADVANCE_SHARE);
 }
 
-/** What a job's advances still hold (paid less taken back), in micro-credits, and the firm, run, inspection and agent of its last advance. */
-function heldAdvance(jobId: string): { micro: number; firmId: string | null; runId: string | null; inspectionId: string | null; agentId: string | null } {
+/**
+ * What a job's advances still hold (paid less taken back), in micro-credits, and the firm, run, inspection and agent of
+ * its last advance. With `withPay`, its pay counts too: what a failed deploy takes back (the advance and the pay).
+ */
+function heldAdvance(jobId: string, o: { withPay?: boolean } = {}): { micro: number; firmId: string | null; runId: string | null; inspectionId: string | null; agentId: string | null } {
+  const kinds = o.withPay ? "('advance', 'pay', 'clawback')" : "('advance', 'clawback')";
   const rows = openDb()
-    .prepare("SELECT firm_id, run_id, kind, amount, json FROM credits WHERE kind IN ('advance', 'clawback') AND json_extract(json, '$.jobId') = ? ORDER BY id")
+    .prepare(`SELECT firm_id, run_id, kind, amount, json FROM credits WHERE kind IN ${kinds} AND json_extract(json, '$.jobId') = ? ORDER BY id`)
     .all(jobId) as Array<{ firm_id: string | null; run_id: string | null; kind: string; amount: number; json: string }>;
   const out = { micro: 0, firmId: null as string | null, runId: null as string | null, inspectionId: null as string | null, agentId: null as string | null };
   for (const r of rows) {
     out.micro += FIRM_SIGN[r.kind as MoneyKind] * toMicro(r.amount);
+    if (r.kind === 'pay' && !out.firmId) {
+      // A job paid with no advance on record (an old merge) is still taken back from the firm that was paid.
+      const d = JSON.parse(r.json) as { agentId?: string | null };
+      out.firmId = r.firm_id;
+      out.runId = r.run_id;
+      out.agentId = d.agentId ?? null;
+    }
     if (r.kind !== 'advance') continue;
     const d = JSON.parse(r.json) as { inspectionId?: string | null; agentId?: string | null };
     out.firmId = r.firm_id;
@@ -396,11 +413,13 @@ export function payAdvance(j: Job, now: number = clock()): CreditsMoved | null {
 
 /**
  * Takes back what a job's advance still holds, from the firm to the city,
- * as one `clawback` row and its `credits.moved` naming why. The firm may go
- * below zero by it. Nothing when no advance is held (never paid, or already taken back).
+ * as one `clawback` row and its `credits.moved` naming why; for a failed
+ * deploy, the advance and the pay both. The firm may go below zero by it.
+ * Nothing when nothing is held (never paid, or already taken back).
  */
 export function clawBack(jobId: string, reason: ClawbackReason, now: number = clock()): CreditsMoved | null {
-  const held = heldAdvance(jobId);
+  // A failed deploy takes back what the job paid in all, the advance and the pay; every other reason the advance alone.
+  const held = heldAdvance(jobId, { withPay: reason === 'deploy failed' });
   if (held.micro <= 0 || !held.firmId) return null;
   return transfer({ kind: 'clawback', firmId: held.firmId, micro: held.micro, jobId, runId: held.runId, inspectionId: held.inspectionId, agentId: held.agentId, note: { reason } }, now);
 }

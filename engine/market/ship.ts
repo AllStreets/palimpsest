@@ -479,18 +479,19 @@ function removeFloors(r: Run, jobId: string): void {
 /**
  * A failed inspection's scar (ruling 7): on the repo's tower only, never on
  * the agent's. Its id names the run, so a job that fails twice leaves two
- * scars and a later merge of it still lays its own floor.
+ * scars and a later merge of it still lays its own floor. A failed deploy
+ * after a merge (deploy-watch.ts) lays one the same way under its own id and title.
  */
-export function layScar(r: Run, job: Job, lines = 0): Floor {
+export function layScar(r: Run, job: Job, lines = 0, o: { id?: string; title?: string; refs?: string[]; url?: string | null } = {}): Floor {
   const towerId = repoTowerId(r.repo);
   const floor = floorOf(r, job, {
-    id: `${r.repo}#scar-${r.id}`,
+    id: o.id ?? `${r.repo}#scar-${r.id}`,
     kind: 'commits',
-    refs: [r.headSha ? r.headSha.slice(0, 7) : r.id],
-    url: null,
+    refs: o.refs ?? [r.headSha ? r.headSha.slice(0, 7) : r.id],
+    url: o.url ?? null,
     lines,
     state: 'scar',
-    title: `Failed inspection: ${job.title}`,
+    title: o.title ?? `Failed inspection: ${job.title}`,
   });
   const laid = earnedFloors(towerId).some((f) => f.id === floor.id) ? (updateEarnedFloor(floor.id, floor) as Floor) : layEarnedFloor(towerId, floor);
   record('floor.scarred', { jobId: job.id, runId: r.id, towerId, floor: laid, size: laid.size });

@@ -231,7 +231,7 @@ function contextProblem(runRoot: string, dir: string, side: 'head' | 'base' = 'h
   const root = realish(runRoot);
   if (dirname(root).toLowerCase() !== runs.toLowerCase()) return 'the run context is not a run root';
   const d = realish(dir);
-  if (dirname(d) !== root || !['repo', 'ship', 'base'].includes(basename(d))) return 'the run context names no clone of this run';
+  if (dirname(d) !== root || !['repo', 'ship', 'deploy', 'base'].includes(basename(d))) return 'the run context names no clone of this run';
   // Each side runs only in its own clones: the base side in the base clone, the head side never there.
   if ((side === 'base') !== (basename(d) === 'base')) return `the ${side} side does not run in the ${basename(d)} clone`;
   if (!existsSync(d)) return 'the run directory does not exist';

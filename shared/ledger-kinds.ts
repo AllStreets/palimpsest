@@ -89,6 +89,10 @@ export const LEDGER_KINDS = [
   'merge.followup',
   // Nov 20: the budget opened up (its caps changed through Settings), so cooling jobs reopen at their next tick.
   'budget.opened',
+  // Dec 1: a city merge's production deploy, read from GitHub's deployment statuses, and a lesson a repo taught the city.
+  'deploy.ok',
+  'deploy.failed',
+  'repo.lesson',
 ] as const;
 
 export type LedgerKind = (typeof LEDGER_KINDS)[number];

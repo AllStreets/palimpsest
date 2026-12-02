@@ -6,7 +6,7 @@ import { placeHref } from '../router';
 import { cleanText, money } from './board';
 import { ago, button, checkRadio, createSwitch, el, latestWins, markBusy, plural, rovingRadios, textButton, type Switch } from './controls';
 import { ROOT_NAMES } from './inspector';
-import { isRoute, sourceOf } from './district-words';
+import { isRoute, lessonLines, LESSONS_NOTE, LESSONS_TITLE, sourceOf } from './district-words';
 import { coalesce, detailSheet, keyedSlot, namesOf, outLink, refusal, secHead, setTrail } from './pages';
 import { renderAuditBlock, touchesAudit, type AuditBlockOptions } from './audit';
 import { auditHeld, canProposeAgain, OPEN_STATUSES } from './audit-words';
@@ -91,6 +91,7 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
     actions: keyedSlot(sheet.actions),
     network: keyedSlot(body),
     halt: keyedSlot(body),
+    lessons: keyedSlot(body),
     audit: keyedSlot(body),
     jobs: keyedSlot(body),
     floors: keyedSlot(body),
@@ -586,6 +587,16 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
     return sec;
   }
 
+  /** The repo's lessons as a plain list (Dec 1). */
+  function lessonsSection(lines: string[]): HTMLElement {
+    const sec = el('section', 'detail-sec district-sec district-lessons');
+    sec.append(secHead(LESSONS_TITLE, String(lines.length)), el('p', 'district-note', LESSONS_NOTE));
+    const list = el('ul', 'district-lessons-list');
+    for (const t of lines) list.append(el('li', 'district-lesson', t));
+    sec.append(list);
+    return sec;
+  }
+
   async function resume(b: HTMLButtonElement): Promise<void> {
     if (!fullName) return;
     b.disabled = true;
@@ -971,6 +982,8 @@ export function createDistrictPage(parent: HTMLElement, opts: { listen(fn: (e: E
     fillArena(r);
     slots.network(r.connected ? JSON.stringify(r.checks?.ecosystems ?? []) : 'off', () => (r.connected ? networkSection(r) : null));
     slots.halt(r.connected ? JSON.stringify([r.halted, r.strikes, Math.floor(Date.now() / 60_000)]) : 'off', () => (r.connected ? haltSection(r) : null));
+    const lessons = lessonLines(r);
+    slots.lessons(lessons.length ? JSON.stringify(lessons) : 'none', () => (lessons.length ? lessonsSection(lessons) : null));
     slots.audit(r.connected ? JSON.stringify([audits.map((a) => [a.id, a.status, a.waitingReason]), shownAudit, liveAudit, jobs.map((j) => [j.id, j.status, j.key]), [...auditBusy], [...auditErrors], firms.length]) : 'off', () => (r.connected ? auditSection() : null));
     slots.jobs(r.connected ? JSON.stringify([jobs.map((j) => [j.id, j.status, j.title]), r.market, r.label, [...auditErrors]]) : 'off', () => (r.connected ? jobsSection() : null));
     slots.floors(r.connected ? JSON.stringify([district?.tower.floors.filter((f) => f.earned).map((f) => [f.id, f.earned?.state]), firms.length]) : 'off', () => (r.connected ? floorsSection() : null));

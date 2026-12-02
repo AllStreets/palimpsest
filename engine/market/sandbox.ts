@@ -164,11 +164,11 @@ export const CLAUDE_WRITE_DENIED = [
 export const CLAUDE_TMP = 'ctmp';
 
 /** Run root subdirectories the tool profile may read. */
-const RUN_READ = ['repo', 'ship', 'base', 'tmp', 'home', 'cache', 'ctl', 'base-home', 'base-cache', 'base-tmp'] as const;
-/** Clones under the run root whose `.git` no sandboxed child may write. */
-const RUN_CLONES = ['repo', 'ship', 'base'] as const;
+const RUN_READ = ['repo', 'ship', 'deploy', 'base', 'tmp', 'home', 'cache', 'ctl', 'base-home', 'base-cache', 'base-tmp'] as const;
+/** Clones under the run root whose `.git` no sandboxed child may write. `deploy` is the deploy check's scratch head (guild/deploy.ts). */
+const RUN_CLONES = ['repo', 'ship', 'deploy', 'base'] as const;
 /** Run root subdirectories the tool profile may write (the clones minus their .git), by side. */
-const RUN_WRITE = { head: ['repo', 'ship', 'tmp', 'home', 'cache'], base: ['base', 'base-tmp', 'base-home', 'base-cache'] } as const;
+const RUN_WRITE = { head: ['repo', 'ship', 'deploy', 'tmp', 'home', 'cache'], base: ['base', 'base-tmp', 'base-home', 'base-cache'] } as const;
 /** The base side's own home, cache and tmp under the run root. */
 export const BASE_SCRATCH = { home: 'base-home', cache: 'base-cache', tmp: 'base-tmp' } as const;
 

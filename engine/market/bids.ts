@@ -296,6 +296,13 @@ export function firmExamples(firmId: string, n: number): string[] {
   return out.reverse().slice(0, want);
 }
 
+/** The repo's lessons (Repo.lessons) as the plan reads them, oldest first. */
+function lessonTexts(fullName: string): string[] {
+  const row = openDb().prepare('SELECT json FROM repos WHERE full_name = ?').get(fullName) as { json: string } | undefined;
+  const lessons = row ? (JSON.parse(row.json) as Repo).lessons : undefined;
+  return Array.isArray(lessons) ? lessons.map((l) => l?.text).filter((t): t is string => typeof t === 'string' && t.length > 0) : [];
+}
+
 function repoSummary(fullName: string): string {
   const row = openDb().prepare('SELECT json FROM repos WHERE full_name = ?').get(fullName) as { json: string } | undefined;
   if (!row) return fullName;
@@ -408,7 +415,8 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
   const clock = () => now + (Date.now() - real0);
 
   const summary = repoSummary(cur.repo);
-  const planKey = createHash('sha256').update(planInput(cur, a, summary)).digest('hex').slice(0, 32);
+  const lessons = lessonTexts(cur.repo);
+  const planKey = createHash('sha256').update(planInput(cur, a, summary, lessons)).digest('hex').slice(0, 32);
   // The agent planned this job before and nothing the plan read has changed: it bids that plan again, for nothing.
   const kept = keptPlan(cur.id, a.id, planKey);
   if (kept) {
@@ -444,6 +452,7 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
       persona: a.persona,
       repoSummary: summary,
       examples: firmExamples(a.firmId, a.memory?.examples ?? 0),
+      lessons,
     };
     for (let k = 0; k < n; k++) {
       if (lease.signal.aborted) break;

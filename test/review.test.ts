@@ -339,8 +339,11 @@ test('the review prompt says what the engine already ran, each check with its re
   const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
   const prompt = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: PASSED });
   assert.match(prompt, /The engine already ran/);
-  assert.match(prompt, /install, test, typecheck, lint, build and scope/);
+  assert.match(prompt, /install, test, typecheck, lint, build, the deploy build \(as Vercel runs it/);
   for (const line of ['install: pass', 'test: pass', 'typecheck: skipped', 'lint: skipped', 'build: pass', 'scope: pass']) assert.ok(prompt.includes(line), line);
+  // The deploy check, when the inspection ran one, is in the list the reviewer sees like any other.
+  const deploy = { name: 'deploy' as const, status: 'fail' as const, detail: 'Vercel would fail to build this.', durationMs: 1, logPath: null, testsRun: null };
+  assert.ok(reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: [...PASSED, deploy] }).includes('deploy: fail'));
   assert.match(prompt, /skipped .*proves nothing/i);
 });
 

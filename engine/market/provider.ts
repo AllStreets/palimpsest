@@ -19,6 +19,8 @@ export interface PlanInput {
   persona: string;
   repoSummary: string;
   examples: string[];
+  /** What the repo taught the city (Repo.lessons), read into the prompt; absent or empty when it has none. */
+  lessons?: string[];
 }
 
 export interface WorkInput {
@@ -30,6 +32,8 @@ export interface WorkInput {
   branch: string;
   plan: string | null;
   examples: string[];
+  /** What the repo taught the city (Repo.lessons), read into the prompt; absent or empty when it has none. */
+  lessons?: string[];
   log: (line: RunLogLine) => void;
   onProgress: (p: Partial<RunProgress>) => void;
   signal: AbortSignal;

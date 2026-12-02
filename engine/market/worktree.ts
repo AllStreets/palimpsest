@@ -279,14 +279,16 @@ export function removeOwned(path: string): void {
  * commit), and checks out exactly that sha. The inspection runs its checks
  * and the head preview here, so nothing the agent left in its run dir
  * (ignored files, build output, installed tools) is ever run or served,
- * and Task 16 ships from the same clone.
+ * and Task 16 ships from the same clone. With `name` `deploy` it makes
+ * `<runRoot>/deploy` the same way: the deploy check's scratch copy of the
+ * head, which loses the files .vercelignore names (guild/deploy.ts).
  */
-export async function createShipDir(repo: Repo, runId: string, runDir: string, branch: string, headSha: string): Promise<string> {
+export async function createShipDir(repo: Repo, runId: string, runDir: string, branch: string, headSha: string, name: 'ship' | 'deploy' = 'ship'): Promise<string> {
   const runRoot = join(paths().runs, runId);
-  const dir = join(runRoot, 'ship');
+  const dir = join(runRoot, name);
   // A ship clone left by an earlier inspection of this run is replaced, never reused.
   removeOwned(dir);
-  rmSync(join(runRoot, 'ctl', 'git-config.ship.sha'), { force: true });
+  rmSync(join(runRoot, 'ctl', `git-config.${name}.sha`), { force: true });
   mkdirSync(join(runRoot, 'ctl'), { recursive: true });
   const ctl = controlFiles(runId);
   if (!existsSync(ctl.gitconfig)) writeFileSync(ctl.gitconfig, '', { mode: 0o444 });

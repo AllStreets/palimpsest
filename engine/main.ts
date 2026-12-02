@@ -9,10 +9,11 @@ import { inspect } from './guild/inspect.js';
 import { installDeps } from './market/install.js';
 import { backfillMilestones, installMilestones } from './market/milestones.js';
 import { pollPRs, ship, watchReverts } from './market/ship.js';
+import { watchDeploys } from './market/deploy-watch.js';
 import { bankruptcyTick, dailyTick, DAY_MS, HOUR_MS, installTreasury } from './market/treasury.js';
 import { backfillReports, ensureDailyReport, latestReportDay } from './market/report.js';
 import { createScheduler, failInterruptedRuns, shutdownHandler } from './market/runs.js';
-import { failInterruptedAnalyses } from './repos.js';
+import { failInterruptedAnalyses, seedLessons } from './repos.js';
 import { pauseStrandedBuilds, registerArenas } from './school/arenas.js';
 import { ensureCampus } from './school/campus.js';
 import { closeOrphanedActs } from './school/autonomy.js';
@@ -61,6 +62,12 @@ async function main(): Promise<void> {
   // Task 17: the treasury books every payment and cost from the event bus. Every hour it checks
   // for bankruptcy (72 hours below zero); once a day it sells dark towers and hires (ruling 6).
   installTreasury();
+  // Dec 1: the lessons seeded by hand (F1PixelCup's Vercel build), once; idempotent on every start.
+  try {
+    seedLessons();
+  } catch (err) {
+    console.error('palimpsest: the seeded lessons could not be added:', err);
+  }
   // Phase 3 Task 5: every verified gap a done audit found becomes a proposed job that waits for his click.
   installProposals();
   // Phase 3 Task 7: the spire, the finial, revivals and ribbons from the floors as they go up, backfilled once from the towers.
@@ -119,6 +126,8 @@ async function main(): Promise<void> {
     // Task 16: every waiting PR every five minutes, every repo with lit floors every thirty for a revert.
     pollPRs,
     watchReverts,
+    // Dec 1: a city merge's production deploy, read from GitHub's deployment statuses for 20 minutes after it.
+    watchDeploys,
     // Task 18: once a local day has ended, its report (reports/<day>.md) says what the market did and what waits on him.
     daily: async (day) => {
       ensureDailyReport(day);

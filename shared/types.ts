@@ -35,6 +35,20 @@ export interface Repo {
    * it instead of pushing first. Cleared when a direct push goes through again.
    */
   protectedBranch?: { branch: string; at: string; detail: string } | null;
+  /**
+   * What the city learned on this repo the hard way (Dec 1): short plain
+   * lessons, oldest first, read into every plan and work prompt for it. A
+   * failed production deploy after a city merge adds one by itself.
+   */
+  lessons?: RepoLesson[];
+}
+
+/** One lesson a repo taught the city, and what taught it. */
+export interface RepoLesson {
+  text: string;
+  at: string;
+  /** The merge that taught it, when one did; absent on a lesson seeded by hand. */
+  from?: { runId: string; jobId: string; sha: string } | null;
 }
 
 export interface RepoChecks {
@@ -364,7 +378,7 @@ export interface Run {
   hisChanges?: { headRefOid: string; commits: string[] } | null;
 }
 
-export type CheckName = 'install' | 'test' | 'typecheck' | 'lint' | 'build' | 'review' | 'scope' | 'design';
+export type CheckName = 'install' | 'test' | 'typecheck' | 'lint' | 'build' | 'deploy' | 'review' | 'scope' | 'design';
 export type CheckStatus = 'pass' | 'fail' | 'skipped' | 'preexisting';
 
 /** One reason tests skipped for, as the runner printed it: how many skipped for it, and where (a file and line, or a test's name). */

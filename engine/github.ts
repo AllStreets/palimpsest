@@ -578,3 +578,72 @@ export async function recentCommits(fullName: string, branch: string, since: str
       return { sha: (sha ?? '').trim(), parents: (parents ?? '').split(' ').filter(Boolean), at: at2 ?? '', author: author ?? '', subject: subject ?? '', body: (body ?? '').trim(), lines: 0 };
     });
 }
+
+// ---------------------------------------------------------------- deployments (Dec 1)
+
+/** One GitHub deployment of a commit and its newest status, as Vercel's GitHub app writes them. */
+export interface DeployStatus {
+  deploymentId: number;
+  /** `Production` or `Preview` for Vercel (sometimes with the project's name after it). */
+  environment: string;
+  /** The newest status's state (`success`, `failure`, `error`, `pending`, `in_progress`, ...), or `pending` with none yet. */
+  state: string;
+  /** The newest status's description: for a Vercel failure, it names the `vercel inspect` command for the build log. */
+  description: string;
+  /** The deployment's page (the status's target or log URL), or null. */
+  url: string | null;
+  createdAt: string;
+  creator: string | null;
+}
+
+interface DeploymentRow {
+  id?: unknown;
+  environment?: unknown;
+  created_at?: unknown;
+  creator?: { login?: unknown } | null;
+}
+
+interface DeploymentStatusRow {
+  state?: unknown;
+  description?: unknown;
+  target_url?: unknown;
+  log_url?: unknown;
+  environment_url?: unknown;
+}
+
+const text = (x: unknown): string => (typeof x === 'string' ? x : '');
+
+/** The deployments GitHub records on commit `sha`, newest first, each with its newest status. */
+export async function deploymentStatuses(fullName: string, sha: string): Promise<DeployStatus[]> {
+  checkName(fullName);
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new GhError('other', `Bad commit sha ${JSON.stringify(sha)}`);
+  const list = await runGh(['api', `repos/${fullName}/deployments?sha=${sha}&per_page=20`]);
+  const rows = (JSON.parse(list.stdout || '[]') as DeploymentRow[]).filter((d) => typeof d.id === 'number');
+  const out: DeployStatus[] = [];
+  for (const d of rows.slice(0, 10)) {
+    const st = await runGh(['api', `repos/${fullName}/deployments/${d.id as number}/statuses?per_page=1`]);
+    const [newest] = JSON.parse(st.stdout || '[]') as DeploymentStatusRow[];
+    out.push({
+      deploymentId: d.id as number,
+      environment: text(d.environment),
+      state: newest ? text(newest.state) || 'pending' : 'pending',
+      description: newest ? text(newest.description) : '',
+      url: (newest && (text(newest.target_url) || text(newest.log_url) || text(newest.environment_url))) || null,
+      createdAt: text(d.created_at),
+      creator: text(d.creator?.login) || null,
+    });
+  }
+  return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.deploymentId - a.deploymentId);
+}
+
+/** A Vercel deployment as GitHub lists it: made by Vercel's app, or in Vercel's Production or Preview environment. */
+export function isVercelDeployment(d: { environment?: unknown; creator?: { login?: unknown } | null }): boolean {
+  return /vercel/i.test(text(d.creator?.login)) || /^(?:production|preview)(?:\b|$)/i.test(text(d.environment));
+}
+
+/** Whether GitHub lists any Vercel deployment on the repo (its newest few). Throws a GhError when gh cannot say. */
+export async function hasVercelDeployments(fullName: string): Promise<boolean> {
+  checkName(fullName);
+  const list = await runGh(['api', `repos/${fullName}/deployments?per_page=10`]);
+  return (JSON.parse(list.stdout || '[]') as DeploymentRow[]).some(isVercelDeployment);
+}

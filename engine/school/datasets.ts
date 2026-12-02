@@ -11,7 +11,7 @@
  *   pass rate and Brier are its reputation from the ledger before the award.
  *   An unawarded bid is never a row.
  * - Durability: one row per merged city run, `survived` 0 at a
- *   `merge.reverted` or `merge.followup` within 30 days of the merge, else 1
+ *   `merge.reverted`, `merge.followup` or `deploy.failed` within 30 days of the merge, else 1
  *   once 30 days have passed.
  * - Triage: one row per item of each finished day's first `brief.opened`;
  *   `acted` is 1 when he took any action but dismiss on it that day.
@@ -289,7 +289,8 @@ function durabilityRows(now: number): Row[] {
   // A revert or follow-up is about its run; only one that names no run falls back to its job.
   const badByRun = new Map<string, number[]>();
   const badByJob = new Map<string, number[]>();
-  for (const e of query({ kind: ['merge.reverted', 'merge.followup'] })) {
+  // A failed production deploy (Dec 1) broke the merge as surely as a revert.
+  for (const e of query({ kind: ['merge.reverted', 'merge.followup', 'deploy.failed'] })) {
     const d = e.data as Data;
     const runId = str(d.runId);
     const jobId = str(d.jobId);

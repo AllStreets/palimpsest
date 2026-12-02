@@ -1,5 +1,5 @@
 import { repoMarketDefaults } from '../shared/market-rules.js';
-import type { CheckField, District, Floor, Repo, RepoChecks, RootStyle, TowerSpec } from '../shared/types.js';
+import type { CheckField, District, Floor, Repo, RepoChecks, RepoLesson, RootStyle, TowerSpec } from '../shared/types.js';
 import { openDb } from './db.js';
 import { emit } from './events.js';
 import { GhError, mergedPRs, repoMeta } from './github.js';
@@ -484,6 +484,65 @@ export function updateRepoMarket(fullName: string, p: Partial<Pick<Repo, 'halted
   const repo = loadRepo(fullName);
   if (!repo) throw new Error(`updateRepoMarket: ${fullName} has not been connected`);
   return saveRepo({ ...repo, ...p });
+}
+
+// ---------------------------------------------------------------- lessons
+
+/** A lesson is one short line; longer text is cut here. */
+export const LESSON_MAX = 300;
+/** The most lessons a repo keeps; past it the oldest go. */
+export const MAX_LESSONS = 20;
+
+/** A lesson as it is stored: one line, plain, no em dash, at most LESSON_MAX characters. */
+export function cleanLesson(text: string): string {
+  return String(text ?? '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*[\u2013\u2014]\s*|\s+--\s+/g, ': ')
+    .trim()
+    .slice(0, LESSON_MAX);
+}
+
+/** The lessons a repo taught the city, oldest first (none for a repo never connected). */
+export function repoLessons(fullName: string): RepoLesson[] {
+  return loadRepo(fullName)?.lessons ?? [];
+}
+
+/** The lessons' text alone, as the plan and work prompts read them. */
+export function lessonTexts(fullName: string): string[] {
+  return repoLessons(fullName).map((l) => l.text);
+}
+
+/**
+ * Adds a lesson to a repo, once: a lesson whose text the repo already holds
+ * is not added again, and null is returned. Records `repo.lesson` and emits
+ * `repo.patched`, so the repo page shows it at once.
+ */
+export function addRepoLesson(fullName: string, text: string, from: RepoLesson['from'] = null, now: number = Date.now()): RepoLesson | null {
+  const repo = loadRepo(fullName);
+  if (!repo) return null;
+  const clean = cleanLesson(text);
+  if (!clean) return null;
+  const had = repo.lessons ?? [];
+  if (had.some((l) => l.text === clean)) return null;
+  const lesson: RepoLesson = { text: clean, at: new Date(now).toISOString(), ...(from ? { from } : {}) };
+  const updated = saveRepo({ ...repo, lessons: [...had, lesson].slice(-MAX_LESSONS) });
+  record('repo.lesson', { repo: fullName, lesson });
+  emit('repo.patched', { repo: updated });
+  return lesson;
+}
+
+/** What the F1PixelCup deploy of Dec 1 taught the city (job job-f871c5a6bf29, fixed by hand in 2e2563b). */
+export const F1_LESSON = 'Vercel runs any npm build script, and .vercelignore leaves tools/ out: do not add a build script that needs tools/.';
+const F1_REPO = 'AllStreets/F1PixelCup';
+
+/**
+ * The lessons seeded by hand, run when the engine starts: F1PixelCup learns
+ * F1_LESSON once. Idempotent (addRepoLesson adds a text only once), and a
+ * repo that is not connected is left alone.
+ */
+export function seedLessons(now: number = Date.now()): void {
+  if (!loadRepo(F1_REPO)) return;
+  addRepoLesson(F1_REPO, F1_LESSON, null, now);
 }
 
 /** The fields of RepoChecks that name a command or what to render; a change to any of them invalidates baselines. */

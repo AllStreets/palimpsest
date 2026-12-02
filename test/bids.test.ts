@@ -1131,6 +1131,34 @@ test('his edit of the job, or a change to the agent, buys a new plan', async () 
   assert.equal(changed?.reusedFrom, undefined);
 });
 
+test('a lesson the repo learns buys a new plan, and the plan call reads it; a repo with none keeps the plan key it had', async () => {
+  const { addRepoLesson } = await import('../engine/repos.js');
+  reading();
+  const sabine = addAgent('sabine', 'meridian', 'claude:sonnet');
+  pastRuns('sabine', 'meridian', 'normal', [45]);
+  const seen = script({ sabine: { price: 500, confidence: 0.8, usage: { weightedTokens: 4200, credits: 0.7 } } });
+  const j = bidding('normal');
+  await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.deepEqual(seen[0].lessons, []);
+  // With no lessons the key is what it was before lessons existed, so plans kept on Dec 1 still match.
+  const summary = 'acme/widgets (TypeScript): Widgets for everyone';
+  assert.equal(planInput(j, sabine, summary, []), planInput(j, sabine, summary));
+  assert.notEqual(planInput(j, sabine, summary, ['Run the build first.']), planInput(j, sabine, summary));
+
+  addRepoLesson(FULL, 'Vercel runs any npm build script, and .vercelignore leaves tools/ out: do not add a build script that needs tools/.');
+  const t = reopen(j, NOW + 1);
+  const fresh = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
+  assert.equal(seen.length, 2, 'a new plan call');
+  assert.equal(fresh?.reusedFrom, undefined);
+  assert.deepEqual(seen[1].lessons, ['Vercel runs any npm build script, and .vercelignore leaves tools/ out: do not add a build script that needs tools/.']);
+  // The same lesson again changes nothing: the next round keeps that plan.
+  assert.equal(addRepoLesson(FULL, 'Vercel runs any npm build script, and .vercelignore leaves tools/ out: do not add a build script that needs tools/.'), null);
+  const t2 = reopen(j, t + 1);
+  const kept = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t2);
+  assert.equal(seen.length, 2);
+  assert.ok(kept?.reusedFrom);
+});
+
 test('a plan is kept per agent: a colleague in the same firm makes his own, and a call that failed keeps nothing', async () => {
   reading();
   addAgent('sabine', 'meridian', 'claude:sonnet');

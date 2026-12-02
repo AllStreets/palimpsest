@@ -1,0 +1,184 @@
+/**
+ * The deploy check (Dec 1): what Vercel would build, before a change ships.
+ * Job job-f871c5a6bf29 added `"build": "node tools/build.js"` to
+ * F1PixelCup's package.json, whose .vercelignore leaves tools/ out, and
+ * every production deploy after it failed. Temp home with the sandbox off
+ * (rule 7), temp mirrors (rule 5), every model the fake provider (rule 6),
+ * and GitHub never asked (a temp home with the real runner never asks it).
+ */
+import assert from 'node:assert/strict';
+import { afterEach, beforeEach, test } from 'node:test';
+
+import { deployBuild, deployLesson, ignoredBy, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals } from '../engine/guild/deploy.js';
+import { inspect } from '../engine/guild/inspect.js';
+import { fakeProvider } from '../engine/market/fake-provider.js';
+import { setProvider } from '../engine/market/providers.js';
+import { F1_LESSON } from '../engine/repos.js';
+import type { ReviewInput } from '../engine/market/provider.js';
+import type { CheckResult } from '../shared/types.js';
+import { addAgent, checks, makeRepo, makeRun, postJob, setUp, tearDown, workLease, write } from './guild-fixtures.js';
+
+let reviewed: ReviewInput[] = [];
+
+beforeEach(() => {
+  setUp('deploy-check');
+  reviewed = [];
+  const p = fakeProvider({
+    review: (i) => {
+      reviewed.push(i);
+      return { approve: true, notes: 'Fine.', concerns: [], usage: { weightedTokens: 400, seconds: 1, usd: 0, credits: 1 } };
+    },
+  });
+  setProvider('claude', p);
+  setProvider('ollama', p);
+});
+afterEach(tearDown);
+
+const byName = (cs: CheckResult[], name: string) => cs.find((c) => c.name === name);
+const PLAIN = /—|–|\s--\s|\p{Extended_Pictographic}/u;
+
+// ---------------------------------------------------------------- the reading
+
+test('a repo deploys to Vercel by vercel.json, .vercel or .vercelignore at its root', () => {
+  assert.equal(vercelSignals(['package.json', '.vercelignore']), true);
+  assert.equal(vercelSignals(['vercel.json']), true);
+  assert.equal(vercelSignals(['.vercel', 'index.html']), true);
+  assert.equal(vercelSignals(['package.json', 'index.html']), false);
+});
+
+test('.vercelignore leaves out what gitignore would: folders at any depth, anchored paths, globs, and a negation lets a path back in', () => {
+  const pats = parseIgnore('# tooling\ntools/\n/docs\n*.md\n!KEEP.md\n\n');
+  assert.deepEqual(pats, ['tools/', '/docs', '*.md', '!KEEP.md']);
+  assert.equal(ignoredBy('tools/build.js', pats), 'tools/');
+  assert.equal(ignoredBy('src/tools/x.js', pats), 'tools/', 'a pattern with no slash but its last one matches at any depth');
+  assert.equal(ignoredBy('tools', pats), null, 'a folder-only pattern does not match a file of that name');
+  assert.equal(ignoredBy('docs/a.html', pats), '/docs');
+  assert.equal(ignoredBy('src/docs/a.html', pats), null, 'an anchored pattern matches at the root only');
+  assert.equal(ignoredBy('README.md', pats), '*.md');
+  assert.equal(ignoredBy('KEEP.md', pats), null);
+  assert.equal(ignoredBy('index.html', pats), null);
+});
+
+test('the build Vercel runs: vercel.json buildCommand first, else the lockfile manager running the build script, else nothing', () => {
+  const pkg = JSON.stringify({ scripts: { build: 'node tools/build.js', check: 'node --check app.js' } });
+  assert.deepEqual(deployBuild(['package.json'], pkg, null), { command: 'npm run build', from: 'package.json' });
+  assert.deepEqual(deployBuild(['package.json', 'pnpm-lock.yaml'], pkg, null), { command: 'pnpm run build', from: 'package.json' });
+  assert.deepEqual(deployBuild(['package.json', 'vercel.json'], pkg, JSON.stringify({ buildCommand: 'node scripts/make.js' })), { command: 'node scripts/make.js', from: 'vercel.json' });
+  assert.equal(deployBuild(['package.json'], JSON.stringify({ scripts: { check: 'node --check app.js' } }), null), null, 'no build script: Vercel builds nothing');
+  assert.equal(deployBuild(['index.html'], null, null), null);
+});
+
+test('the paths a build names, through the script it runs and its pre and post scripts', () => {
+  const scripts = { prebuild: 'node scripts/clean.mjs', build: 'node tools/build.js && cp -r assets dist/', postbuild: 'echo done' };
+  assert.deepEqual(namedPaths('npm run build', scripts).sort(), ['dist', 'scripts/clean.mjs', 'tools/build.js']);
+  assert.deepEqual(namedPaths('node scripts/make.js', {}), ['scripts/make.js']);
+});
+
+test('a change touches the deploy through package.json scripts, vercel.json, .vercelignore or a file the build names', () => {
+  const none = { scripts: {}, named: [] as string[] };
+  const built = { scripts: { build: 'node tools/build.js' }, named: ['tools/build.js'] };
+  assert.equal(touchesDeploy(['package.json', 'tools/build.js'], none, built), "package.json's scripts");
+  assert.equal(touchesDeploy(['vercel.json'], none, none), 'vercel.json');
+  assert.equal(touchesDeploy(['.vercelignore'], none, none), '.vercelignore');
+  assert.equal(touchesDeploy(['tools/build.js'], built, built), 'tools/build.js');
+  assert.equal(touchesDeploy(['src/app.js', 'README.md'], built, built), null);
+  assert.equal(touchesDeploy(['package.json'], built, built), null, 'a package.json change that leaves the scripts as they were does not');
+});
+
+test("F1PixelCup's failure leaves exactly the lesson he wrote", () => {
+  const pkg = JSON.stringify({ scripts: { build: 'node tools/build.js' } });
+  const lesson = deployLesson({ title: 'Add a baseline test and build harness', build: deployBuild(['package.json'], pkg, null), scripts: scriptsOf(pkg), ignore: parseIgnore('tools/\n') });
+  assert.equal(lesson, F1_LESSON);
+  const general = deployLesson({ title: 'Make the menu faster.', build: null, scripts: {}, ignore: [] });
+  assert.match(general, /^The production deploy failed after Make the menu faster\. Before changing package\.json scripts/);
+  for (const l of [lesson, general]) assert.doesNotMatch(l, PLAIN);
+});
+
+// ---------------------------------------------------------------- the inspection
+
+/** F1PixelCup as it stood: a static site whose own build check is a syntax loop, and a .vercelignore that leaves tools/ out. */
+function f1Repo(extra: Record<string, string> = {}) {
+  return makeRepo(checks({ test: null, build: 'node -e 0' }), {
+    'package.json': JSON.stringify({ name: 'f1', private: true, scripts: {} }, null, 2),
+    '.vercelignore': 'tools/\n',
+    'index.html': '<p>F1</p>\n',
+    'app.js': 'export const lap = 1;\n',
+    ...extra,
+  });
+}
+
+test('the change of job-f871c5a6bf29 fails the deploy check with a plain reason, and no review is spent on it', { timeout: 120_000 }, async () => {
+  const repo = f1Repo();
+  const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+  addAgent('rex', 'beta', 'claude:sonnet');
+  const job = postJob(['**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => {
+    write(dir, 'package.json', JSON.stringify({ name: 'f1', private: true, scripts: { build: 'node tools/build.js' } }, null, 2));
+    write(dir, 'tools/build.js', "console.log('built');\n");
+  });
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    assert.equal(byName(insp.checks, 'build')?.status, 'pass', "the repo's own build check passes, as it did");
+    const d = byName(insp.checks, 'deploy');
+    assert.ok(d, 'a deploy check ran');
+    assert.equal(d.status, 'fail');
+    assert.equal(d.inconclusive, undefined);
+    assert.match(d.detail, /^Vercel would fail to build this\. The change touches package\.json's scripts, so npm run build ran/);
+    assert.match(d.detail, /without the 1 file \.vercelignore leaves out \(tools\/build\.js\)/);
+    assert.match(d.detail, /Cannot find module/);
+    assert.doesNotMatch(d.detail.split('npm run build exited')[0], PLAIN);
+    assert.equal(insp.passed, false);
+    assert.equal(insp.pushable, false);
+    assert.equal(reviewed.length, 0, 'a failed check spends no review');
+  } finally {
+    lease.release();
+  }
+});
+
+test('a build that needs nothing .vercelignore leaves out passes the deploy check', { timeout: 120_000 }, async () => {
+  const repo = f1Repo({ '.vercelignore': 'docs/\n', 'docs/notes.md': 'notes\n' });
+  const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+  addAgent('rex', 'beta', 'claude:sonnet');
+  const job = postJob(['**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => {
+    write(dir, 'package.json', JSON.stringify({ name: 'f1', private: true, scripts: { build: 'node tools/build.js' } }, null, 2));
+    write(dir, 'tools/build.js', "console.log('built');\n");
+  });
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    const d = byName(insp.checks, 'deploy');
+    assert.equal(d?.status, 'pass');
+    assert.match(d?.detail ?? '', /^Vercel's build passes: npm run build/);
+    assert.equal(insp.passed, true);
+    // The reviewer sees it in its list of checks.
+    assert.ok(reviewed[0].checks.some((c) => c.name === 'deploy' && c.status === 'pass'));
+  } finally {
+    lease.release();
+  }
+});
+
+test('a change that does not touch how the repo builds gets no deploy check, nor does a repo that does not deploy to Vercel', { timeout: 120_000 }, async () => {
+  const lease = await workLease();
+  try {
+    const worker = addAgent('wanda', 'alpha', 'claude:sonnet');
+    addAgent('rex', 'beta', 'claude:sonnet');
+    const repo = f1Repo({ 'package.json': JSON.stringify({ name: 'f1', scripts: { build: 'node tools/build.js' } }), 'tools/build.js': '\n' });
+    const job = postJob(['**']);
+    const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'app.js', 'export const lap = 2;\n'));
+    const insp = await inspect(run, job, repo, diff, lease);
+    assert.equal(byName(insp.checks, 'deploy'), undefined);
+
+    const plain = makeRepo(checks({ test: null, build: 'node -e 0' }), { 'package.json': JSON.stringify({ name: 'p', scripts: {} }), 'app.js': '1;\n' }, 'acme/plain');
+    const job2 = postJob(['**'], 'acme/plain');
+    const r2 = await makeRun(plain, job2, worker, (dir) => {
+      write(dir, 'package.json', JSON.stringify({ name: 'p', scripts: { build: 'node tools/build.js' } }));
+      write(dir, 'tools/build.js', '\n');
+    });
+    const insp2 = await inspect(r2.run, job2, plain, r2.diff, lease);
+    assert.equal(byName(insp2.checks, 'deploy'), undefined, 'no vercel.json, .vercel or .vercelignore, and GitHub is not asked from a temp home');
+  } finally {
+    lease.release();
+  }
+});

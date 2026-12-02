@@ -454,6 +454,69 @@ export function postProposal(input: ProposalInput): Job {
   }));
 }
 
+export interface DeployFixInput {
+  repo: Repo;
+  /** The merged job whose production deploy failed. */
+  failed: Pick<Job, 'id' | 'title'>;
+  /** The merge sha GitHub's deployment named. */
+  sha: string;
+  /** What Vercel said on the deployment status (it names the inspect command). */
+  description: string;
+  /** The deployment's page on Vercel, when the status gave one. */
+  url?: string | null;
+}
+
+/** The key that holds a deploy fix, one per failed merge sha. */
+export function deployFixKey(repo: string, sha: string): string {
+  return `${repo}#deploy-fix-${sha}`;
+}
+
+/** The Vercel command a deployment status names for its logs (`vercel inspect <id> --logs`), or null. */
+export function inspectCommand(description: string): string | null {
+  const m = /(?:npx\s+)?vercel\s+inspect\s+[A-Za-z0-9_.:/-]+(?:\s+--logs)?/.exec(description ?? '');
+  return m ? m[0].trim() : null;
+}
+
+/**
+ * The fix job a failed production deploy opens by itself (Dec 1): high tier,
+ * the whole repo in scope, titled plainly after the job that broke it, its
+ * body carrying what Vercel said and the inspect command. Proposed, waiting
+ * for his click, unless the repo has push mode on, when it opens at once.
+ * Once per failed sha (the key rule): a second failure read of the same
+ * merge returns the job already there.
+ */
+export function postDeployFix(input: DeployFixInput): Job {
+  const key = deployFixKey(input.repo.fullName, input.sha);
+  const held = keyTaken(input.repo.fullName, key);
+  if (held) return held;
+  const title = plain(`The deploy failed after ${input.failed.title}: fix it`, AUDIT_TEXT_CAPS.title);
+  const said = redact(String(input.description ?? '')).replace(/\s+/g, ' ').trim().slice(0, 1000);
+  const command = inspectCommand(input.description);
+  const body = [
+    CITY_MARKER,
+    `The production deploy on Vercel failed after the city merged ${input.failed.title} (${input.sha.slice(0, 7)}, job ${input.failed.id}).`,
+    '',
+    `What Vercel said: ${said || 'nothing more than that it failed.'}`,
+    ...(command ? ['', `Read the build log with: \`${command}\``] : []),
+    ...(input.url ? ['', `The deployment: ${redact(input.url)}`] : []),
+    '',
+    'Vercel runs `npm run build` whenever package.json has a build script (or the buildCommand in vercel.json), on the files .vercelignore leaves in. Make that build pass.',
+  ].join('\n');
+  return post(makeJob({
+    repo: input.repo.fullName,
+    source: 'proposal',
+    issue: null,
+    url: null,
+    title,
+    body,
+    tier: 'high',
+    status: input.repo.pushMode ? 'open' : 'proposed',
+    scope: ['**'],
+    acceptance: ['The production deploy on Vercel builds and succeeds again', 'The build Vercel runs passes without the files .vercelignore leaves out'],
+    key,
+  }));
+}
+
 /** The longest body a proposed job carries: the model's capped body with the claim, the evidence and the acceptance around it. */
 export const PROPOSAL_BODY_MAX = AUDIT_TEXT_CAPS.body + 2000;
 

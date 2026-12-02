@@ -52,7 +52,11 @@
  *   `school.enabled` carries no table, nor does `merge.followup { jobId,
  *   runId, repo, floorId, mergeSha, fixSha, files, at }` (ruling 9): a fix
  *   of his after a city merge leaves the floor lit, unreverted and the repo
- *   running, and stays in the ledger for the durability net.
+ *   running, and stays in the ledger for the durability net. Nor do
+ *   `deploy.ok | deploy.failed { repo, sha, runId, jobId, description }` and
+ *   `repo.lesson { repo, lesson }` (Dec 1): what a failed deploy moves is
+ *   recorded by its own entries (`floor.scarred`, `credits.moved`, the fix
+ *   job's post).
  */
 import type {
   Agent,
@@ -589,6 +593,12 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
     case 'school.enabled':
     case 'budget.opened':
     case 'merge.followup':
+    // Dec 1: a deploy's outcome is a fact for reputation and the durability net; its scar is a `floor.scarred`,
+    // its clawback a `credits.moved` and its fix job a `job.proposed` or `job.posted`. A repo's lessons live on
+    // the repo row, which replay does not rebuild.
+    case 'deploy.ok':
+    case 'deploy.failed':
+    case 'repo.lesson':
       // A setting and a fact for the durability net's rows; no table holds them. A follow-up
       // never halts and never scars, so it touches neither floors nor halts here.
       return s;

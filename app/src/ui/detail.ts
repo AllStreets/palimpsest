@@ -660,6 +660,7 @@ function sentence(row: LedgerRow, names: Names): string {
       if (d.kind === 'pay') return `${names.firm(String(d.to))} was paid ${amount} credits.`;
       if (d.kind === 'advance') return `${names.firm(String(d.to))} was paid ${amount} credits in advance, half its price: the work passed inspection.`;
       if (d.kind === 'clawback') {
+        if (d.reason === 'deploy failed') return `${names.firm(String(d.from))} gave back ${amount} credits, its advance and pay: the production deploy failed after the merge.`;
         const why = d.reason === 'reverted' ? 'the merge was reverted' : d.reason === 'withdrawn' ? 'the job was withdrawn' : 'the PR closed without a merge';
         return `${names.firm(String(d.from))} gave back its ${amount} credit advance: ${why}.`;
       }
@@ -678,6 +679,10 @@ function sentence(row: LedgerRow, names: Names): string {
       return `Merged${d.pr ? ` as pull request #${Number(d.pr)}` : ''}.`;
     case 'merge.reverted':
       return 'The merge was reverted.';
+    case 'deploy.ok':
+      return 'The production deploy on Vercel went through.';
+    case 'deploy.failed':
+      return 'The production deploy on Vercel failed after the merge.';
     case 'floor.laid':
       return String(d.towerId ?? '').startsWith('agent:') ? `A floor laid on ${names.agent(String(d.towerId).slice(6))}'s tower.` : 'A floor laid on the job site.';
     case 'floor.lit':
@@ -769,6 +774,7 @@ export const CHECK_WORDS: Record<CheckName, { name: string; what: string }> = {
   typecheck: { name: 'Type check', what: 'The types check.' },
   lint: { name: 'Lint', what: "The repo's linter is clean." },
   build: { name: 'Build', what: 'The project builds.' },
+  deploy: { name: 'Deploy', what: 'The build Vercel runs passes, without the files .vercelignore leaves out.' },
   scope: { name: 'Scope', what: "Every changed file is inside the job's scope." },
   review: { name: 'Review', what: 'An agent from another firm read the change against the issue.' },
   design: { name: 'Design', what: 'A vision judge scored the screens before and after.' },
@@ -794,6 +800,7 @@ const CHECK_IN_TEXT: Record<CheckName, string> = {
   typecheck: 'the type check',
   lint: 'the lint',
   build: 'the build',
+  deploy: 'the deploy build',
   scope: 'the scope',
   review: 'the review',
   design: 'the design',

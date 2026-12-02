@@ -173,7 +173,8 @@ describe('profile text', () => {
 
   test('tool profile allows reads and writes of ship and base and denies their .git', () => {
     // The base checkout is its own side (Task 15): the head profile writes ship, the base profile writes base.
-    for (const [c, side] of [['ship', 'head'], ['base', 'base']] as const) {
+    // The deploy check's scratch head (Dec 1) is the head side's too.
+    for (const [c, side] of [['ship', 'head'], ['deploy', 'head'], ['base', 'base']] as const) {
       const p = toolProfile({ ...input, side });
       const allowW = lineAt(p, '(allow file-write*', `(subpath "${ROOT}/${c}")`);
       assert.ok(allowW >= 0);
@@ -181,6 +182,7 @@ describe('profile text', () => {
       assert.ok(lineAt(p, '(deny file-write*', `(subpath "${ROOT}/${c}/.git")`) > allowW);
     }
     assert.ok(!toolProfile(input).split('\n').some((l) => l.startsWith('(allow file-write*') && l.includes(`(subpath "${ROOT}/base")`)), 'the head side never writes the base clone');
+    assert.ok(!toolProfile({ ...input, side: 'base' }).split('\n').some((l) => l.startsWith('(allow file-write*') && l.includes(`(subpath "${ROOT}/deploy")`)), 'the base side never writes the deploy copy');
   });
 
   test('tool profile denies mach-lookup of the security server', () => {
@@ -256,7 +258,7 @@ describe('the hardlink rule in every profile (Phase 5 Task 19)', () => {
   }
 
   test('the tool profile carries it for each side', () => {
-    placed(toolProfile(input), ['repo', 'ship', 'tmp', 'home', 'cache'].map((d) => `${ROOT}/${d}`), [
+    placed(toolProfile(input), ['repo', 'ship', 'deploy', 'tmp', 'home', 'cache'].map((d) => `${ROOT}/${d}`), [
       ['(deny file-write*', `(subpath "${ROOT}/repo/.git")`],
       ['(deny file-write*', `(subpath "${ROOT}/ctl")`],
       ['(deny file-read* file-write*', `(subpath "${HOME}/.ssh")`],

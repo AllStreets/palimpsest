@@ -52,7 +52,7 @@ import type { AuditInput, AuditResult, CompleteInput, CompleteResult, JudgeInput
 import { judgeBar, withSpent } from './provider.js';
 import { CLAUDE_TMP, detectToolchains, proxyUrl, realish, SYSTEM_PATH, wrap, type CliProfileInput } from './sandbox.js';
 import { controlFiles } from './worktree.js';
-import { diffSection, planSection, quoteAsData } from './quote.js';
+import { diffSection, lessonsSection, planSection, quoteAsData } from './quote.js';
 
 /* ------------------------------------------------------------------ */
 /* Fixed values                                                        */
@@ -636,6 +636,8 @@ function workPrompt(i: WorkInput): string {
     `Acceptance:\n${list(i.job.acceptance)}`,
     `Scope (the only paths you may change):\n${list(i.job.scope)}`,
   ];
+  const lessons = lessonsSection(i.lessons);
+  if (lessons) parts.push(lessons);
   if (i.plan) parts.push(planSection(i.plan));
   if (i.examples.length) parts.push(`Earlier work of your firm that merged:\n${list(i.examples)}`);
   parts.push(
@@ -657,6 +659,7 @@ export function planPrompt(i: PlanInput): string {
     `Acceptance:\n${list(i.job.acceptance)}`,
     `Scope:\n${list(i.job.scope)}`,
     `The repository:\n${i.repoSummary.trim()}`,
+    ...[lessonsSection(i.lessons)].filter((x): x is string => x !== null),
     ...(i.examples.length ? [`Earlier work of your firm that merged:\n${list(i.examples)}`] : []),
     `Bid on this job. The job is worth at most ${i.job.value} credits. Reply with a short numbered plan, your price in credits (no more than the value), and your confidence from 0 to 1 that your change passes inspection.`,
   ].join('\n\n') + '\n';
@@ -676,7 +679,7 @@ export const NAMES_STEP_READ =
  * refused on "I could not verify" alone (Dec 1).
  */
 export const ENGINE_RAN =
-  'The engine already ran the repository\'s own checks on a clean clone of the change\'s commit, before you were asked: install, test, typecheck, lint, build and scope, each with its result below. You need not run them again. A check that passed is evidence you may rely on. A check marked skipped has no command in the repository and proves nothing either way. When the test check says tests now skip that ran before the change, the engine counted them as still there because each skip gives a reason, quoted below: judge whether each skip is justified by the job and its reason, since a skip that hides a test the change broke, or one the job did not ask for, weakens the check. Each skip says whether it hides a test that failed or passed before the change; a test that passed before and now skips needs a reason the job gives. Tests that now xfail are listed too.';
+  'The engine already ran the repository\'s own checks on a clean clone of the change\'s commit, before you were asked: install, test, typecheck, lint, build, the deploy build (as Vercel runs it, when the repo deploys there and the change touches how it builds) and scope, each with its result below. You need not run them again. A check that passed is evidence you may rely on. A check marked skipped has no command in the repository and proves nothing either way. When the test check says tests now skip that ran before the change, the engine counted them as still there because each skip gives a reason, quoted below: judge whether each skip is justified by the job and its reason, since a skip that hides a test the change broke, or one the job did not ask for, weakens the check. Each skip says whether it hides a test that failed or passed before the change; a test that passed before and now skips needs a reason the job gives. Tests that now xfail are listed too.';
 
 /**
  * Text planted for the reviewer. Approval is the default once nothing

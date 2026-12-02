@@ -21,6 +21,9 @@
  *    check failing before and after is `preexisting`; a missing command is
  *    `skipped`, never a pass; fewer tests than the baseline ran is a fail,
  *    a test that now skips with a reason counting as still there;
+ *    then, on a repo that deploys to Vercel and a change that touches how it
+ *    builds there, the `deploy` check: the build Vercel runs, in a scratch
+ *    copy of the head without the files .vercelignore leaves out (deploy.ts);
  * 3. scope: every changed file matches one of the job's globs and none
  *    matches DENY_SCOPE; a lockfile rides along only with its manifest; a
  *    gitlink (a nested repo) and any `.gitattributes` are always out;
@@ -38,7 +41,7 @@
  * row halt the repo (`repo.halted`); a pass resets the strikes.
  */
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
@@ -55,9 +58,10 @@ import { installDeps as defaultInstallDeps, needsReinstall, type InstallDeps, ty
 import type { RunLogLine } from '../market/provider.js';
 import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
-import { createShipDir, engineGit } from '../market/worktree.js';
+import { createShipDir, engineGit, removeOwned } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
 import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
+import { deployBuild, deploysViaGitHub, ignoredBy, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
 import { diffIds, isTooLarge, MAX_NAME_IDS, namesCheck, review, type Unfound } from './review.js';
 
@@ -87,7 +91,7 @@ export const HALT_REASON = 'Three inspections in a row failed.';
 const MAX_JUDGE_DIFF = 100_000;
 
 /** The checks whose failure skips the review call. */
-const CHECK_NAMES: ReadonlySet<CheckName> = new Set(['install', 'test', 'typecheck', 'lint', 'build']);
+const CHECK_NAMES: ReadonlySet<CheckName> = new Set(['install', 'test', 'typecheck', 'lint', 'build', 'deploy']);
 
 /** The run's scratch dirs: its fake home, caches and tmp, emptied before each clean install. */
 const SCRATCH = ['home', 'cache', 'tmp'] as const;
@@ -792,6 +796,24 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
       else done(r);
     }
 
+    // 2b. The build Vercel runs, when the repo deploys there and the change touches how it builds.
+    let plan: DeployPlan | null = null;
+    try {
+      plan = await deployPlan(ship, base as string, head as string, files.filter((f) => !f.gitlink).map((f) => f.path), repo.fullName);
+    } catch (err) {
+      halt();
+      note(`the deploy check could not tell whether it was needed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    halt();
+    if (plan) {
+      if (installFailed) done(check('deploy', 'fail', 'Not run: the install failed.'));
+      else {
+        note(`the change touches ${plan.why}, and the repo deploys to Vercel: its build runs as Vercel runs it`);
+        done(await deployCheck(headCtx, run, repo, plan, checkCapMs('build', sizer), ictx, egress));
+        halt();
+      }
+    }
+
     // 3. Scope.
     done(scopeCheck(files, job.scope));
   }
@@ -889,6 +911,154 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
   note(inspectionSummary(inspection));
   if (!inconclusive) strike(repo.fullName, passed, run.id);
   return inspection;
+}
+
+// ---------------------------------------------------------------- the deploy check (Dec 1)
+
+/** What the deploy check runs, and what in the change asked for it. */
+export interface DeployPlan {
+  build: DeployBuild;
+  why: string;
+}
+
+/** A file of `rev` in the clone as text, or null when it is not there (or too big to be a manifest). */
+async function showAt(dir: string, rev: string, path: string): Promise<string | null> {
+  const r = await engineGit(dir, ['show', `${rev}:${path}`]);
+  return r.code === 0 && r.stdout.length <= 1024 * 1024 ? r.stdout : null;
+}
+
+/** The root entries of `rev` in the clone. */
+async function rootNames(dir: string, rev: string): Promise<string[]> {
+  const r = await engineGit(dir, ['ls-tree', '-z', '--name-only', rev]);
+  if (r.code !== 0) throw new Error(`git ls-tree failed: ${r.stderr.trim()}`);
+  return r.stdout.split('\0').filter(Boolean);
+}
+
+/**
+ * Whether the change needs the deploy check, and what it runs: the repo
+ * deploys to Vercel (its head has vercel.json, .vercel/ or .vercelignore, or
+ * GitHub lists Vercel deployments on it), Vercel builds something (a
+ * buildCommand in vercel.json, or a build script in package.json), and the
+ * change touches package.json's scripts, vercel.json, .vercelignore or a
+ * file the build names (deploy.ts touchesDeploy). Null otherwise.
+ */
+export async function deployPlan(dir: string, base: string, head: string, changed: string[], fullName: string): Promise<DeployPlan | null> {
+  if (!changed.length) return null;
+  const names = await rootNames(dir, head);
+  const headPkg = names.includes('package.json') ? await showAt(dir, head, 'package.json') : null;
+  const headVercel = names.includes('vercel.json') ? await showAt(dir, head, 'vercel.json') : null;
+  const build = deployBuild(names, headPkg, headVercel);
+  if (!build) return null;
+  const baseNames = await rootNames(dir, base);
+  const basePkg = baseNames.includes('package.json') ? await showAt(dir, base, 'package.json') : null;
+  const baseVercel = baseNames.includes('vercel.json') ? await showAt(dir, base, 'vercel.json') : null;
+  const baseBuild = deployBuild(baseNames, basePkg, baseVercel);
+  const headScripts = scriptsOf(headPkg);
+  const baseScripts = scriptsOf(basePkg);
+  const why = touchesDeploy(
+    changed,
+    { scripts: baseScripts, named: baseBuild ? namedPaths(baseBuild.command, baseScripts) : [] },
+    { scripts: headScripts, named: namedPaths(build.command, headScripts) },
+  );
+  if (!why) return null;
+  // GitHub is asked last, and only about a change that touches how the repo builds.
+  if (!vercelSignals(names) && !(await deploysViaGitHub(fullName))) return null;
+  return { build, why };
+}
+
+/**
+ * Removes from the scratch copy at `dir` every tracked file the head's
+ * .vercelignore leaves out of an upload, as Vercel never sees them. Returns
+ * the paths removed. A .vercelignore that is not a regular file is not read.
+ */
+export async function dropIgnored(dir: string): Promise<string[]> {
+  let text: string | null = null;
+  try {
+    const st = lstatSync(join(dir, '.vercelignore'));
+    if (st.isFile() && st.size <= 1024 * 1024) text = readFileSync(join(dir, '.vercelignore'), 'utf8');
+  } catch {
+    text = null;
+  }
+  const patterns = parseIgnore(text);
+  if (!patterns.length) return [];
+  const ls = await engineGit(dir, ['ls-files', '-z']);
+  if (ls.code !== 0) throw new Error(`git ls-files failed: ${ls.stderr.trim()}`);
+  const gone: string[] = [];
+  for (const p of ls.stdout.split('\0').filter(Boolean)) {
+    if (!ignoredBy(p, patterns)) continue;
+    rmSync(join(dir, p), { force: true });
+    gone.push(p);
+  }
+  return gone;
+}
+
+/** The first line of a check's log that names an error ("Error: Cannot find module ..."), cut short; null when none does. */
+export function firstError(logPath: string | null): string | null {
+  if (!logPath) return null;
+  let text = '';
+  try {
+    text = readFileSync(logPath, 'utf8');
+  } catch {
+    return null;
+  }
+  const line = text
+    .replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+    .split('\n')
+    .map((l) => l.trim())
+    .find((l) => /\b(?:Error|Cannot find module|ERR!|not found|failed to compile)\b/i.test(l) && !l.startsWith('$ '));
+  return line ? line.slice(0, 300) : null;
+}
+
+/** A path list for a detail line: the first few, and how many more. */
+function fewPaths(paths: string[], n = 5): string {
+  const shown = paths.slice(0, n).join(', ');
+  return paths.length > n ? `${shown} and ${paths.length - n} more` : shown;
+}
+
+/**
+ * The deploy check: a scratch clone of the head at `<runRoot>/deploy`, the
+ * files .vercelignore names removed, the repo's install when it has one,
+ * then the build Vercel runs, through runCheck under the tool sandbox and the
+ * build's time cap. A plain reason when it fails. The scratch copy is
+ * removed after; its log stays in the inspection folder.
+ */
+async function deployCheck(ctx: RunContext, run: Run, repo: Repo, plan: DeployPlan, capMs: number, ictx: InspectContext, egress: Pick<Egress, 'setStage'> | undefined): Promise<CheckResult> {
+  const started = Date.now();
+  const runDir = run.dir ?? join(ctx.runRoot, 'repo');
+  let dir = '';
+  try {
+    dir = await createShipDir(repo, run.id, runDir, run.branch, run.headSha as string, 'deploy');
+  } catch (err) {
+    if (ctx.signal.aborted) throw err;
+    return { ...check('deploy', 'fail', `The deploy check could not copy the change: ${err instanceof Error ? err.message : String(err)}`, Date.now() - started), inconclusive: 'refused' };
+  }
+  try {
+    const gone = await dropIgnored(dir);
+    const without = gone.length ? `without the ${gone.length} file${gone.length === 1 ? '' : 's'} .vercelignore leaves out (${fewPaths(gone)})` : 'with every file (.vercelignore leaves none out)';
+    const dctx: RunContext = { ...ctx, dir };
+    if (repo.checks?.install) {
+      const install = await (ictx.installDeps ?? defaultInstallDeps)(dctx, repo);
+      egress?.setStage('checks', []);
+      if (ctx.signal.aborted) throw new Stopped(ctx.signal);
+      if (install.status === 'fail') {
+        return check('deploy', 'fail', `Vercel would fail to deploy this: the install failed in a copy of the change ${without}. ${install.detail}`, Date.now() - started);
+      }
+    }
+    const r = await runCheck(dctx, 'deploy', plan.build.command, ctx.log, { capMs, logName: 'deploy' });
+    const from = plan.build.from === 'vercel.json' ? 'the buildCommand in vercel.json' : 'Vercel runs it because package.json has a build script';
+    if (r.status === 'fail' && !r.inconclusive) {
+      const said = firstError(r.logPath);
+      return { ...r, detail: `Vercel would fail to build this. The change touches ${plan.why}, so ${plan.build.command} ran (${from}) in a copy of the change ${without}, and failed${said ? `: ${said}` : ''}. ${r.detail}`.slice(0, 4000) };
+    }
+    if (r.status === 'fail') return r;
+    return { ...r, detail: `Vercel's build passes: ${plan.build.command} (${from}) ran in a copy of the change ${without}.`.slice(0, 4000) };
+  } finally {
+    try {
+      removeOwned(dir);
+    } catch {
+      // a scratch copy left behind is replaced by the next inspection of this run
+    }
+  }
 }
 
 /** Stores an inspection and records its verdict (`inspection.done`, which the treasury pays the reviewer from). */

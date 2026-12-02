@@ -10,7 +10,8 @@
  * - a pass: `merge.detected` `{ jobId, size? }`, or `run.ended` with outcome `merged`.
  * - a fail: `inspection.done` `{ inspection: { jobId, passed: false } }`,
  *   `floor.scarred` `{ jobId, size? }`, or `run.ended` with outcome `failed` or `closed`.
- * - `merge.reverted` `{ jobId }`: a merge that did not last.
+ * - `merge.reverted` `{ jobId }`: a merge that did not last; so is
+ *   `deploy.failed` `{ jobId }` (Dec 1), a merge whose production deploy failed.
  * A job's award resolves once, on the first outcome after it; a later award
  * of the same job (a retry) resolves again for whichever firm then holds it.
  * Size comes from the outcome's `size` (or its `floor.size`), else from the
@@ -22,7 +23,7 @@ import { query, type LedgerEntry, type LedgerKind } from '../ledger.js';
 import { listAgents } from './firms.js';
 
 /** The kinds reputation reads; it asks the ledger's kind index for these alone. */
-export const REPUTATION_KINDS: readonly LedgerKind[] = ['job.awarded', 'merge.detected', 'floor.scarred', 'inspection.done', 'run.ended', 'merge.reverted'];
+export const REPUTATION_KINDS: readonly LedgerKind[] = ['job.awarded', 'merge.detected', 'floor.scarred', 'inspection.done', 'run.ended', 'merge.reverted', 'deploy.failed'];
 
 /** The part of the ledger reputation reads, oldest first. */
 export function reputationLog(): LedgerEntry[] {
@@ -106,7 +107,7 @@ export function resolvedBids(log: LedgerEntry[] = reputationLog()): Resolved[] {
       if (jobId && bid && typeof bid.firmId === 'string') holding.set(jobId, { bid, tier });
       continue;
     }
-    if (e.kind === 'merge.reverted') {
+    if (e.kind === 'merge.reverted' || e.kind === 'deploy.failed') {
       const merged = merges.get(str(d.jobId) ?? '');
       if (merged && !merged.reverted) {
         merged.reverted = true;

@@ -52,7 +52,7 @@ import {
 import { emptyChecks } from '../engine/guild/checks.js';
 import { engineFault } from '../engine/market/treasury.js';
 import { patchSettings } from '../engine/settings.js';
-import { CHECKS_UNKNOWN, getRepo, updateRepoMarket } from '../engine/repos.js';
+import { addRepoLesson, CHECKS_UNKNOWN, getRepo, updateRepoMarket } from '../engine/repos.js';
 import { AWAITING_REVIEWER, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS, repoMarketDefaults } from '../shared/market-rules.js';
 import type { Agent, Bid, CheckResult, Firm, Inspection, Job, ModelRef, Repo, Run } from '../shared/types.js';
 import type { InspectContext } from '../engine/guild/inspect.js';
@@ -578,6 +578,24 @@ test('a hard stop aborts claude runs and leaves local runs going', async () => {
   await s.idle();
   assert.equal(storedRun(localRun.runId)?.stage, 'waiting');
   assert.equal(job(claudeRun.job.id)?.attempts, 0);
+});
+
+test("the work is handed the repo's lessons", async () => {
+  const started: WorkInput[] = [];
+  useScript({
+    work: async (i) => {
+      started.push(i);
+      return fakeDefaults.work(i);
+    },
+  });
+  const repo = makeRepo();
+  addRepoLesson(repo.fullName, 'Run the build Vercel runs before changing package.json scripts.');
+  awarded(repo.fullName, addAgent('c1', 'alpha', 'claude:sonnet'));
+  const s = createScheduler(deps().deps);
+  await s.tick();
+  await until(() => started.length === 1);
+  await s.idle();
+  assert.deepEqual(started[0].lessons, ['Run the build Vercel runs before changing package.json scripts.']);
 });
 
 for (const ended of ['crashed', 'capped'] as const) {
