@@ -258,6 +258,48 @@ test('the reading his statusline takes a second after the five-hour reset is no 
   assert.ok(t.fiveHour.estimatedPct < 1, `estimated ${t.fiveHour.estimatedPct}`);
 });
 
+test('a reading that drops the five-hour window mid-window is ignored, not read as blind (run-b63527afbd52, Dec 2)', async () => {
+  // Dec 2 13:40:28Z his statusline read 4% and 45%; at 13:56:41Z a reading came with only seven_day (44%),
+  // 54 minutes before the five-hour reset, then at 13:56:43Z 4% and 45% again. The partial reading counted
+  // his last five hours of transcripts (7,225,250 weighted) and the city's (81,226) at 60,000 a percent:
+  // 121.8% against the 90% hard stop, and the hard stop killed the run.
+  const at = NOW - 2000;
+  const fiveResets = Math.floor((at + 54 * MIN) / 1000);
+  const week = (pct: number) => ({ used_percentage: pct, resets_at: Math.floor((NOW + 3 * 24 * HOUR) / 1000) });
+  const full = { at: Math.floor((at - 16 * MIN) / 1000), rate_limits: { five_hour: { used_percentage: 4, resets_at: fiveResets }, seven_day: week(45) } };
+  const partial = { at: Math.floor(at / 1000), rate_limits: { seven_day: week(44) } };
+  writeFileSync(join(paths().usage, 'readings.jsonl'), `${JSON.stringify(full)}\n`);
+  writeFileSync(join(paths().usage, 'latest.json'), `${JSON.stringify(full)}\n`);
+  const dir = join(tempDir, 'projects', '-Users-someone-code');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, 'session.jsonl'),
+    `${JSON.stringify({
+      type: 'assistant',
+      timestamp: new Date(NOW - 2 * HOUR).toISOString(),
+      requestId: 'r',
+      message: { id: 'm', model: 'claude-opus-4-1', usage: { input_tokens: 7_225_250, output_tokens: 0 } },
+    })}\n`,
+  );
+  let fired = 0;
+  onHardStop(() => fired++);
+  const run = await lease('claude:opus', 'work', NOW - 10 * MIN);
+  spend({ weighted: 81_226, at: NOW - 5 * MIN });
+  // Then the partial reading lands.
+  writeFileSync(join(paths().usage, 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(partial)}\n`);
+  writeFileSync(join(paths().usage, 'latest.json'), `${JSON.stringify(partial)}\n`);
+
+  const t = treasury(NOW);
+  assert.notEqual(t.paused?.reason, 'hard', JSON.stringify(t.paused));
+  assert.equal(t.paused, null, JSON.stringify(t.paused));
+  // The last whole reading stands: 4% plus the city's 1.35% since it.
+  assert.equal(t.fiveHour.usedPct, 4);
+  assert.ok(t.fiveHour.estimatedPct < 10, `estimated ${t.fiveHour.estimatedPct}`);
+  assert.equal(fired, 0);
+  assert.equal(run.signal.aborted, false);
+  run.release();
+});
+
 test('no reading at all counts as stale', () => {
   assert.equal(treasury(NOW).paused?.reason, 'stale');
   assert.equal(treasury(NOW).fiveHour.usedPct, null);

@@ -380,7 +380,7 @@ export function sessionReadingAt(): number | null {
 export function latestReading(): UsageReading | null {
   let hook: UsageReading | null;
   try {
-    hook = withResetWindows(hookReading());
+    hook = wholeOrEarlier(withResetWindows(hookReading()));
   } catch {
     // A usage folder that cannot be read is no reading (so stale), never a throw out of the treasury's gate.
     hook = null;
@@ -418,6 +418,23 @@ function withResetWindows(r: UsageReading | null): UsageReading | null {
     return null;
   };
   return { at: r.at, fiveHour: r.fiveHour ?? fill((x) => x.fiveHour), sevenDay: r.sevenDay ?? fill((x) => x.sevenDay) };
+}
+
+/**
+ * A hook reading that still lacks a window after `withResetWindows` cannot be
+ * trusted: it is set aside for the newest earlier reading in readings.jsonl
+ * that has both windows (within the last two five-hour spans), or kept as it
+ * is (and so stale) when there is none. His statusline sometimes writes a
+ * reading with no `five_hour` in the middle of a window (Dec 2: 05:19:26Z,
+ * 10:04:40Z and 13:56:41Z, each between whole readings seconds apart that
+ * read 2%, 1% and 4%). Read as missing, the five-hour window went blind and
+ * counted his last five hours of transcripts at the assumed rate (121.8% and
+ * 444.2%), a false hard stop that killed runs.
+ */
+function wholeOrEarlier(r: UsageReading | null): UsageReading | null {
+  if (!r || (r.fiveHour && r.sevenDay)) return r;
+  const earlier = readings(r.at - 2 * FIVE_HOURS_MS).filter((x) => x.at <= r.at && x.fiveHour && x.sevenDay);
+  return earlier.length > 0 ? earlier[earlier.length - 1] : r;
 }
 
 /** The last reading his statusline hook recorded: `<usage>/latest.json`, falling back to the last line of readings.jsonl. */

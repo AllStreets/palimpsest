@@ -614,20 +614,25 @@ test('a reading taken just after the five-hour window reset, which leaves that w
   assert.deepEqual(r?.sevenDay, { usedPercentage: 70, resetsAt: 1795280400 });
 });
 
-test('a window left out long after its last reset, or one that never reset, stays missing', () => {
+test('a window left out long after its last reset, or one that never reset, gives way to the last whole reading', () => {
   const reset = Math.floor(Date.UTC(2026, 10, 20, 1, 50, 0) / 1000);
   const week = { used_percentage: 70, resets_at: 1795280400 };
   mkdirSync(join(tempDir, 'usage'), { recursive: true });
   const full = { at: reset - 12 * 60, rate_limits: { five_hour: { used_percentage: 12, resets_at: reset }, seven_day: week } };
-  // Twenty minutes past the reset: not the statusline's moment at a reset, so nothing is assumed.
+  // Twenty minutes past the reset: not the statusline's moment at a reset, so nothing is assumed of the gap,
+  // and the partial reading is set aside for the whole one before it (whose window the treasury reads as reset).
   const late = { at: reset + 20 * 60, rate_limits: { seven_day: week } };
   writeFileSync(join(tempDir, 'usage', 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(late)}\n`);
   writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify(late)}\n`);
-  assert.equal(latestReading()?.fiveHour, null);
-  // Before the window's reset: the window is simply missing.
+  assert.equal(latestReading()?.at, full.at * 1000);
+  assert.deepEqual(latestReading()?.fiveHour, { usedPercentage: 12, resetsAt: reset });
+  // Before the window's reset (Dec 2, 13:56:41Z): the whole reading before it stands.
   const early = { at: reset - 60, rate_limits: { seven_day: week } };
   writeFileSync(join(tempDir, 'usage', 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(early)}\n`);
   writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify(early)}\n`);
+  assert.equal(latestReading()?.at, full.at * 1000);
+  // With no whole reading in the last ten hours, the window stays missing (and so stale).
+  writeFileSync(join(tempDir, 'usage', 'readings.jsonl'), `${JSON.stringify({ ...full, at: reset - 11 * 3600 })}\n${JSON.stringify(early)}\n`);
   assert.equal(latestReading()?.fiveHour, null);
 });
 
@@ -639,7 +644,9 @@ test('three minutes past the reset is already too late to assume the left-out wi
   const late = { at: reset + 3 * 60, rate_limits: { seven_day: week } };
   writeFileSync(join(tempDir, 'usage', 'readings.jsonl'), `${JSON.stringify(full)}\n${JSON.stringify(late)}\n`);
   writeFileSync(join(tempDir, 'usage', 'latest.json'), `${JSON.stringify(late)}\n`);
-  assert.equal(latestReading()?.fiveHour, null);
+  // Not read as a fresh zero at the partial reading's time: the whole reading before it stands.
+  assert.equal(latestReading()?.at, full.at * 1000);
+  assert.equal(latestReading()?.fiveHour?.usedPercentage, 12);
 });
 
 test('readings.jsonl that cannot be read is no readings, never a throw', () => {
