@@ -60,6 +60,7 @@ import { haltRepo, type RunDiff } from '../market/runs.js';
 import { reapRun } from '../market/reaper.js';
 import { createShipDir, engineGit, removeOwned } from '../market/worktree.js';
 import { cachedBaseline, latestBaseline } from './baseline.js';
+import { cachedCiSteps, ciCapMs, compareCiStep, compareLoggedCheck, runCiStep } from './ci.js';
 import { CHECK_ORDER, checkCapMs, MAX_RERUN, parseFailedCount, parseFailingTests, parseTestSkips, runCheck, testScriptIn, unanswered, unansweredWhy } from './checks.js';
 import { compileIgnore, deployBuild, deploysViaGitHub, namedPaths, parseIgnore, scriptsOf, touchesDeploy, vercelSignals, type DeployBuild } from './deploy.js';
 import { designPasses, judgeDesign, prepareBase, shoot, UI_FILES, type Screenshotter, type Shot } from './design.js';
@@ -91,7 +92,7 @@ export const HALT_REASON = 'Three inspections in a row failed.';
 const MAX_JUDGE_DIFF = 100_000;
 
 /** The checks whose failure skips the review call. */
-const CHECK_NAMES: ReadonlySet<CheckName> = new Set(['install', 'test', 'typecheck', 'lint', 'build', 'deploy']);
+const CHECK_NAMES: ReadonlySet<CheckName> = new Set(['install', 'test', 'typecheck', 'lint', 'build', 'deploy', 'ci']);
 
 /** The run's scratch dirs: its fake home, caches and tmp, emptied before each clean install. */
 const SCRATCH = ['home', 'cache', 'tmp'] as const;
@@ -843,6 +844,8 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
         halt();
         done(t);
       }
+      // A lint or type check failing at both is told apart by its findings (ci.ts compareLoggedCheck).
+      else if (r.status === 'fail' && was?.status === 'fail' && !r.inconclusive && (name === 'lint' || name === 'typecheck')) done(compareLoggedCheck(r, was, headCtx.dir));
       else if (r.status === 'fail' && was?.status === 'fail') done({ ...r, status: 'preexisting', detail: `Failing before the change too. ${r.detail}`.slice(0, 4000) });
       else done(r);
     }
@@ -863,6 +866,29 @@ export async function inspect(run: Run, job: Job, repo: Repo, diff: RunDiff, lea
         done(await deployCheck(headCtx, run, repo, plan, checkCapMs('build', sizer), ictx, egress));
         halt();
       }
+    }
+
+    // 2c. The lint, format and test steps of the repo's CI workflows at the base (ci.ts), each against the
+    //     same step at the baseline. Only a new failure fails one.
+    const steps = cachedCiSteps(repo.fullName, base as string);
+    if (steps === null) note('the CI workflows at the base were not read: no CI step is run');
+    for (const [i, step] of (steps ?? []).entries()) {
+      const was = before?.find((b) => b.name === 'ci' && b.ciStep?.id === step.id);
+      if (!was) {
+        note(`CI step ${step.id} is not run: the baseline has no result for it`);
+        continue;
+      }
+      if (was.ciStep?.missing) {
+        done({ ...check('ci', 'skipped', `CI step ${step.id} (${step.workflow}) is not run: ${step.tool} is not installed where the checks run.`), ciStep: was.ciStep });
+        continue;
+      }
+      if (installFailed) {
+        done({ ...check('ci', 'fail', `CI step ${step.id} not run: the install failed.`), ciStep: was.ciStep });
+        continue;
+      }
+      const r = await runCiStep(headCtx, step, i, ciCapMs(was), log);
+      halt();
+      done(compareCiStep(r, was));
     }
 
     // 3. Scope.

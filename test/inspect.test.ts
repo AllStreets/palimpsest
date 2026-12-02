@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -24,7 +24,8 @@ import { resolvedBids } from '../engine/market/reputation.js';
 import { record } from '../engine/ledger.js';
 import type { ReviewInput } from '../engine/market/provider.js';
 import type { CheckResult } from '../shared/types.js';
-import { addAgent, checks, FULL, git, makeRepo, makeRun, noReading, postJob, reading, setUp, suite, tearDown, workLease, write } from './guild-fixtures.js';
+import { addAgent, checks, FULL, git, makeRepo, makeRun, noReading, postJob, reading, setUp, suite, tearDown, tempDir, workLease, write } from './guild-fixtures.js';
+import { mirrorDir } from '../engine/mirror.js';
 
 let reviewed: ReviewInput[] = [];
 
@@ -1336,4 +1337,102 @@ test('when no side names its failures, more failures by count still fail the che
   assert.equal(same.status, 'preexisting');
   assert.match(same.detail, /read by its exit code alone/);
   for (const d of [c.detail, same.detail]) assert.doesNotMatch(d, /—|--/);
+});
+
+// SMADP (Dec 2): ruff in the repo's CI went red on main after city merges the inspection passed.
+/** A stand-in ruff, committed executable at node_modules/.bin: one finding per line holding BAD in a .py file. */
+const FAKE_RUFF = [
+  '#!/bin/sh',
+  'out=$(grep -rn --include="*.py" "BAD" . | sed -E "s/^\\.\\/([^:]+):([0-9]+):.*/\\1:\\2:1: E999 bad word/")',
+  'if [ -n "$out" ]; then echo "$out"; echo "Found errors."; exit 1; fi',
+  'echo "All checks passed!"',
+  '',
+].join('\n');
+const WORKFLOW = [
+  'name: CI',
+  'on:',
+  '  push:',
+  '    paths:',
+  "      - 'src/**'",
+  'jobs:',
+  '  lint:',
+  '    runs-on: ubuntu-latest',
+  '    steps:',
+  '      - uses: actions/checkout@v4',
+  '      - run: pip install ruff',
+  '      - name: Lint',
+  '        run: ruff check .',
+  '      - name: Deploy',
+  '        env:',
+  '          TOKEN: ${{ secrets.DEPLOY }}',
+  '        run: ruff check deploy',
+  '',
+].join('\n');
+
+function ciRepo(files: Record<string, string>) {
+  const repo = makeRepo(checks({ test: null, build: null }), { 'node_modules/.bin/ruff': FAKE_RUFF, '.github/workflows/ci.yml': WORKFLOW, ...files });
+  // The stand-in must be executable in the commit the mirror holds.
+  const work = join(tempDir, 'work', FULL.replace('/', '__'));
+  chmodSync(join(work, 'node_modules/.bin/ruff'), 0o755);
+  git(work, 'update-index', '--chmod=+x', 'node_modules/.bin/ruff');
+  git(work, 'commit', '-q', '--amend', '--no-edit');
+  rmSync(mirrorDir(FULL), { recursive: true, force: true });
+  git(tempDir, 'clone', '-q', '--bare', work, mirrorDir(FULL));
+  return repo;
+}
+
+test("a CI lint step is run at the baseline and the head, and a new finding fails it even for a change to tests alone", { timeout: 120_000 }, async () => {
+  const repo = ciRepo({ 'src/a.py': 'x = 1  # BAD old debt\n', 'tests/test_a.py': 'def test_a():\n    pass\n' });
+  const { worker } = team();
+  const job = postJob(['tests/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'tests/test_a.py', 'def test_a():\n    pass  # BAD new\n'));
+  const base = await baseline(repo, run.baseSha as string);
+  const ciBase = base.filter((c) => c.name === 'ci');
+  assert.equal(ciBase.length, 1, 'the deploy step names a secret and is never run');
+  assert.equal(ciBase[0].status, 'fail');
+  assert.equal(ciBase[0].ciStep?.id, 'ruff check .');
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    const ci = insp.checks.find((c) => c.name === 'ci');
+    assert.equal(ci?.status, 'fail');
+    assert.match(ci?.detail ?? '', /1 new failure: tests\/test_a\.py:#:#: E# bad word/);
+    assert.equal(insp.passed, false);
+    assert.equal(reviewed.length, 0, 'a failed CI step spends no review');
+  } finally {
+    lease.release();
+  }
+});
+
+test('a CI lint step failing the same way before and after the change is preexisting', { timeout: 120_000 }, async () => {
+  const repo = ciRepo({ 'src/a.py': 'x = 1  # BAD old debt\n', 'src/b.py': 'y = 1\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run, diff } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/b.py', 'y = 2\n'));
+  await baseline(repo, run.baseSha as string);
+  const lease = await workLease();
+  try {
+    const insp = await inspect(run, job, repo, diff, lease);
+    const ci = insp.checks.find((c) => c.name === 'ci');
+    assert.equal(ci?.status, 'preexisting');
+    assert.match(ci?.detail ?? '', /no new failures/);
+    assert.equal(insp.passed, true);
+    assert.equal(insp.pushable, false);
+  } finally {
+    lease.release();
+  }
+});
+
+test('a baseline cached before CI steps were read runs them once, without its tests again', { timeout: 120_000 }, async () => {
+  const repo = ciRepo({ 'src/a.py': 'x = 1\n' });
+  const { worker } = team();
+  const job = postJob(['src/**']);
+  const { run } = await makeRun(repo, job, worker, (dir) => write(dir, 'src/a.py', 'x = 2\n'));
+  const sha = run.baseSha as string;
+  const old = [{ name: 'install' as const, status: 'skipped' as const, detail: '', durationMs: 0, logPath: null, testsRun: null }];
+  openDb().prepare('INSERT INTO baselines (repo, sha, json) VALUES (?, ?, ?)').run(FULL, sha, JSON.stringify(old));
+  const got = await baseline(repo, sha);
+  assert.deepEqual(got.map((c) => [c.name, c.status]), [['install', 'skipped'], ['ci', 'pass']]);
+  // Now read, it comes from the cache.
+  assert.deepEqual(await baseline(repo, sha), got);
 });

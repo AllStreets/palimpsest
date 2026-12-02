@@ -10,6 +10,11 @@
  * whose install failed, that was stopped, or that holds a check refused or
  * out of time, is never cached, so a failure of the city's own is never
  * taken for a preexisting one.
+ *
+ * After the configured checks, the CI steps of the repo's workflows at the
+ * sha (ci.ts) run the same way. A baseline cached before CI steps were read
+ * has them run once on their own (a fresh clone and install, the CI steps
+ * only) and added to it, so its tests are not run again.
  */
 import { appendFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,6 +30,7 @@ import { proposeHarnessJob } from '../market/jobs.js';
 import type { RunLogLine } from '../market/provider.js';
 import { createRunDir, engineGit, removeRunDir } from '../market/worktree.js';
 import { CHECK_ORDER, checkCapMs, runCheck } from './checks.js';
+import { cachedCiSteps, ciCapMs, ciStepsAt, runCiStep } from './ci.js';
 
 /** The run id (and run root name) of `fullName`'s baseline at `sha`. */
 export function baselineRunId(fullName: string, sha: string): string {
@@ -63,6 +69,17 @@ export interface BaselineOptions {
 
 const inFlight = new Map<string, Promise<CheckResult[]>>();
 
+/**
+ * Whether a cached baseline still lacks its CI steps: the workflows at the
+ * sha were never read, or they hold steps and the baseline ran none of them
+ * (it was cached before CI steps were read, or a run of them was stopped).
+ */
+function needsCiSteps(repo: Repo, sha: string, cached: CheckResult[]): boolean {
+  if (!repo.checks) return false;
+  const steps = cachedCiSteps(repo.fullName, sha);
+  return steps === null || (steps.length > 0 && !cached.some((c) => c.name === 'ci'));
+}
+
 class Stopped extends Error {
   constructor() {
     super('The baseline was stopped.');
@@ -76,7 +93,8 @@ class Stopped extends Error {
  */
 export function baseline(repo: Repo, sha: string, opts: BaselineOptions = {}): Promise<CheckResult[]> {
   const cached = cachedBaseline(repo.fullName, sha);
-  if (cached) return Promise.resolve(cached);
+  // A baseline from before CI steps were read gets them once; nothing else of it runs again.
+  if (cached && !needsCiSteps(repo, sha, cached)) return Promise.resolve(cached);
   if (opts.signal?.aborted) return Promise.reject(new Stopped());
   const key = `${repo.fullName}@${sha}`;
   const running = inFlight.get(key);
@@ -88,12 +106,12 @@ export function baseline(repo: Repo, sha: string, opts: BaselineOptions = {}): P
       throw err;
     });
   }
-  const p = compute(repo, sha, opts).finally(() => inFlight.delete(key));
+  const p = compute(repo, sha, opts, cached).finally(() => inFlight.delete(key));
   inFlight.set(key, p);
   return p;
 }
 
-async function compute(repo: Repo, sha: string, opts: BaselineOptions): Promise<CheckResult[]> {
+async function compute(repo: Repo, sha: string, opts: BaselineOptions, kept: CheckResult[] | null = null): Promise<CheckResult[]> {
   const checks = repo.checks;
   if (!checks) return [];
   const signal = opts.signal ?? new AbortController().signal;
@@ -133,15 +151,15 @@ async function compute(repo: Repo, sha: string, opts: BaselineOptions): Promise<
     const ctx: RunContext = { runId, runRoot, dir, log, signal, egress };
     const install = await (opts.installDeps ?? defaultInstallDeps)(ctx, repo);
     stopped();
-    const results: CheckResult[] = [install];
-    record('check.done', { runId, baseline: true, repo: repo.fullName, sha, check: install });
+    const results: CheckResult[] = kept ? kept.filter((c) => c.name !== 'ci') : [install];
+    if (!kept) record('check.done', { runId, baseline: true, repo: repo.fullName, sha, check: install });
     // Without its dependencies no check says anything about the repo: nothing is cached.
-    if (install.status === 'fail') return results;
+    if (install.status === 'fail') return kept ?? results;
 
     egress.setStage('checks', []);
     // Each check's cap comes from the repo's newest baseline at another sha (none: 15 minutes).
     const prior = latestBaseline(repo.fullName);
-    for (const name of CHECK_ORDER) {
+    for (const name of kept ? [] : CHECK_ORDER) {
       const command = checks[name];
       if (!command) continue;
       // The test check keeps the names that passed, so a later failure of one can be told flaky (inspect.ts).
@@ -150,6 +168,17 @@ async function compute(repo: Repo, sha: string, opts: BaselineOptions): Promise<
       results.push(r);
       const { passingTests: _passing, ...shown } = r;
       record('check.done', { runId, baseline: true, repo: repo.fullName, sha, check: shown });
+    }
+    // The CI steps of the workflows at this sha. One that never answered is left out, so the head never
+    // runs it against nothing; the rest of the baseline is still cached.
+    const steps = await ciStepsAt(repo.fullName, sha, checks);
+    stopped();
+    for (const [i, step] of (steps ?? []).entries()) {
+      const was = prior?.find((c) => c.name === 'ci' && c.ciStep?.id === step.id);
+      const r = await runCiStep(ctx, step, i, ciCapMs(was), log);
+      stopped();
+      record('check.done', { runId, baseline: true, repo: repo.fullName, sha, check: r });
+      if (!r.inconclusive) results.push(r);
     }
     // A check refused by the guard or ended by its time cap never answered: kept, a later real failure
     // would read as preexisting. Such a baseline is returned for this run and computed again next time.

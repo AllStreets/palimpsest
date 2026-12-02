@@ -389,7 +389,18 @@ export interface Run {
   hisChanges?: { headRefOid: string; commits: string[] } | null;
 }
 
-export type CheckName = 'install' | 'test' | 'typecheck' | 'lint' | 'build' | 'deploy' | 'review' | 'scope' | 'design';
+export type CheckName = 'install' | 'test' | 'typecheck' | 'lint' | 'build' | 'deploy' | 'ci' | 'review' | 'scope' | 'design';
+
+/** Which CI step of the repo's workflows a `ci` check ran (engine/guild/ci.ts). */
+export interface CiStepRef {
+  /** The step's working directory and normalized command, the same at the baseline and the head. */
+  id: string;
+  tool: string;
+  /** The workflow file it came from. */
+  workflow: string;
+  /** The tool was not found where the checks run: the step says nothing about the repo. */
+  missing?: boolean;
+}
 export type CheckStatus = 'pass' | 'fail' | 'skipped' | 'preexisting';
 
 /** One reason tests skipped for, as the runner printed it: how many skipped for it, and where (a file and line, or a test's name). */
@@ -443,6 +454,10 @@ export interface CheckResult {
   flakyTests?: string[];
   /** Scope: each changed file outside the job's scope and why, as the detail says it in prose. */
   offenders?: Array<{ path: string; why: string }>;
+  /** CI: the workflow step this check ran. */
+  ciStep?: CiStepRef;
+  /** CI, a lint step that failed: the diagnostics it printed, with numbers made `#` (ci.ts diagnostics). */
+  diagnostics?: string[];
   /** Review: the reviewer's concerns, one each. */
   concerns?: string[];
   /** Review and design: the reviewer's or the judge's own notes. */

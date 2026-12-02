@@ -74,6 +74,13 @@ const MARKET_SCHEMA = `
     json TEXT NOT NULL,
     PRIMARY KEY (repo, sha)
   );
+  CREATE TABLE IF NOT EXISTS ci_steps (
+    repo TEXT NOT NULL,
+    sha TEXT NOT NULL,
+    workflows INTEGER NOT NULL,
+    json TEXT NOT NULL,
+    PRIMARY KEY (repo, sha)
+  );
   CREATE TABLE IF NOT EXISTS earned_floors (
     id TEXT PRIMARY KEY,
     tower_id TEXT NOT NULL,
