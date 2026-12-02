@@ -36,7 +36,7 @@
  */
 import { execFile } from 'node:child_process';
 import { userInfo } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { mkdirSync } from 'node:fs';
 
@@ -406,4 +406,134 @@ export async function runQuiet(runRoot: string): Promise<number[]> {
   const { reaped, left } = await settleRun(runRoot);
   if (left.length) throw new Error(`run processes still alive: ${left.join(', ')}`);
   return reaped;
+}
+
+/* ------------------------------------------------------------------ */
+/* The ended-run sweep (Dec 2, run-de751bdd0eac)                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The runners a run's suite leaves behind: node (npm, npx, a test runner),
+ * Python and pytest. The sweep looks at these alone, by the basename of the
+ * command's first word.
+ */
+const SWEPT = /^(node|npm|npx|python[\d.]*|pytest|py\.test)$/i;
+
+type Kill = (target: number, sig: 'SIGTERM' | 'SIGKILL') => boolean;
+
+function realKill(target: number, sig: 'SIGTERM' | 'SIGKILL'): boolean {
+  try {
+    process.kill(target, sig);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let killer: Kill = realKill;
+
+/** For tests: replaces the signal sender of the ended-run sweep (a negative target is a group); null restores it. */
+export function setReaperKill(k: Kill | null): void {
+  killer = k ?? realKill;
+}
+
+function exeBase(command: string): string {
+  const first = command.trimStart().split(/\s+/)[0] ?? '';
+  return first.split('/').pop() ?? first;
+}
+
+/** Working directories by pid, from one `lsof -a -d cwd -p <pids>`. */
+async function cwds(pids: number[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  if (pids.length === 0) return out;
+  const text = await run('/usr/sbin/lsof', ['-n', '-P', '-w', '-a', '-d', 'cwd', '-Fpn', '-p', pids.join(',')]);
+  let pid = 0;
+  for (const line of text.split('\n')) {
+    if (line.startsWith('p')) pid = Number(line.slice(1));
+    else if (line.startsWith('n') && pid) out.set(pid, line.slice(1));
+  }
+  return out;
+}
+
+/** The run id a working directory sits under (its first segment below the runs dir), or null. */
+function runOfCwd(cwd: string, runsRoots: string[]): string | null {
+  for (const root of runsRoots) {
+    if (!under(cwd, root) || cwd.length <= root.length + 1) continue;
+    const id = cwd.slice(root.length + 1).split('/')[0];
+    if (id) return id;
+  }
+  return null;
+}
+
+export interface EndedHit {
+  pid: number;
+  pgid: number;
+  runId: string;
+  cwd: string;
+}
+
+/**
+ * The processes to sweep in one ps snapshot: a node, npm, Python or pytest
+ * process with no controlling terminal whose working directory is under
+ * `<runsDir>/<runId>/` for a run `ended` says has ended. Never the engine,
+ * its ancestors or its descendants (its own live commands), whatever their
+ * working directory.
+ */
+async function endedHits(runsDir: string, ended: (runId: string) => boolean): Promise<{ hits: EndedHit[]; all: Proc[]; enginePgids: Set<number> }> {
+  const all = await processes();
+  const anc = ancestors(all);
+  const spare = new Set([...anc, ...engineDescendants(all)]);
+  const enginePgids = new Set(all.filter((p) => anc.has(p.pid)).map((p) => p.pgid));
+  const cands = all.filter((p) => !spare.has(p.pid) && (p.tty === '??' || p.tty === '-') && SWEPT.test(exeBase(p.command)));
+  if (cands.length === 0) return { hits: [], all, enginePgids };
+  const dirs = await cwds(cands.map((p) => p.pid));
+  const roots = [...new Set([resolve(runsDir), realish(runsDir)])];
+  const hits: EndedHit[] = [];
+  for (const p of cands) {
+    const cwd = dirs.get(p.pid);
+    if (!cwd) continue;
+    const runId = runOfCwd(cwd, roots);
+    if (runId === null || !ended(runId)) continue;
+    hits.push({ pid: p.pid, pgid: p.pgid, runId, cwd });
+  }
+  return { hits, all, enginePgids };
+}
+
+/** The groups that may be signalled whole: every member listed is a hit, and the group is not the engine's. */
+function wholeGroups(hits: EndedHit[], all: Proc[], enginePgids: Set<number>): number[] {
+  const hitPids = new Set(hits.map((h) => h.pid));
+  const out: number[] = [];
+  for (const pgid of new Set(hits.map((h) => h.pgid))) {
+    if (pgid <= 1 || pgid === process.pid || enginePgids.has(pgid)) continue;
+    if (all.filter((p) => p.pgid === pgid).every((p) => hitPids.has(p.pid))) out.push(pgid);
+  }
+  return out;
+}
+
+function signalHits(hits: EndedHit[], all: Proc[], enginePgids: Set<number>, sig: 'SIGTERM' | 'SIGKILL'): void {
+  for (const pgid of wholeGroups(hits, all, enginePgids)) killer(-pgid, sig);
+  for (const h of hits) killer(h.pid, sig);
+}
+
+/**
+ * Kills what a run that has ended left running in its run dir: a process
+ * whose working directory is under `<runsDir>/<runId>/` (at any depth: a
+ * nested test's own data home sits in the run's tmp) for a run `ended` says
+ * has ended. Unlike reapRun, this needs neither the run's environment
+ * markers (a nested test sets its own HOME and TMPDIR) nor the run's sandbox
+ * (a process the in-run reap missed, reparented to launchd once its parent
+ * died). Its group is signalled first when every member of the group is
+ * itself a hit, then the pid: TERM, a grace, then KILL to whatever a fresh
+ * snapshot still finds in an ended run's dir. Returns what it signalled.
+ */
+export async function reapEndedRunDirs(o: { runsDir: string; ended: (runId: string) => boolean; graceMs?: number }): Promise<EndedHit[]> {
+  const first = await endedHits(o.runsDir, o.ended);
+  if (first.hits.length === 0) return [];
+  signalHits(first.hits, first.all, first.enginePgids, 'SIGTERM');
+  await sleep(o.graceMs ?? TERM_GRACE_MS);
+  const again = await endedHits(o.runsDir, o.ended);
+  const wanted = new Set(first.hits.map((h) => h.pid));
+  const still = again.hits.filter((h) => wanted.has(h.pid));
+  if (still.length) signalHits(still, again.all, again.enginePgids, 'SIGKILL');
+  return first.hits;
 }

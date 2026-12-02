@@ -14,7 +14,7 @@ import { pollDependencies } from './dependencies.js';
 import { watchDeploys } from './market/deploy-watch.js';
 import { bankruptcyTick, dailyTick, DAY_MS, HOUR_MS, installTreasury } from './market/treasury.js';
 import { backfillReports, ensureDailyReport, latestReportDay } from './market/report.js';
-import { createScheduler, failInterruptedRuns, shutdownHandler } from './market/runs.js';
+import { createScheduler, failInterruptedRuns, shutdownHandler, sweepEndedRuns, SWEEP_ENDED_MS } from './market/runs.js';
 import { failInterruptedAnalyses, seedLessons } from './repos.js';
 import { pauseStrandedBuilds, registerArenas } from './school/arenas.js';
 import { ensureCampus } from './school/campus.js';
@@ -95,6 +95,8 @@ async function main(): Promise<void> {
     once();
     setInterval(once, ms).unref();
   };
+  // Dec 2 (run-de751bdd0eac): what an ended run left running in its dir, found by working directory, now and every 10 minutes.
+  every('ended-run sweep', () => void sweepEndedRuns().catch((err) => console.error('palimpsest: the ended-run sweep failed:', err)), SWEEP_ENDED_MS);
   every('bankruptcy check', bankruptcyTick, HOUR_MS);
   every('daily treasury tick', dailyTick, DAY_MS);
   // Dec 2: a percent of each window measured from his readings, again once a day (checked hourly, so a restart neither

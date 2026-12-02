@@ -101,7 +101,7 @@ import { attachRun, setInconclusive, job as storedJob, listJobs, pollJobs as def
 import type { Provider, RunLogLine, Usage, WorkInput } from './provider.js';
 import { providerFor } from './providers.js';
 import { quoteAsData } from './quote.js';
-import { reapRun, runQuiet } from './reaper.js';
+import { reapEndedRunDirs, reapRun, runQuiet } from './reaper.js';
 import { sandboxOff } from './sandbox.js';
 import { sandboxCheckBin } from './sandbox-check.js';
 import { layScar, ship as defaultShip, type ShipContext } from './ship.js';
@@ -217,6 +217,8 @@ export interface SchedulerDeps {
   quiet?: (runRoot: string) => Promise<unknown>;
   /** Kills whatever of the run is left at its end (default reapRun). */
   reap?: (runRoot: string) => Promise<number[]>;
+  /** At each run's close, kills what ended runs left in their dirs, found by working directory (default sweepEndedRuns). */
+  sweep?: () => Promise<unknown>;
   /** Why no agent run may start, or null (default: the sandbox membership helper must build). */
   preflight?: () => Promise<string | null>;
   /**
@@ -273,6 +275,7 @@ function defaults(): Config {
     pollJobs: defaultPollJobs,
     quiet: runQuiet,
     reap: reapRun,
+    sweep: () => sweepEndedRuns(),
     preflight: defaultPreflight,
     sync: syncMirror,
     bidSyncMs: BID_SYNC_MS,
@@ -973,6 +976,13 @@ async function closeRun(st: LiveRun): Promise<void> {
   st.lease.release();
   syncWatcher();
   updateKeepAwake();
+  // What the reap could not tie to the run (a nested test's child with its own HOME and TMPDIR, in its own group) is
+  // found by its working directory, under this run's dir or any other ended run's.
+  try {
+    await config.sweep();
+  } catch (err) {
+    console.warn(`palimpsest: sweeping ended runs' dirs failed: ${errText(err)}`);
+  }
 }
 
 /**
@@ -1418,6 +1428,34 @@ export async function failInterruptedRuns(opts: { reap?: (runRoot: string) => Pr
   }
   return out;
 }
+
+/**
+ * Whether a run's dir is one the ended-run sweep may clear: a run of the
+ * market that has an outcome, is not live in this engine and is not parked
+ * for a reviewer. Any other name under the runs dir (a live run, a waiting
+ * one, a baseline, a verify or arena root, a name no run has) is never swept.
+ */
+function sweepable(id: string): boolean {
+  if (live.has(id)) return false;
+  const r = run(id);
+  return !!r && r.outcome !== null && r.outcome !== undefined && r.stage !== AWAITING_REVIEWER;
+}
+
+/**
+ * Kills what a run that has ended left running in its run dir, found by
+ * working directory (reapEndedRunDirs): at each run's close, every 10
+ * minutes and at engine start. The backstop for a process every in-run reap
+ * missed (run-de751bdd0eac: a nested test's arena grade, in its own group,
+ * outlived the run, the engine restart and every reap for 10 hours).
+ */
+export async function sweepEndedRuns(o: { reap?: typeof reapEndedRunDirs } = {}): Promise<number[]> {
+  const hits = await (o.reap ?? reapEndedRunDirs)({ runsDir: paths().runs, ended: sweepable });
+  if (hits.length) console.warn(`palimpsest: killed ${hits.length} process(es) left running in ended runs' dirs: ${hits.map((h) => `${h.pid} (${h.runId})`).join(', ')}`);
+  return hits.map((h) => h.pid);
+}
+
+/** How often the engine sweeps ended runs' dirs. */
+export const SWEEP_ENDED_MS = 10 * 60_000;
 
 /** Run roots of the school's test checks are named `verify-<owner>__<repo>-<sha12>` (school/history.ts verifyRunId). */
 export const VERIFY_RUN_PREFIX = 'verify-';

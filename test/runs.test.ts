@@ -48,6 +48,7 @@ import {
   MAX_ENGINE_FAILURES,
   run as storedRun,
   sites,
+  sweepEndedRuns,
   WATCH_MS,
   type SchedulerDeps,
 } from '../engine/market/runs.js';
@@ -1395,6 +1396,27 @@ test('interrupted runs crash at startup and reopen their jobs', async () => {
   assert.equal(job(preparing.j.id)?.attempts, 0);
   assert.ok(jobMoves(preparing.j.id).includes('awarded>open'));
   assert.equal(job(waiting.j.id)?.status, 'waiting');
+});
+
+test('the ended-run sweep looks under the runs dir and counts only runs that ended and are not parked or live', async () => {
+  const row = (id: string, outcome: Run['outcome'], stage: Run['stage']) =>
+    openDb().prepare('INSERT INTO runs (id, job_id, repo, stage, json) VALUES (?, ?, ?, ?, ?)').run(id, 'job-x', FULL, stage, JSON.stringify({ id, jobId: 'job-x', repo: FULL, stage, outcome }));
+  row('run-crashed', 'crashed', 'done');
+  row('run-working', null, 'working');
+  row('run-waiting', null, 'waiting');
+  row('run-parked', null, AWAITING_REVIEWER);
+  let seen: { runsDir: string; ended: (id: string) => boolean } | null = null;
+  await sweepEndedRuns({
+    reap: async (o) => {
+      seen = o;
+      return [];
+    },
+  });
+  assert.ok(seen);
+  const s = seen as { runsDir: string; ended: (id: string) => boolean };
+  assert.equal(s.runsDir, paths().runs);
+  assert.equal(s.ended('run-crashed'), true);
+  for (const id of ['run-working', 'run-waiting', 'run-parked', 'run-unknown', 'baseline-x', 'verify-y', '..']) assert.equal(s.ended(id), false, id);
 });
 
 test('run.log events are throttled and the file holds every line', async () => {
