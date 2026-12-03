@@ -578,7 +578,8 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
         return withdrawKeys(j);
       case 'waiting': {
         const url = githubUrl(r?.prUrl);
-        if (!r?.prNumber || !url) return [];
+        // Dec 3: no way to merge a PR while the city brings it up to date with main; it is offered again once clean.
+        if (!r?.prNumber || !url || r.refresh?.state === 'updating') return [];
         const a = externalLink(el('a', 'job-pr-link'), url);
         a.setAttribute('aria-label', `${prLink(r.prNumber)}, on GitHub`);
         return [linkKey(a, 'Open PR', `${j.id}:pr`)];

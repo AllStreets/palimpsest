@@ -173,7 +173,12 @@ function homePathsOut(text: string): string {
 
 function publicRun(r: Run): RunView {
   const { dir: _dir, ...rest } = r;
-  return { ...rest, summary: r.summary ? redact(r.summary) : r.summary, endedReason: r.endedReason ? redact(r.endedReason) : r.endedReason };
+  return {
+    ...rest,
+    summary: r.summary ? redact(r.summary) : r.summary,
+    endedReason: r.endedReason ? redact(r.endedReason) : r.endedReason,
+    ...(r.refresh ? { refresh: { ...r.refresh, note: r.refresh.note ? redact(r.refresh.note) : null } } : {}),
+  };
 }
 
 /** The real path of `p` when it is a file inside the runs folder, else null. */

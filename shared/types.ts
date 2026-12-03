@@ -472,6 +472,27 @@ export interface Run {
    * paid; `headRefOid` is the head that merged.
    */
   hisChanges?: { headRefOid: string; commits: string[] } | null;
+  /**
+   * Dec 3: the PR conflicts with the default branch (another merge touched
+   * the same files), so the city is bringing it up to date (pr-update.ts), or
+   * gave up after UPDATE_MAX_FAILURES tries and it needs him. Null or absent
+   * while the PR is clean.
+   */
+  refresh?: PrRefresh | null;
+}
+
+/** Dec 3: a waiting PR the city is bringing up to date with the default branch (Run.refresh). */
+export interface PrRefresh {
+  /** `updating`: the city is on it (or will be once merges settle); `needs-you`: it gave up, so he must resolve it. */
+  state: 'updating' | 'needs-you';
+  /** When GitHub first said the PR conflicts. */
+  since: string;
+  /** Refreshes that failed since then. */
+  failures: number;
+  /** When the last refresh ended, so the next waits UPDATE_RETRY_MS. */
+  lastTriedAt: string | null;
+  /** Why the last refresh failed, in plain words; null before any failed. */
+  note: string | null;
 }
 
 export type CheckName = 'install' | 'test' | 'typecheck' | 'lint' | 'build' | 'deploy' | 'ci' | 'review' | 'scope' | 'design';
@@ -826,7 +847,8 @@ export type BriefFigures =
   | { kind: 'merged'; paid: number | null }
   /** `retry`: the job's value, posted again; null when Retry is not offered. */
   | { kind: 'failed'; attemptsLeft: number; retry: number | null }
-  | { kind: 'pr'; pr: number }
+  /** `refresh`: the PR conflicts with the default branch and the city is updating it, or gave up and it needs him (Dec 3). */
+  | { kind: 'pr'; pr: number; refresh?: 'updating' | 'needs-you' }
   | { kind: 'proposal'; cost: number }
   | { kind: 'audit'; real: number; partial: number; missing: number; stubbed: number; broken: number; claims: number; jobs: number }
   /** `resume`: the value of the jobs Resume puts back up for bids (a job halted while its PR waited spends nothing). */

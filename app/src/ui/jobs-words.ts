@@ -134,7 +134,8 @@ export function jobReadouts(j: Job, d: Detail | null, names: Names, now: number)
     }
     case 'waiting':
       if (r?.prNumber && Number.isFinite(r.prNumber)) out.push(readout(`#${r.prNumber}`, 'PR'));
-      out.push(readout('review', undefined, 'warn'));
+      // Dec 3: a PR the city is bringing up to date with main asks for no review yet; one it could not update needs him.
+      out.push(r?.refresh?.state === 'updating' ? readout('updating', undefined, 'quiet') : r?.refresh?.state === 'needs-you' ? readout('needs you', undefined, 'fail') : readout('review', undefined, 'warn'));
       if (r) out.push(...firmOut(r.firmId, names));
       break;
     case 'merged':

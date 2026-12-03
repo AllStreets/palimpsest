@@ -420,6 +420,90 @@ export async function commitAll(dir: string, message: string, jobId: string): Pr
   return (await engineGitOk(dir, ['rev-parse', 'HEAD'])).trim();
 }
 
+// ---------------------------------------------------------------- Dec 3: bringing a waiting PR up to date
+
+const IDENTITY = {
+  GIT_AUTHOR_NAME: AUTHOR.name,
+  GIT_AUTHOR_EMAIL: AUTHOR.email,
+  GIT_COMMITTER_NAME: AUTHOR.name,
+  GIT_COMMITTER_EMAIL: AUTHOR.email,
+};
+
+/** What `beginRefreshMerge` found. */
+export type RefreshMerge =
+  /** The PR's branch in the mirror is not the head the city pushed: someone else committed to it. */
+  | { kind: 'moved'; tip: string | null }
+  /** The default branch is already in the PR's head: nothing to bring in. */
+  | { kind: 'current'; mainTip: string }
+  /** The merge is under way in the clone: clean (staged, uncommitted) or with `conflicts` carrying markers. */
+  | { kind: 'merging'; mainTip: string; conflicts: string[] };
+
+/**
+ * In a fresh run dir (createRunDir), puts the run branch at the PR's head
+ * `head` (the mirror's `palimpsest/<jobId>`, which must still be exactly
+ * that sha) and starts `git merge --no-commit` of the default branch's tip
+ * into it. A merge that stops on conflicts leaves them in the tree, markers
+ * and all, for the firm to resolve.
+ */
+export async function beginRefreshMerge(dir: string, branch: string, head: string, defaultBranch: string): Promise<RefreshMerge> {
+  const tip = await engineGit(dir, ['rev-parse', '--verify', '-q', `refs/remotes/origin/${branch}^{commit}`]);
+  const prTip = tip.code === 0 ? tip.stdout.trim() : null;
+  if (prTip !== head) return { kind: 'moved', tip: prTip };
+  const mainTip = (await engineGitOk(dir, ['rev-parse', '--verify', `refs/remotes/origin/${defaultBranch}^{commit}`])).trim();
+  await engineGitOk(dir, ['checkout', '--quiet', '-B', branch, head]);
+  const inside = await engineGit(dir, ['merge-base', '--is-ancestor', mainTip, head]);
+  if (inside.code === 0) return { kind: 'current', mainTip };
+  const merge = await checkedGit(dir, ['-c', 'core.attributesFile=/dev/null', 'merge', '--quiet', '--no-ff', '--no-commit', '--no-verify', mainTip], IDENTITY);
+  if (merge.code === 0) return { kind: 'merging', mainTip, conflicts: [] };
+  const conflicts = (await engineGitOk(dir, ['diff', '--name-only', '-z', '--diff-filter=U'])).split('\0').filter(Boolean);
+  if (!conflicts.length) throw new Error(`git merge of ${defaultBranch} failed: ${(merge.stderr || merge.stdout).trim().slice(0, 300)}`);
+  return { kind: 'merging', mainTip, conflicts: conflicts.sort() };
+}
+
+/**
+ * Commits the clone's tree, whatever the firm left in it, as the merge of
+ * `mainTip` into `head`: always exactly those two parents (made with
+ * commit-tree, so nothing the firm did to HEAD, the index or the merge state
+ * counts), the job's trailer on it, and the run branch moved to it. Returns
+ * the merge commit's sha.
+ */
+export async function commitRefreshMerge(dir: string, branch: string, head: string, mainTip: string, message: string, jobId: string): Promise<string> {
+  await engineGitOk(dir, ['add', '--all']);
+  const tree = (await engineGitOk(dir, ['write-tree'])).trim();
+  const body = `${message.trim()}\n\nPalimpsest-Job: ${jobId}\n`;
+  const sha = (await engineGitOk(dir, ['commit-tree', '--no-gpg-sign', tree, '-p', head, '-p', mainTip, '-m', body], IDENTITY)).trim();
+  // The merge state goes, then HEAD names the run branch again, at the merge, with the index on its tree.
+  await engineGit(dir, ['merge', '--quit']);
+  await engineGitOk(dir, ['symbolic-ref', 'HEAD', `refs/heads/${branch}`]);
+  await engineGitOk(dir, ['update-ref', `refs/heads/${branch}`, sha]);
+  await engineGitOk(dir, ['reset', '--quiet']);
+  return sha;
+}
+
+/** The files among `files` whose text at `sha` still carries a conflict marker (`<<<<<<< ` or `>>>>>>> ` at a line's start). */
+export async function markersLeft(dir: string, sha: string, files: string[]): Promise<string[]> {
+  if (!files.length) return [];
+  const r = await engineGit(dir, ['grep', '-l', '-I', '-E', '^(<<<<<<<|>>>>>>>)( |$)', sha, '--', ...files]);
+  if (r.code === 1) return [];
+  if (r.code !== 0) throw new Error(`git grep failed: ${r.stderr.trim()}`);
+  return r.stdout.split('\n').map((l) => l.trim().replace(`${sha}:`, '')).filter(Boolean);
+}
+
+/**
+ * The files only the default branch changed (since the PR branched off it)
+ * that the merge `sha` does not carry as the default branch has them: a
+ * resolution that dropped the other side's work (a `git merge --abort`, a
+ * checkout of the old head) shows up here. Empty when both sides are kept.
+ */
+export async function mainSideDropped(dir: string, head: string, mainTip: string, sha: string): Promise<string[]> {
+  const base = (await engineGitOk(dir, ['merge-base', head, mainTip])).trim();
+  const names = async (a: string, b: string) => new Set((await engineGitOk(dir, ['diff', '--name-only', '-z', '--no-renames', a, b, '--'])).split('\0').filter(Boolean));
+  const mains = await names(base, mainTip);
+  const ours = await names(base, head);
+  const differs = await names(mainTip, sha);
+  return [...mains].filter((f) => !ours.has(f) && differs.has(f)).sort();
+}
+
 /** What removeRunDir keeps in a run root. */
 export const KEPT = ['log.jsonl', 'diff.patch', 'inspection'] as const;
 

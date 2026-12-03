@@ -51,7 +51,7 @@ import { paths } from '../home.js';
 import { query, record } from '../ledger.js';
 import { agent as storedAgent, isGraduateAgent } from '../market/firms.js';
 import { acceptProposed, hisAlone, isDependencyJob, job as storedJob, listJobs } from '../market/jobs.js';
-import { listRuns, run as storedRun, STOP_REASON } from '../market/runs.js';
+import { listRuns, liveRunIds, run as storedRun, STOP_REASON } from '../market/runs.js';
 import { ciGate, expectsChecks } from '../market/ci-gate.js';
 import { watchRevertsFor } from '../market/ship.js';
 import { getRepo, listRepos } from '../repos.js';
@@ -419,6 +419,8 @@ async function check(kind: WorkKind, repo: string, jobId: string, now: number): 
     const pr = await prState(repo, run.prNumber as number);
     if (pr.state !== 'OPEN') return no(`PR #${run.prNumber} on ${repo} is ${pr.state.toLowerCase()}.`);
     if (!run.headSha || pr.headRefOid !== run.headSha) return no(`The head of PR #${run.prNumber} on ${repo} moved: it is ${short(pr.headRefOid)}, not the inspected ${short(run.headSha)}.`);
+    // Dec 3: a PR that conflicts with the default branch is brought up to date first (pr-update.ts), or waits for him.
+    if (run.refresh || pr.mergeable === 'CONFLICTING') return no(`PR #${run.prNumber} on ${repo} is out of date with ${repoRow.defaultBranch}; the city updates it before anything merges it.`);
     // A red PR is never merged by the city (ci-gate.ts): GitHub's checks on its head first. Red, or still
     // running 30 minutes after the PR opened, holds it for him for good; still running waits for a later tick.
     const held = query({ kind: 'merge.held', runId: run.id, last: true })[0];
@@ -521,7 +523,8 @@ async function actOn(kind: WorkKind, repo: string, c: Candidate, now: number): P
   const jobId = c.job.id;
   // read once more, with no wait since mayAct: the head the merge must match
   const run = c.run ? storedRun(c.run.id) : null;
-  if (kind.startsWith('merge:') && (!run || run.prNumber === null || !run.headSha || run.stage !== 'waiting' || run.outcome !== null)) return false;
+  // A PR the city is bringing up to date with its default branch, or that needs him to (pr-update.ts), is never merged by a grant.
+  if (kind.startsWith('merge:') && (!run || run.prNumber === null || !run.headSha || run.stage !== 'waiting' || run.outcome !== null || run.refresh || liveRunIds().includes(run.id))) return false;
   inFlight.add(jobId);
   try {
     try {

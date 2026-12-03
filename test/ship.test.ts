@@ -25,7 +25,7 @@ import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
 import { run as storedRun, startRun } from '../engine/market/runs.js';
 import { createScheduler } from './quiet-scheduler.js';
-import { followupOf, pollPRs, pushFlags, pushTarget, resetShipping, revertKind, ship, shipClone, watchReverts, watchRevertsFor, PR_POLL_MS, REVERT_WATCH_MS } from '../engine/market/ship.js';
+import { followupOf, pollPRs, pushFlags, pushRefresh, pushTarget, resetShipping, revertKind, ship, shipClone, watchReverts, watchRevertsFor, PR_POLL_MS, REVERT_WATCH_MS } from '../engine/market/ship.js';
 import { replay } from '../engine/market/replay.js';
 // the school's hooks, as the engine installs them through tick.ts
 import '../engine/school/decisions.js';
@@ -1482,4 +1482,89 @@ test('a check that passes on main and fails on the change still blocks, and so d
   assert.equal(out.stage, 'waiting');
   assert.equal(kinds('pushed').length, 0);
   assert.match(String(kinds('merge.held')[0]?.data.why), /CI failed on [0-9a-f]{7} \(tests\)/);
+});
+
+// ---------------------------------------------------------------- Dec 3: keeping a waiting PR mergeable (pr-update.ts)
+
+test('the PR poll marks a PR GitHub calls CONFLICTING for the city to update, and clears it once MERGEABLE', async () => {
+  const { run: r } = await shipPr();
+  prStates.set(12, { state: 'OPEN', mergedAt: null, mergeCommit: null, closedAt: null, headRefOid: r.headSha, baseRefName: 'main', mergeable: 'CONFLICTING' });
+  const t0 = Date.now();
+  await pollPRs(t0);
+  assert.ok(ghCalls.some((a) => a[1] === 'view' && a.includes('state,mergedAt,mergeCommit,closedAt,headRefOid,baseRefName,mergeable')));
+  assert.equal(storedRun(r.id)?.refresh?.state, 'updating');
+  assert.equal(kinds('pr.unmergeable').length, 1);
+  prStates.set(12, { state: 'OPEN', mergedAt: null, mergeCommit: null, closedAt: null, headRefOid: r.headSha, baseRefName: 'main', mergeable: 'MERGEABLE' });
+  await pollPRs(t0 + PR_POLL_MS);
+  assert.equal(storedRun(r.id)?.refresh, null);
+});
+
+test('a merge into main has the other waiting PRs on the repo asked about on the next pass', async () => {
+  const first = await shipPr();
+  // A second waiting PR of the same repo.
+  const other: Run = { ...first.out, id: 'run-other', prNumber: 13, prUrl: `https://github.com/${FULL}/pull/13`, startedAt: new Date(Date.now() - 1000).toISOString() };
+  saveRun(other);
+  const t0 = Date.now();
+  await pollPRs(t0);
+  const asked = () => ghCalls.filter((a) => a[1] === 'view' && a[2] === '13').length;
+  assert.equal(asked(), 1);
+  prStates.set(12, { state: 'MERGED', mergedAt: new Date(t0).toISOString(), mergeCommit: { oid: 'a'.repeat(40) }, closedAt: null, headRefOid: first.run.headSha, baseRefName: 'main' });
+  await pollPRs(t0 + PR_POLL_MS);
+  assert.equal(storedRun(first.run.id)?.outcome, 'merged');
+  const before = asked();
+  // A second later, well inside PR_POLL_MS: the merge of #12 makes #13 due at once.
+  await pollPRs(t0 + PR_POLL_MS + 1000);
+  assert.equal(asked(), before + 1, 'asked again right after the merge');
+});
+
+/** The run dir's branch merged with main as the mirror now has it: the commit a refresh would push. */
+function mergeMainInto(dir: string, jobId: string, opts: { trailer?: boolean } = {}): { merge: string; mainTip: string } {
+  git(dir, 'fetch', '-q', mirrorDir(FULL), 'main');
+  const mainTip = git(dir, 'rev-parse', 'FETCH_HEAD');
+  git(dir, 'merge', '-q', '--no-ff', '-m', `Merge main${opts.trailer === false ? '' : `\n\nPalimpsest-Job: ${jobId}`}`, 'FETCH_HEAD');
+  return { merge: git(dir, 'rev-parse', 'HEAD'), mainTip };
+}
+
+/** The mirror fetches main as it now stands on the stand-in remote. */
+function syncStandIn(): void {
+  git(tempDir, '--git-dir', mirrorDir(FULL), 'fetch', '-q', 'origin', '+refs/heads/*:refs/heads/*');
+}
+
+test('pushRefresh pushes the merge commit to the PR branch as a fast-forward, never forced', async () => {
+  const { remote, job, run: r, dir } = await shipPr();
+  pushElsewhere(remote, 'other');
+  syncStandIn();
+  const { merge, mainTip } = mergeMainInto(dir, job.id);
+  const lines: string[] = [];
+  await pushRefresh({ ...r, headSha: merge }, getRepo(FULL) as Repo, { previousHead: r.headSha as string, mainTip, signal: ctl(), log: (l) => lines.push(l.text) });
+  assert.equal(remoteRef(remote, `refs/heads/palimpsest/${job.id}`), merge);
+  assert.notEqual(remoteRef(remote, 'refs/heads/main'), merge, 'main is never touched');
+  noForce();
+  assert.ok(lines.some((l) => l.includes(`pushed ${merge.slice(0, 7)}`)));
+});
+
+test('pushRefresh refuses a commit without the trailer, one that is not the PR head plus main, and a branch that moved', async () => {
+  const { remote, job, run: r, dir } = await shipPr();
+  pushElsewhere(remote, 'other');
+  syncStandIn();
+  const branchRef = `refs/heads/palimpsest/${job.id}`;
+  const bad = mergeMainInto(dir, job.id, { trailer: false });
+  const o = { previousHead: r.headSha as string, mainTip: bad.mainTip, signal: ctl(), log: () => {} };
+  await assert.rejects(pushRefresh({ ...r, headSha: bad.merge }, getRepo(FULL) as Repo, o), /Palimpsest-Job trailer/);
+  await assert.rejects(pushRefresh({ ...r, headSha: bad.merge }, getRepo(FULL) as Repo, { ...o, previousHead: bad.mainTip }), /not the PR head plus the default branch/);
+  assert.equal(remoteRef(remote, branchRef), r.headSha, 'nothing landed');
+
+  // Someone else pushed to the PR branch meanwhile: GitHub refuses the fast-forward, and nothing is forced.
+  git(dir, 'reset', '-q', '--hard', r.headSha as string);
+  const good = mergeMainInto(dir, job.id);
+  const w = join(tempDir, 'his-branch');
+  git(tempDir, 'clone', '-q', '-b', `palimpsest/${job.id}`, remote, w);
+  writeFileSync(join(w, 'his.txt'), 'his\n');
+  git(w, 'add', '.');
+  git(w, 'commit', '-q', '-m', 'his');
+  git(w, 'push', '-q', 'origin', `HEAD:palimpsest/${job.id}`);
+  const his = git(w, 'rev-parse', 'HEAD');
+  await assert.rejects(pushRefresh({ ...r, headSha: good.merge }, getRepo(FULL) as Repo, o), /GitHub refused it/);
+  assert.equal(remoteRef(remote, branchRef), his);
+  noForce();
 });

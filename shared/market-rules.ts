@@ -835,3 +835,13 @@ export const AUDIT_CREDITS_RANGE = { lo: 10, hi: 200 } as const;
 export function unanswered(c: Pick<CheckResult, 'status' | 'inconclusive'>): boolean {
   return c.status === 'fail' && !!c.inconclusive;
 }
+
+/** Dec 3: failed refreshes of a conflicting PR before its row says it needs him (engine/market/pr-update.ts). */
+export const UPDATE_MAX_FAILURES = 2;
+
+/** What a waiting PR's row says while the city brings it up to date with the default branch, or once it gave up (no em dashes). */
+export function prUpdateWords(state: 'updating' | 'needs-you', defaultBranch: string): string {
+  return state === 'updating'
+    ? `Out of date with ${defaultBranch}; the city is updating it.`
+    : `It conflicts with ${defaultBranch} and the city could not update it after ${UPDATE_MAX_FAILURES} tries: it needs you.`;
+}

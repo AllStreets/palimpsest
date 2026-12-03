@@ -132,7 +132,18 @@ export function itemReadouts(item: BriefItem, names: Names): Readout[] {
     case 'pr': {
       const n = f?.kind === 'pr' ? num(f.pr) : null;
       if (n) out.push({ v: `#${n}`, k: 'PR' });
-      out.push(...firmOut(item, names), item.merged ? { v: 'merged', tone: 'ok' } : { v: 'review', tone: 'warn' });
+      // Dec 3: a PR the city is bringing up to date with main asks for no review yet; one it could not update needs him.
+      const refresh = f?.kind === 'pr' ? f.refresh : undefined;
+      out.push(
+        ...firmOut(item, names),
+        item.merged
+          ? { v: 'merged', tone: 'ok' }
+          : refresh === 'updating'
+            ? { v: 'updating', tone: 'quiet' }
+            : refresh === 'needs-you'
+              ? { v: 'needs you', tone: 'fail' }
+              : { v: 'review', tone: 'warn' },
+      );
       break;
     }
     case 'fix': {

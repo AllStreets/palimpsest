@@ -79,6 +79,7 @@ import { isDependencyJob, job as storedJob, publicSummary, supersededList, trans
 import type { RunLogLine } from './provider.js';
 import { reapRun } from './reaper.js';
 import { eraFor } from './reputation.js';
+import { MAIN_MOVED_HOT_MS, mainMovedAt, noteMainMoved, noteMergeable, resetPrUpdate } from './pr-update.js';
 import { finishWaitingRun, haltRepo, listRuns, liveRunIds, run as storedRun, updateRun } from './runs.js';
 import { SYSTEM_PATH } from './sandbox.js';
 import { createShipDir, engineGit, ENGINE_GIT_FLAGS } from './worktree.js';
@@ -100,11 +101,13 @@ export const PR_STALE_POLL_MS = 5 * 60_000;
  * more than a day), the longest unasked first, at most PR_POLL_PER_PASS of them. A merge is seen within about a
  * minute while few PRs wait; sixty waiting PRs still share one pass in turn and none is starved.
  */
-export function prsToPoll<T extends { id: string; startedAt: string }>(runs: ReadonlyArray<T>, last: ReadonlyMap<string, number>, now: number): T[] {
+export function prsToPoll<T extends { id: string; startedAt: string }>(runs: ReadonlyArray<T>, last: ReadonlyMap<string, number>, now: number, hot: (r: T) => boolean = () => false): T[] {
   const asked = (r: T): number => last.get(r.id) ?? Number.NEGATIVE_INFINITY;
   const due = runs.filter((r) => {
     const since = Date.parse(r.startedAt);
-    const every = Number.isFinite(since) && now - since > PR_STALE_AFTER_MS ? PR_STALE_POLL_MS : PR_POLL_MS;
+    // A PR on a repo whose default branch just moved is asked about at the fresh pace, however long it has waited:
+    // the merge may have left it conflicting (pr-update.ts).
+    const every = Number.isFinite(since) && now - since > PR_STALE_AFTER_MS && !hot(r) ? PR_STALE_POLL_MS : PR_POLL_MS;
     return now - asked(r) >= every;
   });
   // Never asked first, then by when each was last asked; among equals the newest run first, since a fresh PR is
@@ -643,6 +646,7 @@ async function mergeOwnPR(r: Run, job: Job, repo: Repo, pr: { number: number; ur
     log(`the merge of #${pr.number} landed, but its floors or ledger rows could not be written: ${errText(err)}`);
   }
   transition(storedJob(job.id) ?? job, 'merged', floorId ? { floorId } : {}, { prUrl: pr.url, summary: r.summary ?? undefined });
+  mainMoved(repo.fullName);
   log(note);
   return { ...r, prNumber: pr.number, prUrl: pr.url, mergeSha, stage: 'done', outcome: 'merged', endedReason: null };
 }
@@ -889,6 +893,7 @@ async function tryQueuedMerge(r: Run, s: PRState, now: number): Promise<void> {
   const after = await prState(r.repo, q.pr);
   if (after.state !== 'MERGED') return;
   await merged(r, after, { style: res.style });
+  mainMoved(r.repo, now);
   record('run.note', { runId: r.id, jobId: r.jobId, repo: r.repo, note: `merged PR #${q.pr} by itself once its checks passed`, pr: q.pr, prUrl: q.prUrl, at: iso() });
 }
 
@@ -968,6 +973,7 @@ async function pushMode(
       const floor = layJobFloors(r, job, { kind: 'commits', refs: [mergeSha.slice(0, 7)], url: `https://github.com/${repo.fullName}/commit/${mergeSha}`, lines, state: 'lit', at });
       transition(storedJob(job.id) ?? job, 'merged', { floorId: floor.id }, { summary: r.summary ?? undefined });
       log(`pushed ${mergeSha.slice(0, 7)} to ${def}`);
+      mainMoved(repo.fullName);
       // A direct push went through: the default branch is not protected (any more).
       if (repo.protectedBranch) forgetProtected(repo.fullName, log);
       // The default branch holds the change now: the city's branch has done its work.
@@ -988,6 +994,42 @@ async function pushMode(
 
   // Refused twice because the default branch moved under it: the work is not thrown away, it waits as a PR.
   return new Fallback(`${def} moved twice while the city pushed`, false, true);
+}
+
+// ---------------------------------------------------------------- Dec 3: a refreshed PR (pr-update.ts)
+
+/**
+ * Pushes a refresh's merge commit to the PR's own branch
+ * (`palimpsest/<jobId>`), by sha, from a fresh ship clone. Its parents must
+ * be exactly the head the PR stands at (`previousHead`) and the default
+ * branch's tip (`mainTip`), and every commit it brings beside the default
+ * branch must carry the job's trailer. The push is a fast-forward of the
+ * PR's branch, never forced: a branch someone else moved meanwhile refuses
+ * it, and nothing lands. Nothing on a halted repo or with the stop file set.
+ */
+export async function pushRefresh(r: Run, repoIn: Repo, o: { previousHead: string; mainTip: string; signal: AbortSignal; log: (line: RunLogLine) => void }): Promise<void> {
+  const log = (text: string) => o.log({ at: iso(), kind: 'engine', text: `[refresh] ${text}` });
+  const stop = () => {
+    if (o.signal.aborted) throw new Error(o.signal.reason instanceof Error ? o.signal.reason.message : String(o.signal.reason ?? 'The refresh was stopped.'));
+    if (existsSync(paths().stop)) throw new Error('The stop file is set: nothing is pushed.');
+  };
+  stop();
+  if (!JOB_ID.test(r.jobId)) throw new Error(`Bad job id ${r.jobId}`);
+  const branch = `palimpsest/${r.jobId}`;
+  if (r.branch !== branch) throw new Error(`The run's branch ${r.branch} is not ${branch}.`);
+  const repo = getRepo(repoIn.fullName) ?? repoIn;
+  if (repo.halted) throw new Error(`The market on ${repo.fullName} is halted: nothing is pushed.`);
+  const head = r.headSha;
+  if (!head || !SHA.test(head) || !SHA.test(o.previousHead) || !SHA.test(o.mainTip)) throw new Error('The refresh has no merge commit to push.');
+  const shipDir = await shipClone(r, { fresh: true, repo });
+  const parents = (await gitOk(shipDir, ['rev-list', '--parents', '-n', '1', head])).split(' ');
+  if (parents.length !== 3 || parents[1] !== o.previousHead || parents[2] !== o.mainTip) throw new Error('The merge commit is not the PR head plus the default branch.');
+  await checkTrailers(shipDir, o.mainTip, head, r.jobId);
+  stop();
+  // The same push the dependency refresh makes (refresh.ts): the city's own branch, by sha, as a fast-forward.
+  const res = await pushCityBranch(repo, runRootOf(r), shipDir, head, branch);
+  if (!res.ok) throw new Error(res.rejected ? `GitHub refused it, so the branch moved or is protected (${plain(res.detail)})` : plain(res.detail));
+  log(`pushed ${head.slice(0, 7)} to ${branch}, on top of ${o.previousHead.slice(0, 7)}`);
 }
 
 /** Remembers that the repo's default branch is protected, so push mode goes straight to the PR and its merge. */
@@ -1057,11 +1099,22 @@ const lastWatch = new Map<string, number>();
  */
 const settledFollowups = new Set<string>();
 
+/**
+ * A merge into `repo`'s default branch was just seen (his or the city's):
+ * its other waiting PRs are asked about on the next pass, and at the fresh
+ * pace for a while, since the merge may have left them conflicting.
+ */
+function mainMoved(repo: string, now: number = Date.now()): void {
+  noteMainMoved(repo, now);
+  for (const r of listRuns({ repo })) if (r.stage === 'waiting' && r.outcome === null) lastPoll.delete(r.id);
+}
+
 /** Forgets the poll and watch pacing (tests). */
 export function resetShipping(): void {
   lastPoll.clear();
   lastWatch.clear();
   settledFollowups.clear();
+  resetPrUpdate();
 }
 
 /** Moves a job left waiting (or halted while waiting, ruling 30) to `to`. */
@@ -1154,7 +1207,7 @@ async function merged(r0: Run, s: PRState, city: { style: 'squash' | 'merge' } |
     record('run.note', { runId: r.id, jobId: r.jobId, repo: r.repo, note: `${HIS_CHANGES_NOTE}: ${his.length} commit${his.length === 1 ? '' : 's'} of his on top of ${r.headSha?.slice(0, 7)}`, pr: r.prNumber, prUrl: r.prUrl, headRefOid: s.headRefOid, commits: his, at: iso() });
   }
   lightFloors(r, r.jobId, at, his ? HIS_CHANGES_NOTE : null);
-  finishWaitingRun(r.id, 'merged', null, { mergeSha, ...(r.hisChanges ? { hisChanges: r.hisChanges } : {}) });
+  finishWaitingRun(r.id, 'merged', null, { mergeSha, ...(r.hisChanges ? { hisChanges: r.hisChanges } : {}), refresh: null });
   settleWaitingJob(r.jobId, 'merged', {}, { prUrl: r.prUrl ?? undefined, summary: r.summary ?? undefined });
   try {
     refreshHooks.merged?.(r);
@@ -1182,19 +1235,30 @@ function closed(r: Run): void {
 export async function pollPRs(now: number = Date.now()): Promise<void> {
   const live = new Set(liveRunIds());
   const waiting = listRuns().filter((r) => r.stage === 'waiting' && r.outcome === null && !!r.prNumber && !live.has(r.id));
-  for (const r of prsToPoll(waiting, lastPoll, now)) {
+  const hot = (r: Run) => {
+    const at = mainMovedAt(r.repo);
+    return at !== null && now - at < MAIN_MOVED_HOT_MS;
+  };
+  for (const r of prsToPoll(waiting, lastPoll, now, hot)) {
     lastPoll.set(r.id, now);
     if (!r.prNumber) continue;
     try {
       const s = await prState(r.repo, r.prNumber);
-      if (s.state === 'MERGED') await merged(r, s);
-      else if (s.state === 'CLOSED') closed(r);
+      if (s.state === 'MERGED') {
+        await merged(r, s);
+        mainMoved(r.repo, now);
+      } else if (s.state === 'CLOSED') closed(r);
       else {
         await tryQueuedMerge(r, s, now);
         refreshHooks.polled?.(r, s.mergeable);
         // Another merge rewrote what this PR changes (a lockfile, Dec 3): a dependency PR is refreshed onto its base.
         // Only while its head is still the one the city pushed; his own commits on it are his to sort out.
         if (s.mergeable === 'CONFLICTING' && s.headRefOid === r.headSha) refreshHooks.conflicted?.(r);
+        // Dec 3: any other city PR another merge left conflicting is marked for the city to bring up to date
+        // (pr-update.ts). GitHub works mergeability out lazily after the base moves: on a repo whose main just moved,
+        // an UNKNOWN is asked again on the next pass.
+        noteMergeable(r, s.mergeable, now);
+        if (s.mergeable === 'UNKNOWN' && hot(r)) lastPoll.delete(r.id);
       }
     } catch (err) {
       console.warn(`palimpsest: could not read ${r.repo}#${r.prNumber}: ${errText(err)}`);

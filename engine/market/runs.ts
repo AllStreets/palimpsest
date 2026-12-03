@@ -69,7 +69,7 @@ import { getSpawner, type Spawned } from '../exec.js';
 import { onRealDataHome, paths } from '../home.js';
 import { record } from '../ledger.js';
 import { cachedBaseline, latestBaseline } from '../guild/baseline.js';
-import { CHECK_MS, CHECK_ORDER, checkCapMs, detectChecks, unanswered } from '../guild/checks.js';
+import { CHECK_MS, CHECK_ORDER, checkCapMs, detectChecks, runCheck, unanswered } from '../guild/checks.js';
 import { SYNC_FAILED, syncMirror } from '../mirror.js';
 import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, lessonTexts, listRepos, updateRepoMarket } from '../repos.js';
 import { getSettings } from '../settings.js';
@@ -106,8 +106,9 @@ import { provisionPackageManagers } from './package-managers.js';
 import { sandboxOff } from './sandbox.js';
 import { managerFolders, toolchainFaultReason } from './toolchain-fault.js';
 import { sandboxCheckBin } from './sandbox-check.js';
-import { layScar, ship as defaultShip, type ShipContext } from './ship.js';
-import { commitAll, diffOf, removeRunDir, removeTree, createRunDir, sweepRunDirs } from './worktree.js';
+import { layScar, pushRefresh as defaultPushRefresh, ship as defaultShip, type ShipContext } from './ship.js';
+import { UPDATE_MAX_FAILURES, UPDATE_PRICE_SHARE, rebuildJob, refreshable, refreshesDue, refreshMessage } from './pr-update.js';
+import { beginRefreshMerge, commitAll, commitRefreshMerge, diffOf, mainSideDropped, markersLeft, removeRunDir, removeTree, createRunDir, sweepRunDirs } from './worktree.js';
 import { failInterruptedAudits, killAudit, killLiveAudits, liveAuditsNow, liveAuditRoots, resetAudits, startQueuedAudit, watchAudits } from '../audit/run.js';
 
 // ---------------------------------------------------------------- constants
@@ -193,12 +194,20 @@ export interface RunDiff {
 export type InspectFn = (run: Run, job: Job, repo: Repo, diff: RunDiff, lease: Lease, ctx?: InspectContext) => Promise<Inspection>;
 /** Task 16: shipping. Returns the run as it stands after (stage `waiting`, or ended with an outcome). */
 export type ShipFn = (run: Run, job: Job, repo: Repo, inspection: Inspection, signal: AbortSignal, ctx?: ShipContext) => Promise<Run>;
+/**
+ * Dec 3: pushes a refresh's merge commit (`run.headSha`, whose parents are
+ * `previousHead` and `mainTip`) to the PR's own branch as a fast-forward,
+ * never forced (ship.ts pushRefresh). Throws when the push does not land.
+ */
+export type RefreshPushFn = (run: Run, repo: Repo, o: { previousHead: string; mainTip: string; signal: AbortSignal; log: (line: RunLogLine) => void }) => Promise<void>;
 
 export interface SchedulerDeps {
   now?: () => number;
   installDeps: InstallDeps;
   inspect: InspectFn;
   ship: ShipFn;
+  /** Dec 3: the push of a refreshed PR's merge commit (default ship.ts pushRefresh). */
+  refreshPush?: RefreshPushFn;
   pollJobs?: (repo: Repo, deps: PollDeps) => Promise<Job[]>;
   /** Task 14: the baseline at the run's base commit, computed when missing; it stops when the run's signal aborts. */
   baseline?: (repo: Repo, sha: string, opts: { signal: AbortSignal; log: (line: RunLogLine) => void }) => Promise<unknown>;
@@ -287,6 +296,7 @@ function defaults(): Config {
     inspect: (...a) => guildInspect(...a),
     // Through a wrapper too: ship.ts imports this module (the PR poll ends waiting runs, a revert halts the repo).
     ship: (...a) => defaultShip(...a),
+    refreshPush: (...a) => defaultPushRefresh(...a),
     pollJobs: defaultPollJobs,
     quiet: runQuiet,
     reap: reapRun,
@@ -1327,6 +1337,307 @@ async function resumeLifecycle(st: LiveRun, wait: ReviewWait): Promise<Run> {
   }
 }
 
+// ---------------------------------------------------------------- Dec 3: refreshing a waiting PR (pr-update.ts)
+
+/** Why a refresh did not land, and whether it is the kind that hands the PR to him at once. */
+class RefreshFailed extends Error {
+  constructor(
+    message: string,
+    readonly needsYou = false,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Makes a waiting run live again to refresh its PR: the same run (its id,
+ * firm, agent and bid), under `lease`, with the job left `waiting` and the
+ * run's stage left `waiting` in the store, so nothing he sees moves until
+ * the refresh lands. `bid` carries the refresh's share of the price, the cap
+ * the firm's rebuild works under.
+ */
+function beginRefresh(r: Run, j: Job, bid: Bid, a: Agent, repo: Repo, lease: Lease): LiveRun {
+  const wall = wallMsFor(a, repo, null);
+  const st: LiveRun = {
+    run: r,
+    job: j,
+    bid,
+    agent: a,
+    repo,
+    lease,
+    runRoot: join(paths().runs, r.id),
+    egress: null,
+    broker: null,
+    toolStage: 'install',
+    killReason: null,
+    logWindow: { start: 0, count: 0 },
+    site: { repo: repo.fullName, runId: r.id, jobId: j.id, agentId: a.id, firmId: a.firmId, stage: 'crane', progress: 0, size: TIER_SIZE[j.tier], since: iso() },
+    summary: r.summary ?? null,
+    deadlineAt: Date.now() + wall,
+    wallMs: wall,
+    deadlineHit: false,
+    // No trip: the refresh is the city's errand on a change already made.
+    agentHome: true,
+  };
+  live.set(r.id, st);
+  emit('site.changed', { site: st.site });
+  syncWatcher();
+  updateKeepAwake();
+  return st;
+}
+
+/**
+ * A refresh, from the fresh clone to the push (pr-update.ts). The run in the
+ * store keeps its head, base and inspection until the merge commit has
+ * landed on GitHub; only then do they move (`pr.refreshed`). Any failure
+ * leaves the PR exactly as it was (`pr.refresh.failed`), counts toward
+ * UPDATE_MAX_FAILURES (a kill, the stop file or a shutdown does not), and
+ * never touches the job, its attempts, a scar or the firm's record.
+ */
+async function refreshLifecycle(st: LiveRun): Promise<Run> {
+  const log = logTo(st);
+  const orig: Run = { ...st.run };
+  const head = orig.headSha as string;
+  const pr = orig.prNumber as number;
+  const def = st.repo.defaultBranch;
+  const job = st.job;
+  const ecosystems = runEcosystems(st.repo.checks, job);
+  const refreshRecord = (kind: 'pr.update.started' | 'pr.updated' | 'pr.update.failed', data: Record<string, unknown>) =>
+    record(kind, { runId: orig.id, jobId: orig.jobId, repo: orig.repo, pr, prUrl: orig.prUrl, ...data, at: iso() });
+  let how: 'clean' | 'conflict' | 'checks' | null = null;
+  let inspectionId: string | null = null;
+  try {
+    checkpoint(st);
+    refreshRecord('pr.update.started', { headSha: head, firmId: orig.firmId, agentId: orig.agentId });
+    engineLog(st, `[palimpsest] refresh: PR #${pr} conflicts with ${def}, so the city brings it up to date`);
+    try {
+      await guarded(st, syncRepo(st.repo.fullName));
+    } catch (err) {
+      if (err instanceof Killed) throw err;
+      throw new RefreshFailed(`${SYNC_FAILED}: ${errText(err)}`);
+    }
+    // A clone left by an interrupted refresh goes first; the run's log, diff and inspection stay.
+    if (existsSync(join(st.runRoot, 'repo'))) removeRunDir(st.run.id, (t) => engineLog(st, `[palimpsest] ${t}`));
+    const { dir } = await city(st, () => createRunDir(st.repo, st.run.id, st.run.branch, { signal: st.lease.signal }));
+    st.run = { ...st.run, dir };
+    const m = await city(st, () => beginRefreshMerge(dir, st.run.branch, head, def));
+    if (m.kind === 'moved') throw new RefreshFailed(`the PR's branch has commits the city did not make (it is at ${m.tip?.slice(0, 7) ?? 'nothing'}, not ${head.slice(0, 7)}), so the city leaves it to you`, true);
+    if (m.kind === 'current') {
+      engineLog(st, `[palimpsest] refresh: ${def} is already in PR #${pr}; nothing to bring in`);
+      return finishRefresh(st, orig, { ok: true, headSha: head, baseSha: orig.baseSha, inspectionId: orig.inspectionId, how: 'current', mainTip: m.mainTip });
+    }
+    const mainTip = m.mainTip;
+    how = m.conflicts.length ? 'conflict' : 'clean';
+    engineLog(st, m.conflicts.length ? `[palimpsest] refresh: the merge of ${def} conflicts in ${m.conflicts.join(', ')}` : `[palimpsest] refresh: ${def} merges cleanly`);
+    // The clone's package managers, the proxy, the broker and the baseline at the new base, as any run has them.
+    try {
+      await guarded(st, config.provision(dir, log));
+    } catch (err) {
+      if (err instanceof Killed || st.lease.signal.aborted) throw err;
+      throw new RefreshFailed(`the engine could not provide the repo's package manager: ${errText(err)}`);
+    }
+    st.egress = await guarded(st, startEgress(st.run.id, log));
+    if (st.agent.model.startsWith('claude:')) {
+      st.broker = await guarded(st, startBroker(st.run.id, { runRoot: st.runRoot, dir, log, signal: st.lease.signal, stage: () => st.toolStage }));
+    }
+    if (config.baseline) await guarded(st, config.baseline(st.repo, mainTip, { signal: st.lease.signal, log }));
+    st.toolStage = 'install';
+    st.egress.setStage('install', hostsFor('install', ecosystems, null));
+    const ctx: RunContext = { runId: st.run.id, runRoot: st.runRoot, dir, log, signal: st.lease.signal, egress: st.egress };
+    const install = await guarded(st, config.installDeps(ctx, st.repo));
+    record('check.done', { runId: st.run.id, jobId: st.run.jobId, check: install, refresh: true });
+    checkpoint(st);
+    if (install.status === 'fail') throw new RefreshFailed(`the install failed after the merge with ${def}: ${install.detail}`);
+
+    // A clean merge is committed and checked as it stands; it goes up once the repo's checks pass on it.
+    let failed: { check: string; detail: string } | null = null;
+    if (!m.conflicts.length) {
+      const clean = await city(st, () => commitRefreshMerge(dir, st.run.branch, head, mainTip, refreshMessage(job, def, []), job.id));
+      st.toolStage = 'checks';
+      st.egress.setStage('checks', hostsFor('checks', ecosystems, null));
+      for (const name of CHECK_ORDER) {
+        const command = st.repo.checks?.[name];
+        if (!command) continue;
+        const c = await guarded(st, runCheck(ctx, name, command, log, { capMs: checkCapMs(name, latestBaseline(st.repo.fullName)) }));
+        record('check.done', { runId: st.run.id, jobId: st.run.jobId, check: c, refresh: true });
+        checkpoint(st);
+        if (c.status === 'fail') {
+          failed = { check: name, detail: c.detail };
+          break;
+        }
+      }
+      if (!failed) {
+        await pushRefreshed(st, clean, mainTip, log);
+        return finishRefresh(st, orig, { ok: true, headSha: clean, baseSha: mainTip, inspectionId: orig.inspectionId, how: 'clean', mainTip });
+      }
+      how = 'checks';
+      engineLog(st, `[palimpsest] refresh: the ${failed.check} failed after the clean merge, so the firm rebuilds against ${def}`);
+    }
+
+    // The firm that built it rebuilds against the default branch: a short pass, under the refresh's share of the price.
+    st.job = rebuildJob(job, { defaultBranch: def, pr, conflicts: m.conflicts, failed });
+    st.toolStage = 'working';
+    st.egress.setStage('working', hostsFor('working', ecosystems, st.agent.model));
+    updateSite(st, 'framing');
+    const out = await doWork(st, dir, mainTip);
+    st.job = job;
+    checkpoint(st);
+    if (out.ended !== 'finished') throw new RefreshFailed(`the firm's rebuild did not finish: ${out.reason ?? out.ended}`);
+    await city(st, () => config.quiet(st.runRoot));
+    const merged = await city(st, () => commitRefreshMerge(dir, st.run.branch, head, mainTip, refreshMessage(job, def, m.conflicts), job.id));
+    const marked = await city(st, () => markersLeft(dir, merged, m.conflicts));
+    if (marked.length) throw new RefreshFailed(`the rebuild left conflict markers in ${marked.join(', ')}`);
+    const dropped = await city(st, () => mainSideDropped(dir, head, mainTip, merged));
+    if (dropped.length) throw new RefreshFailed(`the rebuild dropped what ${def} changed in ${dropped.slice(0, 5).join(', ')}`);
+
+    // The normal inspection, of the change as it would land on the default branch now.
+    const d = await city(st, () => diffOf(dir, mainTip));
+    const patchPath = join(st.runRoot, 'refresh.patch');
+    writeFileSync(patchPath, d.patch);
+    const probe: Run = { ...st.run, headSha: merged, baseSha: mainTip };
+    st.toolStage = 'checks';
+    st.egress.setStage('checks', hostsFor('checks', ecosystems, null));
+    updateSite(st, 'inspecting');
+    const inspection = await guarded(st, config.inspect(probe, job, st.repo, { ...d, patchPath }, st.lease, { log, egress: st.egress }));
+    inspectionId = inspection.id;
+    checkpoint(st);
+    if (!inspection.passed) {
+      const why = inspection.awaitingReviewer
+        ? 'no reviewer was free to read the rebuild'
+        : inspection.inconclusive
+          ? `the inspection of the rebuild could not reach a verdict: ${inspection.inconclusive}`
+          : `the rebuild failed inspection: ${inspectionSummary(inspection)}`;
+      throw new RefreshFailed(why);
+    }
+    await pushRefreshed(st, merged, mainTip, log, probe);
+    // The PR's change is now this one: its patch is the run's.
+    try {
+      writeFileSync(join(st.runRoot, 'diff.patch'), d.patch);
+      record('run.diff', { runId: st.run.id, jobId: st.run.jobId, headSha: merged, baseSha: mainTip, files: d.files, lines: d.lines, sha256: d.sha256, patchPath: join(st.runRoot, 'diff.patch'), refresh: true });
+    } catch (err) {
+      engineLog(st, `[palimpsest] the refreshed diff could not be kept: ${errText(err)}`);
+    }
+    return finishRefresh(st, orig, { ok: true, headSha: merged, baseSha: mainTip, inspectionId: inspection.id, how: how ?? 'conflict', mainTip });
+  } catch (err) {
+    const killed = err instanceof Killed || st.lease.signal.aborted;
+    const why = killed ? reasonOf(st) : errText(err);
+    // A kill, the stop file or a shutdown is no failed refresh; a refresh past its wall deadline is.
+    return finishRefresh(st, orig, { ok: false, why, counted: !killed || st.deadlineHit, needsYou: err instanceof RefreshFailed && err.needsYou, inspectionId: inspectionId ?? orig.inspectionId, how });
+  } finally {
+    rmSync(join(st.runRoot, 'refresh.patch'), { force: true });
+    await closeRun(st);
+  }
+}
+
+/** The refresh's push, its merge commit by name, through the configured push (ship.ts pushRefresh). */
+async function pushRefreshed(st: LiveRun, sha: string, mainTip: string, log: (line: RunLogLine) => void, probe?: Run): Promise<void> {
+  checkpoint(st);
+  const previousHead = st.run.headSha as string;
+  try {
+    await guarded(st, config.refreshPush({ ...(probe ?? st.run), headSha: sha, baseSha: mainTip }, st.repo, { previousHead, mainTip, signal: st.lease.signal, log }));
+  } catch (err) {
+    if (err instanceof Killed || st.lease.signal.aborted) throw err;
+    throw new RefreshFailed(`the push of the merge did not land: ${errText(err)}`);
+  }
+}
+
+type RefreshEnd =
+  | { ok: true; headSha: string; baseSha: string | null; inspectionId: string | null; how: 'clean' | 'conflict' | 'checks' | 'current'; mainTip: string }
+  | { ok: false; why: string; counted: boolean; needsYou: boolean; inspectionId: string | null; how: 'clean' | 'conflict' | 'checks' | null };
+
+/** Writes how a refresh ended onto the waiting run, and its ledger row; the run stays `waiting` either way. */
+function finishRefresh(st: LiveRun, orig: Run, end: RefreshEnd): Run {
+  const stored = run(orig.id) ?? orig;
+  const now = iso();
+  const base: Run = { ...stored, progress: st.run.progress, dir: null, stage: 'waiting', outcome: null };
+  let next: Run;
+  if (end.ok) {
+    next = { ...base, headSha: end.headSha, baseSha: end.baseSha, inspectionId: end.inspectionId, refresh: null };
+    saveRun(next);
+    record('pr.updated', {
+      runId: orig.id, jobId: orig.jobId, repo: orig.repo, pr: orig.prNumber, prUrl: orig.prUrl,
+      how: end.how, headSha: end.headSha, previousHead: orig.headSha, baseSha: end.baseSha, mainTip: end.mainTip, inspectionId: end.inspectionId, at: now,
+    });
+    engineLog(st, end.how === 'current' ? '[palimpsest] refresh: the PR was already up to date' : `[palimpsest] refresh: pushed ${end.headSha.slice(0, 7)} to ${orig.branch}; PR #${orig.prNumber} is up to date`);
+  } else {
+    const was = stored.refresh ?? { state: 'updating' as const, since: now, failures: 0, lastTriedAt: null, note: null };
+    const failures = was.failures + (end.counted ? 1 : 0);
+    const needsYou = end.needsYou || failures >= UPDATE_MAX_FAILURES;
+    const note = end.why.replace(/\s*[—–]\s*/g, ', ').replace(/-{2,}/g, '-').replace(/\s+/g, ' ').trim().slice(0, 400);
+    next = { ...base, headSha: orig.headSha, baseSha: orig.baseSha, inspectionId: orig.inspectionId, refresh: { ...was, state: needsYou ? 'needs-you' : was.state, failures, lastTriedAt: now, note } };
+    saveRun(next);
+    record('pr.update.failed', {
+      runId: orig.id, jobId: orig.jobId, repo: orig.repo, pr: orig.prNumber, prUrl: orig.prUrl,
+      why: note, how: end.how, counted: end.counted, failures, needsYou, headSha: orig.headSha, baseSha: orig.baseSha, inspectionId: orig.inspectionId, refreshInspectionId: end.inspectionId, at: now,
+    });
+    engineLog(st, `[palimpsest] refresh did not land (${failures} of ${UPDATE_MAX_FAILURES}): ${note}${needsYou ? '; it needs him now' : ''}`);
+  }
+  st.run = next;
+  updateSite(st, 'teardown');
+  emit('run.refreshed', { runId: orig.id, ok: end.ok });
+  return next;
+}
+
+/** Starts a refresh of a waiting run under `lease` (taken by the caller). Tracked, like every run. */
+function startRefresh(r: Run, j: Job, bid: Bid, a: Agent, repo: Repo, lease: Lease): Promise<Run> {
+  const st = beginRefresh(r, j, { ...bid, price: Math.round(bid.price * UPDATE_PRICE_SHARE * 100) / 100 }, a, repo, lease);
+  return track(refreshLifecycle(st));
+}
+
+/**
+ * Starts a refresh (the attempt is the city's, never the firm's) of a
+ * waiting run when its job, bid and agent are still on record. Exported for
+ * tests; the scheduler calls it through `startRefreshes`.
+ */
+export async function refreshNow(runId: string, o: { lease?: Lease } = {}): Promise<Run | null> {
+  const r = run(runId);
+  const j = r ? storedJob(r.jobId) : null;
+  const repo = r ? getRepo(r.repo) : null;
+  const bid = r ? bidById(r.bidId) : null;
+  const a = r ? storedAgent(r.agentId) : null;
+  if (!r || !j || !repo || !bid || !a || r.stage !== 'waiting' || r.outcome !== null || !r.prNumber || !r.headSha || live.has(r.id) || repoBusy(r.repo) || j.status !== 'waiting' || !refreshable(j)) {
+    o.lease?.release();
+    return null;
+  }
+  let lease = o.lease;
+  if (!lease) {
+    const got = await acquire(a.model, 'work', Math.round(bid.price * UPDATE_PRICE_SHARE * 100) / 100, { now: config.now() });
+    if (!got.ok) return null;
+    lease = got.lease;
+  }
+  return startRefresh(r, j, bid, a, repo, lease);
+}
+
+/**
+ * Starts a refresh run per eligible repo with no live run: the waiting PR
+ * there that has waited longest on one (pr-update.ts refreshesDue).
+ */
+async function startRefreshes(now: number, eligible: Set<string>): Promise<void> {
+  const due = refreshesDue(now, new Set(live.keys())).filter((r) => eligible.has(r.repo) && !repoBusy(r.repo));
+  if (!due.length) return;
+  const problem = await config.preflight();
+  if (problem) return;
+  const busy = new Set<string>();
+  for (const r of due) {
+    if (busy.has(r.repo) || repoBusy(r.repo)) continue;
+    const j = storedJob(r.jobId);
+    const bid = bidById(r.bidId);
+    const a = storedAgent(r.agentId);
+    const repo = getRepo(r.repo);
+    if (!j || !bid || !a || !repo || j.status !== 'waiting' || !refreshable(j) || !r.headSha) continue;
+    const got = await acquire(a.model, 'work', Math.round(bid.price * UPDATE_PRICE_SHARE * 100) / 100, { now });
+    if (!got.ok) continue;
+    // Nothing may have moved while the lease was taken.
+    const cur = run(r.id);
+    if (!cur || cur.stage !== 'waiting' || cur.outcome !== null || live.has(r.id) || repoBusy(r.repo) || cur.refresh?.state !== 'updating') {
+      got.lease.release();
+      continue;
+    }
+    busy.add(r.repo);
+    startRefresh(cur, j, bid, a, repo, got.lease).catch((err) => console.error(`palimpsest: the refresh of run ${r.id} failed: ${errText(err)}`));
+  }
+}
+
 /**
  * Starts the run for an awarded bid under `lease` (a `work` lease for the
  * agent's model; one is acquired when none is given) and resolves with the
@@ -1824,6 +2135,9 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     // While the engine drains for a restart (engine/drain.ts) no new run or audit starts: awarded jobs wait in
     // the queue, and everything already under way (runs, parked reviews, PR polls, deploy watches) goes on.
     const drained = draining(now);
+    // Dec 3: a waiting PR that conflicts with its default branch is brought up to date before a new run takes the
+    // repo's slot, so it stands mergeable again as soon as it can (pr-update.ts).
+    if (!drained) await startRefreshes(now, eligible);
     if (!drained) await startRuns(now, eligible);
     // The README audits (Phase 3) start outside the market-on filter, so an on-demand audit on a market-off repo runs.
     if (!drained) track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));

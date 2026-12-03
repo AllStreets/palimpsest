@@ -635,6 +635,33 @@ export function refreshWords(row: LedgerRow): string | null {
   return `The city refreshed ${pr.charAt(0).toLowerCase()}${pr.slice(1)}: another merge had changed its lockfile, so it merged ${base} in and regenerated ${what}${tools.length ? ` with ${tools.join(' and ')}` : ''}. Its checks passed again before it was pushed.`;
 }
 
+/**
+ * A city PR another merge left conflicting (Dec 3, engine/market/pr-update.ts), in words: seen, the update begun,
+ * landed (and how), or not, and why. Untrusted text is cut and cleaned; no dashes.
+ */
+export function prUpdateSentence(row: LedgerRow): string {
+  const d = (row.data ?? {}) as Record<string, unknown>;
+  const pr = typeof d.pr === 'number' && d.pr > 0 ? `pull request #${d.pr}` : 'the pull request';
+  switch (row.kind) {
+    case 'pr.unmergeable':
+      return d.cleared === true ? `GitHub calls ${pr} mergeable again.` : `Another merge left ${pr} conflicting with main; the city brings it up to date.`;
+    case 'pr.update.started':
+      return `The city began bringing ${pr} up to date with main.`;
+    case 'pr.updated':
+      return d.how === 'conflict'
+        ? `The firm that built ${pr} rebuilt it against main, it passed inspection, and the city pushed the merge.`
+        : d.how === 'checks'
+          ? `Main merged into ${pr} cleanly but a check failed; the firm fixed it, it passed inspection, and the city pushed the merge.`
+          : d.how === 'current'
+            ? `${pr.charAt(0).toUpperCase()}${pr.slice(1)} already had main in it.`
+            : `Main merged into ${pr} cleanly and its checks passed; the city pushed the merge.`;
+    default: {
+      const why = cleanText(d.why, 300).replace(/\.$/, '');
+      return `The city could not bring ${pr} up to date${why ? `: ${why}` : ''}.${d.needsYou === true ? ' It needs you.' : ''}`;
+    }
+  }
+}
+
 function sentence(row: LedgerRow, names: Names): string {
   const d = (row.data ?? {}) as Record<string, any>;
   const t = (v: unknown, max = 200) => cleanText(v, max);
@@ -704,6 +731,11 @@ function sentence(row: LedgerRow, names: Names): string {
     case 'pr.refreshed':
     case 'pr.conflicted':
       return refreshWords(row) ?? 'The pull request was refreshed.';
+    case 'pr.unmergeable':
+    case 'pr.update.started':
+    case 'pr.updated':
+    case 'pr.update.failed':
+      return prUpdateSentence(row);
     case 'pushed':
       return 'Pushed to the default branch.';
     case 'merge.detected':

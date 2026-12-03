@@ -623,6 +623,21 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
     case 'merge.held':
       // The city's wait on a PR's checks: read from the ledger itself, no table holds it.
       return s;
+    case 'pr.unmergeable':
+    case 'pr.update.started':
+      // A conflict seen and a refresh begun: the run's `refresh` state is not a field the ledger replays.
+      return s;
+    case 'pr.updated':
+    case 'pr.update.failed': {
+      // Dec 3: the head the waiting PR stands at after a refresh (the merge commit pushed, or the head it kept), and
+      // the inspection it stands on: a refresh's own inspection is recorded before the city knows whether it ships.
+      const r = s.runs[str(d.runId) ?? ''];
+      if (!r) return s;
+      if (str(d.headSha)) r.headSha = str(d.headSha);
+      if (str(d.baseSha)) r.baseSha = str(d.baseSha);
+      if (d.inspectionId === null || str(d.inspectionId)) r.inspectionId = str(d.inspectionId) ?? null;
+      return s;
+    }
     case 'net.trained': {
       // nets.ts records the version whole as `version`, beside `skewed` and `trainId`.
       const v = obj(d.version) as NetVersion | null;

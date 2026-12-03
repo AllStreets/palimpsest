@@ -62,6 +62,14 @@ test('with few PRs waiting a merge registers within about a minute', () => {
   }
 });
 
+test('a PR waiting more than a day is asked about at the fresh pace while its repo is hot (main just moved)', () => {
+  const t0 = Date.parse('2026-12-01T12:00:00Z');
+  const [old] = runsOf(1, () => t0 - PR_STALE_AFTER_MS - HOUR);
+  const last = new Map([[old.id, t0 - PR_POLL_MS]]);
+  assert.deepEqual(prsToPoll([old], last, t0), [], 'cold: it waits its five minutes');
+  assert.deepEqual(prsToPoll([old], last, t0, () => true), [old], 'hot: asked at the fresh pace');
+});
+
 test('a PR waiting more than a day is asked about every five minutes at most', () => {
   const t0 = Date.parse('2026-12-01T12:00:00Z');
   const calls = simulate(runsOf(1, () => t0 - PR_STALE_AFTER_MS - HOUR), t0, HOUR);

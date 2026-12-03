@@ -33,6 +33,7 @@ import { listFirms } from './market/firms.js';
 import { acceptProposed, dismissProposed, job as storedJob, listJobs, plain, redact, repost, setTier, supersededList } from './market/jobs.js';
 import { listMilestones, weekTour } from './market/milestones.js';
 import { claimOf, latestReport, num, reportData, type ReportData } from './market/report.js';
+import { prUpdateWords } from './market/pr-update.js';
 import { listRuns, resumeRepo } from './market/runs.js';
 import { refreshing, refreshState } from './market/refresh.js';
 import { getRepo, listRepos } from './repos.js';
@@ -418,16 +419,22 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
   const prs = runs.filter((r: Run) => r.stage === 'waiting' && r.outcome === null && r.prNumber);
   for (const r of prs.sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
     const j = storedJob(r.jobId);
+    // Dec 3: a PR another merge left conflicting says so, and offers no way to merge it until the city has brought it
+    // up to date (pr-update.ts); once the city gives up, it says plainly that it needs him.
+    const refresh = r.refresh?.state ?? null;
+    const def = getRepo(r.repo)?.defaultBranch ?? 'main';
     drafts.push({
       id: `pr:${r.id}`,
       kind: 'pr',
       repo: r.repo,
       title: j?.title ?? r.jobId,
-      text: prWaitingText(r, `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)}`, closes(j)),
+      text: refresh
+        ? `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)}. ${prUpdateWords(refresh, def)}`
+        : prWaitingText(r, `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)}`, closes(j)),
       at: r.startedAt,
       refs: { jobId: r.jobId, runId: r.id, firmId: r.firmId, ...(r.prUrl ? { prUrl: redact(r.prUrl) } : {}), ...(r.inspectionId ? { inspectionId: r.inspectionId } : {}) },
-      actions: ['open-pr', 'diff', 'why'],
-      figures: { kind: 'pr', pr: r.prNumber! },
+      actions: refresh === 'updating' ? ['diff', 'why'] : ['open-pr', 'diff', 'why'],
+      figures: { kind: 'pr', pr: r.prNumber!, ...(refresh ? { refresh } : {}) },
     });
   }
   // A city PR he merged on GitHub: once the engine has seen the merge (merge.detected, pollPRs) the run is no longer

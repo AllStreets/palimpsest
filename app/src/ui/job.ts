@@ -1,4 +1,4 @@
-import { legalMove, MAX_ATTEMPTS, TIER_VALUE } from '../../../shared/market-rules';
+import { legalMove, MAX_ATTEMPTS, prUpdateWords, TIER_VALUE } from '../../../shared/market-rules';
 import type { AuditView, Bid, FirmView, Job, JobDetail, LedgerRow, RunView, Tier } from '../../../shared/types';
 import { api, ApiError, type EngineEvent } from '../api';
 import { placeHref } from '../router';
@@ -85,6 +85,8 @@ function standing(j: Job, run: RunView | null, names: Names, nextBids: JobDetail
     case 'shipping':
       return 'Passed inspection; the city is opening its pull request.';
     case 'waiting':
+      // Dec 3: a PR another merge left conflicting, which the city brings up to date or hands to him.
+      if (run?.refresh) return `Passed inspection. ${prUpdateWords(run.refresh.state, 'main')}`;
       return 'Passed inspection and waiting on you: merge or close its pull request on GitHub.';
     case 'merged':
       return `Merged${j.closedAt ? ` ${ago(Date.parse(j.closedAt))}` : ''}${by ? `, built by ${by}` : ''}.`;

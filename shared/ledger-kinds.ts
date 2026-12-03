@@ -98,6 +98,11 @@ export const LEDGER_KINDS = [
   // Dec 2: the city merges its own PR only once GitHub's checks on it pass; it waits for them, or holds the PR for him.
   'merge.queued',
   'merge.held',
+  // Dec 3: a waiting PR that conflicts with the default branch, and the city's refresh of it (pr-update.ts).
+  'pr.unmergeable',
+  'pr.update.started',
+  'pr.updated',
+  'pr.update.failed',
   // Dec 3: the breeding spec's Stage 3: a base downloaded at its pinned revision, and a genome's life in the family tree.
   'base.downloaded',
   'genome.bred',
