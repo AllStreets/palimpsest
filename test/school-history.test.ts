@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, mock, test } from 'node:test';
 
 import { openDb } from '../engine/db.js';
 import { realRunner, realSpawner, setRunner, setSpawner, type Runner } from '../engine/exec.js';
@@ -18,6 +18,7 @@ import { mirrorDir } from '../engine/mirror.js';
 import { getRepo } from '../engine/repos.js';
 import { resetGateCache } from '../engine/school/gate.js';
 import { CHECK_BUDGET_MS, setTestCheck, verifiedChanges, verifiedCounts, type VerifiedChange } from '../engine/school/history.js';
+import { buildLoraData } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import type { Inspection, Repo } from '../shared/types.js';
@@ -281,6 +282,32 @@ test('checks run normally under CHECK_BUDGET_MS', async () => {
   assert.ok(checked.length > 1, 'several checks ran');
   assert.ok(checked.includes(w.c40));
   assert.ok(checked.includes(w.failed));
+});
+
+test("the LoRA data build's checks share one clock and one CHECK_BUDGET_MS across every repo (Dec 3)", async () => {
+  // Dec 3: a hung suite (coranto's, killed at its 15-minute cap each time) took the build's first repos for
+  // hours, and every repo after them began its own budget, and read the gate, at the build's start again:
+  // the LoRA waited behind the checks all night. Each check here takes 1.6 hours of the build's clock.
+  const w = world();
+  const twin = 'acme/twin';
+  openDb().prepare('INSERT OR REPLACE INTO repos (full_name, json) VALUES (?, ?)').run(twin, JSON.stringify({ ...getRepo(FULL)!, fullName: twin, slot: 1 }));
+  gitAt(tempDir, ago(0), 'clone', '-q', '--bare', w.remote, mirrorDir(twin));
+  const step = Math.round(CHECK_BUDGET_MS * 0.55);
+  let spent = 0;
+  const realNow = Date.now.bind(Date);
+  mock.method(Date, 'now', () => realNow() + spent);
+  setTestCheck(async (repo, sha) => {
+    checked.push(`${repo.fullName}:${sha}`);
+    spent += step;
+    return { passed: true, detail: 'passed' };
+  });
+  try {
+    await buildLoraData(NOW, { check: true });
+  } finally {
+    mock.restoreAll();
+  }
+  assert.equal(checked.length, 2, `two checks fit the one budget, not two per repo: ${checked.join(', ')}`);
+  assert.ok(checked.every((c) => c.startsWith(`${FULL}:`)), 'the second repo starts past the budget');
 });
 
 test('with no test check declared, a surviving commit is verified without one', async () => {

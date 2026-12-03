@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, mock, test } from 'node:test';
 
 import { realSpawner, setSpawner, type SpawnDone, type Spawned, type SpawnLine, type SpawnOpts, type Spawner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
@@ -254,6 +254,34 @@ test('refused under 100 examples with the count', async () => {
 
   examples = 0;
   assert.equal((await trainLora(NIGHT)).reason, '0 of 100 verified changes');
+});
+
+test('the train reads the gate at the time the data build ended, not when the pass began (Dec 3)', async () => {
+  // Dec 3: the build's test checks can take hours; a train begun on the pass's start time read the window as open after it closed.
+  baseReady();
+  const HOURS = 5 * 60 * 60 * 1000;
+  const asked: number[] = [];
+  setGate(async (kind, now) => {
+    asked.push(now);
+    return now - NIGHT >= HOURS ? { ...ok(), kind, ok: false, reason: 'outside the training window', inWindow: false } : { ...ok(), kind };
+  });
+  let spent = 0;
+  const realNow = Date.now.bind(Date);
+  mock.method(Date, 'now', () => realNow() + spent);
+  setLoraDataBuilder(async (now, o) => {
+    spent += HOURS;
+    return fakeData(now, o);
+  });
+  let r: Awaited<ReturnType<typeof trainLora>>;
+  try {
+    r = await trainLora(NIGHT);
+  } finally {
+    mock.restoreAll();
+  }
+  assert.equal(r.status, 'waiting', 'the window closed while the data was built');
+  assert.equal(r.reason, 'outside the training window');
+  assert.equal(spawned.length, 0, 'nothing is spawned outside the window');
+  assert.ok(asked.at(-1)! - NIGHT >= HOURS, `the last gate read is after the build: ${asked.map((t) => t - NIGHT).join(', ')}`);
 });
 
 test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer profile and HF_HUB_OFFLINE', async () => {

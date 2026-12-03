@@ -625,11 +625,15 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   const failed: Record<string, string> = {};
   const examples: LoraExample[] = [];
   const sealed = sealedRefs();
+  // One clock for the whole build (Dec 3): every repo's checks read the gate at the time it is, and share one
+  // CHECK_BUDGET_MS. A clock begun again per repo let a hung suite's checks hold the LoRA behind them all night.
+  const began = Date.now();
+  const clock = (): number => now + (Date.now() - began);
   for (const repo of listRepos()) {
     if (!repo.connected) continue;
     let changes: VerifiedChange[];
     try {
-      changes = await verifiedChanges(repo, now, { check: o.check === true, signal: o.signal });
+      changes = await verifiedChanges(repo, now, { check: o.check === true, signal: o.signal, clock });
     } catch (err) {
       failed[repo.fullName] = (err as Error).message ?? String(err);
       continue;
@@ -899,6 +903,9 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
   if (!baseReady()) return answer('refused', 'The base model is not downloaded');
   if (training) return answer('waiting', 'a LoRA is already training');
   training = true;
+  // The data build can take hours (its test checks): what follows it reads the gate at the time it is (Dec 3).
+  const began = Date.now();
+  const at = (): number => now + (Date.now() - began);
   try {
     let run = loraRuns().filter((r) => r.status !== 'failed').at(-1) ?? null;
     if (run?.status === 'trained') return answer('trained', null, run);
@@ -967,6 +974,7 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     }
     const from = Math.min(run.saved, run.iters);
     const iters = run.iters - from;
+    const startAt = at();
     const resumed = from > 0;
     const before = { status: run.status, reason: run.reason, resumes: [...run.resumes], optimizerReset: run.optimizerReset };
     const resume = { at: new Date(now).toISOString(), from, iters, optimizerReset: true as const };
@@ -1015,7 +1023,7 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
       command: { id: 1, cmd: 'lora_train', args: loraArgs({ dir, iters, resume: resumed }), start: from, of: run.iters },
       gb: LORA.gb,
       onLine,
-      now,
+      now: startAt,
       resumeFrom: from,
       extra: { lora: { id: run.id, from, iters, optimizerReset: resumed } },
     });
