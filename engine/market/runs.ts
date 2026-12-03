@@ -97,7 +97,7 @@ import { sendHome } from './trips.js';
 import { inspect as guildInspect, inspectionSummary, recordWaitedOut, waitedOutDetail, type InspectContext } from '../guild/inspect.js';
 import { reviewOrder } from '../guild/review.js';
 import { installDeps as defaultInstallDeps, type InstallDeps, type RunContext } from './install.js';
-import { attachRun, setInconclusive, job as storedJob, listJobs, pollJobs as defaultPollJobs, transition, type PollDeps } from './jobs.js';
+import { attachRun, HARNESS_TITLE, setInconclusive, job as storedJob, listJobs, pollJobs as defaultPollJobs, transition, type PollDeps } from './jobs.js';
 import type { Provider, RunLogLine, Usage, WorkInput } from './provider.js';
 import { providerFor } from './providers.js';
 import { quoteAsData } from './quote.js';
@@ -913,6 +913,11 @@ function resizeWall(st: LiveRun): void {
   st.wallMs = wall;
 }
 
+/** True when `j` is the job that adds the repo's test and build commands: the city's harness, or his own under its title. */
+function addsChecks(j: Job): boolean {
+  return j.source === 'harness' || j.title.trim() === HARNESS_TITLE;
+}
+
 /** The whole life of one run, from preparing to its end or to waiting on its PR. */
 async function lifecycle(st: LiveRun): Promise<Run> {
   const log = logTo(st);
@@ -940,7 +945,9 @@ async function lifecycle(st: LiveRun): Promise<Run> {
       if (checksKnown(st.repo.checks)) engineLog(st, '[palimpsest] the repo\'s checks were not known; they were read from its files');
     }
     // Never a run blind: with nothing to install or check, the job goes back on the board and the repo halts with the reason.
-    if (!checksKnown(st.repo.checks)) {
+    // The harness job is the exception, since adding the commands is its work: on ember (Dec 3), a static site with no
+    // package.json, the harness run halted the repo, and with it his own harness job posted by hand under the same title.
+    if (!checksKnown(st.repo.checks) && !addsChecks(st.job)) {
       haltRepo(st.repo.fullName, CHECKS_UNKNOWN, iso(), { exceptRun: st.run.id });
       return end(st, 'crashed', `${CHECKS_UNKNOWN}.`, { job: 'reopen' });
     }

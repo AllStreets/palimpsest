@@ -25,7 +25,7 @@ import { resolvedBids } from '../engine/market/reputation.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
 import { bidList, openBidding, tierRecord } from '../engine/market/bids.js';
 import { AUTH_FAILED } from '../engine/market/claude-auth.js';
-import { job, postManualJob, postProposal, settleJobEffects, transition } from '../engine/market/jobs.js';
+import { HARNESS_TITLE, job, postManualJob, postProposal, settleJobEffects, transition } from '../engine/market/jobs.js';
 import type { RunContext } from '../engine/market/install.js';
 import type { WorkInput } from '../engine/market/provider.js';
 import { resetProviders, setProvider } from '../engine/market/providers.js';
@@ -246,8 +246,8 @@ function postJob(full = FULL, title = 'Fix the header'): Job {
 }
 
 /** A job awarded to `a` at `price` with `plan`, as the award would leave it. */
-function awarded(full: string, a: Agent, o: { plan?: string; price?: number } = {}): { job: Job; bid: Bid } {
-  const posted = postJob(full, `Job for ${a.id} on ${full}`);
+function awarded(full: string, a: Agent, o: { plan?: string; price?: number; title?: string } = {}): { job: Job; bid: Bid } {
+  const posted = postJob(full, o.title ?? `Job for ${a.id} on ${full}`);
   const open = openBidding(posted, NOW);
   const round = open.bidsCloseAt as string;
   const bid: Bid = {
@@ -1233,6 +1233,27 @@ test('a run on a repo where no build or test command can be found does not start
   await s.idle();
   assert.equal(job(j.id)?.status, 'open');
   assert.equal(runsOf(j.id).length, 1);
+});
+
+test('the harness job on a repo with no command at all runs, since adding them is its work, and the repo is not halted', async () => {
+  // ember (Dec 3): a static site with no package.json; the run that was to add its test and build halted the repo, and that halted the job too.
+  makeRepo(FULL, { checks: null });
+  const { job: j } = awarded(FULL, addAgent('c1', 'alpha', 'claude:sonnet'), { title: HARNESS_TITLE });
+  let worked = 0;
+  useScript({
+    work: async (i) => {
+      worked++;
+      return fakeDefaults.work(i);
+    },
+  });
+  const s = createScheduler(deps({ installDeps: async () => skipped }).deps);
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(j.id);
+  assert.equal(worked, 1, 'the agent worked');
+  assert.notEqual(r.endedReason, `${CHECKS_UNKNOWN}.`);
+  assert.equal(getRepo(FULL)!.halted, null);
+  assert.notEqual(job(j.id)?.status, 'halted');
 });
 
 test('the real inspection is the default: a third failed inspection halts the repo, and its run still ends failed with a scar', async () => {
