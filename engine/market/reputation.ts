@@ -21,11 +21,22 @@
 import { agentOverclaimOf, eraForScore, ERA_ORDER, NEW_AGENT_OVERCLAIM, overclaimOf, poolOfModel, reputationScore, type WorkPool } from '../../shared/market-rules.js';
 import type { Agent, Bid, Era, FloorSize, Reputation, ReputationPoint, Tier } from '../../shared/types.js';
 import { openDb } from '../db.js';
-import { query, type LedgerEntry, type LedgerKind } from '../ledger.js';
+import { query, refsOf, type LedgerEntry, type LedgerKind } from '../ledger.js';
 import { isGraduateAgent, listAgents } from './firms.js';
 
-/** The kinds reputation reads; it asks the ledger's kind index for these alone. */
-export const REPUTATION_KINDS: readonly LedgerKind[] = ['job.awarded', 'merge.detected', 'floor.scarred', 'inspection.done', 'run.ended', 'merge.reverted', 'deploy.failed'];
+/** The kinds reputation reads; it asks the ledger's kind index for these alone. `run.note` carries the repairs (RECORD_PARDONS). */
+export const REPUTATION_KINDS: readonly LedgerKind[] = ['job.awarded', 'merge.detected', 'floor.scarred', 'inspection.done', 'run.ended', 'merge.reverted', 'deploy.failed', 'run.note'];
+
+/**
+ * The repairs (a `run.note`'s `repair`) that took a failed run back from its
+ * firm: a reviewer with no tools, a lone local refusal before the second
+ * opinion, and the engine's own failures (pnpm that could not start in the
+ * sandbox, an expired Claude sign-in). Such a run is no outcome for the firm
+ * or its agent, here as in the record guard (bids.ts tierRecord): the repair
+ * leaves the ledger's run.ended as it was written, so the calibration must
+ * read the note (Dec 3: two such runs were half of Tamsin Hale's record).
+ */
+export const RECORD_PARDONS = ['toolless-review', 'local-refusal', 'toolchain', 'signin'] as const;
 
 /** The part of the ledger reputation reads, oldest first. */
 export function reputationLog(): LedgerEntry[] {
@@ -97,6 +108,14 @@ function outcome(e: LedgerEntry): { jobId: string; passed: boolean; size: FloorS
 
 /** Every resolved award in the ledger, oldest first. */
 export function resolvedBids(log: LedgerEntry[] = reputationLog()): Resolved[] {
+  // The runs a repair took back from their firm (RECORD_PARDONS): whenever the note landed, the run never counted.
+  const pardoned = new Set<string>();
+  for (const e of log) {
+    if (e.kind !== 'run.note') continue;
+    const d = (e.data ?? {}) as Data;
+    const runId = str(d.runId);
+    if (runId && (RECORD_PARDONS as readonly string[]).includes(str(d.repair) ?? '')) pardoned.add(runId);
+  }
   const holding = new Map<string, { bid: Bid; tier: Tier | null }>();
   const resolved: Resolved[] = [];
   const merges = new Map<string, Resolved>();
@@ -122,6 +141,8 @@ export function resolvedBids(log: LedgerEntry[] = reputationLog()): Resolved[] {
     }
     const o = outcome(e);
     if (!o) continue;
+    const runId = refsOf(e.kind, (e.data ?? {}) as object).runId;
+    if (runId && pardoned.has(runId)) continue;
     const held = holding.get(o.jobId);
     if (!held) continue;
     holding.delete(o.jobId);

@@ -101,7 +101,7 @@ import { job as storedJob, transition } from './jobs.js';
 import { EXCHANGE, siteOf, startTrip, whereIs } from './trips.js';
 import type { Usage } from './provider.js';
 import { providerFor } from './providers.js';
-import { agentCalibration, reputation, reputationLog, resolvedBids, startingPool, type StartingPool } from './reputation.js';
+import { agentCalibration, RECORD_PARDONS, reputation, reputationLog, resolvedBids, startingPool, type StartingPool } from './reputation.js';
 
 export const MIN_PRICE = 1;
 export const MIN_CONFIDENCE = 0.05;
@@ -960,8 +960,8 @@ export interface Counteroffer {
   excluded?: { reason: 'record'; runs: number; merges: number; rate: number; prior?: RecordPrior };
 }
 
-/** The repairs (their `run.note` `repair`) that took a failed run back from its firm: it no longer counts against the agent's record. */
-export const PARDONS = ['toolless-review', 'local-refusal'] as const;
+/** The repairs (their `run.note` `repair`) that took a failed run back from its firm: it no longer counts against the agent's record (reputation.ts RECORD_PARDONS, which the calibration reads too). */
+export const PARDONS = RECORD_PARDONS;
 
 /**
  * The agent's own finished runs on a tier and how many of them merged, for
@@ -970,7 +970,8 @@ export const PARDONS = ['toolless-review', 'local-refusal'] as const;
  * engine's own failures are not counted (Dec 2): a run that crashed or was
  * killed, or one whose job the engine settled as its fault (`engineFault`).
  * Nor is a run a repair took back from the firm (PARDONS: a reviewer with no
- * tools, or a lone local refusal before the second opinion).
+ * tools, a lone local refusal before the second opinion, or the engine's own
+ * failure, which the repair also marks on the run).
  */
 export function tierRecord(agentId: string, tier: Tier): { runs: number; merges: number } {
   return tierRecordOf([agentId], tier, null);

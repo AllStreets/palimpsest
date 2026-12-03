@@ -105,6 +105,37 @@ test('a job resolves once: a merge after a failed attempt counts for the firm th
   assert.equal(reputation('meridian').passRate.large, 1);
 });
 
+test('a run a repair took back from its firm is no outcome: the calibration and the firm’s record honour it as the record guard does', () => {
+  // Dec 3: two pnpm runs on ONEXUS-Agents ended `failed` with no change; tools/repair-toolchain-runs.ts later ended them as
+  // the engine's with a `run.note`, but the ledger's run.ended still says failed, and the calibration read it.
+  record('job.awarded', { jobId: 'job-t1', chosen: bid('job-t1', 'kiln', 'oskar-kiln', 0.85), considered: [], satOut: [], why: '' });
+  record('run.ended', { runId: 'run-t1', jobId: 'job-t1', outcome: 'failed', run: { id: 'run-t1', jobId: 'job-t1', outcome: 'failed' } });
+  // A lone local refusal, pardoned (tools/repair-local-refusals.ts): its failure came through the inspection and the scar.
+  record('job.awarded', { jobId: 'job-t2', chosen: bid('job-t2', 'kiln', 'oskar-kiln', 0.85), considered: [], satOut: [], why: '' });
+  record('inspection.done', { inspection: { jobId: 'job-t2', runId: 'run-t2', passed: false } });
+  record('floor.scarred', { jobId: 'job-t2', runId: 'run-t2', size: 'small' });
+  record('run.ended', { runId: 'run-t2', jobId: 'job-t2', outcome: 'failed', run: { id: 'run-t2', jobId: 'job-t2', outcome: 'failed' } });
+  // A real failure, with an unrelated note on its run: it stands.
+  record('job.awarded', { jobId: 'job-t3', chosen: bid('job-t3', 'kiln', 'oskar-kiln', 0.85), considered: [], satOut: [], why: '' });
+  record('run.ended', { runId: 'run-t3', jobId: 'job-t3', outcome: 'failed', run: { id: 'run-t3', jobId: 'job-t3', outcome: 'failed' } });
+  record('run.note', { runId: 'run-t3', jobId: 'job-t3', note: 'main moved since the checks ran; the PR waits for you' });
+  assert.equal(agentCalibration('oskar-kiln').samples, 3, 'before the repairs, all three count against him');
+
+  record('run.note', { runId: 'run-t1', jobId: 'job-t1', firmId: 'kiln', note: 'repaired', repair: 'toolchain', was: { outcome: 'failed' } });
+  record('run.note', { runId: 'run-t2', jobId: 'job-t2', firmId: 'kiln', note: 'repaired', repair: 'local-refusal' });
+  const c = agentCalibration('oskar-kiln');
+  assert.equal(c.samples, 1, 'only the real failure is his');
+  assert.equal(reputation('kiln').samples, 1);
+  assert.equal(reputation('kiln').passRateAll, 0);
+
+  // The job is still open to an outcome: the next award on it resolves as usual.
+  record('job.awarded', { jobId: 'job-t1', chosen: bid('job-t1', 'meridian', 'hal-meridian', 0.8), considered: [], satOut: [], why: '' });
+  record('merge.detected', { jobId: 'job-t1', runId: 'run-t4', size: 'small' });
+  assert.equal(reputation('meridian').samples, 1);
+  assert.equal(reputation('meridian').passRateAll, 1);
+  assert.equal(agentCalibration('oskar-kiln').samples, 1);
+});
+
 test('calibration is each agent’s own: a new agent is not charged its firm’s record', () => {
   // Wren and Juno boast and fail, eight times between them.
   for (let i = 0; i < 8; i++) {
