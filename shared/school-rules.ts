@@ -70,8 +70,11 @@ export const GATE = { pollMs: 30_000, minFreeGB: 20, trainNowHours: 3, killGrace
  * the live data). `batch` went from 2 to 1 with it, so the worst batch's logits (sequence times a 152k
  * vocabulary) stay about where batch 2 at 4,096 had them; the peak is not yet measured on his Mac. A run that
  * fails on the same data `LORA_FAIL_CAP` times (lora.ts) is not tried again until the data changes.
+ * Since Dec 3 (the breeding spec's 1.7) a LoRA takes min(`iters`, `epochs` x its training examples) steps, the
+ * validation loss is read on the weights of each save (every `saveEvery` steps), on at most `valBatches`
+ * batches, and the adapter served and raced is the checkpoint with the lowest validation loss.
  */
-export const LORA = { min: 100, iters: 600, saveEvery: 50, layers: 16, batch: 1, lr: 1e-5, maxSeq: 8192, maxFileBytes: 24_000, gb: 4.3 } as const;
+export const LORA = { min: 100, iters: 600, epochs: 3, saveEvery: 50, valBatches: 25, layers: 16, batch: 1, lr: 1e-5, maxSeq: 8192, maxFileBytes: 24_000, gb: 4.3 } as const;
 /** Arenas (rulings 20 and 21). */
 export const ARENA = { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24 } as const;
 /** The repo the engine imports as a library: never asked about, granted or acted on (ruling 1). */

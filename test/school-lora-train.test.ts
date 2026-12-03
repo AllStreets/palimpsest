@@ -199,7 +199,8 @@ beforeEach(() => {
   for (const k of KEYS) process.env[k] = 'secret-value';
   spawned = [];
   built = [];
-  examples = LORA.min;
+  // 225 training examples: three passes over them is over LORA.iters, so a run takes the cap's 600 steps
+  examples = 250;
   skips = {};
   stages = [];
   egressClosed = 0;
@@ -287,6 +288,8 @@ test('the train reads the gate at the time the data build ended, not when the pa
 test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer profile and HF_HUB_OFFLINE', async () => {
   delete process.env.PALIMPSEST_SANDBOX;
   baseReady();
+  // 90 training examples: three passes over them are 270 steps, under the cap of 600 (Dec 3)
+  examples = LORA.min;
   const p = trainLora(NIGHT);
   await flush();
   assert.equal(spawned.length, 1);
@@ -305,7 +308,9 @@ test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer p
   const c = command(f);
   assert.equal(c.cmd, 'lora_train');
   assert.equal(c.start, 0);
-  assert.equal(c.of, 600);
+  assert.equal(c.of, 270);
+  assert.equal(run.iters, 270);
+  assert.equal(run.trainExamples, 90);
   assert.deepEqual(c.args, [
     '--model', loraBaseDir(),
     '--train',
@@ -313,12 +318,15 @@ test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer p
     '--fine-tune-type', 'lora',
     '--num-layers', '16',
     '--batch-size', '1',
-    '--iters', '600',
+    '--iters', '270',
     '--learning-rate', '1e-5',
     '--max-seq-length', '8192',
     '--mask-prompt',
     '--grad-checkpoint',
     '--save-every', '50',
+    // the validation loss of each save's weights, on at most 25 batches (Dec 3)
+    '--steps-per-eval', '50',
+    '--val-batches', '25',
     // the loss of every step, so a step that goes NaN stops the train at once (Dec 3)
     '--steps-per-report', '1',
     '--adapter-path', dir,
@@ -336,11 +344,14 @@ test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer p
   for (const k of [...KEYS, 'HTTPS_PROXY', 'HF_HUB_DISABLE_XET']) assert.equal(f.opts.env?.[k], undefined, k);
 
   writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16));
-  finish(f, 600, 600);
+  finish(f, 270, 270);
   const r = await p;
   assert.equal(r.status, 'trained');
   assert.equal(r.train?.kind, 'lora');
-  assert.equal(r.lora?.saved, 600);
+  assert.equal(r.lora?.saved, 270);
+  // no validation loss was read (a trainer from before Dec 3): the last checkpoint is served, and says so
+  assert.deepEqual(r.lora?.adapter, { step: 270, valLoss: null, chosen: 'last' });
+  assert.equal(r.lora?.best, null);
   assert.deepEqual(trainedAdapter(), { id: run.id, path: dir, file: join(dir, 'adapters.safetensors') });
   // a trained adapter is not trained again
   const again = await trainLora(NIGHT + 60_000);
@@ -599,6 +610,123 @@ test('a checkpoint that is not finite stops the train and fails it as diverged, 
   assert.notEqual(loraRuns().at(-1)?.id, run.id);
   finish(spawned[1], 600, 600, { ok: false });
   await next;
+});
+
+/** What school.py writes at a save: the checkpoint on disk, then the validation loss read on it (when one was), then its saved line. */
+async function save(f: Fake, dir: string, step: number, weights: Buffer, val: number | string | null): Promise<void> {
+  writeFileSync(join(dir, 'adapters.safetensors'), weights);
+  if (val !== null) f.push(JSON.stringify({ id: 1, val_loss: val, iteration: step }));
+  f.push(JSON.stringify({ id: 1, saved: step }));
+  // the engine reads the checkpoint as its line comes, before the next save rewrites it
+  await flush();
+}
+
+test('a LoRA takes min(600, 3 x its training examples) steps (Dec 3)', async () => {
+  baseReady();
+  examples = 150; // 135 training examples: 405 steps
+  const p = trainLora(NIGHT);
+  await flush();
+  const c = command(spawned[0]);
+  assert.equal(flag(c.args, '--iters'), '405');
+  assert.equal(c.of, 405);
+  assert.equal(loraRuns()[0].iters, 405);
+  assert.equal(loraRuns()[0].trainExamples, 135);
+  finish(spawned[0], 405, 405);
+  assert.equal((await p).status, 'trained');
+});
+
+test('a LoRA on 225 training examples takes the cap, 600 steps, not 675 (Dec 3)', async () => {
+  baseReady();
+  const p = trainLora(NIGHT);
+  await flush();
+  assert.equal(flag(command(spawned[0]).args, '--iters'), '600');
+  assert.equal(loraRuns()[0].trainExamples, 225);
+  finish(spawned[0], 600, 600);
+  assert.equal((await p).status, 'trained');
+});
+
+test('the adapter served and raced is the checkpoint with the lowest validation loss, labelled by its step; the last is kept beside it (Dec 3)', async () => {
+  baseReady();
+  examples = LORA.min; // 270 steps
+  const p = trainLora(NIGHT);
+  await flush();
+  const f = spawned[0];
+  const run = loraRuns()[0];
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  // mlx-lm's speed and memory ride on the loss lines (the spec's 1.8)
+  f.push(JSON.stringify({ id: 1, loss: 1.9, iteration: 10, tokens_per_second: 480.5, trained_tokens: 9000, peak_memory: 21.3 }));
+  await save(f, dir, 50, safetensors(16, 1), 2.0);
+  await save(f, dir, 100, safetensors(16, 2), 1.5);
+  // a lower loss on a torn checkpoint is never the best: its weights are not whole
+  await save(f, dir, 150, safetensors(16, 3).subarray(0, 100), 0.5);
+  // (weights that are not finite stop the train as diverged: that is the diverged tests' case)
+  await save(f, dir, 200, safetensors(16, 4), 1.6);
+  await save(f, dir, 250, safetensors(16, 5), 1.8);
+  f.push(JSON.stringify({ id: 1, loss: 1.2, iteration: 260, tokens_per_second: 500, trained_tokens: 20000, peak_memory: 21.1 }));
+  await flush();
+  assert.deepEqual(loraRuns()[0].best, { step: 100, valLoss: 1.5 }, 'the best so far is recorded as it is found');
+  assert.deepEqual(readFileSync(join(paths().school, 'ctl', 'lora', `${run.id}.best.safetensors`)), safetensors(16, 2), 'and copied where the trainer cannot write');
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, 6));
+  f.push(JSON.stringify({ id: 1, val_loss: 1.9, iteration: 270 }));
+  finish(f, 270, 270);
+  const r = await p;
+  assert.equal(r.status, 'trained');
+  const after = loraRuns()[0];
+  assert.deepEqual(after.checkpoints, [
+    { step: 50, valLoss: 2.0 },
+    { step: 100, valLoss: 1.5 },
+    { step: 150, valLoss: 0.5 },
+    { step: 200, valLoss: 1.6 },
+    { step: 250, valLoss: 1.8 },
+    { step: 270, valLoss: 1.9 },
+  ]);
+  assert.deepEqual(after.adapter, { step: 100, valLoss: 1.5, chosen: 'best' });
+  const served = trainedAdapter();
+  assert.equal(served?.id, run.id);
+  assert.deepEqual(readFileSync(served!.file), safetensors(16, 2), 'what is served and raced is the step-100 checkpoint');
+  assert.deepEqual(readFileSync(join(dir, 'adapters.last.safetensors')), safetensors(16, 6), 'the last checkpoint is kept beside it');
+  assert.deepEqual(after.perf, [{ train: r.train!.id, tokensPerSecond: 500, trainedTokens: 20000, peakMemoryGB: 21.3 }]);
+});
+
+test('the best checkpoint and the step cap hold across the 06:00 pause and the next night\'s resume (Dec 3)', async () => {
+  baseReady();
+  examples = LORA.min; // 270 steps
+  const first = trainLora(NIGHT);
+  await flush();
+  const run = loraRuns()[0];
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  const f = spawned[0];
+  await save(f, dir, 50, safetensors(16, 1), 1.4);
+  await save(f, dir, 100, safetensors(16, 2), 1.6);
+  f.push(JSON.stringify({ id: 1, step: 120, of: 270 }));
+  await flush();
+  await pauseAll('outside the training window');
+  // the save SIGTERM forces reads no validation loss: the 10 seconds before SIGKILL are not enough
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, 7));
+  finish(f, 120, 120, { stopped: true });
+  const paused = await first;
+  assert.equal(paused.status, 'paused');
+  assert.deepEqual(paused.lora?.best, { step: 50, valLoss: 1.4 });
+  assert.deepEqual(paused.lora?.checkpoints?.at(-1), { step: 120, valLoss: null });
+
+  // more verified changes by the next night change nothing: the run keeps its data and its cap
+  examples = 400;
+  const second = trainLora(NIGHT + 86_400_000);
+  await flush();
+  assert.equal(built.length, 1);
+  const c = command(spawned[1]);
+  assert.equal(c.start, 120);
+  assert.equal(c.of, 270);
+  assert.equal(flag(c.args, '--iters'), '150');
+  await save(spawned[1], dir, 170, safetensors(16, 3), 1.8);
+  await save(spawned[1], dir, 220, safetensors(16, 4), 1.5);
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, 5));
+  spawned[1].push(JSON.stringify({ id: 1, val_loss: 1.7, iteration: 270 }));
+  finish(spawned[1], 270, 270);
+  const done = await second;
+  assert.equal(done.status, 'trained');
+  assert.deepEqual(done.lora?.adapter, { step: 50, valLoss: 1.4, chosen: 'best' }, 'last night\'s step 50 is still the best');
+  assert.deepEqual(readFileSync(trainedAdapter()!.file), safetensors(16, 1));
 });
 
 test('the download env has HF_HUB_DISABLE_XET=1 and an empty HF_TOKEN and its proxy allows only the Hugging Face hosts', async () => {

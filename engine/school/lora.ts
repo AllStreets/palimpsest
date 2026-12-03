@@ -781,6 +781,23 @@ export function adapterFinite(path: string): boolean {
 function goodCopy(id: string): string {
   return join(runsDir(), `${id}.good.safetensors`);
 }
+
+/** The engine's copy of a LoRA's checkpoint with the lowest validation loss (Dec 3), beside its good copy. */
+function bestCopy(id: string): string {
+  return join(runsDir(), `${id}.best.safetensors`);
+}
+
+/** Where a trained LoRA's last checkpoint is kept once the best one is put in `adapters.safetensors` to be served. */
+const LAST_FILE = 'adapters.last.safetensors';
+
+/** Copies `from` to `to` through a temporary file, so `to` is never half written; false when the copy is not whole. */
+function copyWhole(from: string, to: string): boolean {
+  const tmp = `${to}.tmp`;
+  copyFileSync(from, tmp);
+  if (!adapterIntact(tmp)) return false;
+  renameSync(tmp, to);
+  return true;
+}
 const LORA_ID = /^lora-[0-9a-f]{8}$/;
 
 /**
@@ -795,8 +812,28 @@ export interface LoraRun {
   /** `trained` only once every step is saved and the trainer answered ok: only then may it be evaluated. */
   status: 'training' | 'paused' | 'trained' | 'failed';
   reason: string | null;
-  /** The steps a whole run takes (`LORA.iters`). */
+  /** The steps a whole run takes: min(`LORA.iters`, `LORA.epochs` x `trainExamples`) since Dec 3, fixed when the run starts. */
   iters: number;
+  /** The examples in its train.jsonl (Dec 3); absent on a record from before. */
+  trainExamples?: number;
+  /**
+   * Every checkpoint saved, oldest first, with the validation loss read on
+   * its weights (Dec 3): null when none was read (the save a pause forces,
+   * or a trainer from before). A step saved again after a torn resume is
+   * listed once, as it was last saved.
+   */
+  checkpoints?: Array<{ step: number; valLoss: number | string | null }>;
+  /** The whole, finite checkpoint with the lowest finite validation loss so far, kept as the engine's copy (`bestCopy`); null before one. */
+  best?: { step: number; valLoss: number } | null;
+  /**
+   * What `adapters.safetensors` holds once the LoRA is trained, which is what
+   * is served and raced: the best checkpoint, or the last (`chosen: 'last'`)
+   * when no validation loss was read. A last checkpoint that is not the best
+   * is kept beside it as `adapters.last.safetensors`.
+   */
+  adapter?: { step: number; valLoss: number | null; chosen: 'best' | 'last' } | null;
+  /** Each train's speed and peak memory as mlx-lm reported them (the spec's 1.8), one entry a train that reported any. */
+  perf?: Array<{ train: string; tokensPerSecond: number | null; trainedTokens: number | null; peakMemoryGB: number | null }>;
   /** The last step written to `adapters.safetensors`, from the trainer's `{"saved": step}` lines. */
   saved: number;
   examples: number;
@@ -905,12 +942,45 @@ export function loraArgs(o: { dir: string; iters: number; resume: boolean }): st
     '--mask-prompt',
     '--grad-checkpoint',
     '--save-every', String(LORA.saveEvery),
+    // school.py reads the validation loss on the weights each save writes, on at most LORA.valBatches batches (Dec 3)
+    '--steps-per-eval', String(LORA.saveEvery),
+    '--val-batches', String(LORA.valBatches),
     // the loss of every step: school.py stops on the first that is not finite (Dec 3)
     '--steps-per-report', '1',
     '--adapter-path', o.dir,
   ];
   if (o.resume) args.push('--resume-adapter-file', join(o.dir, ADAPTER_FILE));
   return args;
+}
+
+/**
+ * Puts a just-trained LoRA's best checkpoint (Dec 3) in `adapters.safetensors`,
+ * which is what `trainedAdapter` offers to be served and raced, and keeps the
+ * last checkpoint beside it as `adapters.last.safetensors`. With no best (no
+ * validation loss was read) or a best copy that is not whole and finite, the
+ * last stays, labelled `chosen: 'last'`. Either way `run.adapter` says which step it is.
+ */
+function serveBest(run: LoraRun, dir: string): void {
+  const file = join(dir, ADAPTER_FILE);
+  const valAt = (step: number): number | null => {
+    const v = (run.checkpoints ?? []).find((c) => c.step === step)?.valLoss;
+    return typeof v === 'number' ? v : null;
+  };
+  const best = run.best ?? null;
+  if (best && adapterFinite(bestCopy(run.id))) {
+    try {
+      if (best.step !== run.saved) {
+        copyFileSync(file, join(dir, LAST_FILE));
+        if (!copyWhole(bestCopy(run.id), file)) throw new Error('the copy of the best checkpoint is not whole');
+      }
+      run.adapter = { step: best.step, valLoss: best.valLoss, chosen: 'best' };
+      return;
+    } catch (err) {
+      console.error(`palimpsest: ${run.id}'s best checkpoint (step ${best.step}) could not be put in place; its last is served:`, err);
+      if (existsSync(join(dir, LAST_FILE)) && !adapterIntact(file)) copyFileSync(join(dir, LAST_FILE), file);
+    }
+  }
+  run.adapter = { step: run.saved, valLoss: valAt(run.saved), chosen: 'last' };
 }
 
 /** LoRA runs that may fail on the same data before the tick stops trying it (Dec 2): a late failure must not take every night. */
@@ -986,12 +1056,15 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
         }
         return answer('refused', why);
       }
+      // three passes over the training examples, at most LORA.iters steps (Dec 3): fixed now, so every resume keeps it
+      const trainExamples = readFileSync(data.path, 'utf8').split('\n').filter((l) => l.trim()).length;
       run = {
         id: `lora-${randomUUID().slice(0, 8)}`,
         base: getSettings().school.baseModel,
         status: 'training',
         reason: null,
-        iters: LORA.iters,
+        iters: Math.max(1, Math.min(LORA.iters, LORA.epochs * trainExamples)),
+        trainExamples,
         saved: 0,
         examples: n,
         createdAt: new Date(now).toISOString(),
@@ -1005,6 +1078,9 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
         sealedArenas,
         evaluations: [],
         dataHash,
+        checkpoints: [],
+        best: null,
+        perf: [],
       };
       const dir = adapterDir(run.id);
       mkdirSync(join(dir, 'data'), { recursive: true });
@@ -1016,6 +1092,10 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     // Records from before the last-good copy existed
     run.good ??= 0;
     run.torn ??= [];
+    // and from before the validation loss was read at each save (Dec 3)
+    run.checkpoints ??= [];
+    run.best ??= null;
+    run.perf ??= [];
     // A checkpoint is resumed from only when it is whole and finite. A torn one goes back to the engine's last
     // good copy and its step, the difference counted as lost; with no good copy it starts again from 0.
     if (run.saved > 0 && !adapterFinite(join(dir, ADAPTER_FILE))) {
@@ -1051,6 +1131,9 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
       const t = liveTrains().find((x) => x.kind === 'lora' && x.status === 'running');
       if (t) stopTrain(t.id, `diverged: ${why}`);
     };
+    // the last validation loss read, waiting for its checkpoint's saved line; and this train's speed and memory
+    let lastVal: { step: number; loss: number | string } | null = null;
+    let perf: { tokensPerSecond: number | null; trainedTokens: number | null; peakMemoryGB: number | null } | null = null;
     const onLine = (line: SpawnLine) => {
       if (line.stream !== 'stdout' || !line.line.startsWith('{')) return;
       let d: Record<string, unknown>;
@@ -1065,9 +1148,25 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
       if (loss && iteration !== null) {
         if (loss.finite) current.lastLoss = { step: iteration, loss: loss.loss };
         else diverge(iteration, loss.loss, `the training loss was ${loss.loss} at step ${iteration}`);
+        // the train's speed and memory so far, as mlx-lm reports them (the spec's 1.8)
+        const num = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null);
+        const tps = num(d.tokens_per_second);
+        const toks = num(d.trained_tokens);
+        const peak = num(d.peak_memory);
+        if (tps !== null || toks !== null || peak !== null) {
+          perf = {
+            tokensPerSecond: tps ?? perf?.tokensPerSecond ?? null,
+            trainedTokens: toks ?? perf?.trainedTokens ?? null,
+            peakMemoryGB: peak === null ? (perf?.peakMemoryGB ?? null) : Math.max(peak, perf?.peakMemoryGB ?? peak),
+          };
+        }
       }
       const valLoss = lossOf(d.val_loss);
-      if (valLoss && !valLoss.finite && iteration !== null) diverge(iteration, valLoss.loss, `the validation loss was ${valLoss.loss} at step ${iteration}`);
+      if (valLoss && iteration !== null) {
+        // school.py reads it on a save's weights just before that save's line: the two are paired there
+        lastVal = { step: iteration, loss: valLoss.loss };
+        if (!valLoss.finite) diverge(iteration, valLoss.loss, `the validation loss was ${valLoss.loss} at step ${iteration}`);
+      }
       const said = d.diverged as { iteration?: unknown; loss?: unknown } | undefined;
       if (said && typeof said === 'object' && typeof said.iteration === 'number') {
         const l = lossOf(said.loss);
@@ -1080,13 +1179,18 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
         const finite = adapterFinite(file);
         // a torn one is a pause's doing (the resume handles it); a whole one that is not finite is a divergence
         if (!finite && adapterIntact(file)) diverge(d.saved, null, `the checkpoint at step ${d.saved} is not finite`);
+        // the validation loss read on this checkpoint's weights, when one came just before it
+        const val = lastVal && lastVal.step === d.saved ? lastVal.loss : null;
+        lastVal = null;
+        const step = current.saved;
+        current.checkpoints = [...(current.checkpoints ?? []).filter((c) => c.step !== step), { step, valLoss: val }];
         if (!diverged && finite) {
           try {
             mkdirSync(runsDir(), { recursive: true });
-            copyFileSync(file, `${goodCopy(current.id)}.tmp`);
-            if (adapterIntact(`${goodCopy(current.id)}.tmp`)) {
-              renameSync(`${goodCopy(current.id)}.tmp`, goodCopy(current.id));
-              current.good = current.saved;
+            if (copyWhole(file, goodCopy(current.id))) current.good = step;
+            // a whole, finite checkpoint with a finite validation loss under the best so far becomes the best (Dec 3)
+            if (typeof val === 'number' && (!current.best || val < current.best.valLoss) && copyWhole(file, bestCopy(current.id))) {
+              current.best = { step, valLoss: val };
             }
           } catch (err) {
             console.error('palimpsest: the LoRA checkpoint could not be copied:', err);
@@ -1115,6 +1219,8 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     }
     run.trains.push(state.id);
     run.endedAt = state.endedAt;
+    const seen = perf as { tokensPerSecond: number | null; trainedTokens: number | null; peakMemoryGB: number | null } | null;
+    if (seen) (run.perf ??= []).push({ train: state.id, ...seen });
     const got = reply as { ok: boolean; error?: string } | null;
     const div = diverged as { step: number; loss: string | null; why: string } | null;
     if (div) {
@@ -1128,6 +1234,7 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
       run.pauses.push({ at: state.endedAt ?? new Date().toISOString(), train: state.id, reason: state.reason, done: state.steps?.done ?? run.saved, saved: run.saved, lost: state.steps?.lost ?? 0 });
     } else if (state.status === 'done' && got?.ok === true && run.saved >= run.iters) {
       run.status = 'trained';
+      serveBest(run, dir);
     } else {
       run.status = 'failed';
       run.reason = got?.ok === false ? `the trainer answered: ${got.error ?? 'an error'}` : state.reason ?? `the trainer stopped at step ${run.saved} of ${run.iters} without finishing`;
