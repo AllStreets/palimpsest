@@ -15,7 +15,7 @@ import { paths } from '../engine/home.js';
 import { installDeps, needsReinstall, type RunContext } from '../engine/market/install.js';
 import { cachePathOf, setTarballFetch } from '../engine/market/tarballs.js';
 import type { RunLogLine } from '../engine/market/provider.js';
-import { repoMarketDefaults } from '../shared/market-rules.js';
+import { checksEcosystems, installEcosystems, repoMarketDefaults } from '../shared/market-rules.js';
 import type { Repo, RepoChecks } from '../shared/types.js';
 
 let tempDir: string;
@@ -110,6 +110,29 @@ test('install runs with the install stage and the repo\'s ecosystems', async () 
   assert.equal(spawned[0].opts.maxMs, 10 * 60_000);
   const started = lines.find((l) => l.text === '$ npm ci && cargo fetch');
   assert.equal((started?.data as { stage?: string } | undefined)?.stage, 'install');
+});
+
+test('an install he set by hand opens the registries its own command names, though no ecosystem was detected (vc-analyst-dashboard, Dec 3)', async () => {
+  const stages: Array<{ stage: string; hosts: string[] }> = [];
+  const r = await installDeps(context(stages, []), repo(checks({ install: 'npm ci --prefix backend && npm ci --prefix frontend', ecosystems: [] })));
+  assert.equal(r.status, 'pass');
+  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org'] }]);
+});
+
+test('the ecosystems an install command names, and the checks read with them', () => {
+  assert.deepEqual(installEcosystems('npm ci --prefix backend && npm ci --prefix frontend'), ['npm']);
+  assert.deepEqual(installEcosystems("python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'"), ['python']);
+  assert.deepEqual(installEcosystems('uv pip install -r requirements.txt'), ['python']);
+  assert.deepEqual(installEcosystems('pnpm install --frozen-lockfile && cargo fetch'), ['npm', 'rust']);
+  assert.deepEqual(installEcosystems('yarn install --immutable'), ['npm']);
+  assert.deepEqual(installEcosystems('cd api && go mod download'), ['go']);
+  assert.deepEqual(installEcosystems('make deps'), []);
+  assert.deepEqual(installEcosystems(null), []);
+  // An npm script name or a path is not npm itself.
+  assert.deepEqual(installEcosystems('./scripts/npmish-setup.sh'), []);
+  assert.deepEqual(checksEcosystems(checks({ install: 'npm ci --prefix web', ecosystems: ['python'] })), ['python', 'npm']);
+  assert.deepEqual(checksEcosystems(checks({ install: 'npm ci', ecosystems: ['npm'] })), ['npm']);
+  assert.deepEqual(checksEcosystems(null), []);
 });
 
 test('nothing to install is skipped', async () => {

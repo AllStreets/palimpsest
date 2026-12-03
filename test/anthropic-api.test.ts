@@ -548,8 +548,14 @@ describe('anthropic api complete', () => {
     enable();
     const ac = new AbortController();
     const pending = anthropicProvider({ baseUrl: api.base, keychain: fakeKc }).complete(input({ signal: ac.signal }));
-    setTimeout(() => ac.abort(), 80);
     const started = Date.now();
+    // The stop comes once the request has reached the fake API and its first event is out, never on a fixed clock:
+    // a loaded machine (the engine's own inspection runs this suite beside its other checks) had not sent it by 80 ms
+    // (run-3e34d2437beb, Dec 1), and a call stopped before it was sent has spent nothing.
+    const reached = Date.now() + 4000;
+    while (api.requests.length === 0 && Date.now() < reached) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(api.requests.length, 1, 'the request reached the fake API');
+    setTimeout(() => ac.abort(), 150);
     await assert.rejects(pending, /abort/i);
     assert.ok(Date.now() - started < 5000);
     const rows = openDb().prepare('SELECT kind, amount, usd, firm_id, run_id FROM credits').all() as Array<{ kind: string; usd: number; firm_id: string | null; run_id: string }>;

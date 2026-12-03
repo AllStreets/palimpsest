@@ -28,6 +28,7 @@ import type { Usage } from '../market/provider.js';
 import { providerFor } from '../market/providers.js';
 import { reputation, reputationLog } from '../market/reputation.js';
 import { homeOf, siteOf, startTrip, whereIs } from '../market/trips.js';
+import { lessonTexts } from '../repos.js';
 
 /** Reviewers tried in turn when a call fails for its own reasons (not a stop). */
 const MAX_TRIES = 3;
@@ -358,6 +359,8 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
   const unfound = (pre.unfound ?? []).slice(0, MAX_UNFOUND);
   // The engine's own findings stand in the verdict whatever the reviewer answers.
   const found = unfound.map(unfoundConcern);
+  // What the repo taught the city, so a reviewer can name a change that repeats an old mistake.
+  const lessons = lessonTexts(job.repo);
   let usage = ZERO;
   let credits = 0;
   const problems: string[] = [];
@@ -408,7 +411,7 @@ export async function review(run: Run, job: Job, diff: string, checks: CheckResu
     // The reviewer goes to the site, and home once it has read the change.
     startTrip(a, 'inspect', job.id, whereIs(a), siteOf(run.repo));
     try {
-      const out = await provider.review({ job, agent: a, persona: a.persona, diff, acceptance: job.acceptance, checks: shown, ...(unfound.length ? { unfound } : {}), ...(pre.dir ? { dir: pre.dir } : {}) }, sub.signal);
+      const out = await provider.review({ job, agent: a, persona: a.persona, diff, acceptance: job.acceptance, checks: shown, ...(unfound.length ? { unfound } : {}), ...(lessons.length ? { lessons } : {}), ...(pre.dir ? { dir: pre.dir } : {}) }, sub.signal);
       const u = cleanUsage(out.usage);
       usage = add(usage, u);
       bill(u, 0);

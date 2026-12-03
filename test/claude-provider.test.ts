@@ -134,9 +134,11 @@ interface Call {
 /**
  * Replays `events` (objects become JSON lines, strings go out verbatim).
  * With `hang`, the stream stays open after the last line until killed;
- * `stubborn` ignores SIGTERM and dies only on SIGKILL.
+ * `stubborn` ignores SIGTERM and dies only on SIGKILL. `drained` is called
+ * once the reader has taken every line (the generator is asked for the next
+ * one only after the last was handled).
  */
-function fake(events: unknown[], o: { hang?: boolean; stubborn?: boolean; stderr?: string[]; peek?: (call: Call) => void } = {}): { calls: Call[] } {
+function fake(events: unknown[], o: { hang?: boolean; stubborn?: boolean; stderr?: string[]; peek?: (call: Call) => void; drained?: () => void } = {}): { calls: Call[] } {
   const calls: Call[] = [];
   setSpawner((cmd, args, opts): Spawned => {
     const call: Call = { cmd, args, opts, kills: [], seen: {}, cwdExisted: !!opts.cwd && existsSync(opts.cwd) };
@@ -162,6 +164,7 @@ function fake(events: unknown[], o: { hang?: boolean; stubborn?: boolean; stderr
           yield { stream: 'stdout', line: typeof e === 'string' ? e : JSON.stringify(e) };
           await new Promise((r) => setImmediate(r));
         }
+        if (!finished) o.drained?.();
         if (o.hang) await dead;
       } finally {
         finished = true;
@@ -1392,10 +1395,11 @@ describe('complete', () => {
   });
 
   test('claude complete aborted mid-flight carries what the session had spent', async () => {
-    fake([callInit(), assistant('m1', [{ type: 'text', text: 'Thinking.' }], { input_tokens: 400, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })], { hang: true });
     const ac = new AbortController();
+    // The stop comes once the session has read every line the fake wrote, never on a fixed clock: on a loaded machine
+    // 30 ms passed before the first line was read (run-a07f45b0d79c, Dec 2), and a session that read nothing spent nothing.
+    fake([callInit(), assistant('m1', [{ type: 'text', text: 'Thinking.' }], { input_tokens: 400, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 })], { hang: true, drained: () => setImmediate(() => ac.abort()) });
     const pending = provider().p.complete(completeInput({ signal: ac.signal }));
-    setTimeout(() => ac.abort(), 30);
     const err = await pending.then(() => null, (e: unknown) => e);
     assert.match(String((err as Error)?.message), /aborted/);
     const spent = spentOn(err);

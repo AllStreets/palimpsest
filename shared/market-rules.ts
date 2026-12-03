@@ -447,6 +447,33 @@ export const REGISTRY_HOSTS: Record<'npm' | 'python' | 'rust' | 'go', string[]> 
   go: ['proxy.golang.org', 'sum.golang.org'],
 };
 
+type Ecosystem = keyof typeof REGISTRY_HOSTS;
+
+/** The package managers an install command runs, as words of the command (never part of a path or another name), by ecosystem. */
+const INSTALL_TOOLS: Array<[Ecosystem, RegExp]> = [
+  ['npm', /(?:^|[\s;&|(])(?:npm|npx|pnpm|yarn)\s/],
+  ['python', /(?:^|[\s;&|(/])(?:pip3?|uv|poetry|pipenv)\s/],
+  ['rust', /(?:^|[\s;&|(])cargo\s/],
+  ['go', /(?:^|[\s;&|(])go\s+(?:mod|get|install)\b/],
+];
+
+/** The ecosystems an install command names by its package managers (`npm ci --prefix web` is npm), in REGISTRY_HOSTS order. */
+export function installEcosystems(command: string | null | undefined): Ecosystem[] {
+  if (!command) return [];
+  return INSTALL_TOOLS.filter(([, re]) => re.test(command)).map(([e]) => e);
+}
+
+/**
+ * The ecosystems a repo's runs open registries for: the ones detected from
+ * its lockfiles, then any its install command names. An install he set by
+ * hand on a repo with no lockfile at its root (vc-analyst-dashboard's
+ * `npm ci --prefix backend`, Dec 3) detected none, and its install was
+ * stopped at registry.npmjs.org three times.
+ */
+export function checksEcosystems(checks: Pick<RepoChecks, 'install' | 'ecosystems'> | null | undefined): Ecosystem[] {
+  return [...new Set([...(checks?.ecosystems ?? []), ...installEcosystems(checks?.install)])];
+}
+
 /** Why push mode cannot be on (ruling 23). */
 export const PUSH_MODE_NEEDS = 'Push mode needs both a test command and a build command on this repo.';
 

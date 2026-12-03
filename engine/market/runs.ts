@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from 'node:path';
 
 import { localDay } from '../../shared/day.js';
-import { AWAITING_REVIEWER, isGraduateWorker, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS } from '../../shared/market-rules.js';
+import { AWAITING_REVIEWER, checksEcosystems, isGraduateWorker, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS } from '../../shared/market-rules.js';
 import type {
   Agent,
   Bid,
@@ -858,7 +858,7 @@ function resizeWall(st: LiveRun): void {
 async function lifecycle(st: LiveRun): Promise<Run> {
   const log = logTo(st);
   let phase: 'before' | 'work' | 'after' = 'before';
-  let ecosystems = st.repo.checks?.ecosystems ?? [];
+  let ecosystems = checksEcosystems(st.repo.checks);
   try {
     boundary(st, 'preparing');
     // The clone comes from the local mirror, so the mirror first gets the repo's latest commits: a run on old code
@@ -876,7 +876,7 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     // Checks never read (or naming no command) are read now from the run's own clone, before the baseline and the install need them.
     if (!checksKnown(st.repo.checks)) {
       st.repo = learnChecks(st.repo.fullName, detectChecks(dir)) ?? st.repo;
-      ecosystems = st.repo.checks?.ecosystems ?? [];
+      ecosystems = checksEcosystems(st.repo.checks);
       if (checksKnown(st.repo.checks)) engineLog(st, '[palimpsest] the repo\'s checks were not known; they were read from its files');
     }
     // Never a run blind: with nothing to install or check, the job goes back on the board and the repo halts with the reason.
@@ -1228,7 +1228,7 @@ async function resumeLifecycle(st: LiveRun, wait: ReviewWait): Promise<Run> {
   try {
     engineLog(st, '[palimpsest] a reviewer is free: the inspection takes up the review where it stopped');
     st.egress = await guarded(st, startEgress(st.run.id, log));
-    st.egress.setStage('checks', hostsFor('checks', st.repo.checks?.ecosystems ?? [], null));
+    st.egress.setStage('checks', hostsFor('checks', checksEcosystems(st.repo.checks), null));
     let patch = '';
     try {
       patch = readFileSync(wait.diff.patchPath, 'utf8');

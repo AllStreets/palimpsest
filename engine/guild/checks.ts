@@ -77,6 +77,25 @@ function makeTargets(text: string | null): Set<string> {
   return targets;
 }
 
+/** The extras a pyproject's pytest is looked for in, in order: a repo with both installs `test`. */
+const PYTEST_EXTRAS = ['test', 'tests', 'testing', 'dev'];
+
+/**
+ * The `[project.optional-dependencies]` extra of a pyproject.toml that lists
+ * pytest (PYTEST_EXTRAS, in that order), or null. `pip install -e .` leaves
+ * extras out, so a repo whose pytest is in its dev extra failed every test
+ * check with "No module named pytest" (SMADP and ONEXUS-Agents, Dec 1).
+ */
+export function pytestExtra(text: string | null): string | null {
+  if (!text) return null;
+  const section = /^\[project\.optional-dependencies\][^\S\n]*$([\s\S]*?)(?=^\[|(?![\s\S]))/m.exec(text)?.[1];
+  if (!section) return null;
+  // Each extra as `name = [ ...lists... ]`, the list across lines up to its closing bracket.
+  const extras = new Map<string, string>();
+  for (const m of section.matchAll(/^\s*([A-Za-z0-9_.-]+)\s*=\s*\[([\s\S]*?)\]/gm)) extras.set(m[1].toLowerCase(), m[2]);
+  return PYTEST_EXTRAS.find((name) => /["']pytest(?![\w-])/i.test(extras.get(name) ?? '')) ?? null;
+}
+
 /** The install of an npm repo that has dependencies and no lockfile. */
 export const NPM_NO_LOCK_INSTALL = 'npm install --no-package-lock --no-audit --no-fund';
 
@@ -111,7 +130,8 @@ export function detectFrom(names: Set<string>, read: (name: string) => string | 
     installs.push('python3 -m venv .venv && .venv/bin/pip install -r requirements.txt');
     venv = true;
   } else if (has('pyproject.toml')) {
-    installs.push('python3 -m venv .venv && .venv/bin/pip install -e .');
+    const extra = pytestExtra(read('pyproject.toml'));
+    installs.push(`python3 -m venv .venv && .venv/bin/pip install -e ${extra ? `'.[${extra}]'` : '.'}`);
     venv = true;
   }
   if (venv) ecosystems.push('python');

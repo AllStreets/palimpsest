@@ -11,6 +11,7 @@
  */
 import { basename } from 'node:path';
 
+import { checksEcosystems } from '../../shared/market-rules.js';
 import type { CheckResult, Repo } from '../../shared/types.js';
 import { execTool } from './broker.js';
 import { hostsFor, type Egress } from './egress.js';
@@ -74,7 +75,7 @@ export const installDeps: InstallDeps = async (ctx, repo) => {
     return { name: 'install', status: 'fail', detail, durationMs: Date.now() - started, logPath: null, testsRun: null };
   }
   // Only the registries of the ecosystems the repo's lockfiles name, and the GitHub HTTPS hosts they fetch from; the caller sets the next stage after.
-  const allowed = [...new Set([...hostsFor('install', repo.checks?.ecosystems ?? [], null), ...sources.hosts])];
+  const allowed = [...new Set([...hostsFor('install', checksEcosystems(repo.checks), null), ...sources.hosts])];
   ctx.egress?.setStage('install', allowed);
   // A host the proxy refuses can never answer, and npm retries a refused tunnel until its time limit: the first refusal
   // stops the install at once, with the host named, instead of ten minutes later with nothing said.

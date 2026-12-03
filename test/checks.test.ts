@@ -138,6 +138,15 @@ test('install commands follow the lockfile', () => {
   const pyproject = detectChecks(fixture('l-pyproject', { 'pyproject.toml': '[project]\nname = "a"\n' }));
   assert.equal(pyproject.install, 'python3 -m venv .venv && .venv/bin/pip install -e .');
   assert.equal(pyproject.test, '.venv/bin/python -m pytest');
+  // pytest kept in an extra is installed with it: SMADP's and ONEXUS's test check read "No module named pytest" (Dec 1).
+  const dev = detectChecks(fixture('l-pyproject-dev', { 'pyproject.toml': '[project]\nname = "a"\n\n[project.optional-dependencies]\ndev = [\n  "pytest>=8",\n  "mypy",\n]\ndocs = ["mkdocs"]\n' }));
+  assert.equal(dev.install, "python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'");
+  const tests = detectChecks(fixture('l-pyproject-test', { 'pyproject.toml': '[project]\nname = "a"\n[project.optional-dependencies]\ntest = ["pytest", "hypothesis"]\nlint = ["ruff"]\n' }));
+  assert.equal(tests.install, "python3 -m venv .venv && .venv/bin/pip install -e '.[test]'");
+  const twoExtras = detectChecks(fixture('l-pyproject-both', { 'pyproject.toml': '[project.optional-dependencies]\ntest = ["pytest"]\ndev = ["pytest", "black"]\n' }));
+  assert.equal(twoExtras.install, "python3 -m venv .venv && .venv/bin/pip install -e '.[test]'", 'the extra named test first');
+  const noPytest = detectChecks(fixture('l-pyproject-docs', { 'pyproject.toml': '[project.optional-dependencies]\ndocs = ["mkdocs"]\n[tool.pytest.ini_options]\naddopts = "-q"\n' }));
+  assert.equal(noPytest.install, 'python3 -m venv .venv && .venv/bin/pip install -e .', 'no extra holds pytest');
 
   const cargo = detectChecks(fixture('l-cargo', { 'Cargo.toml': '', 'Cargo.lock': '' }));
   assert.equal(cargo.install, 'cargo fetch');

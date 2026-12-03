@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { AUDIT_CAPS, AUDIT_ESTIMATE, localSize } from '../../shared/market-rules.js';
+import { AUDIT_CAPS, AUDIT_ESTIMATE, checksEcosystems, localSize } from '../../shared/market-rules.js';
 import type { Audit, AuditStatus, AuditTrigger, ModelRef, Repo, RunProgress, Settings } from '../../shared/types.js';
 import { emit } from '../events.js';
 import { openDb } from '../db.js';
@@ -455,7 +455,7 @@ async function lifecycle(st: LiveAudit, o: StartOptions): Promise<Audit> {
   const quiet = o.quiet ?? runQuiet;
   const reap = o.reap ?? reapRun;
   const installDeps = o.installDeps ?? defaultInstallDeps;
-  const ecosystems = st.repo.checks?.ecosystems ?? [];
+  const ecosystems = checksEcosystems(st.repo.checks);
   const checks = checkCommands(st.repo.checks);
   try {
     checkpoint(st);

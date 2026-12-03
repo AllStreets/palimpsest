@@ -60,6 +60,8 @@ export interface ReviewInput {
   checks: CheckResult[];
   /** Names the change relies on that the engine's pre-check could not find (review.ts namesCheck), each with why. */
   unfound?: Array<{ id: string; why: string }>;
+  /** What the repo taught the city (Repo.lessons), read into the review prompt; absent or empty when it has none. */
+  lessons?: string[];
   /**
    * The head checkout the inspection ran its checks in (`<runs>/<runId>/ship`).
    * The claude backend lets its reviewer read it (Read, Glob, Grep, confined

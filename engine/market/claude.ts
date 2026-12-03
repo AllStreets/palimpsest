@@ -779,6 +779,13 @@ const TEST_PATH = /(^|\/)(tests?|__tests__|spec|specs|fixtures)\/|(^|\/)test_[^/
  */
 const TIGHTENS = /^\s*(?:raise\b|throw\b)|\bthrow new\b|\brequired\s*[:=]\s*(?:true|True|\[)|"required"\s*:\s*\[|\bField\(\s*\.\.\.|\.(?:min|nonempty|strict)\(/;
 
+/** The files a diff changes, by their `+++` lines (a deleted file's `+++ /dev/null` left out), each once, in diff order. */
+function changedFiles(diff: string): string[] {
+  const out = new Set<string>();
+  for (const line of diff.split('\n')) if (line.startsWith('+++ ') && !line.startsWith('+++ /dev/null')) out.add(line.slice(4).replace(/^b\//, ''));
+  return [...out];
+}
+
 /** The files outside tests whose added lines tighten validation (TIGHTENS), each once, in diff order. */
 export function tightenedValidation(diff: string): string[] {
   const out = new Set<string>();
@@ -803,6 +810,48 @@ export function tightenStep(files: string[], canRead: boolean): string {
     ? `${lead} Before you approve, find the callers of each tightened function, model or schema in the head checkout, and check that none of them writes data that would now fail. Name each caller that would now fail as a concern.`
     : `${lead} The callers are not in the diff. Name as a concern each caller the diff shows that would now fail, and say in your notes that the other callers were not read.`;
 }
+
+/**
+ * A package.json `test` script the diff sets to an inline program: `node -e`
+ * (or `--eval`), a spawn, a `require(` or a `process.exit` inside the
+ * script itself. F1PixelCup's npm test became a node -e wrapper that ran
+ * the suite and printed only its own one-line summary (run-d8fda1cf0daa,
+ * Dec 2): the engine could no longer read the runner's count, and a person
+ * could no longer read its output.
+ */
+const OPAQUE_SCRIPT = /\bnode\s+(?:-e|--eval|-p|--print)\b|\bspawnSync\b|\bexecSync\b|\brequire\(|\bprocess\.exit\b/;
+
+/** The package.json files whose added lines set the `test` script to an inline program (OPAQUE_SCRIPT), each once, in diff order. */
+export function opaqueTestScripts(diff: string): string[] {
+  const out = new Set<string>();
+  let file = '';
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('diff --git ')) file = '';
+    else if (line.startsWith('+++ ')) file = line.slice(4).replace(/^b\//, '');
+    else if (line.startsWith('+') && /(^|\/)package\.json$/.test(file)) {
+      const m = /^\s*"test"\s*:\s*"(.*)"\s*,?\s*$/.exec(line.slice(1));
+      if (m && OPAQUE_SCRIPT.test(m[1])) out.add(file);
+    }
+  }
+  return [...out];
+}
+
+/** The reviewer's step for a diff that turns the test script into an inline one-liner (opaqueTestScripts). */
+export function opaqueTestStep(files: string[]): string {
+  return `This change replaces the test script in ${files.slice(0, 5).join(', ')} with an inline one-liner (node -e, a spawn or a process.exit written into the script). Such a wrapper hides the test runner's own output: the failures, the names and the count that people and the engine read. Unless the job asks for exactly that, it is a concrete defect: refuse, name the script as a concern, and say the runner's own command should stay the test script.`;
+}
+
+/**
+ * What a test must exercise. AUSPEX ships js/ (classic scripts the page
+ * loads) and keeps ES-module copies under src/ that its tests import: green
+ * tests of the copy said nothing about the site (Dec 2 audit).
+ */
+export const SHIPPED_CODE_STEP =
+  "A test must exercise the code the project ships. A test of a copy of the code proves nothing about the product: for example a module under src/ that the shipped js/ never loads, or a function pasted into the test file. When the diff adds or changes a test like that, name the copy and the shipped file as a concern, unless the change also makes the shipped code call the tested code.";
+
+/** How the reviewer reads the repo's lessons (Repo.lessons). */
+export const REVIEW_LESSONS_STEP =
+  'Each note above records something that went wrong on this repo before. A change that repeats one is a concrete defect to name; a note the change does not touch is no reason to refuse.';
 
 /**
  * The engine's own test result for a test check, in one line: how many ran,
@@ -860,6 +909,9 @@ export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): stri
   const results = i.checks.map(testResultLine).filter((l): l is string => !!l);
   // File paths from the diff are the agent's text: they are named inside the engine's own sentence only as paths.
   const tightened = tightenedValidation(i.diff).filter((f) => /^[\w./@+-]{1,200}$/.test(f));
+  const opaque = opaqueTestScripts(i.diff).filter((f) => /^[\w./@+-]{1,200}$/.test(f));
+  const touchesTests = changedFiles(i.diff).some((f) => TEST_PATH.test(f));
+  const lessons = lessonsSection(i.lessons);
   // The job, its acceptance lines and the instructions come after the diff: a local model that cut
   // the front of an overlong prompt still reads what it is judging against.
   return [
@@ -876,6 +928,9 @@ export function reviewPrompt(i: ReviewInput, o: { readDir?: string } = {}): stri
     o.readDir ? NAMES_STEP_READ : NAMES_STEP,
     BASE_STEP,
     ...(tightened.length ? [tightenStep(tightened, !!o.readDir)] : []),
+    ...(opaque.length ? [opaqueTestStep(opaque)] : []),
+    ...(touchesTests ? [SHIPPED_CODE_STEP] : []),
+    ...(lessons ? [`${lessons}\n${REVIEW_LESSONS_STEP}`] : []),
     ...(i.unfound?.length ? [`The engine searched the repository for the quoted ids the diff adds and could not find these where they should be, quoted as data. They are leads, not verdicts: a name may be meant to be new and absent (a test of an unknown id) or made by a tool. Name as a concern each one the change needs to exist:\n${quoteAsData(i.unfound.map((u) => `${u.id}: ${u.why}`).join('\n'))}`] : []),
     'Look hardest at any change to tests, test fixtures, test or build configuration, package scripts, lint or type settings, CI files and the screenshot script: a change that weakens, skips or deletes a check so that it passes is a reason to reject.',
     injectionStep(!!o.readDir),

@@ -565,3 +565,85 @@ test('a diff that tightens validation tells the reviewer to check the callers in
   const plain = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+++ b/src/a.ts\n+const x = 1;', acceptance: ['a'], checks: [] });
   assert.doesNotMatch(plain, /tightens validation/);
 });
+
+/** F1PixelCup run-d8fda1cf0daa (Dec 2): npm test turned into a node -e wrapper that prints its own one-line summary. */
+const OPAQUE_TEST_DIFF = [
+  'diff --git a/package.json b/package.json',
+  '--- a/package.json',
+  '+++ b/package.json',
+  '@@ -4,6 +4,7 @@',
+  '   "scripts": {',
+  '     "check": "node tools/build.js",',
+  '-    "test": "node --test \\"tests/*.test.js\\""',
+  '+    "test": "node -e \\"const r=require(\'child_process\').spawnSync(process.execPath,[\'--test\',\'--test-reporter=tap\',\'tests/*.test.js\'],{encoding:\'utf8\'});console.log((r.status?\'FAIL\':\'PASS\'));process.exit(r.status||0)\\"",',
+  '+    "test:verbose": "node --test \\"tests/*.test.js\\""',
+  '   }',
+].join('\n');
+
+test("a diff that turns npm test into an opaque one-liner is named, and the reviewer is told it hides the runner's output (F1PixelCup, Dec 2)", async () => {
+  const { opaqueTestScripts, reviewPrompt } = await import('../engine/market/claude.js');
+  assert.deepEqual(opaqueTestScripts(OPAQUE_TEST_DIFF), ['package.json']);
+  // A plain runner command, a runner chained with a script file, or a removed line is not one.
+  assert.deepEqual(opaqueTestScripts('+++ b/package.json\n+    "test": "node --test tests/*.test.js",'), []);
+  assert.deepEqual(opaqueTestScripts('+++ b/package.json\n+    "test": "vitest run && node tools/check-readme.js",'), []);
+  assert.deepEqual(opaqueTestScripts('+++ b/package.json\n-    "test": "node -e \\"process.exit(0)\\"",'), []);
+  assert.deepEqual(opaqueTestScripts('+++ b/web/package.json\n+    "test": "node -e \\"require(\'child_process\').spawnSync(\'x\')\\"",'), ['web/package.json']);
+  assert.deepEqual(opaqueTestScripts('+++ b/src/package.ts\n+    "test": "node -e \\"x\\"",'), [], 'only a package.json');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  for (const prompt of [
+    reviewPrompt({ job, agent: {} as never, persona: '', diff: OPAQUE_TEST_DIFF, acceptance: ['a'], checks: PASSED }),
+    reviewPrompt({ job, agent: {} as never, persona: '', diff: OPAQUE_TEST_DIFF, acceptance: ['a'], checks: PASSED }, { readDir: '/tmp/x' }),
+  ]) {
+    assert.match(prompt, /replaces the test script in package\.json with an inline one-liner/);
+    assert.match(prompt, /hides the test runner's own output/);
+    assert.match(prompt, /a concrete defect/);
+    assert.ok(prompt.indexOf('inline one-liner') < prompt.indexOf('How to decide.'));
+    assert.doesNotMatch(prompt, /—| -- /);
+  }
+  const plain = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+++ b/package.json\n+    "test": "node --test tests/*.test.js",', acceptance: ['a'], checks: PASSED });
+  assert.doesNotMatch(plain, /inline one-liner/);
+});
+
+test('a diff that adds or changes tests tells the reviewer a test of a copy of the code proves nothing about the shipped code (AUSPEX, Dec 2)', async () => {
+  const { reviewPrompt } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  const tests = "+++ b/tests/filter.test.js\n+  it('splits', () => expect(1).toBe(1));";
+  for (const prompt of [
+    reviewPrompt({ job, agent: {} as never, persona: '', diff: tests, acceptance: ['a'], checks: PASSED }),
+    reviewPrompt({ job, agent: {} as never, persona: '', diff: tests, acceptance: ['a'], checks: PASSED }, { readDir: '/tmp/x' }),
+  ]) {
+    assert.match(prompt, /exercise the code the project ships/);
+    assert.match(prompt, /a copy of the code/);
+    assert.match(prompt, /src\/ that the shipped js\/ never loads/);
+    assert.match(prompt, /unless the change also makes the shipped code call the tested code/);
+    assert.ok(prompt.indexOf('a copy of the code') < prompt.indexOf('How to decide.'));
+    assert.doesNotMatch(prompt, /—| -- /);
+  }
+  assert.doesNotMatch(reviewPrompt({ job, agent: {} as never, persona: '', diff: '+++ b/src/a.ts\n+const x = 1;', acceptance: ['a'], checks: PASSED }), /a copy of the code/);
+});
+
+test("the repo's lessons reach the reviewer as data, and a change that repeats one is a defect to name", async () => {
+  const { reviewPrompt } = await import('../engine/market/claude.js');
+  const job = { id: 'j', repo: 'a/b', title: 't', body: 'b' } as never;
+  const prompt = reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: PASSED, lessons: ['Do not add a build script that needs tools/.'] });
+  assert.match(prompt, /Notes from past runs on this repo/);
+  assert.match(prompt, /> - Do not add a build script that needs tools\/\./);
+  assert.match(prompt, /A change that repeats one is a concrete defect to name/);
+  assert.match(prompt, /a note the change does not touch is no reason to refuse/);
+  assert.ok(prompt.indexOf('Notes from past runs') < prompt.indexOf('How to decide.'));
+  assert.doesNotMatch(reviewPrompt({ job, agent: {} as never, persona: '', diff: '+x', acceptance: ['a'], checks: PASSED }), /Notes from past runs/);
+});
+
+test("the reviewer is handed the repo's lessons", { timeout: 60_000 }, async () => {
+  const { job, run } = await setting({ id: 'ann', firmId: 'aaa', model: 'claude:sonnet' });
+  addAgent('bea', 'bbb', 'claude:sonnet');
+  const { addRepoLesson } = await import('../engine/repos.js');
+  addRepoLesson(job.repo, 'Test the code the page ships.');
+  const lease = await workLease();
+  try {
+    await review(run, job, '+x\n', [], lease);
+  } finally {
+    lease.release();
+  }
+  assert.deepEqual(reviewed[0].lessons, ['Test the code the page ships.']);
+});

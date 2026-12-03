@@ -541,15 +541,42 @@ export function addRepoLesson(fullName: string, text: string, from: RepoLesson['
 /** What the F1PixelCup deploy of Dec 1 taught the city (job job-f871c5a6bf29, fixed by hand in 2e2563b). */
 export const F1_LESSON = 'Vercel runs any npm build script, and .vercelignore leaves tools/ out: do not add a build script that needs tools/.';
 const F1_REPO = 'AllStreets/F1PixelCup';
+const AUSPEX_REPO = 'AllStreets/AUSPEX';
 
 /**
- * The lessons seeded by hand, run when the engine starts: F1PixelCup learns
- * F1_LESSON once. Idempotent (addRepoLesson adds a text only once), and a
- * repo that is not connected is left alone.
+ * What the Dec 2 audit of AUSPEX taught the city: its site loads js/ as
+ * classic scripts, and tests that import ES-module copies under src/ were
+ * green while the shipped code went untested.
+ */
+export const SHIPPED_CODE_LESSON =
+  'Test the code the site ships: the page loads js/, and a test of a copy under src/ that js/ never loads proves nothing. Make the shipped js/ call the tested function, or test the shipped file itself.';
+
+/**
+ * What F1PixelCup run-d8fda1cf0daa taught the city (Dec 2): npm test turned
+ * into a node -e wrapper that printed only its own summary, so neither the
+ * engine nor a person could read the runner's output or its count.
+ */
+export const OPAQUE_TEST_LESSON =
+  "Keep npm test the test runner's own command (node --test ...): never replace it with an opaque one-liner (node -e, a spawn wrapper) that hides the runner's output, its failures and its count.";
+
+/** The lessons seeded by hand, by repo, oldest first. */
+const SEEDED_LESSONS: Array<[repo: string, text: string]> = [
+  [F1_REPO, F1_LESSON],
+  [F1_REPO, OPAQUE_TEST_LESSON],
+  [F1_REPO, SHIPPED_CODE_LESSON],
+  [AUSPEX_REPO, SHIPPED_CODE_LESSON],
+  [AUSPEX_REPO, OPAQUE_TEST_LESSON],
+];
+
+/**
+ * The lessons seeded by hand, run when the engine starts: each repo in
+ * SEEDED_LESSONS learns each of its lessons once. Idempotent (addRepoLesson
+ * adds a text only once), and a repo that is not connected is left alone.
  */
 export function seedLessons(now: number = Date.now()): void {
-  if (!loadRepo(F1_REPO)) return;
-  addRepoLesson(F1_REPO, F1_LESSON, null, now);
+  for (const [repo, text] of SEEDED_LESSONS) {
+    if (loadRepo(repo)) addRepoLesson(repo, text, null, now);
+  }
 }
 
 /** The fields of RepoChecks that name a command or what to render; a change to any of them invalidates baselines. */
