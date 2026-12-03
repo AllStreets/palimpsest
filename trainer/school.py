@@ -182,6 +182,16 @@ def lora_train(request):
     "inf" or "-inf" when it is not finite; the first that is not stops the train before its next
     step and the answer says {"diverged": {"iteration", "loss"}} (Dec 3). A float16 base is
     trained in bfloat16 (`train_dtype`), said in a {"dtype": "bfloat16", "was": "float16"} line.
+
+    The validation loss is read here, not by mlx-lm (Dec 3): mlx-lm 0.32.2 reads it at the top of
+    step k, on the weights of step k-1, so its read never scores the weights a save writes. Here
+    it is read after step k, on the very weights saved at k: every `--steps-per-eval` steps (the
+    engine sets it to `--save-every`) and once more at the end of a train that ran to its last
+    step, as a {"val_loss": x, "iteration": step} line just before that step's {"saved"} line.
+    `--val-batches` caps the batches read (-1, or a cap over the set, reads all of it); a cap
+    under the set reads the same evenly spaced examples every time, so the reads compare. A stop
+    during a read drops it. Each training loss line also carries `tokens_per_second` (the train's
+    tokens over its training time so far), `trained_tokens` and `peak_memory` (GB), as mlx-lm says.
     """
     rid = request.get("id")
     argv = request.get("args")
@@ -200,6 +210,8 @@ def lora_train(request):
             args[k] = v
     iters = int(args["iters"])
     save_every = int(args["save_every"])
+    eval_every = int(args["steps_per_eval"])
+    val_batches = int(args["val_batches"])
     if not isinstance(of, int) or of < start + iters:
         raise ValueError("of is at least start plus --iters")
     out = sys.stdout
@@ -210,6 +222,40 @@ def lora_train(request):
 
     def line(obj):
         print(json.dumps(obj), file=out, flush=True)
+
+    # what a validation read needs, from mlx-lm's own call to train: the model, the set, its batch size and loss
+    held = {}
+    # the tokens and training seconds so far, from mlx-lm's reports: tokens per second over the whole train
+    pace = {"seconds": 0.0, "tokens": 0}
+
+    def val_set(dataset):
+        n = len(dataset) if dataset is not None else 0
+        want = val_batches * held["batch_size"]
+        if val_batches < 0 or want >= n:
+            return dataset
+        # the same evenly spaced examples at every read
+        return Subset(dataset, [i * n // want for i in range(want)])
+
+    def validate(k):
+        """The validation loss of the weights after step k, as a line; nothing when there is no set or a stop comes."""
+        dataset = held.get("val")
+        if dataset is None or not len(dataset) or stopping():
+            return
+
+        def read(*a, **kw):
+            for batch in trainer.iterate_batches(*a, **kw):
+                if stopping():
+                    return
+                yield batch
+
+        extra = {"loss": held["loss"]} if held.get("loss") is not None else {}
+        v = trainer.evaluate(
+            model=held["model"], dataset=dataset, batch_size=held["batch_size"], num_batches=-1,
+            max_seq_length=held["max_seq_length"], iterate_batches=read, **extra,
+        )
+        held["model"].train()
+        if not stopping():
+            report("val_loss", v, start + k)
 
     def note_saved(k):
         if last_saved[0] != k:
@@ -226,6 +272,8 @@ def lora_train(request):
         for batch in trainer.iterate_batches(*a, **kw):
             if done[0] > 0:
                 line({"id": rid, "step": start + done[0], "of": of})
+                if done[0] % eval_every == 0 and diverged[0] is None:
+                    validate(done[0])
                 if done[0] % save_every == 0:
                     note_saved(done[0])
             if stopping() or diverged[0] is not None:
@@ -233,9 +281,25 @@ def lora_train(request):
             done[0] += 1
             yield batch
 
-    def report(key, value, iteration):
+    def speed(info):
+        # mlx-lm's tokens_per_second is its report's own window; trained_tokens counts the whole train
+        out = {}
+        tps, total, peak = info.get("tokens_per_second"), info.get("trained_tokens"), info.get("peak_memory")
+        if isinstance(total, (int, float)) and isinstance(tps, (int, float)) and math.isfinite(tps) and tps > 0:
+            more = total - pace["tokens"]
+            if more > 0:
+                pace["seconds"] += more / tps
+                pace["tokens"] = total
+            if pace["seconds"] > 0:
+                out["tokens_per_second"] = round(pace["tokens"] / pace["seconds"], 2)
+                out["trained_tokens"] = int(pace["tokens"])
+        if isinstance(peak, (int, float)) and math.isfinite(peak):
+            out["peak_memory"] = round(float(peak), 3)
+        return out
+
+    def report(key, value, iteration, more=None):
         v = loss_value(value)
-        line({"id": rid, key: v, "iteration": iteration})
+        line({"id": rid, key: v, "iteration": iteration, **(more or {})})
         if isinstance(v, str) and diverged[0] is None:
             diverged[0] = {"iteration": iteration, "loss": v}
 
@@ -243,13 +307,28 @@ def lora_train(request):
         # mlx-lm reports the training loss every --steps-per-report steps and the validation loss
         # before the first step and every --steps-per-eval; both are counted from `start`
         def on_train_loss_report(self, info):
-            report("loss", info["train_loss"], start + int(info["iteration"]))
+            report("loss", info["train_loss"], start + int(info["iteration"]), speed(info))
 
         def on_val_loss_report(self, info):
             report("val_loss", info["val_loss"], start + int(info["iteration"]))
 
     def train(**kw):
-        return trainer.train(**{**kw, "iterate_batches": batches, "training_callback": Losses()})
+        targs = kw.get("args")
+        held.update(
+            model=kw.get("model"), loss=kw.get("loss"),
+            batch_size=int(getattr(targs, "batch_size", args["batch_size"])),
+            max_seq_length=int(getattr(targs, "max_seq_length", args["max_seq_length"])),
+        )
+        held["val"] = val_set(kw.get("val_dataset"))
+        # mlx-lm reads no validation loss of its own: its read scores the step before a save (above)
+        out = trainer.train(**{**kw, "val_dataset": None, "iterate_batches": batches, "training_callback": Losses()})
+        if done[0] > 0 and done[0] == iters:
+            # zip() stops on the last step without asking for another batch: its line is written here
+            line({"id": rid, "step": start + done[0], "of": of})
+            # the last step's weights, which mlx-lm has just written, are read before their saved line
+            if diverged[0] is None:
+                validate(done[0])
+        return out
 
     def load(*a, **kw):
         loaded = real_load(*a, **kw)
@@ -268,9 +347,6 @@ def lora_train(request):
     finally:
         lora.train = real_train
         lora.load = real_load
-    # zip() stops on the last step without asking for another batch: its line is written here
-    if done[0] > 0 and done[0] == iters:
-        line({"id": rid, "step": start + done[0], "of": of})
     # mlx-lm writes adapters.safetensors once more as it ends, the step reached
     note_saved(done[0])
     adapter = os.path.join(args["adapter_path"], "adapters.safetensors")
@@ -279,6 +355,20 @@ def lora_train(request):
         # the adapter mlx-lm wrote last holds the weights it diverged to; the engine keeps the last finite one
         result["diverged"] = diverged[0]
     return result
+
+
+class Subset:
+    """Some of a dataset's examples, by index: what mlx-lm's iterate_batches reads as a dataset."""
+
+    def __init__(self, dataset, indices):
+        self.dataset = dataset
+        self.indices = list(indices)
+
+    def __len__(self):
+        return len(self.indices)
+
+    def __getitem__(self, i):
+        return self.dataset[self.indices[i]]
 
 
 HF_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")

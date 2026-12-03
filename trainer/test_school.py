@@ -415,7 +415,7 @@ class LoraTrain(unittest.TestCase):
             "--model", base or self.base, "--train", "--data", self.data,
             "--fine-tune-type", "lora", "--num-layers", "2", "--batch-size", "2", "--iters", str(iters),
             "--learning-rate", lr, "--max-seq-length", "256", "--mask-prompt", "--grad-checkpoint",
-            "--save-every", "2", "--steps-per-report", "1", "--adapter-path", self.adapters,
+            "--save-every", "2", "--steps-per-eval", "2", "--val-batches", "-1", "--steps-per-report", "1", "--adapter-path", self.adapters,
         ]
         if resume:
             a += ["--resume-adapter-file", os.path.join(self.adapters, "adapters.safetensors")]
@@ -472,16 +472,20 @@ class LoraTrain(unittest.TestCase):
         self.assertEqual(lines[-2], {"id": 7, "saved": reply["step"]}, "the step it stopped at is on disk")
         self.assertTrue(os.path.exists(os.path.join(self.adapters, "adapters.safetensors")))
 
-    def test_lora_train_reports_the_loss_of_every_step_and_the_validation_loss_before_the_first(self):
+    def test_lora_train_reports_the_loss_of_every_step_and_the_validation_loss_of_each_save(self):
         lines = self.run_lines({"id": 5, "cmd": "lora_train", "args": self.args(4), "start": 0, "of": 4})
         self.assertTrue(lines[-1]["ok"], lines[-1])
         self.assertNotIn("diverged", lines[-1])
         losses = [l for l in lines if "loss" in l]
         self.assertEqual([l["iteration"] for l in losses], [1, 2, 3, 4])
         self.assertTrue(all(isinstance(l["loss"], float) and math.isfinite(l["loss"]) for l in losses), losses)
+        self.assertTrue(all(l["tokens_per_second"] > 0 and l["peak_memory"] > 0 for l in losses), losses)
         vals = [l for l in lines if "val_loss" in l]
-        self.assertEqual(vals[0]["iteration"], 0, "the validation loss of the weights it starts from")
-        self.assertTrue(math.isfinite(vals[0]["val_loss"]))
+        self.assertEqual([l["iteration"] for l in vals], [2, 4], "the validation loss of the weights each save writes")
+        self.assertTrue(all(math.isfinite(l["val_loss"]) for l in vals))
+        # each read comes just before its step's saved line
+        for v in vals:
+            self.assertEqual(lines[lines.index(v) + 1], {"id": 5, "saved": v["iteration"]})
 
     def test_lora_train_stops_at_the_first_loss_that_is_not_finite_and_says_it_diverged(self):
         # a learning rate this size sends the weights to inf within a step or two: the loss goes NaN
@@ -663,3 +667,199 @@ class Serve(unittest.TestCase):
 
         school = self.school()
         self.assertIs(inspect.signature(school.serve).parameters["cast"].default, school.train_dtype)
+
+
+class FakeMlxLm:
+    """mlx_lm.lora and mlx_lm.tuner.trainer as stand-ins, shaped as mlx-lm 0.32.2's: no mlx, no Metal.
+
+    The model is a step counter. train() runs mlx-lm's loop (its own validation read at the top of
+    step 1, every steps_per_eval and the last, on the weights of the step before; a report each
+    steps_per_report; a save each steps_per_save and at the end); evaluate() records the step of
+    the weights it read and the examples it read, and answers `val[step]`.
+    """
+
+    def __init__(self, val, n_train=8, n_val=4):
+        import argparse
+        import types
+
+        self.val = val
+        self.native = []
+        self.reads = []
+        self.stop_in_read = None
+        fake = self
+
+        class Model:
+            def __init__(self):
+                self.step = 0
+                self.training = True
+
+            def train(self):
+                self.training = True
+
+            def eval(self):
+                self.training = False
+
+        self.model = Model()
+
+        def iterate_batches(dataset, batch_size, max_seq_length, loop=False, seed=None, comm_group=None):
+            while True:
+                for i in range(0, len(dataset) - batch_size + 1, batch_size):
+                    yield [dataset[j] for j in range(i, i + batch_size)]
+                if not loop:
+                    return
+
+        def evaluate(model, dataset, batch_size, num_batches, max_seq_length=2048, loss=None, iterate_batches=iterate_batches, clear_cache_threshold=0, progress_callback=None):
+            model.eval()
+            seen = []
+            for batch in iterate_batches(dataset=dataset, batch_size=batch_size, max_seq_length=max_seq_length, comm_group=None):
+                seen.extend(batch)
+                if fake.stop_in_read == model.step:
+                    school_module().STOPPING = True
+            fake.reads.append({"step": model.step, "examples": seen, "training": model.training})
+            return fake.val.get(model.step, 9.0)
+
+        def train(model, optimizer, train_dataset, val_dataset=None, args=None, loss=None, iterate_batches=iterate_batches, training_callback=None):
+            for it, _batch in zip(range(1, args.iters + 1), iterate_batches(dataset=train_dataset, batch_size=args.batch_size, max_seq_length=args.max_seq_length, loop=True)):
+                if val_dataset and (it == 1 or it % args.steps_per_eval == 0 or it == args.iters):
+                    fake.native.append(it)
+                    if training_callback is not None:
+                        training_callback.on_val_loss_report({"iteration": it - 1, "val_loss": 5.0, "val_time": 1.0})
+                model.step += 1
+                if training_callback is not None and (it % args.steps_per_report == 0 or it == args.iters):
+                    training_callback.on_train_loss_report({
+                        "iteration": it, "train_loss": 2.0, "learning_rate": 1e-5, "iterations_per_second": 1.0,
+                        "tokens_per_second": 400.0 if it % 2 else 600.0, "trained_tokens": 120 * it, "peak_memory": 9.0 + it / 10,
+                    })
+
+        def build_parser():
+            p = argparse.ArgumentParser()
+            for name in ("--model", "--data", "--fine-tune-type", "--adapter-path", "--resume-adapter-file", "--learning-rate"):
+                p.add_argument(name, default=None)
+            for name in ("--num-layers", "--batch-size", "--iters", "--max-seq-length", "--save-every", "--seed", "--steps-per-eval", "--val-batches", "--steps-per-report"):
+                p.add_argument(name, type=int, default=None)
+            for name in ("--train", "--mask-prompt", "--grad-checkpoint"):
+                p.add_argument(name, action="store_true", default=None)
+            return p
+
+        def run(ns):
+            targs = types.SimpleNamespace(batch_size=ns.batch_size, iters=ns.iters, val_batches=ns.val_batches, steps_per_report=ns.steps_per_report,
+                                          steps_per_eval=ns.steps_per_eval, steps_per_save=ns.save_every, max_seq_length=ns.max_seq_length)
+            lora.train(model=fake.model, args=targs, optimizer=None, train_dataset=[f"t{i}" for i in range(n_train)],
+                       val_dataset=[f"v{i}" for i in range(n_val)], training_callback=None)
+
+        defaults = {"batch_size": 4, "iters": 1000, "val_batches": 25, "steps_per_report": 10, "steps_per_eval": 200, "save_every": 100, "max_seq_length": 2048}
+        trainer = types.ModuleType("mlx_lm.tuner.trainer")
+        trainer.iterate_batches, trainer.evaluate, trainer.train = iterate_batches, evaluate, train
+        lora = types.ModuleType("mlx_lm.lora")
+        lora.build_parser, lora.run, lora.CONFIG_DEFAULTS = build_parser, run, defaults
+        lora.train, lora.load = None, None
+        tuner = types.ModuleType("mlx_lm.tuner")
+        tuner.trainer = trainer
+        pkg = types.ModuleType("mlx_lm")
+        pkg.lora, pkg.tuner = lora, tuner
+        self.modules = {"mlx_lm": pkg, "mlx_lm.lora": lora, "mlx_lm.tuner": tuner, "mlx_lm.tuner.trainer": trainer}
+
+    def __enter__(self):
+        self.before = {k: sys.modules.get(k) for k in self.modules}
+        sys.modules.update(self.modules)
+        return self
+
+    def __exit__(self, *exc):
+        for k, v in self.before.items():
+            if v is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = v
+
+
+def school_module():
+    sys.path.insert(0, HERE)
+    try:
+        import school
+    finally:
+        sys.path.remove(HERE)
+    return school
+
+
+class LoraValidation(unittest.TestCase):
+    """lora_train's validation read at each save and its speed (Dec 3), on a faked mlx-lm: no Metal."""
+
+    def setUp(self):
+        self.school = school_module()
+        self.school.STOPPING = False
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.school.STOPPING = False
+        self.tmp.cleanup()
+
+    def args(self, iters, save=2, every=2, val_batches=-1, batch=1):
+        return [
+            "--model", "/base", "--train", "--data", "/data", "--fine-tune-type", "lora", "--batch-size", str(batch),
+            "--iters", str(iters), "--save-every", str(save), "--steps-per-eval", str(every), "--val-batches", str(val_batches),
+            "--steps-per-report", "1", "--adapter-path", self.tmp.name,
+        ]
+
+    def run_train(self, fake, args, start=0, of=None):
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        iters = int(args[args.index("--iters") + 1])
+        with fake, contextlib.redirect_stdout(buf):
+            reply = self.school.lora_train({"id": 9, "args": args, "start": start, "of": of if of is not None else start + iters})
+        return reply, [json.loads(l) for l in buf.getvalue().splitlines() if l.strip()]
+
+    def test_the_validation_loss_is_read_on_the_weights_of_each_save_just_before_its_saved_line(self):
+        fake = FakeMlxLm({2: 2.0, 4: 1.5, 6: 1.8, 7: 1.9})
+        reply, lines = self.run_train(fake, self.args(7))
+        self.assertEqual(reply["step"], 7)
+        self.assertEqual(fake.native, [], "mlx-lm reads none of its own: its read scores the step before a save")
+        self.assertEqual([r["step"] for r in fake.reads], [2, 4, 6, 7], "each read is of the weights a save wrote")
+        self.assertTrue(all(not r["training"] for r in fake.reads))
+        self.assertTrue(fake.model.training, "the model trains on after a read")
+        marks = [(("val", l["iteration"], l["val_loss"]) if "val_loss" in l else ("saved", l["saved"])) for l in lines if "val_loss" in l or "saved" in l]
+        self.assertEqual(marks, [("val", 2, 2.0), ("saved", 2), ("val", 4, 1.5), ("saved", 4), ("val", 6, 1.8), ("saved", 6), ("val", 7, 1.9), ("saved", 7)])
+        for i, l in enumerate(lines):
+            if "val_loss" in l:
+                self.assertEqual(lines[i + 1], {"id": 9, "saved": l["iteration"]}, "the next line is its step's save")
+        self.assertEqual([l["step"] for l in lines if "step" in l and "of" in l], [1, 2, 3, 4, 5, 6, 7], "one progress line a step, the last once")
+
+    def test_a_resumed_train_counts_its_reads_from_its_start(self):
+        fake = FakeMlxLm({2: 1.2, 4: 1.1})
+        _reply, lines = self.run_train(fake, self.args(4), start=230, of=600)
+        self.assertEqual([(l["iteration"], l["val_loss"]) for l in lines if "val_loss" in l], [(232, 1.2), (234, 1.1)])
+        self.assertEqual([l["saved"] for l in lines if "saved" in l], [232, 234])
+
+    def test_val_batches_caps_the_read_at_the_same_evenly_spaced_examples_every_time(self):
+        fake = FakeMlxLm({}, n_val=9)
+        self.run_train(fake, self.args(4, val_batches=3))
+        self.assertEqual([r["examples"] for r in fake.reads], [["v0", "v3", "v6"]] * 2)
+        whole = FakeMlxLm({}, n_val=9)
+        self.run_train(whole, self.args(2, val_batches=-1))
+        self.assertEqual(whole.reads[0]["examples"], [f"v{i}" for i in range(9)], "-1 reads the whole set")
+
+    def test_a_stop_during_a_read_drops_it_and_the_checkpoint_is_still_saved(self):
+        fake = FakeMlxLm({2: 2.0, 4: 1.5})
+        fake.stop_in_read = 4
+        reply, lines = self.run_train(fake, self.args(10))
+        self.assertTrue(reply["stopped"])
+        self.assertEqual([l["iteration"] for l in lines if "val_loss" in l], [2], "the read cut short says nothing")
+        self.assertEqual([l["saved"] for l in lines if "saved" in l], [2, 4])
+        self.assertEqual(reply["step"], 4)
+
+    def test_a_validation_loss_that_is_not_finite_stops_the_train_as_diverged(self):
+        fake = FakeMlxLm({2: 2.0, 4: float("nan")})
+        reply, lines = self.run_train(fake, self.args(10))
+        self.assertEqual(reply["diverged"], {"iteration": 4, "loss": "nan"})
+        self.assertEqual(reply["step"], 4, "no step is trained after it")
+        self.assertFalse(any(isinstance(v, float) and not math.isfinite(v) for l in lines for v in l.values()))
+
+    def test_each_loss_line_carries_the_trains_tokens_per_second_and_peak_memory(self):
+        fake = FakeMlxLm({})
+        _reply, lines = self.run_train(fake, self.args(3))
+        losses = [l for l in lines if "loss" in l]
+        # 120 tokens a step at 400, 600 and 400 tokens a second: 360 tokens over 0.3 + 0.2 + 0.3 seconds
+        self.assertEqual([l["trained_tokens"] for l in losses], [120, 240, 360])
+        self.assertEqual(losses[-1]["tokens_per_second"], 450.0)
+        self.assertEqual(losses[-1]["peak_memory"], 9.3)
