@@ -74,6 +74,8 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     genome: el('div', 'fp-slot'),
     // Where a school agent came from: the voyage that bred it, or the race it graduated by (Phase 4 Task 33).
     school: el('div', 'fp-slot'),
+    // The Institute's family tree: its bases and every genome bred on them (Stage 3).
+    family: el('div', 'fp-slot'),
     tower: el('div', 'fp-slot'),
     persona: el('div', 'fp-slot'),
   };
@@ -309,6 +311,72 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     );
   }
 
+  // ---------------------------------------------------------------- the family tree (Stage 3)
+
+  const LICENCE_WORDS: Record<string, string> = { 'apache-2.0': 'Apache 2.0', mit: 'MIT' };
+  const STATUS_WORDS: Record<string, string> = {
+    planned: 'waiting for its first night',
+    training: 'training',
+    trained: 'trained',
+    failed: 'its training failed',
+    screened: 'screened',
+    graduated: 'graduated',
+    retired: 'retired',
+  };
+  const HOW_WORDS: Record<string, string> = { train: 'trained', mutate: 'mutated', cross: 'crossed', distil: 'distilled' };
+
+  function familySection(d: AgentDetail): HTMLElement | null {
+    const tree = d.family;
+    const bases = (tree?.bases ?? []).filter((b) => b.onDisk);
+    if (!tree || !bases.length) return null;
+    const nameOf = (id: string): string => {
+      const base = tree.bases.find((b) => `base:${b.id}` === id);
+      if (base) return `the ${cleanText(base.label, 60)} base`;
+      const g = tree.genomes.find((x) => x.id === id);
+      return g ? cleanText(g.name, 80) : cleanText(id, 40);
+    };
+    const own = d.agent.lineage.genomeId ?? null;
+    const rows: PageRow[] = bases.map((b) => {
+      const genomes = tree.genomes.filter((g) => g.base === b.id);
+      const rev = b.revision ? b.revision.slice(0, 7) : 'unpinned';
+      const lines: HTMLElement[] = [para('family-base', `Downloaded once from ${cleanText(b.repo, 100)} at revision ${rev}, under ${LICENCE_WORDS[b.licence] ?? cleanText(b.licence, 20)}, and changed only here.`)];
+      for (const g of genomes) {
+        const parents = g.parents.map((p) => `${nameOf(p.id)}, ${HOW_WORDS[p.how] ?? p.how}`).join('; ');
+        const r = g.recipe;
+        const recipe = r
+          ? ` Recipe: ${Object.entries(r.dataMix).map(([k, w]) => `${Math.round(w * 100)}% ${k}`).join(', ')}, ${r.format} format, learning rate ${r.lr}, ${plural(r.epochs, 'epoch')}, at most ${r.maxSeq.toLocaleString('en-GB')} tokens.`
+          : '';
+        const line = para('family-genome', `${cleanText(g.name, 80)}, generation ${g.generation}, ${STATUS_WORDS[g.status] ?? g.status}. From ${parents || 'no parent'}.${recipe}${g.id === own ? ' This agent’s own genome.' : ''}`);
+        line.dataset.genome = g.id;
+        lines.push(line);
+      }
+      if (!genomes.length) lines.push(para('family-genome', 'No genome bred on it yet.'));
+      const top = genomes.reduce((n, g) => Math.max(n, g.generation + 1), 0);
+      return {
+        cls: 'family-row',
+        data: { base: b.id },
+        meta: [el('span', 'fp-meta-k', LICENCE_WORDS[b.licence] ?? cleanText(b.licence, 20)), el('span', 'fp-meta-when', `revision ${rev}`)],
+        title: cleanText(b.label, 60),
+        reads: [
+          { v: String(genomes.length), k: genomes.length === 1 ? 'genome' : 'genomes' },
+          { v: String(top), k: top === 1 ? 'generation' : 'generations' },
+        ],
+        why: lines,
+      };
+    });
+    return pageSection(
+      {
+        sec: 'family',
+        cls: 'agent-family',
+        name: 'Family tree',
+        count: `${plural(bases.length, 'base')}, ${plural(tree.genomes.length, 'genome')}`,
+        key: ['The bases the Institute breeds from and every genome bred on them, each with its parents and the recipe it trains by.'],
+        rows,
+      },
+      open,
+    );
+  }
+
   // ---------------------------------------------------------------- the school (Phase 4 Task 33)
 
   function schoolSection(d: AgentDetail): HTMLElement | null {
@@ -414,6 +482,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     drawIn(parts.calibration, JSON.stringify([d.calibration, d.firm?.name, d.firm?.id, a.name]), () => [calibrationSection(d)]);
     drawIn(parts.genome, JSON.stringify([d.genome, a.lineage, a.bidsOn, a.maxTurns, a.capability, a.instructions.length, d.lineage.parents.map((x) => [x.id, x.name]), d.lineage.children.map((x) => [x.id, x.name]), !!d.school?.graduate]), () => [genomeSection(d)]);
     drawIn(parts.school, JSON.stringify([d.school, fkey]), () => [schoolSection(d)]);
+    drawIn(parts.family, JSON.stringify([d.family ?? null, a.lineage.genomeId ?? null]), () => [familySection(d)]);
     drawIn(parts.tower, JSON.stringify([d.tower, d.towerFirmId, fkey, d.runs.map((r) => r.inspectionId)]), () => [towerSection(d)]);
     drawIn(parts.persona, JSON.stringify([a.id, a.instructions]), () => [personaSection(a)]);
     // The subject is its tower: pinned and locked, since no row of the page stands on anything of its own.
