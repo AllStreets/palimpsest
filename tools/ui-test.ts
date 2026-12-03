@@ -4797,7 +4797,11 @@ async function main(): Promise<void> {
         await excuse409(page, () => auditChecks(page, check, SHOTS));
       } else if (process.env.UI_ONLY === 'jobs') {
         // The job board alone (screens redesign stage 4 Task 6's rounds): its checks and its act-call contract.
-        await excuse409(page, () => jobBoardChecks(page, check, SHOTS));
+        await excuse409(page, () =>
+          jobBoardChecks(page, check, SHOTS, (on) => {
+            abortingRequests = on;
+          }),
+        );
       } else if (process.env.UI_ONLY === 'firms') {
         // The Firms list, a firm's page and the agent page alone (screens redesign stage 4 Task 9's rounds). Lodestar's
         // dark tower is sold first, as darkTowerChecks sells it in the full run, so the list meets it sold.
@@ -4806,7 +4810,9 @@ async function main(): Promise<void> {
         await firmChecks(page, check, SHOTS);
       } else if (process.env.UI_ONLY === 'brief') {
         // The Brief alone (screens redesign Task 17's rounds): its checks and the act-call contract, then autonomy in it.
-        await briefChecks(page, check, SHOTS);
+        await briefChecks(page, check, SHOTS, (on) => {
+          abortingRequests = on;
+        });
         await excuse409(page, () => autonomyChecks(page, check, SHOTS));
       } else if (process.env.UI_ONLY === 'autonomy') {
         await excuse409(page, () => autonomyChecks(page, check, SHOTS));
@@ -4987,7 +4993,11 @@ async function main(): Promise<void> {
         await darkTowerChecks(page);
         await exchangeChecks(page);
         // The job board (Task 36): a refusal it provokes on purpose shows in the console as a failed 409, excused here.
-        await excuse409(page, () => jobBoardChecks(page, check, SHOTS));
+        await excuse409(page, () =>
+          jobBoardChecks(page, check, SHOTS, (on) => {
+            abortingRequests = on;
+          }),
+        );
         // The job, run and inspection pages (Task 37).
         await detailChecks(page, check, SHOTS);
         // The firms list, a firm's page and the agent page (Task 38).
@@ -5010,7 +5020,9 @@ async function main(): Promise<void> {
         // The README audit on the district page, its own page, proposals with their claims and the scope editor (Phase 3 Task 10).
         await excuse409(page, () => auditChecks(page, check, SHOTS));
         // The morning brief: the day's first open, every action in place, a second window (Phase 3 Task 11).
-        await briefChecks(page, check, SHOTS);
+        await briefChecks(page, check, SHOTS, (on) => {
+          abortingRequests = on;
+        });
         // His autonomy in the brief, Settings, the district page and a job page (Phase 4 Task 31).
         await excuse409(page, () => autonomyChecks(page, check, SHOTS));
         await constructionChecks(page);

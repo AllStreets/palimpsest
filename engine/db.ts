@@ -1,7 +1,8 @@
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { HARNESS_KEY, repoMarketDefaults } from '../shared/market-rules.js';
 import type { Repo } from '../shared/types.js';
-import { paths } from './home.js';
+import { home, paths } from './home.js';
 
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS repos (
@@ -365,10 +366,12 @@ function migrateJobKey(db: DatabaseSync): void {
 const connections = new Map<string, DatabaseSync>();
 
 export function openDb(): DatabaseSync {
-  const dbPath = paths().db;
+  // The path alone on every call: paths() makes the home's folders, a dozen mkdirs, which only a new connection needs
+  // (Dec 2: the brief opened the database some hundred times a build, and spent a quarter of it there).
+  const dbPath = join(home(), 'palimpsest.db');
   let db = connections.get(dbPath);
   if (!db) {
-    db = new DatabaseSync(dbPath);
+    db = new DatabaseSync(paths().db);
     migrate(db);
     connections.set(dbPath, db);
   }

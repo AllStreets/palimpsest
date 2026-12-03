@@ -96,7 +96,7 @@ export async function withdrawAwardedSince(page: Page, since: string): Promise<v
  * Returns how many refusals it provoked on purpose: each shows in the
  * browser's console as a failed resource (409), which the caller excuses.
  */
-export async function jobBoardChecks(page: Page, check: Check, shots: string): Promise<number> {
+export async function jobBoardChecks(page: Page, check: Check, shots: string, abortsExpected: (on: boolean) => void = () => {}): Promise<number> {
   let refusals = 0;
   const { economyClock } = await import('../engine/market/sample-economy.js');
   const before = page.viewportSize();
@@ -400,8 +400,33 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     const leaves = async (id: string, sec: string): Promise<boolean> => within(page, 4000, async () => (await page.locator(`.sec-${sec} .job-row[data-job="${id}"]`).count()) === 0);
     check(await within(page, 4000, async () => (await rowOf('job-uitest-dismiss').locator('.job-dismiss').count()) === 1), 'a planted proposal stands with Dismiss');
     mean('POST', '/api/jobs/job-uitest-dismiss/dismiss');
-    await rowOf('job-uitest-dismiss').locator('.job-dismiss').click();
-    check(await leaves('job-uitest-dismiss', 'proposed'), 'Dismiss takes the proposal off the board');
+    // Dec 2: the engine's answer held back for two seconds; the row leaves at the press, long before it lands.
+    {
+      const { job: storedJob } = await import('../engine/market/jobs.js');
+      const path = '**/api/jobs/job-uitest-dismiss/dismiss';
+      let release: () => void = () => {};
+      const held = new Promise<void>((res) => {
+        release = res;
+      });
+      await page.route(path, async (r) => {
+        await held;
+        await r.continue();
+      });
+      const counted = async (): Promise<string> => (await page.locator('.sec-proposed .jobs-sec-count').getAttribute('aria-label')) ?? '';
+      const countBefore = await counted();
+      const t0 = Date.now();
+      await rowOf('job-uitest-dismiss').locator('.job-dismiss').click();
+      const gone = await within(page, 1000, async () => (await page.locator('.sec-proposed .job-row[data-job="job-uitest-dismiss"]').count()) === 0);
+      const ms = Date.now() - t0;
+      check(gone && ms < 1000, `Dismiss takes the proposal off the board at the press, the engine not yet answered (${ms} ms)`);
+      check(storedJob('job-uitest-dismiss')?.status === 'proposed', 'while the job is still proposed in the engine (the answer is held)');
+      check((await counted()) !== countBefore, `and the Proposed count follows the rows (${countBefore} to ${await counted()})`);
+      release();
+      check(await within(page, 4000, async () => storedJob('job-uitest-dismiss')?.status === 'withdrawn'), 'once the engine answers, the job is withdrawn by him');
+      await page.waitForTimeout(400);
+      check(await leaves('job-uitest-dismiss', 'proposed'), 'and the proposal stays off the board');
+      await page.unroute(path);
+    }
     check(await within(page, 4000, async () => (await rowOf('job-uitest-repost').locator('.job-repost').count()) === 1), 'a failed job with an attempt left offers Repost');
     check((await rowOf('job-uitest-repost').locator('.job-repost').getAttribute('data-weight')) === 'spend' && ((await rowOf('job-uitest-repost').locator('.job-repost .os-sum').textContent()) ?? '') === '20 cr', 'Repost spends, carrying the job\'s worth');
     mean('POST', '/api/jobs/job-uitest-repost/repost');
@@ -480,6 +505,33 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     }
     await restore?.();
     restore = null;
+
+    // Dec 2: a dismissal that never reaches the engine puts the proposal back on the board, with a plain reason.
+    {
+      const { openDb } = await import('../engine/db.js');
+      const { emit } = await import('../engine/events.js');
+      const { job: storedJob } = await import('../engine/market/jobs.js');
+      const id = 'job-uitest-dismiss-fails';
+      const at = new Date().toISOString();
+      const j: Job = { id, repo: 'lantern/assay-kit', source: 'proposal', issue: null, url: null, title: 'Planted proposal whose dismissal fails', body: '', scope: [], acceptance: [], tier: 'low', value: 20, status: 'proposed', attempts: 0, postedAt: at, bidsCloseAt: null, awardedBid: null, runId: null, floorId: null, closedAt: null, excludedFirms: [], haltedFrom: null };
+      openDb().prepare('INSERT OR REPLACE INTO jobs (id, repo, status, json, key) VALUES (?, ?, ?, ?, NULL)').run(j.id, j.repo, j.status, JSON.stringify(j));
+      await page.locator('.runhead a[data-route="jobs"]').click();
+      emit('job.changed', { job: j, from: 'proposed' });
+      const row = page.locator(`.sec-proposed .job-row[data-job="${id}"]`);
+      check(await within(page, 4000, async () => (await row.locator('.job-dismiss').count()) === 1), 'a planted proposal stands with Dismiss again');
+      const path = `**/api/jobs/${id}/dismiss`;
+      await page.route(path, (r) => r.abort('connectionrefused'));
+      abortsExpected(true);
+      await row.locator('.job-dismiss').click();
+      const back = await within(page, 3000, async () => /^Dismiss failed: the engine did not answer/.test(((await row.locator('.job-error').textContent().catch(() => '')) ?? '').trim()));
+      check(back && (await row.count()) === 1, `a dismissal that fails puts the proposal back with a plain reason (${((await row.locator('.job-error').textContent().catch(() => '')) ?? '').trim()})`);
+      check(storedJob(id)?.status === 'proposed', 'and the job is still proposed');
+      await page.unroute(path);
+      abortsExpected(false);
+      await page.evaluate((x) => fetch(`/api/jobs/${encodeURIComponent(x)}/dismiss`, { method: 'POST', headers: { 'x-palimpsest': '1' } }), id);
+      await page.keyboard.press('Escape');
+      await within(page, 3000, async () => (await page.evaluate(() => document.body.dataset.route)) === 'city');
+    }
     // Rounds close by their time now, so this board's ticks award rounds a later check's clock would start runs
     // for, beside runs those checks watch (a second site on kumo beside Ola's waiting run). Withdrawn here, as he
     // could, so the later checks find the runs where the seed left them.

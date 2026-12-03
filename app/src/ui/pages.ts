@@ -141,6 +141,8 @@ export function namesOf(firms: FirmView[]): Names {
 /** "Kill refused: the run is not live." in the board's words. */
 export function refusal(what: string, err: unknown): string {
   const msg = err instanceof Error ? err.message : String(err);
+  // A fetch that never reached the engine throws a TypeError ("Failed to fetch", "Load failed"): say that plainly.
+  if (err instanceof TypeError) return `${what} failed: the engine did not answer, so nothing changed.`;
   if (err instanceof ApiError && err.status >= 500) return `${what} failed: ${msg}`;
   return `${what} refused: ${msg.charAt(0).toLowerCase()}${msg.slice(1)}`;
 }

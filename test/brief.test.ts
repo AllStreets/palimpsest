@@ -17,7 +17,7 @@ import { haltRepo } from '../engine/market/runs.js';
 import { installTreasury } from '../engine/market/treasury.js';
 import { askDue, grantOf, noteActed, noteActResult } from '../engine/school/autonomy.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
-import { briefHandled } from '../shared/brief-rules.js';
+import { briefHandled, recount, settle } from '../shared/brief-rules.js';
 import { localDay } from '../shared/day.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { AGREE } from '../shared/school-rules.js';
@@ -25,7 +25,8 @@ import type { Audit, Bid, Brief, BriefItem, Decision, Grant, Job, Repo, Run, Tou
 import { checks, FULL, HOUR, noReading, setUp, tearDown } from './guild-fixtures.js';
 import { agreedDecisions, constant, installNet, netOf } from './school-fixtures.js';
 import { paths } from '../engine/home.js';
-import { writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { resetTranscriptCache, transcriptCacheSize } from '../engine/usage.js';
 import { join } from 'node:path';
 
 let off: () => void = () => {};
@@ -468,6 +469,65 @@ test('dismiss withdraws a proposal by him and is recorded as taught', () => {
   assert.equal(acts.length, 2);
   assert.equal((acts[1].data as { taught: boolean }).taught, true);
   assert.equal(item(briefData(now), 'audit-due:acme/gears').acted?.action, 'dismiss');
+});
+
+/** One assistant line of his Claude Code transcripts, written now, which the treasury reads for the windows. */
+function hisTranscript(): void {
+  const dir = join(process.env.PALIMPSEST_CLAUDE_PROJECTS!, 'his-project');
+  mkdirSync(dir, { recursive: true });
+  const line = { type: 'assistant', timestamp: new Date().toISOString(), requestId: 'req-1', message: { id: 'msg-1', model: 'claude-sonnet-4-5', usage: { input_tokens: 10, output_tokens: 20 } } };
+  writeFileSync(join(dir, 'session.jsonl'), `${JSON.stringify(line)}\n`);
+}
+
+test('a dismiss is answered from its own item: the brief is not built again and his transcripts are not read (Dec 2)', () => {
+  seedFirms([]);
+  addRepo(FULL);
+  const { job } = auditWithProposal(FULL);
+  addRepo('acme/gears');
+  hisTranscript();
+  // With no reading the windows are blind, and the brief itself reads them, so their staying unread below means something.
+  noReading();
+  resetTranscriptCache();
+  briefData(Date.now());
+  assert.ok(transcriptCacheSize() > 0, 'the brief reads his transcripts');
+  resetTranscriptCache();
+  const now = Date.now();
+  const id = `proposal:${job.id}`;
+  const r = actOn(id, 'dismiss', {}, now);
+  actOn('audit-due:acme/gears', 'dismiss', {}, now);
+  assert.equal(transcriptCacheSize(), 0, 'no dismiss read his transcripts');
+  assert.equal(storedJob(job.id)?.status, 'withdrawn');
+  // The item it answers is the one the brief now shows, settled.
+  assert.equal(r.item.acted?.action, 'dismiss');
+  assert.deepEqual(r.item, item(briefData(now + 1000), id));
+  assert.ok(briefHandled(r.item));
+});
+
+test('an accept, a tier and a dismiss on a proposal answer the same item the brief shows', () => {
+  seedFirms([]);
+  addRepo(FULL);
+  const { job } = auditWithProposal(FULL);
+  const id = `proposal:${job.id}`;
+  const now = Date.now();
+  const tiered = actOn(id, 'tier', { tier: 'high' }, now);
+  assert.deepEqual(tiered.item, item(briefData(now + 500), id));
+  const accepted = actOn(id, 'accept', {}, now + 1000);
+  assert.deepEqual(accepted.item, item(briefData(now + 1500), id));
+  // Once posted it is not proposed, yet it stays in the window under his answer: a second answer is refused there.
+  assert.throws(() => actOn(id, 'dismiss', {}, now + 2000), /does not offer dismiss/);
+  assert.throws(() => actOn('proposal:job-nope', 'dismiss', {}, now + 2000), /no brief item proposal:job-nope/);
+});
+
+test("the lead and the waiting count are the rows': recount after a row is settled in place", () => {
+  everyKind();
+  const b = briefData(Date.now());
+  assert.deepEqual(recount(b), b, 'the engine already counts the rows');
+  const open = b.sections.waiting.find((i) => i.kind === 'proposal')!;
+  const settled = settle(open, 'dismiss', new Date().toISOString());
+  assert.ok(briefHandled(settled));
+  const next = recount({ ...b, sections: { ...b.sections, waiting: b.sections.waiting.map((i) => (i.id === open.id ? settled : i)) } });
+  assert.equal(next.counts.waiting, b.counts.waiting - 1);
+  assert.match(next.lead, new RegExp(`^${b.counts.waiting - 1} things? waits? on you`));
 });
 
 test('tier changes the value and stays', () => {

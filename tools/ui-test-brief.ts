@@ -195,8 +195,9 @@ async function fixChecks(page: Page, check: Check, brief: Brief, fixes: FixSeed)
  * by keyboard; a second window carries the same items and sees the first
  * window's action without a reload.
  */
-export async function briefChecks(page: Page, check: Check, shots: string): Promise<void> {
+export async function briefChecks(page: Page, check: Check, shots: string, abortsExpected: (on: boolean) => void = () => {}): Promise<void> {
   const { openDb } = await import('../engine/db.js');
+  const { job: storedJob } = await import('../engine/market/jobs.js');
   const { query, record } = await import('../engine/ledger.js');
   const { emit } = await import('../engine/events.js');
   const { listMilestones } = await import('../engine/market/milestones.js');
@@ -600,6 +601,71 @@ export async function briefChecks(page: Page, check: Check, shots: string): Prom
     } else {
       const want = JSON.parse(readFileSync(ACT_CALLS, 'utf8')) as ActCall[];
       check(JSON.stringify(shape) === JSON.stringify(want), `the act calls are main's contract (${shape.length} against ${want.length})`);
+    }
+
+    // ------------------------------------------------------------ Dismiss settles the row at the press (Dec 2)
+    // His dismissals of Dependabot jobs once sat greyed for seconds while the engine built the whole brief to answer.
+    // Held here: the engine's answer is kept back, and the row must already stand under Handled today, with the
+    // waiting figure, the section's count and the lead one fewer. A dismissal that never reaches the engine puts the
+    // row back where it was, with a plain reason, and the counts with it.
+    // Fly there left the brief for the city: back to it.
+    await go(page, '#/brief');
+    await within(page, 8000, async () => (await sheet.locator('.brief-item').count()) > 0);
+    await page.waitForTimeout(600);
+    const fresh = await api<Brief>(page, '/api/brief');
+    const toDismiss = fresh.sections.waiting.find((i) => i.kind === 'proposal' && i.actions.includes('dismiss'));
+    check(!!toDismiss, 'a proposal still waits with Dismiss');
+    if (toDismiss) {
+      const waiting = sheet.locator('.brief-sec[data-sec="waiting"]');
+      const row = sheet.locator(`.brief-item[data-item="${toDismiss.id}"]`);
+      const counts = async () => ({
+        figure: ((await sheet.locator('.brief-figs .os-figure').first().locator('.os-figure-v').textContent()) ?? '').trim(),
+        section: ((await waiting.locator('.brief-sec-count').textContent()) ?? '').trim(),
+        lead: ((await sheet.locator('.brief-lead').textContent()) ?? '').trim(),
+        open: await waiting.locator('.brief-list:not(.brief-handled) .brief-item').count(),
+        handled: (await waiting.locator(`.brief-handled .brief-item[data-item="${toDismiss.id}"]`).count()) === 1,
+      });
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const lead = (n: number) => new RegExp(n ? `^${n} things? waits? on you` : '^Nothing waits on you');
+      const was = await counts();
+      check(was.figure === pad(was.open) && was.section === pad(was.open) && lead(was.open).test(was.lead) && !was.handled, `before the press the figures say what the rows say (${JSON.stringify(was)})`);
+      const path = `**/api/brief/items/${encodeURIComponent(toDismiss.id)}/dismiss`;
+
+      // A dismissal the engine never hears: back in place, with a plain reason.
+      await page.route(path, (r) => r.abort('connectionrefused'));
+      abortsExpected(true);
+      await row.locator('.brief-act[data-action="dismiss"]').click();
+      const back = await within(page, 3000, async () => /^Dismiss failed: the engine did not answer/.test(((await row.locator('.brief-error').textContent()) ?? '').trim()));
+      const after = await counts();
+      check(back && !after.handled && after.open === was.open && after.figure === was.figure && after.lead === was.lead, `a dismissal that fails puts the row back with a plain reason (${((await row.locator('.brief-error').textContent()) ?? '').trim()}, ${JSON.stringify(after)})`);
+      check((await row.locator('.brief-act[data-action="dismiss"]').count()) === 1, 'and Dismiss is offered again');
+      await page.unroute(path);
+      abortsExpected(false);
+
+      // The engine's answer held back for two seconds: the row is settled long before it lands.
+      let release: () => void = () => {};
+      const held = new Promise<void>((res) => {
+        release = res;
+      });
+      await page.route(path, async (r) => {
+        await held;
+        await r.continue();
+      });
+      const t0 = Date.now();
+      await row.locator('.brief-act[data-action="dismiss"]').click();
+      const moved = await within(page, 1000, async () => (await counts()).handled);
+      const ms = Date.now() - t0;
+      const mid = await counts();
+      check(moved && ms < 1000, `Dismiss moves the row to Handled today at the press, the engine not yet answered (${ms} ms)`);
+      check(mid.open === was.open - 1 && mid.figure === pad(was.open - 1) && mid.section === pad(was.open - 1) && lead(was.open - 1).test(mid.lead), `and the waiting figure, the count and the lead follow the rows (${JSON.stringify(mid)})`);
+      check(/^Dismissed \d{2}:\d{2}$/.test(((await row.locator('.brief-acted').textContent()) ?? '').trim()), 'the row says Dismissed');
+      check(storedJob(toDismiss.refs.jobId!)?.status === 'proposed', 'while the job is still proposed in the engine (the answer is held)');
+      release();
+      const done = await within(page, 5000, async () => storedJob(toDismiss.refs.jobId!)?.status === 'withdrawn');
+      await page.waitForTimeout(600);
+      const end = await counts();
+      check(done && end.handled && end.open === was.open - 1 && end.figure === pad(end.open), `once the engine answers the job is withdrawn and the row stays settled (${JSON.stringify(end)})`);
+      await page.unroute(path);
     }
 
     // ------------------------------------------------------------ five opens and closes in two seconds (Review Focus 3)

@@ -19,6 +19,7 @@
  */
 import type { AuditView, Brief, BriefAction, BriefItem, FirmView, JobDetail, Settings, Tier } from '../../../shared/types';
 import { creditsText, windowNowPct } from '../../../shared/market-rules';
+import { FINISHING, recount, settle } from '../../../shared/brief-rules';
 import { api, type EngineEvent } from '../api';
 import { placeHref, routeHref } from '../router';
 import { evidenceRef, tierPicker, verdictOf } from './audit';
@@ -176,10 +177,24 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
   let focusNext: { id: string; sel: string } | null = null;
   let whyIds = 0;
 
+  /**
+   * Rows he settled here, laid over every read until a read begun after the
+   * engine's answer brings them as the engine has them (Dec 2): `after` is the
+   * last read begun before that answer, or Infinity while it is awaited. A
+   * read already under way when he pressed must not put the row back.
+   */
+  const settled = new Map<string, { item: BriefItem; after: number }>();
+  let reads = 0;
+
   const read = coalesce(async () => {
+    const seq = ++reads;
     try {
       const [b, s, fs] = await Promise.all([api.brief(), api.settings().catch(() => null), firms.length ? Promise.resolve(firms) : api.firms().catch(() => [] as FirmView[])]);
       brief = b;
+      for (const [id, o] of settled) {
+        if (seq > o.after) settled.delete(id);
+        else replaceItem(o.item);
+      }
       if (s) settings = s;
       firms = fs;
       names = namesOf(fs);
@@ -197,12 +212,14 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
 
   const allItems = (b: Brief): BriefItem[] => [...b.sections.waiting, ...b.sections.overnight, ...b.sections.recommendations, ...b.sections.city];
 
-  /** Takes an item as the engine answered an action, in its place. */
+  /** Puts an item in its place (as he settled it, as the engine answered, or as it was), and counts the rows again. */
   function replaceItem(next: BriefItem): void {
     if (!brief) return;
     for (const k of Object.keys(brief.sections) as Array<keyof Brief['sections']>) {
       brief.sections[k] = brief.sections[k].map((i) => (i.id === next.id ? next : i));
     }
+    // The waiting figure and the lead say what the rows say, at every step (Dec 2).
+    brief = recount(brief);
   }
 
   // ---------------------------------------------------------------- acting
@@ -211,10 +228,20 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
     if (busy.has(item.id)) return false;
     busy.add(item.id);
     errors.delete(item.id);
+    // Dec 2: an action that settles the row settles it at the press (Dismiss moves it to Handled today and the
+    // counts follow); the engine's answer replaces it, and a refusal puts the row back as it was, with the reason.
+    const was = (brief && allItems(brief).find((i) => i.id === item.id)) ?? item;
+    if (FINISHING.includes(action)) {
+      const mine = settle(was, action, new Date().toISOString());
+      settled.set(item.id, { item: mine, after: Infinity });
+      replaceItem(mine);
+      focusNext = { id: item.id, sel: focusSel };
+    }
     render();
     let ok = false;
     try {
       const r = await api.briefAct(item.id, action, body);
+      settled.set(item.id, { item: r.item, after: reads });
       replaceItem(r.item);
       if (action === 'cap' && typeof body.pct === 'number' && brief) {
         const pct = (r.result as { pct?: number } | null)?.pct ?? body.pct;
@@ -223,6 +250,7 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
       focusNext = { id: item.id, sel: focusSel };
       ok = true;
     } catch (err) {
+      if (settled.delete(item.id)) replaceItem(was);
       errors.set(item.id, refusal(actionLabel(action), err));
       focusNext = { id: item.id, sel: `.brief-act[data-action="${action}"]` };
     } finally {

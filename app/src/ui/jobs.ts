@@ -96,6 +96,8 @@ const PIN_CAP = 20;
 
 /** What one action is called in a refusal: "Accept refused: only a proposed job can be accepted." */
 function refusal(what: string, err: unknown): string {
+  // A fetch that never reached the engine throws a TypeError ("Failed to fetch"): say that plainly.
+  if (err instanceof TypeError) return `${what} failed: the engine did not answer, so nothing changed.`;
   const msg = err instanceof Error ? err.message : String(err);
   return refusalWords(what, msg, err instanceof ApiError && err.status >= 500);
 }
@@ -312,6 +314,7 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
       jobs.clear();
       for (const j of js) jobs.set(j.id, j);
       for (const [id, j] of since) jobs.set(id, j);
+      for (const [id, j] of moved) jobs.set(id, j);
       repos = rs;
       setFirms(fs);
       if (st && Number.isFinite(st.bidWindowSec) && st.bidWindowSec > 0) windowMs = st.bidWindowSec * 1000;
@@ -389,6 +392,7 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
       case 'job.changed': {
         const j = data.job as Job | undefined;
         if (!j?.id) return;
+        if (moved.has(j.id) && j.status === 'proposed') return;
         jobs.set(j.id, j);
         heard?.set(j.id, j);
         errors.delete(j.id);
@@ -481,15 +485,30 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
 
   // ---------------------------------------------------------------- actions
 
-  async function act(id: string, what: string, call: () => Promise<unknown>, after?: (v: unknown) => void): Promise<void> {
+  /**
+   * Jobs he moved at the press, before the engine answered (Dec 2): a
+   * dismissed proposal leaves the board at once and an accepted one goes up
+   * for bids. A read or an event that still has it proposed meanwhile does
+   * not bring it back; a refusal does, with the reason under it.
+   */
+  const moved = new Map<string, Job>();
+
+  async function act(id: string, what: string, call: () => Promise<unknown>, after?: (v: unknown) => void, mine?: Job): Promise<void> {
     if (busy.has(id)) return;
     busy.add(id);
     errors.delete(id);
+    const was = jobs.get(id);
+    if (mine) {
+      moved.set(id, mine);
+      jobs.set(id, mine);
+    }
     render();
     try {
       const v = await call();
+      moved.delete(id);
       after?.(v);
     } catch (err) {
+      if (moved.delete(id) && was) jobs.set(id, was);
       errors.set(id, refusal(what, err));
     } finally {
       busy.delete(id);
@@ -505,19 +524,22 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
       if (NEEDS_DETAIL.has(sectionOf(j, Date.now()) ?? '')) void readDetail(j.id);
     }
   };
-  const actJob = (j: Job, what: string, call: () => Promise<unknown>): Promise<void> => act(j.id, what, call, takeJob);
+  const actJob = (j: Job, what: string, call: () => Promise<unknown>, mine?: Job): Promise<void> => act(j.id, what, call, takeJob, mine);
+  /** The proposal as his press leaves it, shown until the engine answers: dismissed (withdrawn by him) or posted (open). */
+  const pressed = (j: Job, to: 'withdrawn' | 'open'): Job =>
+    to === 'withdrawn' ? { ...j, status: 'withdrawn', withdrawnBy: 'him', closedAt: new Date().toISOString() } : { ...j, status: 'open' };
 
   // ---------------------------------------------------------------- the keys
 
   const accept = (j: Job): HTMLElement =>
-    key(WORDS.accept, 'spend', `${j.id}:accept`, () => void actJob(j, WORDS.accept, () => api.acceptJob(j.id)), {
+    key(WORDS.accept, 'spend', `${j.id}:accept`, () => void actJob(j, WORDS.accept, () => api.acceptJob(j.id), pressed(j, 'open')), {
       className: 'job-accept',
       sum: sumOf(TIER_VALUE[j.tier] ?? j.value),
       aria: `${keyAria(WORDS.accept, j.title)}, ${sumOf(TIER_VALUE[j.tier] ?? j.value)}`,
       disabled: busy.has(j.id),
     });
   const dismiss = (j: Job): HTMLElement =>
-    key(WORDS.dismiss, 'decide', `${j.id}:dismiss`, () => void actJob(j, WORDS.dismiss, () => api.dismissJob(j.id)), { className: 'job-dismiss', aria: keyAria(WORDS.dismiss, j.title), disabled: busy.has(j.id) });
+    key(WORDS.dismiss, 'decide', `${j.id}:dismiss`, () => void actJob(j, WORDS.dismiss, () => api.dismissJob(j.id), pressed(j, 'withdrawn')), { className: 'job-dismiss', aria: keyAria(WORDS.dismiss, j.title), disabled: busy.has(j.id) });
 
   /** Withdraw, asked once more before it is sent: a running job's work is stopped and lost. */
   function withdrawKeys(j: Job): HTMLElement[] {

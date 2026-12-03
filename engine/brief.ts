@@ -19,7 +19,7 @@ import { localDay } from '../shared/day.js';
 import { creditsText, MAX_ATTEMPTS, TIER_VALUE, windowNowPct } from '../shared/market-rules.js';
 import type { RawRow } from '../shared/net-features.js';
 import { AGREE, WORK_KINDS } from '../shared/school-rules.js';
-import type { Audit, Brief, BriefAction, BriefFigures, BriefItem, BriefItemKind, Grant, Job, Milestone, Repo, Run, Tier, Tour, WorkKind } from '../shared/types.js';
+import type { Audit, Brief, BriefAction, BriefFigures, BriefItem, BriefItemKind, Grant, Job, Milestone, Repo, Run, Tier, Tour, TreasuryState, WorkKind } from '../shared/types.js';
 import { queueAudit } from './audit/run.js';
 import { latestAudit, listAudits } from './audit/store.js';
 import { emit } from './events.js';
@@ -38,7 +38,7 @@ import { agreement, predict } from './school/decisions.js';
 import { getSettings, patchSettings } from './settings.js';
 import { LOOKS } from '../shared/brief-actions.js';
 import { fixPRsNow } from './fix-prs.js';
-import { briefHandled, FINISHING } from '../shared/brief-rules.js';
+import { briefHandled, briefLead, FINISHING, covers, settle } from '../shared/brief-rules.js';
 
 const DAY_MS = 24 * 3_600_000;
 const TIERS: readonly Tier[] = ['low', 'normal', 'high'];
@@ -46,9 +46,6 @@ const TIERS: readonly Tier[] = ['low', 'normal', 'high'];
 const USAGE_MARGIN = 10;
 /** The actions that teach Triage something about what he wants (ruling 9), and (Phase 4) his answers on autonomy. */
 const TAUGHT: readonly BriefAction[] = ['dismiss', 'accept', 'tier', 'retry', 'cap', 'grant', 'decline', 'revoke'];
-/** The actions that finish an item: once taken, the item shows it and offers nothing else. A cap can be changed again. */
-/** Whether `next` should stand as the item's action over `was`: a look (LOOKS) never covers what he did with the item (he may ask why after posting it). */
-const covers = (was: BriefItem['acted'], next: BriefAction): boolean => !was || !LOOKS.includes(next) || LOOKS.includes(was.action);
 
 export interface BriefOptions {
   /** The milestones active now; by default Task 7's `listMilestones`. */
@@ -207,8 +204,72 @@ function reopenValue(repo: string): number {
     .reduce((sum, j) => sum + j.value, 0);
 }
 
+/**
+ * The ids he answered in the window: only an answer counts, so a look (Why,
+ * Diff, ...) at an item he already answered must not carry it into every
+ * later window.
+ */
+function answeredIn(since: string): Set<string> {
+  return new Set(
+    query({ kind: 'brief.action', from: since })
+      .map((e) => e.data as { itemId?: string; action?: BriefAction })
+      .filter((d) => !d.action || !LOOKS.includes(d.action))
+      .map((d) => d.itemId ?? ''),
+  );
+}
+
+/** A proposal's line: waiting while the job is proposed, and only Ask why once he answered it. */
+function proposalDraft(j: Job): Draft {
+  return {
+    id: `proposal:${j.id}`,
+    kind: 'proposal',
+    repo: j.repo,
+    title: j.title,
+    text: proposalText(j),
+    at: j.postedAt,
+    tier: j.tier,
+    refs: { jobId: j.id, ...(j.proposal ? { auditId: j.proposal.auditId } : {}) },
+    actions: j.status === 'proposed' ? ['accept', 'tier', 'dismiss', 'why'] : ['why'],
+    // The cost from the tier in force, never a stored value that a tier change has not reached.
+    figures: { kind: 'proposal', cost: TIER_VALUE[j.tier] },
+  };
+}
+
+/** Lays his actions in the window on the items they name: the newest per item stands, a look never over an answer. */
+function applyActions(items: Map<string, BriefItem>, since: string): void {
+  for (const e of query({ kind: 'brief.action', from: since })) {
+    const d = e.data as { itemId?: string; action?: BriefAction; at?: string };
+    const it = d.itemId ? items.get(d.itemId) : undefined;
+    if (!it || !d.action) continue;
+    if (covers(it.acted, d.action)) it.acted = { action: d.action, at: d.at ?? e.at };
+    if (FINISHING.includes(d.action)) it.actions = it.actions.filter((a) => !FINISHING.includes(a) && a !== 'tier');
+  }
+}
+
+/**
+ * The one item `itemId` names, as the brief shows it now with his actions
+ * on it, or null when the brief has no such item. Builds no more than that
+ * item needs (Dec 2): a proposal from its job alone; any other line from the
+ * brief's items, without the treasury's reading of his transcripts unless it
+ * is the usage or stale line, and without Triage's suggestions.
+ */
+function itemNow(itemId: string, now: number, opts: BriefOptions): BriefItem | null {
+  const since = briefSince(now);
+  let draft: Draft | null = null;
+  if (itemId.startsWith('proposal:')) {
+    const j = storedJob(itemId.slice('proposal:'.length));
+    if (j && (j.status === 'proposed' || answeredIn(since).has(itemId))) draft = proposalDraft(j);
+  } else {
+    draft = gather(since, now, opts, { usage: itemId === 'usage' || itemId === 'stale' }).drafts.filter((d) => d.id === itemId).at(-1) ?? null;
+  }
+  if (!draft) return null;
+  const items = new Map([[draft.id, toItem(draft)]]);
+  applyActions(items, since);
+  return items.get(draft.id)!;
+}
+
 /** The items from the ledger over the window and from the state now, in time order within their kind. */
-function gather(since: string, now: number, given: BriefOptions): { drafts: Draft[]; tour: Tour | null } {
+function gather(since: string, now: number, given: BriefOptions, o: { usage?: boolean } = {}): { drafts: Draft[]; tour: Tour | null; treasury: TreasuryState | null } {
   const opts = wired(given, now);
   const drafts: Draft[] = [];
   const firmName = new Map(listFirms().map((f) => [f.id, f.name]));
@@ -401,33 +462,13 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
     });
   }
   // Proposals waiting now, and the ones he already answered in this window (they keep their line, with his answer on it).
-  // Only an answer counts: a look (Why, Diff, ...) at an item he already answered must not carry it into every later window.
-  const answered = new Set(
-    query({ kind: 'brief.action', from: since })
-      .map((e) => e.data as { itemId?: string; action?: BriefAction })
-      .filter((d) => !d.action || !LOOKS.includes(d.action))
-      .map((d) => d.itemId ?? ''),
-  );
+  const answered = answeredIn(since);
   const proposals = listJobs({ status: 'proposed' });
   for (const id of answered) if (id.startsWith('proposal:') && !proposals.some((j) => j.id === id.slice('proposal:'.length))) {
     const j = storedJob(id.slice('proposal:'.length));
     if (j) proposals.push(j);
   }
-  for (const j of proposals.sort((a, b) => a.postedAt.localeCompare(b.postedAt))) {
-    drafts.push({
-      id: `proposal:${j.id}`,
-      kind: 'proposal',
-      repo: j.repo,
-      title: j.title,
-      text: proposalText(j),
-      at: j.postedAt,
-      tier: j.tier,
-      refs: { jobId: j.id, ...(j.proposal ? { auditId: j.proposal.auditId } : {}) },
-      actions: j.status === 'proposed' ? ['accept', 'tier', 'dismiss', 'why'] : ['why'],
-      // The cost from the tier in force, never a stored value that a tier change has not reached.
-      figures: { kind: 'proposal', cost: TIER_VALUE[j.tier] },
-    });
-  }
+  for (const j of proposals.sort((a, b) => a.postedAt.localeCompare(b.postedAt))) drafts.push(proposalDraft(j));
   // Phase 4 (ruling 17): the asks for autonomy waiting on him, and the ones he answered in this window.
   const pairs = grants();
   for (const g of pairs) {
@@ -513,40 +554,43 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
   }
 
   // The windows and the reading. Today's limit is the lever on the five-hour window alone, and the line stays while his limit holds, so he can lower it again.
-  const t = treasury(now);
-  const near = (w: { capPct: number; usedPct: number | null; estimatedPct: number }) => Math.max(w.estimatedPct, w.usedPct ?? 0) >= w.capPct - USAGE_MARGIN;
-  const daily = near(t.fiveHour) || t.todayCapPct !== null;
-  if (daily || near(t.sevenDay)) {
-    const w = daily ? t.fiveHour : t.sevenDay;
-    const pct = windowNowPct(w) ?? 0;
-    drafts.push({
-      id: 'usage',
-      kind: 'usage',
-      repo: null,
-      title: daily ? `The five-hour window is at ${pct}%` : `The seven-day window is at ${pct}%`,
-      text: daily
-        ? t.todayCapPct && t.todayCapPct.pct === getSettings().dayCapPct
-          ? `Today's limit is ${t.todayCapPct.pct}%, the usual cap, held by you until midnight. You can change it again here, for today only.`
-          : t.todayCapPct
-          ? `Today's limit is ${t.todayCapPct.pct}%, set by you, in place of the ${getSettings().dayCapPct}% cap. You can change it again here, for today only.`
-          : `The cap is ${w.capPct}%. The city pauses at the cap; you can change today's limit here, for today only.`
-        : `The week's hard stop is ${w.capPct}%, and every Claude call stops there. Today's limit does not move it.`,
-      at: iso(now),
-      actions: daily ? ['cap'] : [],
-      figures: { kind: 'usage', window: daily ? 'five-hour' : 'seven-day', nowPct: pct, capPct: t.todayCapPct?.pct ?? w.capPct, mine: t.todayCapPct !== null },
-    });
-  }
-  // A stale reading is news only when the city has Claude work waiting on it; with every market off it waits on nothing.
-  if (t.paused?.reason === 'stale' && wantsToSpend(repos)) {
-    drafts.push({
-      id: 'stale',
-      kind: 'stale',
-      repo: null,
-      title: 'The usage reading is stale',
-      text: `${sentence(t.paused.detail)} Claude work waits until a fresh reading arrives or you resume on the treasury page.`,
-      at: iso(now),
-      actions: ['why'],
-    });
+  // The treasury reads his Claude transcripts, so a lookup of one item that is neither line leaves it out (Dec 2).
+  const t = o.usage === false ? null : treasury(now);
+  if (t) {
+    const near = (w: { capPct: number; usedPct: number | null; estimatedPct: number }) => Math.max(w.estimatedPct, w.usedPct ?? 0) >= w.capPct - USAGE_MARGIN;
+    const daily = near(t.fiveHour) || t.todayCapPct !== null;
+    if (daily || near(t.sevenDay)) {
+      const w = daily ? t.fiveHour : t.sevenDay;
+      const pct = windowNowPct(w) ?? 0;
+      drafts.push({
+        id: 'usage',
+        kind: 'usage',
+        repo: null,
+        title: daily ? `The five-hour window is at ${pct}%` : `The seven-day window is at ${pct}%`,
+        text: daily
+          ? t.todayCapPct && t.todayCapPct.pct === getSettings().dayCapPct
+            ? `Today's limit is ${t.todayCapPct.pct}%, the usual cap, held by you until midnight. You can change it again here, for today only.`
+            : t.todayCapPct
+            ? `Today's limit is ${t.todayCapPct.pct}%, set by you, in place of the ${getSettings().dayCapPct}% cap. You can change it again here, for today only.`
+            : `The cap is ${w.capPct}%. The city pauses at the cap; you can change today's limit here, for today only.`
+          : `The week's hard stop is ${w.capPct}%, and every Claude call stops there. Today's limit does not move it.`,
+        at: iso(now),
+        actions: daily ? ['cap'] : [],
+        figures: { kind: 'usage', window: daily ? 'five-hour' : 'seven-day', nowPct: pct, capPct: t.todayCapPct?.pct ?? w.capPct, mine: t.todayCapPct !== null },
+      });
+    }
+    // A stale reading is news only when the city has Claude work waiting on it; with every market off it waits on nothing.
+    if (t.paused?.reason === 'stale' && wantsToSpend(repos)) {
+      drafts.push({
+        id: 'stale',
+        kind: 'stale',
+        repo: null,
+        title: 'The usage reading is stale',
+        text: `${sentence(t.paused.detail)} Claude work waits until a fresh reading arrives or you resume on the treasury page.`,
+        at: iso(now),
+        actions: ['why'],
+      });
+    }
   }
 
   // Claude could not sign in three times in half an hour: a real logout, which only he can fix (claude-auth.ts).
@@ -580,7 +624,7 @@ function gather(since: string, now: number, given: BriefOptions): { drafts: Draf
       });
     }
   }
-  return { drafts, tour };
+  return { drafts, tour, treasury: t };
 }
 
 const SECTION: Record<BriefItemKind, keyof Brief['sections']> = {
@@ -638,32 +682,6 @@ function numbers(since: string, today: string): { all: number; audit: number; me
   }
   add(reportData(today));
   return sum;
-}
-
-/** When the window began, as the lead says it. */
-function sinceWords(since: string, today: string): string {
-  const day = localDay(Date.parse(since));
-  if (day === today) return 'since this morning';
-  const yesterday = localDay(Date.parse(`${today}T12:00:00`) - DAY_MS);
-  if (day === yesterday) return 'since yesterday';
-  const d = new Date(Date.parse(since));
-  return `since ${['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getDay()]}`;
-}
-
-/**
- * Two short sentences of at most three counts, as he would say it (audit 2026-11-17): what still waits on him
- * and what merged, then what the city spent. The failed runs, halts and audits are rows of their own below.
- */
-function lead(open: number, n: ReturnType<typeof numbers>, since: string, today: string): string {
-  // The merged count is the reports' (ruling 8), never recounted from the items.
-  const merged = n.merged ? `${n.merged} merged ${sinceWords(since, today)}` : '';
-  const first = open
-    ? `${open} ${open === 1 ? 'thing waits' : 'things wait'} on you${merged ? `; ${merged}` : ''}.`
-    : merged
-      ? `Nothing waits on you; ${merged}.`
-      : 'Nothing waits on you this morning.';
-  const second = n.all > 0 ? `The city spent ${creditsText(n.all)} credits.` : 'The city made no model calls.';
-  return `${first} ${second}`;
 }
 
 /** Lines that stand from day to day as advice: they never open the brief before the city by themselves. */
@@ -770,24 +788,19 @@ function openedToday(day: string): LedgerEntry | null {
 export function briefData(now: number, opts: BriefOptions = {}): Brief {
   const day = localDay(now);
   const since = briefSince(now);
-  const { drafts, tour } = gather(since, now, opts);
+  const { drafts, tour, treasury: read } = gather(since, now, opts);
   const items = new Map<string, BriefItem>();
   for (const d of drafts) items.set(d.id, toItem(d));
   // His actions in the window: the newest per item.
-  for (const e of query({ kind: 'brief.action', from: since })) {
-    const d = e.data as { itemId?: string; action?: BriefAction; at?: string };
-    const it = d.itemId ? items.get(d.itemId) : undefined;
-    if (!it || !d.action) continue;
-    if (covers(it.acted, d.action)) it.acted = { action: d.action, at: d.at ?? e.at };
-    if (FINISHING.includes(d.action)) it.actions = it.actions.filter((a) => !FINISHING.includes(a) && a !== 'tier');
-  }
+  applyActions(items, since);
   const sections: Brief['sections'] = { waiting: [], overnight: [], recommendations: [], city: [] };
   for (const it of items.values()) sections[SECTION[it.kind]].push(it);
   for (const s of Object.values(sections)) s.sort((a, b) => a.at.localeCompare(b.at));
   triage(sections, now);
   const all = [...sections.waiting, ...sections.overnight, ...sections.recommendations, ...sections.city];
   const firstOpen = openedToday(day) === null;
-  const t = treasury(now);
+  // The treasury gather read already: his transcripts are read once per brief, not twice.
+  const t = read ?? treasury(now);
   const n = numbers(since, day);
   const open = sections.waiting.filter((i) => !briefHandled(i)).length;
   return {
@@ -796,7 +809,7 @@ export function briefData(now: number, opts: BriefOptions = {}): Brief {
     firstOpen,
     // The brief opens before the city only for news or what waits on him: never for a standing recommendation alone.
     due: firstOpen && all.some((it) => !STANDING.has(it.kind) && !it.acted),
-    lead: plain(lead(open, n, since, day), 600),
+    lead: plain(briefLead(open, n.merged, n.all, since, day), 600),
     counts: { waiting: open, merged: n.merged, spent: n.all },
     usage: { fiveHour: t.fiveHour, sevenDay: t.sevenDay, todayCapPct: t.todayCapPct?.pct ?? null, paused: t.paused ? { reason: t.paused.reason, detail: plain(t.paused.detail, 300) } : null },
     sections,
@@ -839,9 +852,10 @@ export function clampTodayCap(pct: number, hardStopPct: number): number {
  * and returns the item with his action on it and what the action produced.
  */
 export function actOn(itemId: string, action: BriefAction, body: { tier?: Tier; pct?: number } = {}, now: number = Date.now(), opts: BriefOptions = {}): { item: BriefItem; result: unknown } {
-  const b = briefData(now, opts);
-  const item = briefItems(b).find((i) => i.id === itemId);
+  // Dec 2: the item alone, never the whole brief, so a press is answered at once however much the brief has to read.
+  const item = itemNow(itemId, now, opts);
   if (!item) throw new Error(`no brief item ${itemId}`);
+  const day = localDay(now);
   if (!item.actions.includes(action)) throw new Error(`${itemId} does not offer ${action}`);
   const patch: { tier?: Tier; pct?: number } = {};
   let result: unknown = null;
@@ -870,7 +884,7 @@ export function actOn(itemId: string, action: BriefAction, body: { tier?: Tier; 
       if (typeof body.pct !== 'number' || !Number.isFinite(body.pct)) throw new Error('cap needs pct, a number');
       const pct = clampTodayCap(body.pct, getSettings().hardStopPct);
       patch.pct = pct;
-      result = patchSettings({ todayCapPct: { day: b.day, pct } }).todayCapPct;
+      result = patchSettings({ todayCapPct: { day, pct } }).todayCapPct;
       break;
     }
     case 'audit': {
@@ -899,14 +913,13 @@ export function actOn(itemId: string, action: BriefAction, body: { tier?: Tier; 
   }
   const at = iso(now);
   const taught = TAUGHT.includes(action);
-  const row = { day: b.day, itemId, kind: item.kind, action, taught, at, patch };
+  const row = { day, itemId, kind: item.kind, action, taught, at, patch };
   record('brief.action', row);
   emit('brief.action', row);
-  const acted: BriefItem = { ...item, acted: covers(item.acted, action) ? { action, at } : item.acted };
+  const acted = settle(item, action, at);
   if (action === 'tier' && patch.tier) {
     acted.tier = patch.tier;
     acted.figures = { kind: 'proposal', cost: TIER_VALUE[patch.tier] };
   }
-  if (FINISHING.includes(action)) acted.actions = acted.actions.filter((a) => !FINISHING.includes(a) && a !== 'tier');
   return { item: acted, result };
 }
