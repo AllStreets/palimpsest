@@ -218,7 +218,7 @@ const MAX_DIFF = 24_000;
 /** Source files larger than this are not mutated (a generated or vendored file, most likely). */
 const MAX_SOURCE_BYTES = 200_000;
 /** The test output a task keeps: its failures (`failureExcerpt`), else its tail. */
-const MAX_OUTPUT = 4_000;
+export const MAX_OUTPUT = 4_000;
 /**
  * The bytes of a suite's output a grade reads its test names from (Dec 3). His
  * palimpsest suite writes about 460 KB of TAP; at the tool's 64 KB the failures
@@ -457,13 +457,26 @@ const plantIn = (mutant: Mutant): Prepare => async (dir) => {
   return null;
 };
 
-async function grade(id: string, repo: Repo, prepare: Prepare | null, timeoutMs: number, signal: AbortSignal, log: (l: RunLogLine) => void): Promise<Graded> {
-  const runId = gradeRunId(id);
+/** A grade's run root and its clone: the build's own (`arena-<id>-grade`), or another run root's under the runs dir. */
+export function gradeDirs(id: string, runId: string = gradeRunId(id)): { runId: string; runRoot: string; dir: string } {
   const runRoot = join(paths().runs, runId);
+  return { runId, runRoot, dir: join(runRoot, 'repo') };
+}
+
+/**
+ * What a grade reads from a suite's output: the whole of it with no path of
+ * this Mac in it (`raw`), the failing test names, and what a task shows.
+ */
+export function suiteOutcome(stdout: string, stderr: string, dirs: string[]): { raw: string; failing: string[]; output: string } {
+  const raw = scrub(`${stdout}\n${stderr}`, dirs, Infinity);
+  return { raw, failing: failingTests(raw), output: failureExcerpt(raw, MAX_OUTPUT) };
+}
+
+async function grade(id: string, repo: Repo, prepare: Prepare | null, timeoutMs: number, signal: AbortSignal, log: (l: RunLogLine) => void, rootId: string = gradeRunId(id)): Promise<Graded> {
+  const { runId, runRoot, dir } = gradeDirs(id, rootId);
   // The root is made once per session; each grade gets a fresh clone (execTool reaps after every command).
   for (const d of ['tmp', 'ctmp', 'home', 'cache', 'ctl']) mkdirSync(join(runRoot, d), { recursive: true });
   controlFilesFor(runId);
-  const dir = join(runRoot, 'repo');
   // A clone the last grade left that cannot be removed is never copied over: this grade is skipped.
   if (!removeOwned(dir)) return { skipped: true, failed: false, passed: false, aborted: false, ms: 0, output: 'the last grade\'s clone could not be removed' };
   // An APFS clone of each file where the disk can; links stay links, never pointed back at the base.
@@ -483,8 +496,8 @@ async function grade(id: string, repo: Repo, prepare: Prepare | null, timeoutMs:
     if (ms >= timeoutMs || r.stderr.includes('[palimpsest] timed out after')) {
       return { skipped: false, ms, failed: false, passed: false, aborted, output: `the suite ran past ${Math.round(timeoutMs / 1000)} s` };
     }
-    const raw = scrub(`${r.stdout}\n${r.stderr}`, [dir, runRoot], Infinity);
-    return { skipped: false, ms, failed: !aborted && r.refused === null && r.code !== null && r.code !== 0, passed: !aborted && r.refused === null && r.code === 0, aborted, output: failureExcerpt(raw, MAX_OUTPUT), raw };
+    const { raw, output } = suiteOutcome(r.stdout, r.stderr, [dir, runRoot]);
+    return { skipped: false, ms, failed: !aborted && r.refused === null && r.code !== null && r.code !== 0, passed: !aborted && r.refused === null && r.code === 0, aborted, output, raw };
   } finally {
     removeOwned(dir);
   }
@@ -1125,17 +1138,17 @@ export type Regraded = { ok: true; ms: number; failing: string[]; output: string
  * before the grade read the whole suite (Dec 3), whose tasks name no failing
  * test. Not ok when the suite did not fail (it passed, hung, was refused or stopped).
  */
-export async function regradePlanted(id: string, repo: Repo, mutant: Mutant, headMs: number | null | undefined, signal: AbortSignal, log: (l: RunLogLine) => void): Promise<Regraded> {
-  const g = await grade(id, repo, plantIn(mutant), mutantCapMs(headMs), signal, log);
+export async function regradePlanted(id: string, repo: Repo, mutant: Mutant, headMs: number | null | undefined, signal: AbortSignal, log: (l: RunLogLine) => void, rootId?: string): Promise<Regraded> {
+  const g = await grade(id, repo, plantIn(mutant), mutantCapMs(headMs), signal, log, rootId);
   if (g.aborted) return { ok: false, ms: g.ms, why: 'stopped' };
   if (g.skipped) return { ok: false, ms: g.ms, why: g.output };
   if (!g.failed) return { ok: false, ms: g.ms, why: g.passed ? 'the suite passed with the bug planted' : g.output || 'the suite did not run' };
   return { ok: true, ms: g.ms, failing: failingTests(g.raw ?? g.output), output: g.output };
 }
 
-/** Removes the grading root `regradePlanted` left. */
-export async function clearGradeRoot(id: string): Promise<void> {
-  await clearRoot(gradeRunId(id));
+/** Removes the grading root `regradePlanted` left (the build's own, or `rootId`). */
+export async function clearGradeRoot(id: string, rootId: string = gradeRunId(id)): Promise<void> {
+  await clearRoot(rootId);
 }
 
 /** The build state's headMs of an arena (each grade's cap), or null. */
