@@ -7,8 +7,10 @@
  * README" is held.
  */
 import { TIER_VALUE } from '../../../shared/market-rules.js';
-import type { Audit, AuditTrigger, Evidence, Job, Tier, Verdict } from '../../../shared/types.js';
+import type { Audit, AuditTrigger, AuditView, Evidence, Job, Tier, Verdict } from '../../../shared/types.js';
 import { cleanText, money } from './board.js';
+import type { Readout } from './os/readout-model.js';
+import type { Tone } from './os/tokens.js';
 
 export type VerdictMark = 'full' | 'half' | 'empty' | 'hatched' | 'struck';
 
@@ -193,4 +195,18 @@ export function whatToBuild(body: unknown): { again: boolean; text: string } | n
 /** Why the audit ran, as the audit page's line under its title says it. */
 export function auditedBecause(trigger: AuditTrigger): string {
   return trigger === 'connect' ? 'audited by itself when its market opened' : 'audited when you asked';
+}
+
+const VERDICT_TONE: Partial<Record<Verdict, Tone>> = { REAL: 'ok', PARTIAL: 'warn', BROKEN: 'fail' };
+
+/** The head's figures: the claims read, then each verdict that has any, and what the audit cost. */
+export function auditReadouts(v: Pick<AuditView, 'findings' | 'credits'>): Readout[] {
+  if (!v.findings.length) return [];
+  const out: Readout[] = [{ v: String(v.findings.length), k: v.findings.length === 1 ? 'claim' : 'claims' }];
+  for (const verdict of ORDER) {
+    const n = v.findings.filter((f) => f.verdict === verdict).length;
+    if (n) out.push({ v: String(n), k: verdictWord(verdict), tone: VERDICT_TONE[verdict] });
+  }
+  if (v.credits > 0) out.push({ v: money(Math.round(v.credits * 100) / 100), k: 'credits' });
+  return out;
 }

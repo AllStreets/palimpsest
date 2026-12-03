@@ -1,0 +1,308 @@
+/*
+ * The audit's own page on the page shell (Connor's Dec 2 evening ask D). The
+ * panel, the trail, the readouts and the pins are the os layer's and
+ * page.css's; the head, its fold and the section's rhythm are the firm page's
+ * (.fp, firm-page.css), value for value. What is set here is the audit block
+ * itself, drawn by renderAuditBlock (audit.ts), in the screens' language:
+ * the claims in the display face, condensed, so a claim reads as a headline
+ * on one or two lines; the evidence, the notes and the colophon in the mono
+ * at the readouts' size, run the column's width so they wrap where a reader
+ * expects and not every few words.
+ *
+ * Neither screen face has an italic, and the root sets font-synthesis-style
+ * to none, so a leaned word would stand upright and say nothing. Every place
+ * the old block leaned a word for emphasis (Proposed, the evidence not found,
+ * a live stage, the trouble line) gets its emphasis from weight, face and ink
+ * instead, and font-style is set back to normal so nothing waits on a slant.
+ *
+ * The sheet carries .fp and .ap. Every colour comes from the --os-* tokens
+ * and black for shadows. No red: red is the lock's and the grant's, and a
+ * broken claim wears the fail ink. Motion is opacity and transform only.
+ */
+
+.sheet.ap {
+  --serif: var(--os-display);
+  --sans: var(--os-mono);
+  --mono: var(--os-mono);
+}
+
+/* ---------------------------------------------------------------- the head */
+
+.sheet.ap .ap-sub {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.sheet.ap .sheet-head > .ap-sub {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.sheet.ap[data-scrolled='true'] .sheet-head > .ap-sub {
+  opacity: 0;
+  transform: translateY(-14px);
+}
+.sheet.ap .detail-trouble {
+  font-family: var(--os-mono);
+  font-style: normal;
+  font-size: 12px;
+  color: var(--os-warn);
+}
+
+/* ---------------------------------------------------------------- the block */
+
+.sheet.ap :is(.audit-lead, .audit-colophon, .audit-note, .claim-note, .claim-text, .prop-word) {
+  text-wrap: pretty;
+}
+.sheet.ap .audit-lead {
+  max-width: none;
+  margin: 4px 0 0;
+  font-family: var(--os-display);
+  font-weight: 600;
+  font-size: 26px;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.sheet.ap .audit-colophon {
+  max-width: none;
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--os-ink2);
+}
+.sheet.ap .audit-sha {
+  font-size: 12px;
+  color: var(--os-ink);
+  text-decoration-color: rgba(var(--os-amber-rgb), 0.45);
+}
+.sheet.ap .audit-sha:hover {
+  color: var(--os-amber-hi);
+}
+.sheet.ap .audit-stage {
+  font-family: var(--os-display);
+  font-style: normal;
+  font-weight: 600;
+  font-size: 22px;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.sheet.ap .audit-stage::before {
+  background: var(--os-amber);
+  box-shadow: 0 0 6px rgba(var(--os-amber-rgb), 0.55);
+}
+.sheet.ap .audit-block.status-waiting .audit-stage::before {
+  background: transparent;
+  box-shadow: none;
+  border-color: var(--os-ink2);
+}
+.sheet.ap .audit-note {
+  max-width: none;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+
+/* The claims: the verdict in a narrow margin, the claim as a headline, then what shows it. */
+.sheet.ap .audit-claims {
+  margin: 18px 0 0;
+  padding: 0;
+  border-top: 1px solid rgba(var(--os-amber-rgb), 0.22);
+}
+.sheet.ap .claim {
+  grid-template-columns: 96px minmax(0, 1fr);
+  column-gap: 18px;
+  padding: 14px 0 15px;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.12);
+}
+.sheet.ap .verdict {
+  gap: 8px;
+  color: var(--os-ink);
+}
+.sheet.ap .verdict-word {
+  font-family: var(--os-mono);
+  font-size: 12px;
+}
+.sheet.ap .verdict.v-full {
+  color: var(--os-ok);
+}
+.sheet.ap .verdict.v-half {
+  color: var(--os-warn);
+}
+.sheet.ap .verdict.v-hatched {
+  color: var(--os-benched);
+}
+.sheet.ap .verdict.v-struck {
+  color: var(--os-fail);
+}
+.sheet.ap .claim-text {
+  max-width: none;
+  font-family: var(--os-display);
+  font-weight: 500;
+  font-size: 21px;
+  line-height: 1.22;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.sheet.ap .claim.v-full .claim-text {
+  color: var(--os-ink2);
+}
+.sheet.ap .claim-meta {
+  margin-top: 6px;
+  column-gap: 16px;
+  font-size: 12px;
+  color: var(--os-dim);
+}
+.sheet.ap .claim-tested.yes {
+  color: var(--os-ink2);
+}
+.sheet.ap :is(.claim-evidence, .claim-ref) {
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.sheet.ap a.claim-evidence {
+  text-decoration-color: rgba(var(--os-amber-rgb), 0.45);
+}
+.sheet.ap a.claim-evidence:hover {
+  color: var(--os-amber-hi);
+  text-decoration-color: var(--os-amber);
+}
+.sheet.ap .claim-ref.unfound {
+  color: var(--os-dim);
+  text-decoration-color: rgba(var(--os-amber-rgb), 0.4);
+}
+/* Not found at the commit: said in the warning's ink at the mono's weight, not leaned. */
+.sheet.ap .claim-unfound {
+  font-family: var(--os-mono);
+  font-style: normal;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--os-warn);
+}
+.sheet.ap .claim-source {
+  color: var(--os-dim);
+}
+.sheet.ap .claim-note {
+  max-width: none;
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--os-ink2);
+}
+
+/* ---------------------------------------------------------------- a proposal, hung from its claim */
+
+.sheet.ap .claim-proposal {
+  margin-top: 12px;
+  padding: 2px 0 2px 14px;
+  border-left: 1px solid rgba(var(--os-amber-rgb), 0.25);
+}
+.sheet.ap .claim-proposal[data-state='proposed'] {
+  border-left: 2px solid var(--os-amber);
+}
+/* "Proposed": the display face, bold and in amber, where the old block leaned it. */
+.sheet.ap .prop-label {
+  font-family: var(--os-display);
+  font-style: normal;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+}
+.sheet.ap .prop-title {
+  font-size: 12.5px;
+  color: var(--os-ink);
+}
+.sheet.ap a.prop-title:hover {
+  color: var(--os-amber-hi);
+  text-decoration-color: rgba(var(--os-amber-rgb), 0.5);
+}
+.sheet.ap .claim-proposal[data-state='withdrawn'] .prop-title {
+  color: var(--os-dim);
+}
+.sheet.ap .claim-proposal > .prop-word {
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.sheet.ap :is(.prop-choose-lead, .prop-choose-unit) {
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+
+/* The tiers as the screens' segmented choice: three cells on one hairline, the chosen one lit. */
+.sheet.ap .prop-tier:not(.os-radios) {
+  gap: 0;
+  border: 1px solid rgba(var(--os-amber-rgb), 0.35);
+}
+.sheet.ap .prop-tier-choice:not(.os-radio) {
+  gap: 6px;
+  padding: 4px 10px 5px;
+  font-family: var(--os-mono);
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.sheet.ap .prop-tier-choice:not(.os-radio) + .prop-tier-choice:not(.os-radio) {
+  border-left: 1px solid rgba(var(--os-amber-rgb), 0.2);
+}
+.sheet.ap .prop-tier-choice:not(.os-radio):hover {
+  color: var(--os-ink);
+}
+.sheet.ap .prop-tier-value {
+  font-family: var(--os-display);
+  font-size: 18px;
+  color: var(--os-ink2);
+}
+.sheet.ap .prop-tier-choice:not(.os-radio)[aria-checked='true'] {
+  background: rgba(var(--os-amber-rgb), 0.14);
+  color: var(--os-amber-hi);
+}
+.sheet.ap .prop-tier-choice:not(.os-radio)[aria-checked='true'] .prop-tier-value {
+  color: var(--os-amber-hi);
+}
+.sheet.ap .prop-tier-choice:not(.os-radio)[aria-checked='true']::after {
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--os-amber);
+}
+
+/* Accept is a spend: the amber key. Dismiss, Propose again and Stop are plain words that decide. */
+.sheet.ap .prop-act {
+  margin-top: 10px;
+}
+.sheet.ap .prop-act .btn {
+  height: 28px;
+  padding: 0 14px;
+  border: 1px solid rgba(var(--os-amber-rgb), 0.7);
+  border-radius: 0;
+  background: rgba(var(--os-amber-rgb), 0.08);
+  box-shadow: var(--os-glow-spend);
+  font-family: var(--os-mono);
+  font-size: 12px;
+  color: var(--os-amber-hi);
+}
+.sheet.ap .prop-act .btn:hover {
+  background: rgba(var(--os-amber-rgb), 0.16);
+}
+.sheet.ap :is(.prop-act .textbtn, .audit-stop) {
+  font-family: var(--os-mono);
+  font-size: 12px;
+  color: var(--os-ink);
+  text-decoration-color: rgba(var(--os-amber-rgb), 0.45);
+}
+.sheet.ap :is(.prop-act .textbtn, .audit-stop):hover {
+  color: var(--os-amber-hi);
+}
+.sheet.ap .job-error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--os-fail);
+}
+
+/* One focus ring for everything he can reach on the page: the screens' amber, outside the thing. */
+.sheet.ap :is(a, button, [role='radio']):focus-visible {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+.sheet.ap .claim-proposal[aria-busy='true'] {
+  cursor: progress;
+}

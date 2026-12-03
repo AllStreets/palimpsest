@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { campusSections, earnedRow, floorDate, floorLink, inspectorEntries, type CampusInspectorView } from '../app/src/ui/inspector.js';
+import { campusReadouts, campusSections, earnedRow, towerReadouts, floorDate, floorLink, inspectorEntries, type CampusInspectorView } from '../app/src/ui/inspector.js';
 import type { Floor, TowerSpec } from '../shared/types.js';
 
 function floor(p: Partial<Floor>): Floor {
@@ -196,4 +196,17 @@ test('the market heading says what the lit and dark bands on a tower mean, for t
   assert.equal(marketKey([lit]), 'A lit floor is a change a firm built here that you merged.');
   assert.equal(marketKey([waiting, lit]), 'A lit floor is a change a firm built here that you merged; a floor still unlit waits on your review.');
   assert.equal(marketKey([]), '');
+});
+
+// ---------------------------------------------------------------- the panel's figures (Connor's Dec 2 evening ask D)
+
+test('the inspector’s figures: the root, the founding floors and the earned, and an empty tower says so', () => {
+  const founding = [floor({ id: 'a#1' }), floor({ id: 'a#2' })];
+  const spec: TowerSpec = { id: 'acme/site#founding', repo: 'acme/site', kind: 'founding', root: 'roman', floors: [...founding, earnedFloor('acme/site#job-job-1', 'lit')], datumIndex: 2 };
+  assert.deepEqual(towerReadouts(spec).map((r) => `${r.v} ${r.k ?? ''}`.trim()), ['Roman root', '2 founding floors', '1 earned']);
+  assert.deepEqual(towerReadouts({ ...spec, floors: founding.slice(0, 1), datumIndex: 1 }).map((r) => `${r.v} ${r.k ?? ''}`.trim()), ['Roman root', '1 founding floor']);
+  assert.deepEqual(towerReadouts({ ...spec, floors: [], datumIndex: 0 }).map((r) => `${r.v} ${r.k ?? ''}`.trim()), ['Roman root', 'no floors yet']);
+  const campus = campusReadouts({ voyage: null, nets: [{ net: 'router', version: 1, trusted: false, at: null }], graduates: [], bays: 4 });
+  assert.deepEqual(campus.map((r) => `${r.v} ${r.k ?? ''}`.trim()), ['no voyage tonight', '1 net trained', '0 graduates']);
+  for (const r of [...towerReadouts(spec), ...campus]) assert.ok(r.v !== '' && !/NaN|null|undefined|\u2014|--/.test(`${r.v} ${r.k ?? ''}`));
 });

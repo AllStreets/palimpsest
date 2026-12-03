@@ -158,104 +158,10 @@
   text-overflow: ellipsis;
 }
 
-/* ---------------------------------------------------------------- the inspector */
+/* ---------------------------------------------------------------- the inspector's floor rows */
 
-.inspector {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 3;
-  width: clamp(360px, 26vw, 400px);
-  display: flex;
-  flex-direction: column;
-  background: var(--paper);
-  border-left: 1px solid var(--rule-strong);
-  color: var(--ink);
-  font-family: var(--sans);
-  opacity: 0;
-  transform: translateX(16px);
-  transition: opacity 0.28s ease, transform 0.36s cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-.inspector.open {
-  opacity: 1;
-  transform: none;
-}
-.inspector[hidden] {
-  display: none;
-}
-
-.insp-head {
-  position: relative;
-  padding: 28px 28px 18px;
-  border-bottom: 1px solid var(--rule-strong);
-}
-.insp-owner {
-  font-size: 12.5px;
-  color: var(--ink-3);
-}
-.insp-name {
-  margin-top: 2px;
-  font-family: var(--serif);
-  font-weight: 600;
-  font-size: 36px;
-  line-height: 1.05;
-  letter-spacing: 0.01em;
-  overflow-wrap: anywhere;
-  padding-right: 24px;
-}
-.insp-facts {
-  margin-top: 8px;
-  font-size: 13px;
-  color: var(--ink-2);
-}
-.insp-close {
-  all: unset;
-  position: absolute;
-  top: 18px;
-  right: 16px;
-  width: 30px;
-  height: 30px;
-  display: grid;
-  place-items: center;
-  color: var(--ink-3);
-  cursor: pointer;
-}
-.insp-close:hover {
-  color: var(--ink);
-}
-/* Ride up: a plain line with a hairline under it and its key, not a button shape. */
-.insp-ride {
-  all: unset;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 9px;
-  margin-top: 14px;
-  padding-bottom: 3px;
-  border-bottom: 1px solid var(--bronze);
-  font-family: var(--sans);
-  font-size: 13px;
-  color: var(--ink);
-  cursor: pointer;
-}
-.insp-ride:hover .insp-ride-word {
-  color: #fff8ec;
-}
-.insp-ride:focus-visible {
-  outline: 1px solid var(--bronze);
-  outline-offset: 4px;
-}
-.insp-ride-key {
-  font-family: var(--mono);
-  font-size: 10.5px;
-  line-height: 1;
-  padding: 2px 4px 1px;
-  border: 1px solid var(--rule-strong);
-  color: var(--ink-3);
-}
-.insp-close:focus-visible {
-  outline: 1px solid rgba(236, 230, 218, 0.6);
-}
+/* The inspector's panel is on the screens' layer (inspector.css); these are the floor rows floorList draws, which the
+   agent page's tower shares (firm-page.css sets them there). */
 
 .insp-floors {
   list-style: none;
@@ -481,12 +387,6 @@
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .inspector {
-    transition: none;
-  }
 }
 
 /* The canvas takes focus back from a closed panel; the city itself needs no ring. */

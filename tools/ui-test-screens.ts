@@ -141,7 +141,7 @@ export function holdReposContract(key: 'screens' | 'market', made: ReposCall[], 
  * against what it meant. A key is written when it is missing, or with PAGES_ACT_CALLS=record; otherwise the run's
  * calls must deep-equal it.
  */
-export type PageContract = 'job-page' | 'run' | 'district';
+export type PageContract = 'job-page' | 'run' | 'district' | 'audit';
 export const pageActCalls = (p: PageContract): string => join(ROOT, 'tools', 'fixtures', `${p}-act-calls.json`);
 
 export const pageCallShape = (c: ReposCall): ReposCall => ({ method: c.method, path: c.path.replace(/^\/api\/(jobs|runs|audits)\/[^/]+/, '/api/$1/*'), body: c.body });
@@ -181,7 +181,7 @@ export function pagesRecorder(page: Page): { calls: Record<string, ReposCall[]>;
 export function holdPageContract(p: PageContract, key: string, made: ReposCall[], meant: ReposCall[], hold: Check, shots: string): void {
   const line = (cs: ReposCall[]): string => cs.map((c) => `${c.method} ${c.path} ${JSON.stringify(c.body)}`).join(', ');
   const same = JSON.stringify(made) === JSON.stringify(meant);
-  const name = { 'job-page': 'job page', run: 'run page', district: 'district page' }[p];
+  const name = { 'job-page': 'job page', run: 'run page', district: 'district page', audit: 'audit page' }[p];
   hold(same, `every ${name} step made exactly its write, in order (${key}: ${line(made)}${same ? '' : `; meant ${line(meant)}`})`);
   const shape = made.map(pageCallShape);
   writeFileSync(join(shots, `${p}-act-calls-${key}.json`), `${JSON.stringify(shape, null, 2)}\n`);

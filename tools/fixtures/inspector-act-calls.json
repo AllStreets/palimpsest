@@ -1,0 +1,13 @@
+{
+  "inspector": {
+    "writes": [],
+    "calls": [
+      "select a floor",
+      "fly a floor",
+      "select a floor",
+      "fly a floor",
+      "select a floor",
+      "close"
+    ]
+  }
+}

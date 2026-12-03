@@ -72,6 +72,13 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
   const mean = (method: string, path: string, body: Record<string, unknown> = {}): void => {
     meant.push({ method, path, body });
   };
+  // Every write the audit's own page sends (Connor's Dec 2 evening ask D: recorded from the old page before it moved
+  // onto the page shell, tools/fixtures/audit-act-calls.json, key `audit`): the tier twice, Dismiss and Propose again on
+  // the harbor's audit, Stop on the reading kumo audit, and Accept on a kumo proposal.
+  const meantPage: ReposCall[] = [];
+  const meanPage = (method: string, path: string, body: Record<string, unknown> = {}): void => {
+    meantPage.push({ method, path, body });
+  };
   try {
     await page.evaluate(() => {
       (window as unknown as { __noReload: boolean }).__noReload = true;
@@ -159,6 +166,33 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     check((await page.locator('.sheet.auditpage .detail-trail a').nth(1).getAttribute('href')) === `#/repos/${HARBOR}`, 'and leads back to the district');
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'audit.png') });
+    // Its actions, each in place: the tier on the UBL proposal there and back, then Dismiss on the proposal proposed
+    // again and Propose again to bring it back, so the steps after find the audit as they did.
+    const ap = page.locator('.sheet.auditpage');
+    const apUbl = ap.locator(`.claim-proposal[data-job="${ubl?.id}"]`);
+    recorder.at('page');
+    meanPage('PATCH', `/api/jobs/${ubl?.id}`, { tier: 'high' });
+    await apUbl.locator('.prop-tier [role="radio"][data-tier="high"]').click();
+    check(await within(page, 4000, async () => (await api<{ job: Job }>(page, `/api/jobs/${ubl?.id}`)).job.tier === 'high'), 'the audit page’s tier picker sets the tier');
+    check(await within(page, 3000, async () => (await apUbl.locator('[role="radio"][aria-checked="true"]').getAttribute('data-tier')) === 'high' && (await apUbl.getAttribute('aria-busy')) !== 'true'), 'and shows it');
+    meanPage('PATCH', `/api/jobs/${ubl?.id}`, { tier: 'normal' });
+    await apUbl.locator('.prop-tier [role="radio"][data-tier="normal"]').click();
+    check(await within(page, 4000, async () => (await api<{ job: Job }>(page, `/api/jobs/${ubl?.id}`)).job.tier === 'normal'), 'and back');
+    const apAgain = ap.locator('.claim-proposal[data-state="proposed"]').and(page.locator(`:not([data-job="${ubl?.id}"])`));
+    check(await within(page, 3000, async () => (await apAgain.count()) === 1), 'the proposal proposed again waits on him on the audit page');
+    const againId = (await apAgain.getAttribute('data-job')) ?? '';
+    meanPage('POST', `/api/jobs/${againId}/dismiss`);
+    await apAgain.locator('.prop-dismiss').click();
+    const apRow = ap.locator(`.claim-proposal[data-job="${againId}"]`);
+    check(await within(page, 4000, async () => (await apRow.getAttribute('data-state')) === 'withdrawn'), 'Dismiss on the audit page dismisses it in place');
+    check(await within(page, 4000, async () => (await apRow.locator('.prop-again').count()) === 1), 'and offers Propose again');
+    meanPage('POST', `/api/jobs/${againId}/propose-again`);
+    await apRow.locator('.prop-again').click();
+    check(
+      await within(page, 4000, async () => (await api<Job[]>(page, `/api/jobs?status=proposed&repo=${encodeURIComponent(HARBOR)}`)).some((j) => j.key === schedule?.key)),
+      'Propose again on the audit page puts it back on the board',
+    );
+    recorder.at(null);
 
     // ------------------------------------------------------------ Audit the README on assay-kit
     recorder.at('audit');
@@ -199,6 +233,17 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     const stopErr = sheet.locator('.district-audit .audit-block .job-error');
     check(await within(page, 4000, async () => /^Stop refused: the audit is not live/.test(((await stopErr.textContent()) ?? '').trim())), `a refused Stop says why in place (${((await stopErr.textContent().catch(() => '')) ?? '').trim()})`);
     check((await stopErr.getAttribute('role')) === 'alert', 'as an alert');
+    // Stop on the audit's own page too: the same refusal, said in place there.
+    recorder.at(null);
+    await go(page, `#/audits/${kumoBefore?.id}`);
+    const apStop = page.locator('.sheet.auditpage .audit-stop');
+    check(await within(page, 6000, async () => (await apStop.count()) === 1), 'the reading kumo audit offers Stop on its own page');
+    recorder.at('page');
+    meanPage('POST', `/api/audits/${kumoBefore?.id}/kill`);
+    await apStop.click();
+    refusals++;
+    const apStopErr = page.locator('.sheet.auditpage .audit-block .job-error');
+    check(await within(page, 4000, async () => /^Stop refused: the audit is not live/.test(((await apStopErr.textContent()) ?? '').trim())), `a refused Stop on the audit page says why in place (${((await apStopErr.textContent().catch(() => '')) ?? '').trim()})`);
     recorder.at(null);
     await go(page, '#/jobs');
     check(await within(page, 6000, async () => (await page.locator('.sec-proposed').count()) === 1), 'back on the board');
@@ -244,6 +289,16 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     await kumoGroup.locator(`.prop-line[data-job="${kumoId}"] .job-dismiss`).click();
     check(await within(page, 4000, async () => (await api<{ job: Job }>(page, `/api/jobs/${kumoId}`)).job.status === 'withdrawn'), 'Dismiss withdraws the proposal');
     check(await within(page, 4000, async () => (await page.locator(`.sec-proposed [data-job="${kumoId}"]`).count()) === 0), 'and it leaves the board');
+    // Accept on the audit's own page: the kumo proposal left waits on him there, and moves on in place.
+    const kumoLeft = kumoJobs.find((j) => j.id !== kumoId);
+    await go(page, `#/audits/${kumoAudit?.id}`);
+    const apKumo = page.locator(`.sheet.auditpage .claim-proposal[data-job="${kumoLeft?.id}"]`);
+    check(await within(page, 6000, async () => (await apKumo.locator('.prop-accept').count()) === 1), 'the kumo proposal left offers Accept on the audit page');
+    recorder.at('page');
+    meanPage('POST', `/api/jobs/${kumoLeft?.id}/accept`);
+    await apKumo.locator('.prop-accept').click();
+    check(await within(page, 4000, async () => (await apKumo.getAttribute('data-state')) === 'open'), `Accept on the audit page moves the row on in place (${await apKumo.getAttribute('data-state')})`);
+    recorder.at(null);
 
     // ------------------------------------------------------------ a proposal's own page and its scope
     await go(page, `#/jobs/${ubl?.id}`);
@@ -351,6 +406,7 @@ export async function auditChecks(page: Page, check: Check, shots: string): Prom
     recorder.at(null);
     recorder.stop();
     holdPageContract('district', 'audit', recorder.calls.audit ?? [], meant, check, shots);
+    holdPageContract('audit', 'audit', recorder.calls.page ?? [], meantPage, check, shots);
   } finally {
     recorder.stop();
     if (before) await page.setViewportSize(before);

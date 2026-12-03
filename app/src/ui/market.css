@@ -213,7 +213,7 @@ body[data-route='job'] {
 .detail-trouble {
   margin-top: 26px;
   font-family: var(--serif);
-  font-style: italic;
+  font-style: normal;
   font-size: 15px;
   color: var(--ink-3);
 }
@@ -466,9 +466,9 @@ body[data-route='job'] {
 
 /* ================================================================ the README against the code (Phase 3 Task 10) */
 
-body[data-route='audit'] {
-  --sheet-w: clamp(680px, 58vw, 980px);
-}
+/* The screens' faces have no italic and the root turns synthesis off (style.css), so the block's emphasis is weight
+   and ink, never a slant: every rule below that once leaned a word sets it upright. The audit's own page restyles
+   the block in the screens' language (audit-page.css); the district page keeps these. */
 
 /* A verdict: a drawn square in the margin and its word in small capitals. The five shapes differ in ink, not colour. */
 .verdict {
@@ -554,7 +554,7 @@ body[data-route='audit'] {
 }
 .audit-stage {
   font-family: var(--serif);
-  font-style: italic;
+  font-style: normal;
   font-weight: 500;
   font-size: 18px;
   color: var(--ink-2);
@@ -674,7 +674,7 @@ a.claim-evidence:focus-visible,
 }
 .claim-unfound {
   font-family: var(--serif);
-  font-style: italic;
+  font-style: normal;
   font-weight: 500;
   font-size: 15px;
   color: var(--ink-2);
@@ -716,7 +716,7 @@ a.claim-evidence:focus-visible,
 .prop-label {
   flex-shrink: 0;
   font-family: var(--serif);
-  font-style: italic;
+  font-style: normal;
   font-weight: 600;
   font-size: 15px;
   color: var(--ink-3);
@@ -867,7 +867,7 @@ a.prop-title:hover {
 .audit-past-head {
   font-weight: 600;
   font-family: var(--serif);
-  font-style: italic;
+  font-style: normal;
   font-size: 15px;
   color: var(--ink-2);
 }

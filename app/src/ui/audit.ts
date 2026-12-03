@@ -16,16 +16,21 @@ import { TIER_VALUE } from '../../../shared/market-rules';
 import type { AuditView, Evidence, Finding, FirmView, Job, Tier, Verdict } from '../../../shared/types';
 import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
-import { auditedBecause, auditStage, canProposeAgain, evidenceHref, evidenceText, leadOf, proposalState, tierChoiceWords, verdictMark, verdictWord } from './audit-words';
+import { auditedBecause, auditReadouts, auditStage, canProposeAgain, evidenceHref, evidenceText, leadOf, proposalState, tierChoiceWords, VERDICT_MEANING, verdictMark, verdictWord } from './audit-words';
 import { cleanText, money } from './board';
-import { button, checkRadio, el, rovingRadios, textButton } from './controls';
+import { button, checkRadio, el, plural, rovingRadios, textButton } from './controls';
 import type { Names } from './detail';
-import { coalesce, detailSheet, keyedSlot, namesOf, refusal, setTrail } from './pages';
+import { pageSection, para, slimBar } from './firm';
+import { mountPage, type OsPage } from './os/page';
+import type { OsCity } from './os/pins';
+import { readoutRow } from './os/readout';
+import { coalesce, keyedSlot, namesOf, refusal } from './pages';
 import { longDate } from './story';
 import './market.css';
+import './audit-page.css';
 import { externalLink } from './external';
 
-export { verdictMark, verdictWord } from './audit-words';
+export { auditReadouts, verdictMark, verdictWord } from './audit-words';
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -274,17 +279,46 @@ export interface AuditPage {
   hide(): void;
 }
 
+export interface AuditPageOptions {
+  listen(fn: (e: EngineEvent) => void): () => void;
+  onDismiss(): void;
+  /** The city under the pins: the audited repo's district, pinned and locked. */
+  city?: OsCity;
+}
+
+const VERDICTS: Verdict[] = ['REAL', 'PARTIAL', 'MISSING', 'STUBBED', 'BROKEN'];
+
 /**
- * The audit's own page (#/audits/:id): the same block as the district page
- * shows, under the trail "Repos, <repo>, audit of <date>", with every
- * action in place. Reads afresh on every change to the audit or its jobs.
+ * The audit's own page (#/audits/:id) on the page shell (Connor's Dec 2 evening ask D), laid out as the other
+ * detail pages are: the trail "Repos / <repo> / audit of <date>", the title plate flat across the top with the
+ * verdicts as figures, folding to its slim bar on scroll, and the block the district page shows as the one section,
+ * every action in place: Accept, Dismiss, the tier and Propose again on each proposal, Stop on a live audit. Those
+ * are the same calls to the engine they always were (tools/fixtures/audit-act-calls.json). The subject is the
+ * audited repo's district, pinned and locked. Reads afresh on every change to the audit or its jobs.
+ *
+ * Every claim, note, path and title was written by a model reading his README: set as text only (cleanText).
  */
-export function createAuditPage(parent: HTMLElement, opts: { listen(fn: (e: EngineEvent) => void): () => void; onDismiss(): void }): AuditPage {
-  const sheet = detailSheet(parent, 'auditpage', opts.onDismiss);
-  const trouble = el('p', 'detail-trouble');
+export function createAuditPage(parent: HTMLElement, opts: AuditPageOptions): AuditPage {
+  const page: OsPage = mountPage(parent, 'auditpage', { title: '', onDismiss: opts.onDismiss, city: opts.city, quietPins: false });
+  page.sheet.root.classList.add('fp', 'ap');
+  const { head, list: body } = page;
+  const title = head.querySelector<HTMLElement>('.sheet-title')!;
+  const sub = el('p', 'ap-sub');
+  const reads = el('div', 'fp-head-reads');
+  const line = el('div', 'fp-head-line');
+  line.append(reads);
+  const slim = slimBar();
+  head.append(sub, line, slim.root);
+
+  const trouble = el('p', 'fp-trouble detail-trouble');
   trouble.hidden = true;
-  sheet.body.append(trouble);
-  const slot = keyedSlot(sheet.body);
+  const part = el('div', 'fp-slot');
+  body.append(trouble, part);
+  const open = new Set<string>();
+  /** The section's frame, drawn once per audit and shape; the block inside it redraws on its own key. */
+  let frameFor = '';
+  let slot: ((key: string, build: () => HTMLElement | null) => void) | null = null;
+
   let id: string | null = null;
   let view: AuditView | null = null;
   let firms: FirmView[] = [];
@@ -338,20 +372,56 @@ export function createAuditPage(parent: HTMLElement, opts: { listen(fn: (e: Engi
     errors,
   };
 
+  /** The one section: its head with the count and Why, the verdicts' meanings behind Why, and the block's host. */
+  function frame(v: AuditView): void {
+    const n = v.findings.length;
+    const key = `${v.id}|${n}`;
+    if (key === frameFor && slot) return;
+    frameFor = key;
+    const host = el('div', 'ap-block-host');
+    const meanings = VERDICTS.map((x) => para('fp-key-line ap-meaning', `${verdictWord(x)}: ${VERDICT_MEANING[x]}.`));
+    const section = pageSection(
+      {
+        sec: 'claims',
+        cls: 'ap-claims',
+        name: n ? 'The claims, in the README’s order' : 'Where it stands',
+        count: n ? plural(n, 'claim') : '',
+        key: ['An audit reads the README at the head commit, marks each claim with the file and line that show it, and proposes a job for each gap. Nothing is posted to the market until you accept it.', ...(n ? meanings : [])],
+        lead: [host],
+      },
+      open,
+    );
+    part.replaceChildren(section);
+    slot = keyedSlot(host);
+  }
+
   function render(): void {
-    if (!sheet.shown || !view) return;
+    if (!page.shown || !view) return;
     const v = view;
     const [, name] = v.repo.split('/');
+    const short = name ?? v.repo;
     const date = longDate(v.endedAt ?? v.startedAt);
-    setTrail(sheet.trail, [
+    page.setTrail([
       ['Repos', placeHref('repos')],
-      [name ?? v.repo, placeHref('repo', v.repo)],
+      [short, placeHref('repo', v.repo)],
       [`audit of ${date}`, null],
     ]);
-    const title = 'The README against the code';
-    if (sheet.title.textContent !== title) sheet.title.textContent = title;
-    sheet.sub.textContent = `${cleanText(v.repo, 120)}, ${auditedBecause(v.trigger)}.`;
-    slot(JSON.stringify([v, repoJobs.map((j) => [j.id, j.status, j.key]), [...busy], [...errors]]), () => renderAuditBlock(v, namesOf(firms), { ...actions, jobs: repoJobs }));
+    const t = 'The README against the code';
+    if (title.textContent !== t) title.textContent = t;
+    const said = `${cleanText(v.repo, 120)}, ${auditedBecause(v.trigger)}.`;
+    if (sub.textContent !== said) sub.textContent = said;
+    const figs = auditReadouts(v);
+    const figKey = JSON.stringify(figs);
+    if (reads.dataset.key !== figKey) {
+      reads.dataset.key = figKey;
+      const row = readoutRow(figs);
+      reads.replaceChildren(...(row ? [row] : []));
+      slim.figs.textContent = figs.map((r) => `${r.v} ${r.k ?? ''}`.trim()).join(', ');
+    }
+    if (slim.title.textContent !== short) slim.title.textContent = short;
+    page.setSubject(`repo:${v.repo}`, { name: short, figure: `audit of ${date}` });
+    frame(v);
+    slot?.(JSON.stringify([v, repoJobs.map((j) => [j.id, j.status, j.key]), [...busy], [...errors]]), () => renderAuditBlock(v, namesOf(firms), { ...actions, jobs: repoJobs }));
   }
 
   function onEvent(e: EngineEvent): void {
@@ -368,19 +438,26 @@ export function createAuditPage(parent: HTMLElement, opts: { listen(fn: (e: Engi
         view = null;
         busy.clear();
         errors.clear();
-        sheet.title.textContent = '';
-        sheet.sub.textContent = '';
-        slot('', () => null);
-        sheet.body.scrollTop = 0;
+        title.textContent = '';
+        sub.textContent = '';
+        reads.replaceChildren();
+        delete reads.dataset.key;
+        slim.title.textContent = '';
+        slim.figs.textContent = '';
+        part.replaceChildren();
+        frameFor = '';
+        slot = null;
+        page.setSubject(null);
+        body.scrollTop = 0;
       }
-      if (!sheet.shown) {
-        sheet.show();
+      if (!page.shown) {
+        page.show();
         unlisten = opts.listen(onEvent);
       }
       read();
     },
     hide() {
-      sheet.hide();
+      page.hide();
       unlisten?.();
       unlisten = null;
     },

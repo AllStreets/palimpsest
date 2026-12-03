@@ -1,0 +1,38 @@
+{
+  "audit": [
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/*",
+      "body": {
+        "tier": "high"
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/jobs/*",
+      "body": {
+        "tier": "normal"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/dismiss",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/propose-again",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/audits/*/kill",
+      "body": {}
+    },
+    {
+      "method": "POST",
+      "path": "/api/jobs/*/accept",
+      "body": {}
+    }
+  ]
+}

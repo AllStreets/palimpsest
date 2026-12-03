@@ -26,7 +26,7 @@
  * homeBudget(page, tier) is exported for tools/perf.ts; main() runs only
  * when this file is the script.
  */
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -53,7 +53,7 @@ import { auditChecks } from './ui-test-audit.js';
 import { moveChecks } from './ui-test-move.js';
 import { briefChecks, emptyMorningChecks } from './ui-test-brief.js';
 import { dropNoticeChecks, noticeChecks } from './ui-test-notices.js';
-import { brandChecks, everyScreenChecks, freedPlotChecks, reposChecks, screensHarness, settingsChecks, splashChecks } from './ui-test-screens.js';
+import { brandChecks, everyScreenChecks, freedPlotChecks, pagesRecorder, reposChecks, screensHarness, settingsChecks, splashChecks } from './ui-test-screens.js';
 import { apart, around as aroundPerson, callDebug, followView, person, runUntil, sendPerson, tramFromHome } from './people-stage.js';
 import { SAMPLE, sampleGh, seedSample } from './sample.js';
 import { decodePng } from './png.js';
@@ -155,6 +155,7 @@ interface Debug {
   sites: number;
   builds: number;
   highlight: { repo: string; floorId: string } | null;
+  inspectorCalls: Array<[string, boolean]>;
   camera(): number[];
   limits(): Limits;
   precompile(): Promise<void>;
@@ -1977,7 +1978,55 @@ async function exchangeChecks(page: Page): Promise<void> {
 
 // ---------------------------------------------------------------- inspector
 
+/**
+ * The inspector's contract (Connor's Dec 2 evening ask D): recorded from the old panel before it moved onto the
+ * screens' layer. It writes nothing to the engine; what it does is call the city, so its calls in order (select, fly,
+ * ride, close, each with whether it named a floor, a run of the same call kept once) and its writes (none) are held to
+ * tools/fixtures/inspector-act-calls.json. The key is written when missing, or with INSPECTOR_ACT_CALLS=record.
+ */
+const INSPECTOR_ACT_CALLS = join(ROOT, 'tools', 'fixtures', 'inspector-act-calls.json');
+function holdInspectorContract(key: string, calls: Array<[string, boolean]>, writes: unknown[]): void {
+  const kept = calls.filter((c, i) => i === 0 || c[0] !== calls[i - 1][0] || c[1] !== calls[i - 1][1]);
+  const shape = { writes, calls: kept.map(([what, floor]) => (floor ? `${what} a floor` : what)) };
+  const all = (existsSync(INSPECTOR_ACT_CALLS) ? JSON.parse(readFileSync(INSPECTOR_ACT_CALLS, 'utf8')) : {}) as Record<string, typeof shape>;
+  check(writes.length === 0, `the inspector writes nothing to the engine (${writes.length})`);
+  if (!(key in all) || process.env.INSPECTOR_ACT_CALLS === 'record') {
+    all[key] = shape;
+    writeFileSync(INSPECTOR_ACT_CALLS, `${JSON.stringify(all, null, 2)}\n`);
+    check(shape.calls.length > 0, `the inspector's calls are recorded as its contract (${key}: ${shape.calls.join(', ')})`);
+  } else check(JSON.stringify(shape) === JSON.stringify(all[key]), `the inspector's calls are the old panel's (${key}: ${shape.calls.join(', ')}; meant ${all[key].calls.join(', ')})`);
+}
+
 async function inspectorChecks(page: Page): Promise<void> {
+  const recorder = pagesRecorder(page);
+  recorder.at('inspector');
+  await page.evaluate('window.__palimpsest.inspectorCalls.length = 0');
+  try {
+    await inspectorSteps(page);
+  } finally {
+    recorder.stop();
+  }
+  holdInspectorContract('inspector', await debug(page, (x) => x.inspectorCalls), recorder.calls.inspector ?? []);
+}
+
+/** The campus's panel alone (UI_ONLY=inspector): its three sections in words, and Escape closes it. */
+async function campusInspectorChecks(page: Page): Promise<void> {
+  await debug(page, (d) => d.inspectCampus());
+  const open = await page.waitForSelector('.inspector.open.insp-campus', { timeout: 5000 }).then(() => true, () => false);
+  check(open, 'the inspector opens on the university');
+  if (!open) return;
+  await page.waitForTimeout(1200);
+  const heads = (await page.locator('.inspector .insp-era-name').allTextContents()).map((t) => t.trim());
+  check(JSON.stringify(heads) === JSON.stringify(['Sailing now', 'Trained nets', 'Graduates']), `the campus's panel lists its voyage, nets and graduates (${heads.join(', ')})`);
+  check(((await page.locator('.inspector .insp-name').textContent()) ?? '').trim() === 'Institute for Machine Judgment', 'and names the Institute');
+  check(await page.evaluate(() => !!document.activeElement?.closest('.inspector')), 'focus is in the panel');
+  await page.screenshot({ path: join(SHOTS, 'campus-inspector.png') });
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(500);
+  check((await page.locator('.inspector.open').count()) === 0, 'Escape closes the campus panel');
+}
+
+async function inspectorSteps(page: Page): Promise<void> {
   const ds = await cityOf(page);
   const d = ds.find((x) => x.tower.floors.length > 0);
   if (!d) {
@@ -4759,6 +4808,13 @@ async function main(): Promise<void> {
       await page.reload();
       await page.waitForFunction(() => (window as unknown as { __palimpsest?: { ready: boolean } }).__palimpsest?.ready === true, null, { timeout: 30_000 });
       await everyScreenChecks(page, consoleErrors);
+    } else if (process.env.UI_ONLY === 'inspector' && ready) {
+      // The tower inspector alone (Connor's Dec 2 evening ask D): its checks and contract on the sample city, the
+      // ride it starts, then the market's floors in it once the economy is seeded, and the campus's panel.
+      await inspectorChecks(page);
+      await rideChecks(page);
+      await earnedChecks(page);
+      await campusInspectorChecks(page);
     } else if (process.env.UI_ONLY === 'move' && ready) {
       // The keys and the double-click alone (city/locomotion.ts), on the sample city.
       await moveChecks(page, check, SHOTS);

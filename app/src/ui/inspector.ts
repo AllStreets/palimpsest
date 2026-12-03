@@ -1,7 +1,11 @@
 import type { LifeGraduate, LifeNet, LifeVoyage } from '../city/campus/life.js';
 import type { District, Era, Floor, FloorSize, Milestone, RootStyle, TowerSpec } from '../../../shared/types.js';
 import { milestoneNote } from '../city/milestones.js';
+import type { Sheet } from './controls.js';
 import { externalLink } from './external.js';
+import { osKey } from './os/control.js';
+import { dressPanel } from './os/panel.js';
+import { readoutRow, type Readout } from './os/readout.js';
 
 export const ROOT_NAMES: Record<RootStyle, string> = {
   beauxarts: 'Beaux-Arts',
@@ -261,9 +265,6 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, t
   return e;
 }
 
-const CLOSE_ICON =
-  '<svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2 2l10 10M12 2L2 12" stroke="currentColor" stroke-width="1.3" fill="none" stroke-linecap="round"/></svg>';
-
 export interface FloorListOptions {
   names: MarketNames;
   /** The list's accessible name. */
@@ -431,18 +432,128 @@ export function floorList(tower: TowerSpec, opts: FloorListOptions): { list: HTM
   return { list, rows };
 }
 
+/** The tower's figures under its name: its root, its founding floors and the floors the market earned. */
+export function towerReadouts(t: Pick<TowerSpec, 'root' | 'floors' | 'datumIndex'>): Readout[] {
+  const out: Readout[] = [{ v: ROOT_NAMES[t.root], k: 'root' }];
+  if (!t.floors.length) return [...out, { v: 'no floors yet', tone: 'quiet' }];
+  out.push({ v: String(t.datumIndex), k: t.datumIndex === 1 ? 'founding floor' : 'founding floors' });
+  const earned = t.floors.length - t.datumIndex;
+  if (earned > 0) out.push({ v: String(earned), k: 'earned' });
+  return out;
+}
+
+/** The campus's figures: whether a voyage sails, and its nets and graduates. */
+export function campusReadouts(v: CampusInspectorView): Readout[] {
+  const sail: Readout = v.voyage ? { v: '1', k: v.voyage.status === 'sailing' ? 'voyage sailing' : 'voyage paused', tone: v.voyage.status === 'sailing' ? 'ok' : 'quiet' } : { v: 'no voyage tonight', tone: 'quiet' };
+  return [
+    sail,
+    { v: String(v.nets.length), k: v.nets.length === 1 ? 'net trained' : 'nets trained' },
+    { v: String(v.graduates.length), k: v.graduates.length === 1 ? 'graduate' : 'graduates' },
+  ];
+}
+
+const SVG = 'http://www.w3.org/2000/svg';
+
+/** The close mark, drawn as nodes: two strokes. */
+function closeMark(): SVGSVGElement {
+  const svg = document.createElementNS(SVG, 'svg');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('viewBox', '0 0 14 14');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS(SVG, 'path');
+  p.setAttribute('d', 'M2 2l10 10M12 2L2 12');
+  p.setAttribute('stroke', 'currentColor');
+  p.setAttribute('stroke-width', '1.5');
+  p.setAttribute('fill', 'none');
+  p.setAttribute('stroke-linecap', 'square');
+  svg.append(p);
+  return svg;
+}
+
 /**
- * The tower inspector: a printed index beside the city. The repo's name
- * set in the screens' display face, its root and founding floor count, then every floor
- * from the top down in hairline rows grouped under their era, ending at the
- * root. Clicking a row (or Enter on it) flies to that floor; arrow keys move
- * between floors; Escape closes.
+ * The tower inspector on the screens' layer (Connor's Dec 2 evening ask D): a sheet standing alone at the right of
+ * the city, dressed as every screen's panel (os/panel.ts dressPanel: the four brackets, the scan on opening, the head
+ * leaning with the pointer), with no back screen. Its title plate runs flat across the top: the owner, the repo's
+ * name in the display face, its figures and Ride up, and the close mark; scrolled, the plate folds to a slim bar with
+ * the name and the figures, and opens again at the top. Under it, every floor from the top down, the market's floors
+ * first, grouped under their eras and ending at the root (floorList).
+ *
+ * It keeps the city's behaviours as they were (tools/fixtures/inspector-act-calls.json): clicking a row, or Enter on
+ * it, flies to that floor and outlines it; the arrow keys, Home and End move the selection and the outline; Shift+Enter
+ * opens the builder's page; Escape closes, and focus goes back to what opened it. One row is the tab stop, as a
+ * listbox has it; the keys and the rows take the screens' focus ring. Nothing here runs a frame loop: the fold is one
+ * attribute set from a passive scroll listener when it changes, and the scan and the lean are the panel's own, which
+ * stop while the panel is hidden.
+ *
+ * Repo names, floor titles and builders' names came from GitHub or a model: set as text only.
  */
 export function createInspector(parent: HTMLElement, h: InspectorHandlers): Inspector {
   const panel = el('aside', 'inspector');
   panel.setAttribute('aria-label', 'Tower inspector');
   panel.hidden = true;
+  const head = el('header', 'sheet-head insp-head');
+  const body = el('div', 'sheet-body insp-body');
+  panel.append(head, body);
   parent.appendChild(panel);
+
+  // The head's parts stand for the panel's life; render fills them.
+  const close = el('button', 'insp-close os-focus');
+  close.type = 'button';
+  close.setAttribute('aria-label', 'Close the inspector');
+  close.append(closeMark());
+  close.addEventListener('click', () => api.close());
+  const owner = el('p', 'insp-owner');
+  const title = el('h2', 'sheet-title insp-name');
+  title.id = 'insp-name';
+  panel.setAttribute('aria-labelledby', title.id);
+  const facts = el('div', 'insp-facts');
+  const ride = osKey('Ride up', 'look', () => {
+    if (district) h.onRide?.(district.repo);
+  }, { className: 'insp-ride' });
+  ride.append(el('kbd', 'insp-ride-key', 'R'));
+  ride.setAttribute('aria-keyshortcuts', 'R');
+  const line = el('div', 'insp-head-line');
+  line.append(facts, ride);
+  const slim = el('div', 'insp-slim');
+  slim.setAttribute('aria-hidden', 'true');
+  const slimName = el('span', 'insp-slim-name');
+  const slimFigs = el('span', 'insp-slim-figs os-figs');
+  slim.append(slimName, slimFigs);
+  head.append(close, owner, title, line, slim);
+
+  let shown = false;
+  const sheet: Sheet = {
+    root: panel,
+    body,
+    show() {
+      if (shown) return;
+      shown = true;
+      panel.hidden = false;
+      requestAnimationFrame(() => panel.classList.add('open'));
+    },
+    hide() {
+      if (!shown) return;
+      shown = false;
+      panel.classList.remove('open');
+      panel.hidden = true;
+    },
+    get shown() {
+      return shown;
+    },
+  };
+  // The screens' panel: the brackets, the scan each time it opens, the head's lean and its foot for the fold.
+  dressPanel(sheet);
+
+  // Scrolled, the plate folds to its slim bar; only the attribute changes, and only when it does.
+  body.addEventListener(
+    'scroll',
+    () => {
+      const on = body.scrollTop > 4;
+      if ((panel.dataset.scrolled === 'true') !== on) panel.dataset.scrolled = String(on);
+    },
+    { passive: true },
+  );
 
   let district: District | null = null;
   let campusView: CampusInspectorView | null = null;
@@ -451,42 +562,43 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
   let opener: HTMLElement | null = null;
   let names: MarketNames = NO_NAMES;
 
+  /** The head: the owner over the name, the figures and the keys, and the slim bar's words. */
+  function heading(ownerText: string, name: string, figs: Readout[], riding: string | null): void {
+    owner.textContent = ownerText;
+    title.textContent = name;
+    title.title = name;
+    const row = readoutRow(figs);
+    facts.replaceChildren(...(row ? [row] : []));
+    slimName.textContent = name;
+    slimFigs.textContent = figs.map((r) => `${r.v}${r.k ? ` ${r.k}` : ''}`).join(', ');
+    ride.hidden = riding === null;
+    if (riding !== null) ride.setAttribute('aria-label', `Ride the lift up the outside of ${riding}`);
+  }
+
   /** The campus's panel: a head for the university and a list of the three sections (campusSections). */
   function renderCampus(v: CampusInspectorView): void {
-    panel.replaceChildren();
     panel.classList.add('insp-campus');
-    const head = el('header', 'insp-head');
-    const close = el('button', 'insp-close');
-    close.type = 'button';
-    close.setAttribute('aria-label', 'Close the inspector');
-    close.innerHTML = CLOSE_ICON;
-    close.addEventListener('click', () => api.close());
-    const title = el('h2', 'insp-name', 'Institute for Machine Judgment');
-    title.id = 'insp-name';
-    panel.setAttribute('aria-labelledby', title.id);
+    heading('IMJ', 'Institute for Machine Judgment', campusReadouts(v), null);
     const sections = campusSections(v, names);
-    const facts = v.voyage ? (v.voyage.status === 'sailing' ? 'A voyage sails tonight' : 'A voyage, paused for the night') : 'Nothing sails tonight';
-    head.append(close, el('p', 'insp-owner', 'IMJ'), title, el('p', 'insp-facts', `${facts}; ${plural(v.nets.length, 'net')} trained, ${plural(v.graduates.length, 'graduate')}`));
     const list = el('ol', 'insp-floors');
     list.setAttribute('aria-label', 'Institute for Machine Judgment: its voyage, nets and graduates');
     for (const sec of sections) {
-      const h = el('li', `insp-era insp-${sec.key}`);
-      h.append(el('span', 'insp-era-name', sec.heading), el('span', 'insp-era-count', sec.count));
-      list.append(h);
+      const hd = el('li', `insp-era insp-${sec.key}`);
+      hd.append(el('span', 'insp-era-name', sec.heading), el('span', 'insp-era-count', sec.count));
+      list.append(hd);
       if (sec.empty) {
         list.append(el('li', 'insp-empty', sec.empty));
         continue;
       }
       for (const r of sec.rows) {
         const li = el('li', 'insp-floor insp-earned insp-campus-row');
-        const t = r.href ? link(r.title, r.href, r.title, false, 'insp-title') : el('span', 'insp-title', r.title);
-        if (r.href) (t as HTMLAnchorElement).tabIndex = 0;
+        const t = r.href ? link(r.title, r.href, r.title, false, 'insp-title os-focus', true) : el('span', 'insp-title', r.title);
         li.append(t, el('span', 'insp-meta', r.meta));
         if (r.state) li.append(el('span', 'insp-state', r.state));
         list.append(li);
       }
     }
-    panel.append(head, list);
+    body.replaceChildren(list);
   }
 
   const rowFor = (id: string | null): HTMLElement | undefined => rows.find((r) => r.dataset.floor === (id ? encodeURIComponent(id) : ''));
@@ -507,35 +619,9 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
   }
 
   function render(d: District): void {
-    panel.replaceChildren();
     panel.classList.remove('insp-campus');
-    const [owner, name] = d.repo.split('/');
-    const floors = d.tower.floors;
-
-    const head = el('header', 'insp-head');
-    const close = el('button', 'insp-close');
-    close.type = 'button';
-    close.setAttribute('aria-label', 'Close the inspector');
-    close.innerHTML = CLOSE_ICON;
-    close.addEventListener('click', () => api.close());
-    const title = el('h2', 'insp-name', name ?? d.repo);
-    title.id = 'insp-name';
-    panel.setAttribute('aria-labelledby', title.id);
-    const facts =
-      floors.length === 0
-        ? `${ROOT_NAMES[d.tower.root]} root, no floors yet`
-        : `${ROOT_NAMES[d.tower.root]} root, ${plural(d.tower.datumIndex, 'founding floor')}${floors.length > d.tower.datumIndex ? `, ${floors.length - d.tower.datumIndex} earned` : ''}`;
-    head.append(close, el('p', 'insp-owner', owner ?? ''), title, el('p', 'insp-facts', facts));
-    if (h.onRide) {
-      const ride = el('button', 'insp-ride');
-      ride.type = 'button';
-      ride.append(el('span', 'insp-ride-word', 'Ride up'), el('kbd', 'insp-ride-key', 'R'));
-      ride.setAttribute('aria-label', `Ride the lift up the outside of ${name ?? d.repo}`);
-      ride.setAttribute('aria-keyshortcuts', 'R');
-      ride.addEventListener('click', () => h.onRide?.(d.repo));
-      head.append(ride);
-    }
-
+    const [ownerName, name] = d.repo.split('/');
+    heading(ownerName ?? '', name ?? d.repo, towerReadouts(d.tower), h.onRide ? (name ?? d.repo) : null);
     const built = floorList(d.tower, {
       names,
       label: `Floors of ${name ?? d.repo}, top to bottom`,
@@ -544,10 +630,8 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
         if (district) h.onFly(district.repo, id);
       },
     });
-    const list = built.list;
     rows = built.rows;
-
-    panel.append(head, list);
+    body.replaceChildren(built.list);
   }
 
   panel.addEventListener('keydown', (e) => {
@@ -600,47 +684,51 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
   };
   document.addEventListener('keydown', onDocKey);
 
+  /** Where focus came from (a plate, say), unless it is already inside the panel. */
+  const remember = (): void => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && active !== document.body && !panel.contains(active)) opener = active;
+    else if (!district && !campusView) opener = null;
+  };
+  /** Opens the sheet at the top of its list, the plate unfolded. */
+  const openAtTop = (): void => {
+    sheet.show();
+    body.scrollTop = 0;
+    delete panel.dataset.scrolled;
+  };
+
   const api: Inspector = {
     open(d, floorId = null) {
-      const reopening = district?.repo === d.repo;
-      // Remember where focus came from (a plate, say), unless it is already inside the panel.
-      const active = document.activeElement as HTMLElement | null;
-      if (active && active !== document.body && !panel.contains(active)) opener = active;
-      else if (!district && !campusView) opener = null;
+      const reopening = district?.repo === d.repo && shown;
+      remember();
       campusView = null;
       district = d;
       render(d);
-      panel.hidden = false;
-      requestAnimationFrame(() => panel.classList.add('open'));
+      if (!reopening) openAtTop();
       const known = floorId && d.tower.floors.some((f) => f.id === floorId) ? floorId : null;
       select(known, { scroll: true, center: true });
-      if (!known && !reopening) panel.querySelector<HTMLElement>('.insp-floors')?.scrollTo({ top: 0 });
       const target = rowFor(known) ?? rows[0];
-      (target ?? panel.querySelector<HTMLElement>('.insp-close'))?.focus({ preventScroll: true });
+      (target ?? close).focus({ preventScroll: true });
     },
     openCampus(v) {
-      const active = document.activeElement as HTMLElement | null;
-      if (active && active !== document.body && !panel.contains(active)) opener = active;
-      else if (!district && !campusView) opener = null;
+      remember();
       district = null;
       selected = null;
       rows = [];
       campusView = v;
       renderCampus(v);
-      panel.hidden = false;
-      requestAnimationFrame(() => panel.classList.add('open'));
-      panel.querySelector<HTMLElement>('.insp-floors')?.scrollTo({ top: 0 });
-      panel.querySelector<HTMLElement>('.insp-close')?.focus({ preventScroll: true });
+      openAtTop();
+      close.focus({ preventScroll: true });
     },
     updateCampus(v) {
       if (!campusView) return;
       if (JSON.stringify(v) === JSON.stringify(campusView)) return;
-      const scroll = panel.querySelector('.insp-floors')?.scrollTop ?? 0;
+      const scroll = body.scrollTop;
       const hadFocus = panel.contains(document.activeElement);
       campusView = v;
       renderCampus(v);
-      panel.querySelector('.insp-floors')?.scrollTo({ top: scroll });
-      if (hadFocus) panel.querySelector<HTMLElement>('.insp-close')?.focus({ preventScroll: true });
+      body.scrollTop = scroll;
+      if (hadFocus && !panel.contains(document.activeElement)) close.focus({ preventScroll: true });
     },
     get campus() {
       return campusView !== null;
@@ -650,15 +738,13 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
       // A refresh for another repo hands back the same district: leave the list (and the focus in it) alone.
       if (JSON.stringify(d) === JSON.stringify(district)) return;
       const keep = selected && d.tower.floors.some((f) => f.id === selected) ? selected : null;
-      const scroll = panel.querySelector('.insp-floors')?.scrollTop ?? 0;
+      const scroll = body.scrollTop;
       const hadFocus = panel.contains(document.activeElement);
       district = d;
       render(d);
-      panel.querySelector('.insp-floors')?.scrollTo({ top: scroll });
+      body.scrollTop = scroll;
       select(keep, { focus: hadFocus && keep !== null });
-      if (hadFocus && !panel.contains(document.activeElement)) {
-        (rows[0] ?? panel.querySelector<HTMLElement>('.insp-close'))?.focus({ preventScroll: true });
-      }
+      if (hadFocus && !panel.contains(document.activeElement)) (rows[0] ?? close).focus({ preventScroll: true });
     },
     setNames(next) {
       names = next;
@@ -668,10 +754,10 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
       }
       if (!district) return;
       const keep = selected;
-      const scroll = panel.querySelector('.insp-floors')?.scrollTop ?? 0;
+      const scroll = body.scrollTop;
       const hadFocus = panel.contains(document.activeElement);
       render(district);
-      panel.querySelector('.insp-floors')?.scrollTo({ top: scroll });
+      body.scrollTop = scroll;
       select(keep, { focus: hadFocus && keep !== null });
     },
     close() {
@@ -682,8 +768,8 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
       selected = null;
       rows = [];
       const hadFocus = panel.contains(document.activeElement);
-      panel.classList.remove('open');
-      panel.hidden = true;
+      sheet.hide();
+      delete panel.dataset.scrolled;
       h.onClose();
       // Focus goes back to what opened the inspector, or to the city.
       if (hadFocus || document.activeElement === document.body) {
@@ -696,7 +782,8 @@ export function createInspector(parent: HTMLElement, h: InspectorHandlers): Insp
       return district?.repo ?? null;
     },
     get width() {
-      return district || campusView ? panel.getBoundingClientRect().width : 0;
+      // From the panel's left edge to the window's right: its width and the margin beside it, which the view keeps clear.
+      return district || campusView ? Math.max(0, innerWidth - panel.getBoundingClientRect().left) : 0;
     },
   };
   return api;

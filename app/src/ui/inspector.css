@@ -1,0 +1,407 @@
+/*
+ * The tower inspector on the screens' layer (inspector.ts, Connor's Dec 2
+ * evening ask D). The panel's ground, its brackets, the plate's light and the
+ * lean are panel.css's (.os-panel), the keys and the focus ring control.css's
+ * and tokens.css's; this file places the panel at the right of the city, folds
+ * its plate on scroll as the pages' does (firm-page.css), and sets the floor
+ * rows in the screens' faces and inks. The agent page draws the same rows
+ * (floorList) under its own rules; nothing here reaches them.
+ *
+ * Every colour comes from the --os-* tokens and black for shadows. No red:
+ * the inspector only reads and flies. A scar wears the fail ink. Motion is
+ * opacity and transform only, at rest under reduced motion. Neither face has
+ * an italic, so nothing here asks for one.
+ */
+
+.inspector.os-panel {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  bottom: 16px;
+  z-index: 3;
+  width: clamp(380px, 28vw, 440px);
+  display: flex;
+  flex-direction: column;
+  color: var(--os-ink);
+  font-family: var(--os-mono);
+  isolation: isolate;
+  opacity: 0;
+  transform: translateX(16px);
+  transition:
+    opacity 0.28s var(--os-ease),
+    transform 0.36s var(--os-ease);
+}
+.inspector.os-panel.open {
+  opacity: 1;
+  transform: none;
+}
+.inspector.os-panel[hidden],
+.inspector.os-panel [hidden] {
+  display: none !important;
+}
+/* The ground, as a screen's: warm black, deepest under the words. */
+.inspector.os-panel::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  pointer-events: none;
+  background:
+    radial-gradient(90% 30% at 100% 0%, rgba(var(--os-amber-rgb), 0.075), transparent 70%),
+    linear-gradient(to bottom, transparent 70%, rgba(0, 0, 0, 0.3)),
+    linear-gradient(to left, rgba(var(--os-ground-rgb), 0.95), rgba(var(--os-ground-rgb), 0.92) 60%, rgba(var(--os-ground-rgb), var(--os-ground-alpha)));
+  box-shadow: var(--os-shadow-mid);
+}
+
+/* ---------------------------------------------------------------- the plate */
+
+.inspector.os-panel .sheet-head {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  margin: 0;
+  padding: 18px 26px 16px 24px;
+  transition: transform var(--os-slow) var(--os-ease);
+  will-change: transform;
+}
+.inspector.os-panel .sheet-head::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background:
+    linear-gradient(to right, rgba(var(--os-amber-rgb), 0.2), rgba(255, 226, 180, 0.7) 50%, rgba(var(--os-amber-rgb), 0.2)) top / 100% 1px no-repeat,
+    radial-gradient(70% 120% at 50% 0%, rgba(var(--os-amber-rgb), 0.08), transparent 65%),
+    linear-gradient(to bottom, rgba(16, 10, 6, 0.97), rgba(10, 6, 4, 0.96));
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.28),
+    var(--os-shadow-near);
+  transform-origin: top;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.inspector .insp-owner {
+  margin: 0;
+  font-size: 12px;
+  color: var(--os-dim);
+}
+.inspector.os-panel .sheet-title.insp-name {
+  margin: 2px 0 0;
+  padding-right: 34px;
+  font-family: var(--os-display);
+  font-size: 44px;
+  font-weight: 800;
+  line-height: 0.98;
+  letter-spacing: 0;
+  color: var(--os-ink);
+  text-shadow: 0 0 22px rgba(var(--os-amber-rgb), 0.18);
+  overflow-wrap: anywhere;
+}
+.inspector .insp-head-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 18px;
+  margin-top: 10px;
+}
+.inspector .insp-facts .os-readouts {
+  font-size: 13px;
+}
+.inspector .insp-ride.os-key[data-weight] {
+  font-size: 14px;
+}
+.inspector .insp-ride-key {
+  margin-left: 8px;
+  padding: 1px 4px 0;
+  border: 1px solid rgba(var(--os-amber-rgb), 0.45);
+  font-family: var(--os-mono);
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--os-ink2);
+}
+.inspector .insp-close {
+  all: unset;
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  z-index: 1;
+  color: var(--os-ink2);
+  cursor: pointer;
+}
+.inspector .insp-close:hover {
+  color: var(--os-amber-hi);
+}
+
+/* The fold: scrolled, the full plate fades and lifts away and the slim bar fades in, as the pages' does. */
+.inspector .sheet-head > :is(.insp-owner, .insp-name, .insp-head-line) {
+  transition:
+    opacity var(--os-fast) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.inspector .insp-slim {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 46px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 0 54px 0 24px;
+  background:
+    linear-gradient(to right, rgba(var(--os-amber-rgb), 0.2), rgba(255, 226, 180, 0.7) 50%, rgba(var(--os-amber-rgb), 0.2)) top / 100% 1px no-repeat,
+    rgba(var(--os-ground-rgb), 0.97);
+  box-shadow:
+    inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.4),
+    0 14px 22px -12px rgba(0, 0, 0, 0.9);
+  white-space: nowrap;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+  transition:
+    opacity var(--os-base) var(--os-ease),
+    transform var(--os-base) var(--os-ease);
+}
+.inspector .insp-slim-name {
+  flex: none;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-family: var(--os-display);
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--os-ink);
+}
+.inspector .insp-slim-figs {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  color: var(--os-ink2);
+}
+.inspector[data-scrolled='true'] .sheet-head::after {
+  opacity: 0;
+  transform: scaleY(0.6);
+}
+.inspector[data-scrolled='true'] .sheet-head > :is(.insp-owner, .insp-name, .insp-head-line) {
+  opacity: 0;
+  transform: translateY(-14px);
+  pointer-events: none;
+}
+.inspector[data-scrolled='true'] .sheet-head > .insp-slim {
+  opacity: 1;
+  transform: none;
+}
+
+/* ---------------------------------------------------------------- the list */
+
+.inspector.os-panel .sheet-body.insp-body {
+  flex: 1;
+  min-height: 0;
+  margin-top: 46px;
+  padding: calc(var(--os-head, 190px) - 46px + 6px) 0 40px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  color: var(--os-ink2);
+  font-size: 12px;
+  letter-spacing: -0.02em;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--os-amber-rgb), 0.25) transparent;
+  mask-image: linear-gradient(to bottom, transparent 0, transparent 10px, black 36px, black calc(100% - 26px), transparent);
+}
+.inspector .insp-floors {
+  flex: none;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+}
+
+/* Section heads, the screens' way: a name in amber, its count, and a rule to the edge. */
+.inspector .insp-era {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 26px 0 24px;
+  padding: 20px 0 6px;
+  border-bottom: none;
+}
+.inspector .insp-era::after {
+  content: '';
+  order: 1;
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.4), rgba(var(--os-amber-rgb), 0.06));
+}
+.inspector .insp-era-name {
+  font-family: var(--os-display);
+  font-style: normal;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber);
+  white-space: nowrap;
+}
+.inspector .insp-market .insp-era-name {
+  color: var(--os-amber-hi);
+}
+.inspector .insp-era-count {
+  order: 2;
+  font-size: 11px;
+  color: var(--os-ink2);
+  white-space: nowrap;
+}
+.inspector .insp-market-key,
+.inspector .insp-empty {
+  margin: 6px 26px 6px 24px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--os-ink2);
+}
+.inspector .insp-datum {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 16px 26px 4px 24px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--os-amber);
+}
+.inspector .insp-datum-name {
+  font-family: var(--os-display);
+  font-style: normal;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--os-amber-hi);
+}
+.inspector .insp-datum-note {
+  font-size: 11px;
+  color: var(--os-dim);
+}
+.inspector .insp-root {
+  padding-top: 24px;
+}
+
+/* A floor: its number, its job in the display face, its ref; who built it and when beneath. */
+.inspector .insp-floor {
+  margin: 0 26px 0 24px;
+  padding: 9px 0 10px;
+  border-bottom: 1px solid rgba(var(--os-amber-rgb), 0.1);
+}
+.inspector .insp-floor::before {
+  left: -14px;
+  width: 2px;
+  background: var(--os-amber);
+}
+.inspector .insp-floor::after {
+  inset: 0 -26px 0 -24px;
+}
+.inspector .insp-floor:hover::after {
+  background: rgba(var(--os-amber-rgb), 0.05);
+}
+.inspector .insp-floor.selected::after {
+  background: rgba(var(--os-amber-rgb), 0.11);
+}
+/* The screens' focus ring, inside the row's band: the row is the listbox's tab stop. */
+.inspector .insp-floor:focus-visible::after {
+  box-shadow: inset 0 0 0 1.5px var(--os-amber);
+}
+.inspector .insp-n {
+  font-size: 11px;
+  color: var(--os-dim);
+}
+.inspector .insp-title {
+  font-family: var(--os-display);
+  font-weight: 500;
+  font-size: 18px;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+  color: var(--os-ink);
+}
+.inspector a.insp-title {
+  text-decoration: none;
+}
+.inspector a.insp-title:hover {
+  color: var(--os-amber-hi);
+}
+.inspector .insp-ref {
+  font-family: var(--os-mono);
+  font-size: 11px;
+  color: var(--os-ink2);
+}
+.inspector .insp-ref a {
+  border-bottom-color: rgba(var(--os-amber-rgb), 0.45);
+}
+.inspector .insp-ref a:hover {
+  color: var(--os-amber-hi);
+  border-bottom-color: var(--os-amber);
+}
+.inspector .insp-meta {
+  gap: 0.7em;
+}
+.inspector :is(.insp-meta, .insp-date, .insp-state, .insp-more) {
+  font-size: 11px;
+  color: var(--os-dim);
+}
+.inspector .insp-state {
+  color: var(--os-ink2);
+}
+.inspector .insp-claude {
+  color: var(--os-amber);
+}
+.inspector .insp-agent {
+  color: var(--os-ink2);
+}
+.inspector .insp-agent:hover {
+  color: var(--os-amber-hi);
+}
+/* A milestone's title under its floor: the display face in the bright amber, never leaned. */
+.inspector .insp-mark {
+  font-family: var(--os-display);
+  font-style: normal;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--os-amber-hi);
+}
+.inspector :is(.insp-failed, .insp-earned.scar .insp-n) {
+  color: var(--os-fail);
+}
+.inspector .insp-earned.waiting .insp-title {
+  color: var(--os-ink2);
+}
+.inspector .insp-campus-row {
+  grid-template-areas:
+    'title title title'
+    'meta meta meta'
+    'state state state';
+  cursor: default;
+}
+.inspector .insp-campus-row .insp-meta {
+  white-space: normal;
+}
+
+.inspector :is(a, button):focus-visible:not(.os-focus) {
+  outline: 1.5px solid var(--os-amber);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inspector.os-panel,
+  .inspector.os-panel .sheet-head,
+  .inspector.os-panel .sheet-head::after,
+  .inspector .sheet-head > *,
+  .inspector .insp-slim {
+    transition: none;
+  }
+}

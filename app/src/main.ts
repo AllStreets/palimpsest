@@ -4,6 +4,7 @@ import './ui/style.css';
 import './ui/screens.css';
 // The screens' design layer (redesign Stage 2), after the old sheets so the running head's rules win.
 import './ui/os/index.css';
+import './ui/inspector.css';
 
 import type { Agent, District, FirmView, Job, Milestone, Quarter, Repo, SiteState, Tour, TourStop, TowerSpec } from '../../shared/types';
 import { mondayMorning, tourWeekFor, weekOf } from '../../shared/tour';
@@ -104,6 +105,8 @@ interface DebugHandle {
   /** Opens an agent's page and comes to its tower, as clicking the tower does. */
   openAgent(agentId: string): void;
   highlight: { repo: string; floorId: string } | null;
+  /** The inspector's calls to the city, in order: select, fly, ride and close, each with whether it named a floor, the last 200 (its contract, tools/fixtures/inspector-act-calls.json). */
+  inspectorCalls: Array<[string, boolean]>;
   view(eye: number[], target: number[]): void;
   camera(): number[];
   /** Glides back to the home framing, as the H key does. */
@@ -614,6 +617,7 @@ async function main(): Promise<void> {
     inspect: (repo) => inspect(repo, null),
     openAgent: (agentId) => openAgent(agentId),
     highlight: null,
+    inspectorCalls: [],
     view: (e, t) => city.view(new THREE.Vector3(e[0], e[1], e[2]), new THREE.Vector3(t[0], t[1], t[2])),
     camera: () => city.camera.position.toArray(),
     home: () => city.home(),
@@ -909,17 +913,28 @@ async function main(): Promise<void> {
   syncHealth(api.health, { setStopped, setDraining: (d) => runhead.setDraining(d) });
 
   // ---------------------------------------------------------------- the inspector
+  /** Notes one of the inspector's calls for its contract; the last 200 are kept. */
+  const inspectorCall = (what: string, floor: boolean): void => {
+    if (debug.inspectorCalls.length >= 200) debug.inspectorCalls.shift();
+    debug.inspectorCalls.push([what, floor]);
+  };
   const inspector = createInspector(document.body, {
     onSelect(repo, floorId) {
+      inspectorCall('select', floorId !== null);
       city.highlightFloor(repo, floorId);
       debug.highlight = floorId ? { repo, floorId } : null;
     },
     onFly(repo, floorId) {
+      inspectorCall('fly', true);
       const f = city.floorFrame(repo, floorId);
       if (f) city.flyTo(f.center, Math.max(90, f.width * 4.4));
     },
-    onRide: (repo) => rideUp(repo),
+    onRide: (repo) => {
+      inspectorCall('ride', false);
+      rideUp(repo);
+    },
     onClose() {
+      inspectorCall('close', false);
       city.highlightFloor('', null);
       debug.highlight = null;
       city.setInset(0);
@@ -1690,7 +1705,7 @@ async function main(): Promise<void> {
   // The school: the nets, the master, arenas, voyages, graduates and training, and a page each for a net, a voyage and a graduate (Phase 4 Task 30).
   const schoolPage = createSchool(document.body, { listen, onDismiss: toCity, city: osCity });
   // A README audit's own page (Phase 3 Task 10): the claims, their evidence and the jobs that close the gap.
-  const auditPage = createAuditPage(document.body, { listen, onDismiss: toCity });
+  const auditPage = createAuditPage(document.body, { listen, onDismiss: toCity, city: osCity });
 
   // ---------------------------------------------------------------- the week tour (Phase 3 Task 17)
   let tourWalk: TourWalk | null = null;

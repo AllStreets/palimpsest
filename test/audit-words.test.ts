@@ -11,7 +11,7 @@ import * as voiceOf from '../app/src/ui/audit-words.js';
 import { assertVoice, exportedStrings } from './voice.js';
 
 import { renderAudit } from '../engine/audit/schema.js';
-import { auditedBecause, auditHeld, auditStage, canProposeAgain, evidenceHref, evidenceText, leadOf, proposalWord, verdictMark, verdictWord, whatToBuild } from '../app/src/ui/audit-words.js';
+import { auditedBecause, auditHeld, auditReadouts, auditStage, canProposeAgain, evidenceHref, evidenceText, leadOf, proposalWord, verdictMark, verdictWord, whatToBuild } from '../app/src/ui/audit-words.js';
 import type { Audit, Finding, Job, Verdict } from '../shared/types.js';
 
 const SHA = '872bfe892645b03745a1c06add3fc975b25a3e5e';
@@ -163,4 +163,19 @@ test('every proposal states where it stands in one sentence of one kind, waiting
 test('every string audit-words exports keeps his voice: no em dash, no "--", no emoji', () => {
   const words = exportedStrings(voiceOf);
   assertVoice(words, 'audit-words');
+});
+
+test('the audit page’s figures: the claims, each verdict that has any, and the credits, never NaN or empty', () => {
+  const fs = [finding('a', 'REAL'), finding('b', 'REAL'), finding('c', 'BROKEN'), finding('d', 'MISSING')];
+  const r = auditReadouts({ findings: fs, credits: 23.404 });
+  assert.deepEqual(
+    r.map((x) => `${x.v} ${x.k}`),
+    ['4 claims', '2 real', '1 missing', '1 broken', '23.40 credits'],
+  );
+  assert.equal(r.find((x) => x.k === 'broken')?.tone, 'fail');
+  assert.equal(r.find((x) => x.k === 'real')?.tone, 'ok');
+  assert.deepEqual(auditReadouts({ findings: [], credits: 0 }), []);
+  assert.deepEqual(auditReadouts({ findings: [finding('a', 'STUBBED')], credits: 0 }).map((x) => `${x.v} ${x.k}`), ['1 claim', '1 stubbed']);
+  for (const x of r) assert.ok(!/NaN|null|undefined/.test(`${x.v} ${x.k}`) && x.v !== '');
+  assertVoice(r.map((x) => `${x.v} ${x.k}`), 'auditReadouts');
 });
