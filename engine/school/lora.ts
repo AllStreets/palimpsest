@@ -1299,11 +1299,23 @@ export function downloadBase(): Promise<DownloadResult> {
 }
 
 async function runDownload(onKill: (kill: () => void) => void): Promise<DownloadResult> {
+  const got = await fetchModel({ repo: getSettings().school.baseModel, revision: null, dir: loraBaseDir() }, onKill);
+  if (got.status === 'ready') patchSettings({ school: { ...getSettings().school, baseModelReady: true } });
+  return got;
+}
+
+/**
+ * One fenced download of `repo` (at `revision`, a commit sha, when given) into `dir`: the trainer's
+ * `download_base` under its download profile, through a per-download egress proxy allowing only
+ * `HF_HOSTS`, never with his login. Shared by base A's click and the other bases' (bases.ts).
+ */
+export async function fetchModel(o: { repo: string; revision: string | null; dir: string }, onKill: (kill: () => void) => void): Promise<DownloadResult> {
   const failed = (reason: string): DownloadResult => ({ status: 'failed', reason });
   const python = trainerPython();
   if (!python) return failed('The trainer is not set up on this Mac');
-  const repo = getSettings().school.baseModel;
+  const repo = o.repo;
   if (!HF_REPO.test(repo) || repo.includes('..')) return failed(`not a model name: ${repo}`);
+  if (o.revision !== null && !SHA.test(o.revision)) return failed(`not a revision: ${o.revision}`);
   const school = paths().school;
   const tmp = join(school, 'tmp');
   mkdirSync(tmp, { recursive: true });
@@ -1330,7 +1342,7 @@ async function runDownload(onKill: (kill: () => void) => void): Promise<Download
       cwd: tmp,
       env,
       clearEnv: true,
-      stdin: JSON.stringify({ id: 1, cmd: 'download_base', repo, dir: loraBaseDir() }) + '\n',
+      stdin: JSON.stringify({ id: 1, cmd: 'download_base', repo, dir: o.dir, ...(o.revision ? { revision: o.revision } : {}) }) + '\n',
       killGraceMs: GATE.killGraceMs,
     });
     onKill(() => child.kill('SIGTERM'));
@@ -1346,10 +1358,7 @@ async function runDownload(onKill: (kill: () => void) => void): Promise<Download
     }
     const done = await child.done;
     const got = reply as { ok: boolean; error?: string } | null;
-    if (got?.ok === true && done.code === 0 && existsSync(join(loraBaseDir(), 'config.json'))) {
-      patchSettings({ school: { ...getSettings().school, baseModelReady: true } });
-      return { status: 'ready', reason: null };
-    }
+    if (got?.ok === true && done.code === 0 && existsSync(join(o.dir, 'config.json'))) return { status: 'ready', reason: null };
     const refused = refusedHosts(runId);
     const why = got?.ok === false ? (got.error ?? 'an error') : done.error ? `it could not start: ${done.error}` : done.signal ? `it was stopped by ${done.signal}` : `it exited ${done.code}`;
     return failed(`The base model did not download: ${why}${refused.length ? ` (the proxy refused ${refused.join(', ')})` : ''}`);

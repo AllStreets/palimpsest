@@ -68,7 +68,9 @@ import type {
   Firm,
   Floor,
   Grant,
+  GenomeV2,
   Graduate,
+  LineageEdge,
   Inspection,
   Job,
   JobStatus,
@@ -151,6 +153,9 @@ export interface MarketState {
   voyages: Record<string, VoyageView>;
   trains: Record<string, TrainState>;
   graduates: Record<string, Graduate>;
+  /** Every genome v2, by id, and every lineage edge, by `<child> <parent>` (Stage 3, Dec 3). */
+  genomes: Record<string, GenomeV2>;
+  lineage: Record<string, LineageEdge>;
   /** Entries whose kind is outside LEDGER_KINDS (never written by record(); kept for the check). */
   unknown: number[];
   lastId: number;
@@ -201,6 +206,8 @@ export function emptyState(): MarketState {
     voyages: {},
     trains: {},
     graduates: {},
+    genomes: {},
+    lineage: {},
     unknown: [],
     lastId: 0,
   };
@@ -698,6 +705,26 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
       putArenas(s, d);
       return s;
     }
+    case 'base.downloaded':
+      // its manifest is on disk beside the weights; no table
+      return s;
+    case 'genome.bred': {
+      const g = obj(d.genome) as GenomeV2 | null;
+      if (g && str(g.id)) s.genomes[g.id] = clone(g);
+      for (const e of Array.isArray(d.edges) ? (d.edges as LineageEdge[]) : []) {
+        if (e && str(e.child) && str(e.parent)) s.lineage[`${e.child} ${e.parent}`] = { child: e.child, parent: e.parent, how: e.how, at: e.at };
+      }
+      return s;
+    }
+    case 'genome.trained':
+    case 'genome.screened':
+    case 'genome.raced':
+    case 'genome.graduated':
+    case 'genome.retired': {
+      const g = obj(d.genome) as GenomeV2 | null;
+      if (g && str(g.id)) s.genomes[g.id] = clone(g);
+      return s;
+    }
     default: {
       const missing: never = kind;
       throw new Error(`replay has no case for ${String(missing)}`);
@@ -791,6 +818,11 @@ function compareSchool(s: MarketState, diffs: string[]): void {
   );
   compare('train', trains, s.trains, diffs);
   compare('graduate', byId('SELECT id, json FROM graduates'), s.graduates, diffs);
+  compare('genome', byId('SELECT id, json FROM genomes'), s.genomes, diffs);
+  const lineage = Object.fromEntries(
+    (db.prepare('SELECT child, parent, how, at FROM lineage').all() as Array<{ child: string; parent: string; how: string; at: string }>).map((r) => [`${r.child} ${r.parent}`, { child: r.child, parent: r.parent, how: r.how, at: r.at }]),
+  );
+  compare('lineage', lineage, s.lineage, diffs);
 }
 
 /**

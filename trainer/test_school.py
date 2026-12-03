@@ -592,6 +592,40 @@ class DownloadBase(unittest.TestCase):
         self.assertEqual(out, {"dir": dest})
         self.assertEqual(sorted(os.listdir(dest)), ["config.json", "model.safetensors", "tokenizer.json"])
 
+    def test_download_base_pins_a_revision_and_refuses_one_that_is_not_a_sha(self):
+        """A base of the manifest comes down at its pinned revision, never a moving branch."""
+        import huggingface_hub
+
+        sys.path.insert(0, HERE)
+        try:
+            import school
+        finally:
+            sys.path.remove(HERE)
+        dest = os.path.join(self.tmp.name, "lora", "bases", "b")
+        calls = []
+
+        def fake(repo_id, local_dir, token, revision=None):
+            calls.append(revision)
+            os.makedirs(local_dir, exist_ok=True)
+            with open(os.path.join(local_dir, "config.json"), "w") as f:
+                f.write("{}")
+            return local_dir
+
+        real = huggingface_hub.snapshot_download
+        offline = os.environ.pop("HF_HUB_OFFLINE", None)
+        huggingface_hub.snapshot_download = fake
+        sha = "29efdbab55a161237ab1e432a3abaf6c7ae2b477"
+        try:
+            with self.assertRaises(ValueError):
+                school.download_base({"repo": "mlx-community/Qwen2.5-Coder-14B-Instruct-4bit", "dir": dest, "revision": "main"})
+            out = school.download_base({"repo": "mlx-community/Qwen2.5-Coder-14B-Instruct-4bit", "dir": dest, "revision": sha})
+        finally:
+            huggingface_hub.snapshot_download = real
+            if offline is not None:
+                os.environ["HF_HUB_OFFLINE"] = offline
+        self.assertEqual(calls, [sha])
+        self.assertEqual(out, {"dir": dest, "revision": sha})
+
     def test_a_download_without_config_json_is_never_moved_into_place(self):
         import huggingface_hub
 

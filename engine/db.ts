@@ -219,6 +219,17 @@ const SCHOOL_SCHEMA = `
     json TEXT NOT NULL,
     PRIMARY KEY (repo, sha)
   );
+  CREATE TABLE IF NOT EXISTS genomes (
+    id TEXT PRIMARY KEY,
+    json TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS lineage (
+    child TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    how TEXT NOT NULL,
+    at TEXT NOT NULL,
+    PRIMARY KEY (child, parent)
+  );
   CREATE TABLE IF NOT EXISTS history_rows (
     repo TEXT NOT NULL,
     sha TEXT NOT NULL,

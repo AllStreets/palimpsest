@@ -21,7 +21,8 @@
  *
  * The transport is OpenAI's chat completions with tools, unstreamed. The
  * request never names a model or an adapter, so the server answers only
- * with the one it was started with. Qwen's `<tool_call>` tags in the text
+ * with the one it was started with. Qwen's `<tool_call>` tags and Mistral's
+ * `[TOOL_CALLS]` (Devstral, Dec 3) in the text
  * are read as tool calls when the server leaves them unparsed. Credits are
  * local by seconds (Phase 2 ruling 1) at the base's size, `LORA.gb`; the
  * caller charges them and leases the local pool (`poolOfModel` is `local`).
@@ -610,6 +611,42 @@ function args(raw: unknown): unknown {
 }
 
 const TOOL_TAG = /<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/g;
+const MISTRAL_CALLS = '[TOOL_CALLS]';
+const MISTRAL_NAMED = /^([A-Za-z0-9_.-]+)\[ARGS\]([\s\S]*)$/;
+
+/**
+ * Mistral's tool calls in the text (Devstral, base C): `[TOOL_CALLS]name[ARGS]{...}`, one marker a
+ * call, or the older `[TOOL_CALLS][{"name", "arguments"}, ...]`. The text before the first marker is
+ * kept; a closing `</s>` is dropped. Null when there is no marker or any call cannot be read, so a
+ * malformed reply stays text and makes no call.
+ */
+function mistralCalls(content: string): { text: string; calls: ToolCall[] } | null {
+  const at = content.indexOf(MISTRAL_CALLS);
+  if (at < 0) return null;
+  const parts = content.slice(at + MISTRAL_CALLS.length).replace(/<\/s>\s*$/, '').split(MISTRAL_CALLS);
+  const calls: ToolCall[] = [];
+  for (const raw of parts) {
+    const part = raw.trim();
+    if (part.startsWith('[')) {
+      let list: unknown;
+      try {
+        list = JSON.parse(part);
+      } catch {
+        return null;
+      }
+      if (!Array.isArray(list) || list.length === 0) return null;
+      for (const v of list as Array<{ name?: unknown; arguments?: unknown }>) {
+        if (!v || typeof v !== 'object' || typeof v.name !== 'string' || !v.name) return null;
+        calls.push({ id: `call_${calls.length}`, name: v.name, arguments: args(v.arguments) });
+      }
+      continue;
+    }
+    const m = MISTRAL_NAMED.exec(part);
+    if (!m) return null;
+    calls.push({ id: `call_${calls.length}`, name: m[1], arguments: args(m[2].trim()) });
+  }
+  return calls.length ? { text: content.slice(0, at).trim(), calls } : null;
+}
 
 /** The reply's text and its tool calls: the server's parsed calls, else Qwen's `<tool_call>` tags read out of the text. */
 export function readReply(reply: OpenAIReply): { text: string; calls: ToolCall[] } {
@@ -622,6 +659,8 @@ export function readReply(reply: OpenAIReply): { text: string; calls: ToolCall[]
     });
     return { text, calls };
   }
+  const mistral = mistralCalls(text);
+  if (mistral) return mistral;
   let n = 0;
   text = text.replace(TOOL_TAG, (whole, inner: string) => {
     try {

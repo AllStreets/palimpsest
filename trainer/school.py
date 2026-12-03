@@ -372,6 +372,7 @@ class Subset:
 
 
 HF_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
+SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
 def download_base(request):
@@ -386,6 +387,9 @@ def download_base(request):
         raise ValueError("repo is a Hugging Face model name")
     if not isinstance(dest, str) or not os.path.isabs(dest):
         raise ValueError("dir is an absolute path")
+    revision = request.get("revision")
+    if revision is not None and (not isinstance(revision, str) or not SHA.match(revision)):
+        raise ValueError("revision is a 40-hex commit sha")
     if os.environ.get("HF_HUB_OFFLINE"):
         raise RuntimeError("HF_HUB_OFFLINE is set: only the engine's download command may reach the network")
     from huggingface_hub import snapshot_download
@@ -393,7 +397,10 @@ def download_base(request):
     part = os.path.join(dest, ".part")
     os.makedirs(part, exist_ok=True)
     with contextlib.redirect_stdout(sys.stderr):
-        snapshot_download(repo_id=repo, local_dir=part, token=False)
+        if revision is None:
+            snapshot_download(repo_id=repo, local_dir=part, token=False)
+        else:
+            snapshot_download(repo_id=repo, local_dir=part, token=False, revision=revision)
     if not os.path.exists(os.path.join(part, "config.json")):
         raise RuntimeError("the download has no config.json")
     # the hub's bookkeeping for resuming stays behind; config.json goes in last, as it is what says ready
@@ -405,7 +412,7 @@ def download_base(request):
             shutil.rmtree(target)
         os.replace(os.path.join(part, name), target)
     os.rmdir(part)
-    return {"dir": dest}
+    return {"dir": dest} if revision is None else {"dir": dest, "revision": revision}
 
 
 COMMANDS = {"ping": ping, "sleep": sleep, "train_net": train_net, "predict_net": predict_net, "lora_train": lora_train, "download_base": download_base}

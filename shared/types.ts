@@ -302,7 +302,7 @@ export interface Agent {
   tools: string[];
   workflow: { shape: WorkflowShape; n?: number };
   memory: { examples: number };
-  lineage: { origin: 'seeded' | 'roster' | 'school'; parents: string[]; generation: number; at: string };
+  lineage: { origin: 'seeded' | 'roster' | 'school'; parents: string[]; generation: number; at: string; genomeId?: string };
   silhouette: Silhouette;
   maxTurns: number;
   capability: Era;
@@ -1062,6 +1062,58 @@ export interface Genome {
   note?: string;
 }
 
+/**
+ * Genome v2 (the breeding spec, 1.3): v1's prompt design plus the pinned
+ * base, the adapter and how it was made. `id` is `g-` and the first 16 hex of
+ * the sha256 of its birth fields (name, generation, parents, base, recipe,
+ * traits and how its adapter is to be made), fixed at birth and never reused;
+ * `status`, the trained `adapter` file and the scores change as it lives and
+ * are not hashed.
+ */
+export interface GenomeV2 {
+  id: string;
+  name: string;
+  generation: number;
+  /** Genome ids, or `base:<id>` for a generation-0 child of a base. */
+  parents: string[];
+  base: { id: 'a' | 'b' | 'c' | 'd'; family: string; repo: string; revision: string | null; params: number; licence: string; tokenizerHash: string | null };
+  adapter: null | {
+    method: 'lora' | 'dora';
+    rank: number | null;
+    scale: number | null;
+    layers: number;
+    targetModules: string[] | null;
+    made: { kind: 'trained' | 'merged' | 'fused'; recipeId?: string; merge?: { method: 'linear' | 'ties' | 'dare'; parents: string[]; weights: number[]; density?: number } };
+    /** The LoRA run that trains it (lora.ts), once one has started. */
+    loraId: string | null;
+    /** sha256 of the served adapters.safetensors, once trained. */
+    sha256: string | null;
+  };
+  recipe: null | {
+    dataMix: Record<string, number>;
+    repoWeights: Record<string, number>;
+    format: 'toolloop' | 'arena';
+    epochs: number;
+    lr: number;
+    maxSeq: number;
+    seed: number;
+    dataHash: string | null;
+  };
+  traits: { instructions: string; tools: string[]; workflow: string; memory: number; maxTurns: number; temperature: number };
+  status: 'planned' | 'training' | 'trained' | 'failed' | 'screened' | 'graduated' | 'retired';
+  /** Its screen score against its parent, once screened (Stage 5). */
+  screen: { diff: number; lo: number; hi: number } | null;
+  bornAt: string;
+}
+
+/** One edge of the family tree: `child` came from `parent` by `how`. */
+export interface LineageEdge {
+  child: string;
+  parent: string;
+  how: 'train' | 'mutate' | 'cross' | 'distil';
+  at: string;
+}
+
 export interface AgentDetail {
   agent: Agent;
   firm: Firm | null;
@@ -1389,6 +1441,8 @@ export interface Graduate {
   model: ModelRef;
   base: string;
   loraId: string;
+  /** Its genome v2 (Stage 3), when it was bred into the family tree. */
+  genomeId?: string;
   sealed: Interval;
   baseSealed: Interval;
   vsBase: { diff: number; lo: number; hi: number };
