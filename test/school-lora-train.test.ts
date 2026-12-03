@@ -544,6 +544,32 @@ test('a loss that is not a number fails the LoRA as diverged, and only a finite 
   assert.equal(trainedAdapter(), null);
 });
 
+test('a loss that is not a number stops the train from the engine too, so a trainer that does not stop itself cannot run on (Dec 3)', async () => {
+  baseReady();
+  const p = trainLora(NIGHT);
+  await flush();
+  const f = spawned[0];
+  const run = loraRuns()[0];
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, 0.01));
+  f.push(JSON.stringify({ id: 1, loss: 1.25, iteration: 50 }));
+  f.push(JSON.stringify({ id: 1, saved: 50 }));
+  await flush();
+  assert.deepEqual(f.kills, []);
+  // a stale school.py (from before d308e2f) reports the NaN loss and goes on training
+  f.push(JSON.stringify({ id: 1, loss: 'nan', iteration: 60 }));
+  await flush();
+  assert.deepEqual(f.kills, ['SIGTERM'], 'the engine stops it at the first loss that is not finite');
+  f.push(JSON.stringify({ id: 1, loss: 'nan', iteration: 61 }));
+  await flush();
+  assert.deepEqual(f.kills, ['SIGTERM'], 'once');
+  finish(f, 61, 61, { stopped: true });
+  const r = await p;
+  assert.equal(r.status, 'failed');
+  assert.match(r.reason ?? '', /^diverged: the training loss was nan at step 60/);
+  assert.deepEqual(loraRuns()[0].diverged, { step: 60, loss: 'nan', good: 50 });
+});
+
 test('a checkpoint that is not finite stops the train and fails it as diverged, even when no loss line came (Dec 3)', async () => {
   baseReady();
   const p = trainLora(NIGHT);

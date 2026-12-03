@@ -1046,8 +1046,8 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     const diverge = (step: number, loss: string | null, why: string): void => {
       if (diverged) return;
       diverged = { step, loss, why };
-      // school.py stops itself on a loss that is not finite; a checkpoint that is not is stopped here
-      if (loss !== null) return;
+      // school.py stops itself on a loss that is not finite, and the engine stops the train too, so a
+      // trainer that does not (a stale school.py) never runs on; a checkpoint that is not finite is stopped here alone
       const t = liveTrains().find((x) => x.kind === 'lora' && x.status === 'running');
       if (t) stopTrain(t.id, `diverged: ${why}`);
     };
