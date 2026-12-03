@@ -59,7 +59,7 @@ import { getRepo } from '../repos.js';
 import { getSettings } from '../settings.js';
 import { bidRaw, durabilityRaw, latestInspection, repoAcceptShare, repoApprovalShare, runDiff, setDistilPredict, tasteRaw } from './datasets.js';
 import { acting, noteRevert, setAppraiserHook, setCostHook, setPendingHook, suspendPair } from './hooks.js';
-import { loadCurrent, skewedKinds } from './nets.js';
+import { loadCurrent, skewedKinds, type Current } from './nets.js';
 import { ci } from './stats.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -112,6 +112,33 @@ export function predict(net: NetName, raw: RawRow): { p: number; version: number
   } catch {
     return null;
   }
+}
+
+/**
+ * `predict` for many rows of one net (Dec 3): the switch and the net's
+ * current version are read once, here, not once a row. The brief asks
+ * triage some hundred times a build, and each ask read the net's file and
+ * the ledger's version rows again. Answers as `predict` would, row by row;
+ * never throws.
+ */
+export function predictor(net: NetName): (raw: RawRow) => { p: number; version: number } | null {
+  let cur: Current | null;
+  try {
+    if (!getSettings().school.enabled) return () => null;
+    cur = loadCurrent(net).current;
+  } catch {
+    return () => null;
+  }
+  if (!cur || !cur.version.trusted) return () => null;
+  const { weights, version } = cur;
+  return (raw) => {
+    try {
+      const p = forward(weights, encode(net, raw));
+      return Number.isFinite(p) ? { p, version: version.version } : null;
+    } catch {
+      return null;
+    }
+  };
 }
 
 /** A bid by id from any round, read here so the school does not import the market's bidding. */

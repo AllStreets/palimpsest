@@ -22,7 +22,10 @@ import { AGREE, WORK_KINDS } from '../shared/school-rules.js';
 import type { Audit, Brief, BriefAction, BriefFigures, BriefItem, BriefItemKind, Grant, Job, Milestone, Repo, Run, Tier, Tour, TreasuryState, WorkKind } from '../shared/types.js';
 import { queueAudit } from './audit/run.js';
 import { latestAudit, listAudits } from './audit/store.js';
-import { emit } from './events.js';
+import { emit, subscribe } from './events.js';
+import { openDb } from './db.js';
+import { home } from './home.js';
+import { join } from 'node:path';
 import { query, record, type LedgerEntry } from './ledger.js';
 import { treasury } from './market/budget.js';
 import { SIGN_IN_TITLE, signInNeeded } from './market/claude-auth.js';
@@ -35,7 +38,7 @@ import { refreshing, refreshState } from './market/refresh.js';
 import { getRepo, listRepos } from './repos.js';
 import { decline, grant, grants, kindWords, revoke } from './school/autonomy.js';
 import { repoAcceptShare } from './school/datasets.js';
-import { agreement, predict } from './school/decisions.js';
+import { agreement, predictor } from './school/decisions.js';
 import { getSettings, patchSettings } from './settings.js';
 import { LOOKS } from '../shared/brief-actions.js';
 import { fixPRsNow } from './fix-prs.js';
@@ -294,6 +297,9 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
   // From the ledger: how jobs ended since his last look.
   for (const e of query({ kind: 'job.changed', from: since })) {
     const d = e.data as { id: string; from: string; to: string; job?: Job };
+    // Only an end is news: the night's other moves (posted, bidding, awarded, ...) are hundreds of rows, and none needs its job read.
+    const ends = (d.to === 'merged' && d.from !== 'merged') || (d.to === 'failed' && d.from !== 'failed');
+    if (!ends) continue;
     const j = jobOf(d.id, e);
     const title = j?.title ?? d.id;
     const repo = j?.repo ?? null;
@@ -406,7 +412,10 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
     const list = j ? supersededList(j) : null;
     return list ? ` Merging this lets you close ${list}.` : '';
   };
-  const prs = listRuns().filter((r: Run) => r.stage === 'waiting' && r.outcome === null && r.prNumber);
+  // Every run read once: the merges below look theirs up here, not in a read of the whole table each.
+  const runs = listRuns();
+  const runById = new Map(runs.map((r) => [r.id, r]));
+  const prs = runs.filter((r: Run) => r.stage === 'waiting' && r.outcome === null && r.prNumber);
   for (const r of prs.sort((a, b) => a.startedAt.localeCompare(b.startedAt))) {
     const j = storedJob(r.jobId);
     drafts.push({
@@ -438,7 +447,8 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
     if (drafts.some((x) => x.id === id)) continue;
     const jobId = d.jobId;
     const j = storedJob(jobId);
-    const r = listRuns({ jobId }).find((x) => x.id === d.runId) ?? null;
+    const found = runById.get(d.runId);
+    const r = found && found.jobId === jobId ? found : null;
     const repo = typeof d.repo === 'string' ? d.repo : (r?.repo ?? j?.repo ?? null);
     const paid = drafts.find((x) => x.kind === 'merged' && x.refs?.jobId === jobId) ?? null;
     const prUrl = typeof d.prUrl === 'string' ? d.prUrl : (r?.prUrl ?? null);
@@ -521,7 +531,8 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
   }
   for (const a of acts) {
     const j = storedJob(a.jobId);
-    const r = j?.runId ? listRuns({ jobId: j.id }).find((x) => x.id === j.runId) ?? null : null;
+    const found = j?.runId ? runById.get(j.runId) : undefined;
+    const r = found && found.jobId === j!.id ? found : null;
     const title = j?.title ?? a.jobId;
     const did = a.kind.startsWith('merge:') ? `merged ${r?.prNumber ? `PR #${r.prNumber} of ` : ''}"${title}"` : `accepted the proposal "${title}"`;
     const result = results.get(`${a.kind}:${a.jobId}`);
@@ -752,7 +763,7 @@ const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 /**
  * A trusted triage net at work on the brief, with the school on (both read
- * now, through `predict`): the recommendations ordered by its P(he acts),
+ * now, through `predictor`): the recommendations ordered by its P(he acts),
  * highest first, and on each item he can still re-tier a quiet suggestion
  * of the tier it would rank highest, when that is not the item's own. It
  * never sets a tier, never moves an item between sections, and a net with
@@ -762,6 +773,8 @@ const WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 function triage(sections: Brief['sections'], now: number): void {
   try {
     if (!getSettings().school.enabled) return;
+    // The net read once for the whole build (Dec 3), not once an ask: some hundred asks a build.
+    const triageNet = predictor('triage');
     // A maintenance fix PR is never put to a net, nor counted in the positions it reads (school/datasets.ts leaves it out too).
     const all = [...sections.waiting, ...sections.overnight, ...sections.recommendations, ...sections.city].filter((it) => it.kind !== 'fix');
     const position = new Map(all.map((it, i) => [it.id, i]));
@@ -784,7 +797,7 @@ function triage(sections: Brief['sections'], now: number): void {
         position: position.get(it.id) ?? 0,
         repo_accept_share: share(it.repo),
       };
-      return predict('triage', raw)?.p ?? null;
+      return triageNet(raw)?.p ?? null;
     };
     const recs = sections.recommendations.map((it) => ({ it, p: ask(it, it.tier) }));
     if (recs.length > 1 && recs.every((r) => r.p !== null)) {
@@ -840,6 +853,45 @@ export function briefData(now: number, opts: BriefOptions = {}): Brief {
     sections,
     tour: tour ? { week: tour.week, stops: realStops(tour) } : null,
   };
+}
+
+/** How long a built brief answers the page's reads while nothing in the database or the engine has moved. */
+export const SHARED_BRIEF_MS = 1_000;
+let shared: { key: string; at: number; brief: Brief } | null = null;
+let builds = 0;
+// Any engine event may change what the brief says (a fix PR found, a run moved): the next read builds afresh.
+subscribe(() => {
+  shared = null;
+});
+
+/** What the database is now: this connection's writes so far and the others' commits, on this home's file. */
+function stateKey(): string {
+  const db = openDb();
+  const changes = (db.prepare('SELECT total_changes() AS c').get() as { c: number }).c;
+  const version = (db.prepare('PRAGMA data_version').get() as { data_version: number }).data_version;
+  return `${join(home(), 'palimpsest.db')}|${changes}|${version}`;
+}
+
+/**
+ * The brief for the page's reads (Dec 3): one build answers every read that
+ * comes within SHARED_BRIEF_MS of it while no row was written, by the engine
+ * or anyone else, and no event was emitted. An event makes the Brief, the
+ * palette and the window read it at once; they share one build instead of
+ * each holding the engine's one thread for their own.
+ */
+export function sharedBrief(now: number = Date.now()): Brief {
+  const key = stateKey();
+  if (shared && shared.key === key && now >= shared.at && now - shared.at < SHARED_BRIEF_MS) return shared.brief;
+  builds++;
+  const brief = briefData(now);
+  // The key from before the build: anything written while it read (another process's commit) makes the next read build again.
+  shared = { key, at: now, brief };
+  return brief;
+}
+
+/** Briefs sharedBrief has built. For tests. */
+export function sharedBriefBuilds(): number {
+  return builds;
 }
 
 /** Every item of a brief in section order. */

@@ -15,7 +15,7 @@ import { join, sep } from 'node:path';
 import { audit as storedAudit, listAudits } from '../audit/store.js';
 import { killAudit, queueAudit } from '../audit/run.js';
 import { proposeAgain } from '../audit/proposals.js';
-import { actOn, briefData, openBrief } from '../brief.js';
+import { actOn, openBrief, sharedBrief } from '../brief.js';
 import { LEGAL_MOVES, LIVE_JOB_STATUSES, MAX_ATTEMPTS, runsUnderWay } from '../../shared/market-rules.js';
 import type {
   Agent,
@@ -689,7 +689,7 @@ export async function handleMarketApi(
   if ((m = pathname.match(/^\/api\/repos\/([^/]+)\/([^/]+)\/audit$/)) && method === 'POST') return send(202, startAudit(m[1], m[2]));
 
   // the brief, milestones and the tour
-  if (pathname === '/api/brief' && method === 'GET') return send(200, briefData(Date.now()));
+  if (pathname === '/api/brief' && method === 'GET') return send(200, sharedBrief(Date.now()));
   if (pathname === '/api/brief/open' && method === 'POST') return send(200, openBrief(Date.now()));
   // The item's id may carry a repo (autonomy:<kind>:<owner>/<name>, halt:<owner>/<name>), whose slash the server has
   // already decoded: everything before the last segment is the id; briefAction answers 409 for an id not in the brief.

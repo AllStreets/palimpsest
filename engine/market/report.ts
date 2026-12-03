@@ -192,6 +192,8 @@ export function reportData(day: string): ReportData {
   const closed: ReportJob[] = [];
   for (const e of inDay('job.changed')) {
     const d = e.data as { id: string; to: string; job?: Job };
+    // Only the ends are counted: the day's other moves are hundreds of rows, and none needs its job read (Dec 3).
+    if (d.to !== 'merged' && d.to !== 'failed' && d.to !== 'closed') continue;
     const j = d.job ?? jobOf(d.id);
     if (d.to === 'merged') {
       const award = query({ kind: 'job.awarded', jobId: d.id }).reverse().find((a) => (a.data as { chosen?: Bid | null }).chosen);

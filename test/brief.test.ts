@@ -7,8 +7,10 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 
 import { saveAudit } from '../engine/audit/store.js';
-import { actOn, briefData, briefDay, briefSince, openBrief } from '../engine/brief.js';
+import { DatabaseSync } from 'node:sqlite';
+import { actOn, briefData, briefDay, briefSince, openBrief, SHARED_BRIEF_MS, sharedBrief, sharedBriefBuilds } from '../engine/brief.js';
 import { openDb } from '../engine/db.js';
+import { emit } from '../engine/events.js';
 import { entries, record } from '../engine/ledger.js';
 import { treasury } from '../engine/market/budget.js';
 import { seedFirms } from '../engine/market/firms.js';
@@ -1134,4 +1136,88 @@ test('kinds with no numbers carry null figures', () => {
   const b = briefData(Date.now());
   for (const it of allItems(b)) assert.equal(it.figures, null, it.id);
   assert.ok(allItems(b).length > 0);
+});
+
+// ---------------------------------------------------------------- the cost of a build (Dec 3)
+
+/** The statements `fn` prepares on any connection: the brief's reads, counted. */
+function statements(fn: () => void): number {
+  const proto = DatabaseSync.prototype as unknown as { prepare: (sql: string) => unknown };
+  const orig = proto.prepare;
+  let n = 0;
+  proto.prepare = function (this: DatabaseSync, sql: string) {
+    n++;
+    return orig.call(this, sql);
+  };
+  try {
+    fn();
+  } finally {
+    proto.prepare = orig;
+  }
+  return n;
+}
+
+/** A night of `n` jobs that moved through the market without ending, and `k` proposals waiting, all in the window. */
+function night(n: number, k: number, from: number, now: number): void {
+  for (let i = 0; i < n; i++) {
+    const j = postManualJob({ repo: FULL, title: `Busy job ${from + i}`, body: 'Change it.', tier: 'normal' });
+    for (const [a, b] of [['open', 'bidding'], ['bidding', 'awarded'], ['awarded', 'running']]) put(now - HOUR, 'job.changed', { id: j.id, from: a, to: b });
+    put(now - HOUR, 'trip.started', { tripId: `t${from + i}` });
+  }
+  for (let i = 0; i < k; i++) postProposal({ repo: FULL, title: `Proposal ${from + i}`, body: 'Add it.', scope: ['src/**'], acceptance: ['it exists'], tier: 'low', key: `${FULL}#p${from + i}`, source: 'proposal', proposal: null });
+}
+
+test('a build reads the same number of statements however long the night was: no read per ledger row or per triage ask', () => {
+  seedFirms([]);
+  addRepo(FULL);
+  const now = Date.now();
+  // A trusted triage net, so every proposal is asked about three tiers.
+  installNet(netOf('triage', 1, [{ w: { 'tier=high': 5 }, head: 1 }], 0));
+  patchSettings({ school: { ...getSettings().school, enabled: true } });
+  night(150, 10, 0, now);
+  briefData(now);
+  const small = statements(() => briefData(now));
+  night(450, 30, 1000, now);
+  const t = performance.now();
+  const big = statements(() => briefData(now));
+  const ms = performance.now() - t;
+  // Nothing in a build grows with the night's moves, nor with the asks triage makes.
+  assert.ok(big - small <= 10, `${small} statements for 150 moves and 10 proposals, ${big} for 600 and 40`);
+  assert.ok(ms < 2000, `a build over 1,800 moves took ${Math.round(ms)} ms`);
+  const b = briefData(now);
+  assert.equal(b.sections.waiting.filter((x) => x.kind === 'proposal').length, 40);
+  assert.ok(allItems(b).some((x) => x.suggestion), 'triage still speaks');
+});
+
+test("the page's reads share one build until a row is written or an event is emitted, and never past a second", () => {
+  seedFirms([]);
+  addRepo(FULL);
+  const now = Date.now();
+  const before = sharedBriefBuilds();
+  const a = sharedBrief(now);
+  assert.equal(sharedBrief(now + 10), a, 'a read right after shares the build');
+  assert.equal(sharedBriefBuilds(), before + 1);
+  // A row written: the next read builds afresh and sees it.
+  const p = postProposal({ repo: FULL, title: 'Add the CSV export', body: 'Add it.', scope: ['src/**'], acceptance: ['CSV export exists'], tier: 'low', key: `${FULL}#csv`, source: 'proposal', proposal: null });
+  const b = sharedBrief(now + 20);
+  assert.notEqual(b, a);
+  assert.ok(allItems(b).some((x) => x.id === `proposal:${p.id}`));
+  // An event: afresh.
+  assert.equal(sharedBrief(now + 30), b);
+  emit('brief.fixprs', { repo: FULL, open: 0 });
+  const c = sharedBrief(now + 40);
+  assert.notEqual(c, b);
+  // Past a second: afresh, with nothing moved.
+  assert.notEqual(sharedBrief(now + 40 + SHARED_BRIEF_MS), c);
+  // A write from another connection (a repair tool) counts too.
+  const d = sharedBrief(now + 40 + SHARED_BRIEF_MS + 1);
+  const other = new DatabaseSync(join(process.env.PALIMPSEST_HOME!, 'palimpsest.db'));
+  try {
+    other.prepare("INSERT INTO ledger (at, kind, json) VALUES (?, 'run.note', ?)").run(new Date(now).toISOString(), JSON.stringify({ repo: FULL, note: 'From outside' }));
+  } finally {
+    other.close();
+  }
+  const e = sharedBrief(now + 40 + SHARED_BRIEF_MS + 2);
+  assert.notEqual(e, d);
+  assert.ok(allItems(e).some((x) => x.text === 'From outside.'));
 });
