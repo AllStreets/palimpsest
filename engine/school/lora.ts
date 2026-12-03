@@ -409,12 +409,17 @@ export function readTurns(file: string, text: string): ChatMessage[] {
   return out;
 }
 
-/** The system turn as Beagle's runner writes it, for a genome with every arena tool and no instructions. */
-export function editSystem(repo: string): string {
+/**
+ * The system turn as Beagle's runner writes it, for a genome with every
+ * arena tool and no instructions. `describe` replaces the arena's task
+ * paragraph (ARENA_DESCRIBE) and nothing else: a graduate's test-only market
+ * job (grad-work.ts TESTS_DESCRIBE); a training example never passes it.
+ */
+export function editSystem(repo: string, describe?: string): string {
   const arena = toBeagleArena({ id: 'lora', repo, kind: 'past' });
   const tools = arena.tools;
   return [
-    arena.describe,
+    describe ?? arena.describe,
     '',
     '',
     '',
@@ -454,7 +459,7 @@ export interface EditPromptInput {
 export function editPrompt(o: EditPromptInput): ChatMessage[] {
   const parts = [`A change to ${o.repo} was asked for:`, o.request];
   if (o.tests !== undefined) parts.push('', 'The tests it added or changed:', o.tests.length > MAX_TEST_DIFF ? o.tests.slice(0, MAX_TEST_DIFF) : o.tests);
-  if (o.scope) parts.push('', 'The scope (the only paths you may change; inside it, tests may be changed and new files made):', ...(o.scope.length ? o.scope.map((g) => `- ${g}`) : ['- (none: nothing may be changed)']));
+  if (o.scope) parts.push('', 'The scope (the only paths you may change; new files may be made inside it):', ...(o.scope.length ? o.scope.map((g) => `- ${g}`) : ['- (none: nothing may be changed)']));
   parts.push('', o.ask ?? TRAIN_ASK);
   return [{ role: 'system', content: o.system }, { role: 'user', content: parts.join('\n') }, ...o.reads.flatMap((r) => readTurns(r.file, r.text))];
 }

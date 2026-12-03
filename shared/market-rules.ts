@@ -590,6 +590,17 @@ export function denied(rawPath: string): string | null {
 /** The pool a model's work draws on: his Claude plan, the Anthropic API on his key, or a local model. */
 export type WorkPool = 'claude' | 'local' | 'api';
 
+/**
+ * Whether `a` works as a graduate of the Institute (Dec 2): a school agent
+ * on an `mlx:grad-` model. It answers in its trained edit form
+ * (engine/market/grad-work.ts) and always in the single shape, one pass
+ * per run. Every other agent, an `mlx:lora-` or `mlx:base` one included,
+ * keeps the tool loop and its own shape.
+ */
+export function isGraduateWorker(a: Pick<Agent, 'model' | 'lineage'>): boolean {
+  return a.lineage?.origin === 'school' && typeof a.model === 'string' && a.model.startsWith('mlx:grad-');
+}
+
 export function poolOfModel(model: ModelRef): WorkPool {
   if (model.startsWith('claude:')) return 'claude';
   if (model.startsWith('anthropic:')) return 'api';

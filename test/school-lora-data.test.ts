@@ -246,8 +246,8 @@ test("an example's prompt is editPrompt's, the builder a graduate's market work 
   assert.match(tests, /^--- \/dev\/null\n\+\+\+ b\/test\/util\.test\.ts/);
   const prompt = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'Make b answer two\n\nThe callers want two.', tests, reads: [{ file: 'src/util.ts', text: UTIL }] });
   assert.deepEqual(util.messages.slice(0, -1), prompt, 'everything before the answer is the shared builder');
-  // The market prompt shares its system turn and its read turns.
-  const market = marketPrompt({ repo: FULL, title: 't', body: 'b', acceptance: [], scope: ['test/**'] }, [{ file: 'src/util.ts', text: UTIL }]);
+  // A source-fix market prompt shares its system turn and its read turns.
+  const market = marketPrompt({ repo: FULL, title: 't', body: 'b', acceptance: [], scope: ['src/util.ts'] }, [{ file: 'src/util.ts', text: UTIL }]);
   assert.equal(market[0].content, util.messages[0].content);
   assert.deepEqual(market.slice(2), util.messages.slice(2, -1));
 });

@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from 'node:path';
 
 import { localDay } from '../../shared/day.js';
-import { AWAITING_REVIEWER, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS } from '../../shared/market-rules.js';
+import { AWAITING_REVIEWER, isGraduateWorker, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS } from '../../shared/market-rules.js';
 import type {
   Agent,
   Bid,
@@ -704,7 +704,8 @@ type WorkOut = Awaited<ReturnType<Provider['work']>>;
 async function doWork(st: LiveRun, dir: string, baseSha: string): Promise<WorkOut> {
   const a = st.agent;
   const provider = providerFor(a.model);
-  const shape = a.workflow?.shape ?? 'single';
+  // A graduate always gives one answer (Dec 2): a second pass would stack on its first, which its edit mode never undoes.
+  const shape = isGraduateWorker(a) ? 'single' : (a.workflow?.shape ?? 'single');
   const maxMinutes = maxMinutesOf(a);
   const maxCredits = round(st.bid.price * CREDIT_CAP_FACTOR);
   const examples = firmExamples(a.firmId, a.memory?.examples ?? 0);

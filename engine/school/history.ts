@@ -23,7 +23,7 @@ import { join } from 'node:path';
 
 import type { Repo } from '../../shared/types.js';
 import { SURVIVE_DAYS } from '../../shared/school-rules.js';
-import { isTestFile } from '../audit/schema.js';
+import { isSourceFile, isTestFile } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { getRunner } from '../exec.js';
 import { mergedPRs } from '../github.js';
@@ -77,21 +77,8 @@ const GIT_MS = 120_000;
 const RS = '\x1e';
 const US = '\x1f';
 
-/** The extensions of source files: code a coder writes, never prose, data or lockfiles. */
-const SOURCE_EXT = new Set([
-  'ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'vue', 'svelte', 'astro',
-  'py', 'go', 'rs', 'rb', 'java', 'kt', 'kts', 'scala', 'swift', 'm', 'mm',
-  'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs', 'php', 'ex', 'exs', 'erl', 'hs', 'lua', 'dart', 'zig',
-  'sh', 'bash', 'zsh', 'sql', 'css', 'scss', 'sass', 'less', 'html',
-]);
-
-/** A source file that is not a test. */
-export function isSourceFile(path: string): boolean {
-  const name = path.split('/').pop() ?? path;
-  const dot = name.lastIndexOf('.');
-  if (dot <= 0) return false;
-  return SOURCE_EXT.has(name.slice(dot + 1).toLowerCase()) && !isTestFile(path);
-}
+/** A source file that is not a test (audit/schema.ts, beside `isTestFile`, so the market can read it without the school). */
+export { isSourceFile };
 
 /** The subject git or GitHub gives a merge of one of the city's branches. */
 const CITY_MERGE_SUBJECT = new RegExp(

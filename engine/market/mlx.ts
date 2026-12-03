@@ -32,9 +32,9 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { localCredits } from '../../shared/credits.js';
-import { AUDIT_CAPS, AUDIT_LOCAL_RESULT } from '../../shared/market-rules.js';
+import { AUDIT_CAPS, AUDIT_LOCAL_RESULT, isGraduateWorker } from '../../shared/market-rules.js';
 import { LORA } from '../../shared/school-rules.js';
-import type { Agent, ModelRef } from '../../shared/types.js';
+import type { ModelRef } from '../../shared/types.js';
 import { AUDIT_PERSONA, auditPrompt, checkCommands } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { getRunner, getSpawner, signalGroup, type Spawned } from '../exec.js';
@@ -677,14 +677,7 @@ async function once(model: ModelRef, messages: ChatMessage[], signal: AbortSigna
   }
 }
 
-/**
- * Whether `a` works in the graduate's edit mode (grad-work.ts): a school
- * agent on an `mlx:grad-` model. Every other agent, an `mlx:lora-` or
- * `mlx:base` one included, keeps the tool loop.
- */
-export function isGraduateWorker(a: Pick<Agent, 'model' | 'lineage'>): boolean {
-  return a.lineage?.origin === 'school' && typeof a.model === 'string' && a.model.startsWith('mlx:grad-');
-}
+export { isGraduateWorker };
 
 function mlxRef(model: string): ModelRef {
   if (!/^mlx:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) throw new Error(`bad mlx model name ${JSON.stringify(model.slice(0, 80))}`);

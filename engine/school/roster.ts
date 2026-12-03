@@ -155,7 +155,7 @@ function graduateSeed(g: Graduate, ordinal: number): RosterSeed {
     name: graduateName(ordinal),
     model: g.model,
     capability: 'glass',
-    // its sheltered lane (Dec 2, bids.ts graduateLaneRefusal): low-tier jobs whose scope is tests alone
+    // its sheltered lane (Dec 2, bids.ts graduateLaneRefusal): low-tier jobs whose scope is tests alone, or a short list of source files
     bidsOn: ['low'],
     examples: 3,
     maxTurns: 30,

@@ -1,11 +1,15 @@
 /**
  * A graduate's market work (Dec 2, the engine plan's step 2): the work mode
- * that matches how the Institute trained it. A graduate (mlx.ts `isGraduateWorker`:
+ * that matches how the Institute trained it. A graduate (market-rules.ts `isGraduateWorker`:
  * a school agent on an `mlx:grad-` model) never runs the generic tool loop;
  * it is asked the way its LoRA's examples were built (lora.ts `editPrompt`:
  * the same system turn, the repo and the job as the request, the job's
  * scope, and the files it needs shown as the arena's read_file turns) and
- * answers once with the arena's JSON edits.
+ * answers once with the arena's JSON edits. A source fix is asked with the
+ * training system turn and ask word for word; a test job (its scope names
+ * test files, bids.ts `graduateLaneRefusal`) with the same turn but its
+ * task paragraph TESTS_DESCRIBE, and TESTS_ASK. A graduate always works in
+ * the single shape (runs.ts), so no second pass stacks on this one.
  *
  * The engine applies the edits with the arena's applier (arenas.ts
  * `applyScopedEdits`: no link, no `..`, no other case, each find exactly
@@ -32,11 +36,11 @@ import { join } from 'node:path';
 import { CHECK_MS } from '../../shared/market-rules.js';
 import { LORA } from '../../shared/school-rules.js';
 import type { Job } from '../../shared/types.js';
-import { firstJsonBlock } from '../audit/schema.js';
+import { firstJsonBlock, isTestFile } from '../audit/schema.js';
 import { paths } from '../home.js';
 import { getRepo } from '../repos.js';
 import { applyScopedEdits, failingTests, newJournal, rollbackEdits, scopeRefusal, testOutputFor } from '../school/arenas.js';
-import { editPrompt, editSystem, estimateTokens, readTurns, type ChatMessage } from '../school/lora.js';
+import { editPrompt, editSystem, estimateTokens, readTurns, TRAIN_ASK, type ChatMessage } from '../school/lora.js';
 import { execFileTool, execTool, reapRun } from './broker.js';
 import type { RunLogLine, Usage, WorkInput } from './provider.js';
 import { spentOn } from './provider.js';
@@ -49,8 +53,18 @@ export const GRAD_ROUNDS = 2;
 export const GRAD_FEEDBACK_CHARS = 8_000;
 /** The most files shown before the answer. */
 export const GRAD_READ_FILES = 8;
-/** How a market prompt's user turn ends. */
-export const MARKET_ASK = 'Make the change, inside the scope.';
+/**
+ * The task paragraph of a test-only job's system turn, in place of the
+ * arena's (ARENA_DESCRIBE, which says the tests may not be changed); the
+ * rest of the turn is the training one, word for word.
+ */
+export const TESTS_DESCRIBE =
+  "A repository needs its tests extended. Your job is to add or extend tests as the change asks, with as small a change as you can. " +
+  'You may change only the test files inside the scope, never the source. Answer with find-and-replace edits to those files: each find must be text that appears exactly once in its file, and is replaced whole. ' +
+  'To create a new test file, give an empty find and the whole file as the replace. ' +
+  "Your change is checked by running the repository's test suite.";
+/** How a test-only job's user turn ends (a source fix ends with the training's TRAIN_ASK). */
+export const TESTS_ASK = 'Add or extend the tests, inside the scope.';
 /** How often a call in flight is checked against the credit cap. */
 const CAP_CHECK_MS = 500;
 const LOG_CHARS = 2000;
@@ -63,9 +77,20 @@ export function marketRequest(job: Pick<Job, 'title' | 'body' | 'acceptance'>): 
   return parts.join('\n');
 }
 
-/** A graduate's market prompt: lora.ts `editPrompt` with the job as the request, its scope, and the files shown. */
+/** Whether a job is a test job: its scope names test files (the graduate's lane never mixes them with source). */
+export function testsJob(job: Pick<Job, 'scope'>): boolean {
+  return job.scope.some((g) => isTestFile(g.trim().replace(/^\.\//, '')));
+}
+
+/**
+ * A graduate's market prompt: lora.ts `editPrompt` with the job as the
+ * request, its scope, and the files shown. A source fix is asked with the
+ * training system turn and ask word for word; a test job with the same turn
+ * but TESTS_DESCRIBE as its task paragraph, and TESTS_ASK.
+ */
 export function marketPrompt(job: Pick<Job, 'repo' | 'title' | 'body' | 'acceptance' | 'scope'>, reads: Array<{ file: string; text: string }>): ChatMessage[] {
-  return editPrompt({ system: editSystem(job.repo), repo: job.repo, request: marketRequest(job), scope: job.scope, ask: MARKET_ASK, reads });
+  const tests = testsJob(job);
+  return editPrompt({ system: tests ? editSystem(job.repo, TESTS_DESCRIBE) : editSystem(job.repo), repo: job.repo, request: marketRequest(job), scope: job.scope, ask: tests ? TESTS_ASK : TRAIN_ASK, reads });
 }
 
 /** The edits a reply answers with (`{"action":"answer","answer":{"edits":[...]}}`, or `{"edits":[...]}` alone), or why there are none. */

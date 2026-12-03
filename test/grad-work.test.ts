@@ -11,11 +11,11 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
-import { answerEdits, marketPrompt, MARKET_ASK } from '../engine/market/grad-work.js';
+import { answerEdits, marketPrompt, TESTS_ASK, TESTS_DESCRIBE } from '../engine/market/grad-work.js';
 import { isGraduateWorker, mlxProvider } from '../engine/market/mlx.js';
 import type { RunLogLine, WorkInput } from '../engine/market/provider.js';
-import { applyEdits, applyScopedEdits, newJournal, rollbackEdits, scopeRefusal } from '../engine/school/arenas.js';
-import { editPrompt, editSystem } from '../engine/school/lora.js';
+import { applyEdits, applyScopedEdits, ARENA_DESCRIBE, newJournal, rollbackEdits, scopeRefusal } from '../engine/school/arenas.js';
+import { editPrompt, editSystem, TRAIN_ASK } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import type { Agent, Job, ModelRef, Repo, RunProgress } from '../shared/types.js';
@@ -105,19 +105,37 @@ test('a non-graduate on an mlx model keeps the tool loop', async () => {
 
 // ---------------------------------------------------------------- the prompt
 
-test("the market prompt is lora's training prompt with the job as the request and its scope", () => {
+test("a source-fix job is asked with lora's training prompt word for word, the job as the request and its scope", () => {
   const reads = [{ file: 'src/a.js', text: SRC }];
-  const got = marketPrompt(job('r'), reads);
+  const fix = { ...job('r'), title: 'Make a() return 2', body: 'a() should return 2.', acceptance: ['a() is 2'], scope: ['src/a.js'] };
+  const got = marketPrompt(fix, reads);
   const plain = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'x', reads });
   assert.equal(got[0].content, plain[0].content, 'the same system turn as a training example');
   assert.equal(got[0].content, editSystem(FULL));
+  assert.match(got[0].content, /You may not change the tests\./);
   assert.deepEqual(got.slice(2), plain.slice(2), 'the files shown as the training shows them: read_file turns');
   assert.deepEqual(JSON.parse(got[2].content), { action: 'read_file', args: { file: 'src/a.js' } });
   const user = got[1].content;
-  assert.ok(user.startsWith(`A change to ${FULL} was asked for:\nTest a()\n\nCover src/a.js with a test in test/a.test.js.\n\nAcceptance:\n- test/a.test.js checks a()`), user);
-  assert.match(user, /The scope \(the only paths you may change; inside it, tests may be changed and new files made\):\n- test\/\*\*/);
-  assert.ok(user.endsWith(`\n\n${MARKET_ASK}`));
+  assert.ok(user.startsWith(`A change to ${FULL} was asked for:\nMake a() return 2\n\na() should return 2.\n\nAcceptance:\n- a() is 2`), user);
+  assert.match(user, /The scope \(the only paths you may change; new files may be made inside it\):\n- src\/a\.js/);
+  assert.ok(user.endsWith(`\n\n${TRAIN_ASK}`), 'the training ask');
   assert.equal(got.length, 4, 'the prompt ends before the answer');
+});
+
+test('a test-only job is asked with the add-or-extend-tests variant, all else identical', () => {
+  const reads = [{ file: 'src/a.js', text: SRC }];
+  const got = marketPrompt(job('r'), reads);
+  const train = editSystem(FULL);
+  assert.notEqual(got[0].content, train);
+  assert.ok(got[0].content.includes(TESTS_DESCRIBE));
+  assert.doesNotMatch(got[0].content, /You may not change the tests/);
+  assert.match(TESTS_DESCRIBE, /add or extend tests/i);
+  assert.equal(got[0].content.replace(TESTS_DESCRIBE, ARENA_DESCRIBE), train, 'only the task paragraph differs from the training system turn');
+  const user = got[1].content;
+  assert.ok(user.startsWith(`A change to ${FULL} was asked for:\nTest a()\n\nCover src/a.js with a test in test/a.test.js.\n\nAcceptance:\n- test/a.test.js checks a()`), user);
+  assert.match(user, /- test\/\*\*/);
+  assert.ok(user.endsWith(`\n\n${TESTS_ASK}`));
+  assert.deepEqual(got.slice(2), editPrompt({ system: train, repo: FULL, request: 'x', reads }).slice(2));
 });
 
 test('an answer is read from the JSON edit form, and a tool call or prose is not an answer', () => {

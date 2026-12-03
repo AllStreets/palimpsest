@@ -384,6 +384,22 @@ export function isTestFile(path: string): boolean {
   return parts.slice(0, -1).some((p) => TEST_FOLDERS.has(p)) || TEST_NAMES.some((re) => re.test(name));
 }
 
+/** The extensions of source files: code a coder writes, never prose, data or lockfiles. */
+const SOURCE_EXT = new Set([
+  'ts', 'tsx', 'mts', 'cts', 'js', 'jsx', 'mjs', 'cjs', 'vue', 'svelte', 'astro',
+  'py', 'go', 'rs', 'rb', 'java', 'kt', 'kts', 'scala', 'swift', 'm', 'mm',
+  'c', 'h', 'cc', 'cpp', 'cxx', 'hpp', 'cs', 'php', 'ex', 'exs', 'erl', 'hs', 'lua', 'dart', 'zig',
+  'sh', 'bash', 'zsh', 'sql', 'css', 'scss', 'sass', 'less', 'html',
+]);
+
+/** A source file that is not a test. */
+export function isSourceFile(path: string): boolean {
+  const name = path.split('/').pop() ?? path;
+  const dot = name.lastIndexOf('.');
+  if (dot <= 0) return false;
+  return SOURCE_EXT.has(name.slice(dot + 1).toLowerCase()) && !isTestFile(path);
+}
+
 /** The modes a cited file may have at the base commit: a regular blob, plain or executable (ruling 3). */
 const FILE_MODES = new Set(['100644', '100755']);
 

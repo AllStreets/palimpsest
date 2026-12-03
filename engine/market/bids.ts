@@ -70,9 +70,9 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 
-import { benched, BID_COOL_OFF, COUNTER_MIN_P, MAX_ATTEMPTS, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, counterRecordOk, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck, smoothedPassRate } from '../../shared/market-rules.js';
+import { benched, BID_COOL_OFF, COUNTER_MIN_P, denied, MAX_ATTEMPTS, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, counterRecordOk, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck, smoothedPassRate } from '../../shared/market-rules.js';
 import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
-import { isTestFile } from '../audit/schema.js';
+import { isSourceFile, isTestFile } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { query, record } from '../ledger.js';
@@ -288,17 +288,52 @@ function testOnlyGlob(glob: string): boolean {
   return isTestFile(g);
 }
 
+/** The most paths a graduate's source-fix job may name. */
+export const GRADUATE_FIX_PATHS = 5;
+
+/** Base names of configuration, runner, build and dependency files, compared lower-cased: never a graduate's source fix. */
+const NOT_A_FIX = [
+  /\.config\.[^.]+$/,
+  /^[^.]*rc(\.[^.]+)?$/,
+  /^(jest|vitest|karma|webpack|vite|rollup|babel|tsup|esbuild|playwright|cypress)\./,
+  /^(setup|conftest|manage|noxfile|fabfile|sitecustomize|usercustomize)\.py$/,
+  /^(setuptests|test-setup)\./,
+  /\.(sh|bash|zsh)$/,
+];
+
+/**
+ * Whether one scope entry is a file a graduate may fix (Dec 2): an explicit
+ * path (no glob character), relative, never climbing out or hidden, never
+ * held out of every scope (`denied`: workflows, keys), a source file by its
+ * extension and not a test (so no manifest, lockfile, data or prose), and
+ * not a configuration, runner or build file by its name.
+ */
+function fixPath(entry: string): boolean {
+  const p = entry.trim().replace(/^\.\//, '');
+  if (!p || p.startsWith('/') || /[*?[\]{}!\\]/.test(p)) return false;
+  const parts = p.split('/');
+  if (parts.some((x) => x === '..' || x === '.' || x === '' || x.startsWith('.'))) return false;
+  if (denied(p) || !isSourceFile(p)) return false;
+  const name = parts[parts.length - 1].toLowerCase();
+  return !NOT_A_FIX.some((re) => re.test(name));
+}
+
 /**
  * Why a graduate of the Institute may not bid on `j` (Dec 2, the engine
- * plan's step 2), or null: its sheltered lane is low-tier jobs whose every
- * scope glob names test files alone, so the scope check keeps its change
- * out of the source. A Claude review and no push mode go with it
- * (review.ts, ship.ts), and the record guard (`winBar`) holds as for anyone.
+ * plan's step 2), or null. Its sheltered lane is low-tier jobs of one of
+ * two kinds: every scope glob names test files alone (it adds or extends
+ * tests), or the scope is a short explicit list of source files, at most
+ * GRADUATE_FIX_PATHS, with no glob, test, configuration, workflow or
+ * lockfile among them (it fixes the source, as it was trained to). The
+ * scope check keeps its change inside that list. A Claude review and no
+ * push mode go with it (review.ts, ship.ts), and the record guard
+ * (`winBar`) holds as for anyone.
  */
 export function graduateLaneRefusal(j: Pick<Job, 'tier' | 'scope'>): string | null {
   if (j.tier !== 'low') return 'a graduate bids only on low-tier jobs';
-  if (!j.scope.length || !j.scope.every(testOnlyGlob)) return 'a graduate bids only on jobs whose scope is test files alone';
-  return null;
+  if (j.scope.length && j.scope.every(testOnlyGlob)) return null;
+  if (j.scope.length && j.scope.length <= GRADUATE_FIX_PATHS && j.scope.every(fixPath)) return null;
+  return `a graduate bids only on jobs whose scope is test files alone or a short list (at most ${GRADUATE_FIX_PATHS}) of source files named one by one`;
 }
 
 /** Agents that may bid: working, in an active firm that is not benched and the job has not excluded, bidding on its tier; a graduate only in its lane. */

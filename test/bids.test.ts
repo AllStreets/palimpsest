@@ -214,12 +214,42 @@ test('a graduate bids only in its sheltered lane: low-tier jobs whose scope is t
   assert.deepEqual(ids(bidding('low', { scope: [] })), ['wren']);
   // Globs match case-sensitively (globRegex), so a folder named TEST is not a test folder to the lane either.
   assert.deepEqual(ids(bidding('low', { scope: ['TEST/**'] })), ['wren']);
-  assert.deepEqual(ids(bidding('low', { scope: ['src/Foo.TEST.ts'] })), ['wren']);
+  // (`src/Foo.TEST.ts` is no test by that rule either: named alone, it is a source fix, the lane's other kind.)
+  assert.deepEqual(ids(bidding('low', { scope: ['src/Foo.TEST.ts', 'src/**'] })), ['wren']);
   // Normal tier, even with a test-only scope, is outside it too.
   assert.deepEqual(ids(bidding('normal', { scope: ['tests/**'] })), ['wren']);
   assert.equal(graduateLaneRefusal({ tier: 'low', scope: ['tests/**'] }), null);
   assert.match(graduateLaneRefusal({ tier: 'normal', scope: ['tests/**'] }) ?? '', /low-tier/);
-  assert.match(graduateLaneRefusal({ tier: 'low', scope: ['src/a.ts'] }) ?? '', /test files/);
+  assert.match(graduateLaneRefusal({ tier: 'low', scope: ['src/**'] }) ?? '', /test files alone or a short list/);
+});
+
+test("a graduate's lane also holds low-tier source fixes whose scope is a short explicit list of source files", () => {
+  const school = { origin: 'school' as const, parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' };
+  addAgent('grad-qwen25c7-1', 'alpha', 'mlx:grad-qwen25c7-1' as ModelRef, { bidsOn: ['low', 'normal'], lineage: school });
+  addAgent('wren', 'beta', 'ollama:qwen', { bidsOn: ['low', 'normal'] });
+  const ids = (j: Job) => eligibleAgents(j).map((a) => a.id).sort();
+  assert.deepEqual(ids(bidding('low', { scope: ['src/a.ts'] })), ['grad-qwen25c7-1', 'wren']);
+  assert.deepEqual(ids(bidding('low', { scope: ['src/a.ts', 'src/b.ts', 'lib/c.py', 'lib/d.go', 'app/e.rs'] })), ['grad-qwen25c7-1', 'wren'], 'five paths');
+  assert.deepEqual(ids(bidding('normal', { scope: ['src/a.ts'] })), ['wren'], 'low tier only');
+  for (const scope of [
+    ['src/a.ts', 'src/b.ts', 'lib/c.py', 'lib/d.go', 'app/e.rs', 'app/f.rs'], // six paths
+    ['src/*.ts'], // a glob
+    ['src/**'],
+    ['src/a.{ts,js}'],
+    ['src/a.ts', 'test/a.test.ts'], // a source fix and tests at once
+    ['vite.config.ts'], // config
+    ['src/.eslintrc.js'],
+    ['scripts/release.sh'],
+    ['package.json'], // a manifest
+    ['package-lock.json'], // a lockfile
+    ['.github/workflows/ci.yml'], // a workflow
+    ['README.md'], // prose, not source
+    ['src/../secrets.ts'],
+    ['/abs/a.ts'],
+  ]) {
+    assert.deepEqual(ids(bidding('low', { scope })), ['wren'], JSON.stringify(scope));
+    assert.ok(graduateLaneRefusal({ tier: 'low', scope }), JSON.stringify(scope));
+  }
 });
 
 test('a boastful firm loses to a calibrated one at the same price', async () => {

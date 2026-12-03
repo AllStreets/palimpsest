@@ -1337,6 +1337,24 @@ test('a self-check agent makes a second work call', async () => {
   assert.equal(runsOf(j.id)[0].stage, 'waiting');
 });
 
+test('a graduate always gives a single answer: a self-check shape never stacks a second pass on its first', async () => {
+  const seen: WorkInput[] = [];
+  setProvider('mlx', fakeProvider({
+    work: async (i) => {
+      seen.push(i);
+      return fakeDefaults.work(i);
+    },
+  }));
+  makeRepo();
+  const school = { origin: 'school' as const, parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' };
+  awarded(FULL, addAgent('grad-qwen25c7-1', 'alpha', 'mlx:grad-qwen25c7-1' as ModelRef, { workflow: { shape: 'self-check' }, lineage: school }), { plan: 'A plan.' });
+  const s = createScheduler(deps().deps);
+  await s.tick();
+  await s.idle();
+  assert.equal(seen.length, 1, 'one work call');
+  assert.equal(seen[0].plan, null, 'the single shape: no plan is passed');
+});
+
 test('a command the self-check left running when it reached its cap is stopped before the inspection wipes its tmp', async () => {
   // run-4d053ecf346b: the self-check's `npm test` went on writing under the run's TMPDIR after the pass was capped,
   // the inspection's wipe of tmp failed with ENOTEMPTY, and the finished change ended crashed.

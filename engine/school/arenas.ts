@@ -1844,7 +1844,8 @@ function noLocalPaths(text: string): string {
   return s;
 }
 
-const DESCRIBE =
+/** What an arena asks of a racer: the paragraph a LoRA example's system turn opens with (lora.ts `editSystem`). */
+export const ARENA_DESCRIBE =
   "A repository's test suite has started to fail. Find the cause in its source and fix it with as small a change as you can. " +
   'You may not change the tests. Answer with find-and-replace edits to the repository\'s source files: each find must be text that appears exactly once in its file, and is replaced whole. ' +
   'To create a new source file, give an empty find and the whole file as the replace. ' +
@@ -1873,7 +1874,7 @@ export function toBeagleArena(info: Pick<ArenaInfo, 'id' | 'repo' | 'kind'>): Be
     id: info.id,
     data: info.id,
     name: `${info.repo}: ${info.kind === 'past' ? 'past changes' : 'planted bugs'}`,
-    describe: DESCRIBE,
+    describe: ARENA_DESCRIBE,
     kind: 'fixtest',
     answer: {
       type: 'object',
