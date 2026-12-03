@@ -213,14 +213,22 @@
 .sheet.jobs .job-pr-link:focus-visible {
   outline: none;
 }
-/* The filter: its label beside the segments, on one line, so the head stays short. */
+/*
+ * The filter: its label beside the segments, on one line, so the head stays short. The segments are one strip
+ * (field.css .os-radios-strip) that takes the rest of the line and scrolls sideways, never wrapping, however many
+ * repos stand.
+ */
 .sheet.jobs .jobs-filter.os-radios {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 12px;
 }
-.jobs-filter .os-radios-row {
-  flex-wrap: wrap;
+.sheet.jobs .jobs-filter .os-radios-label {
+  flex: none;
+}
+.sheet.jobs .jobs-filter .os-radios-row {
+  flex: 0 1 auto;
 }
 .sheet.jobs .jobs-filter .os-radio {
   height: 30px;
@@ -234,9 +242,9 @@
  */
 .sheet.jobs.os-panel .sheet-head {
   position: absolute;
-  top: 14px;
-  left: -14px;
-  right: 22px;
+  top: 0;
+  left: 0;
+  right: 0;
   margin: 0;
 }
 .sheet.jobs.os-panel .sheet-head::after {
@@ -260,7 +268,7 @@
   display: flex;
   align-items: center;
   gap: 26px;
-  padding: 0 26px 0 40px;
+  padding: 0 34px 0 30px;
   background:
     linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
     linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
@@ -327,8 +335,8 @@
   pointer-events: auto;
 }
 .sheet.jobs.os-panel .sheet-body {
-  margin-top: 62px;
-  padding-top: calc(var(--os-head, 340px) - 62px + 18px);
+  margin-top: 48px;
+  padding-top: calc(var(--os-head, 340px) - 48px + 18px);
   mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
 }
 

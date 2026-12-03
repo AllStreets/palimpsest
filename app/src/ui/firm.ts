@@ -12,7 +12,6 @@ import {
   dealReadouts,
   DEAL_WORDS,
   FLY_THERE,
-  firmPinFigure,
   firmReadouts,
   firmTrimLine,
   ledgerCells,
@@ -680,7 +679,6 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
         tone: a.retired ? ('quiet' as const) : ('ok' as const),
       }));
     page.setTargets(targets);
-    page.setStream([name, firmPinFigure(d), ...d.agents.filter((a) => !a.retired).map((a) => cleanText(a.name, 40))]);
   }
 
   function clear(): void {

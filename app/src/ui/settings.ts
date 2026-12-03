@@ -27,7 +27,6 @@ import {
   SETTINGS_WEIGHT,
   type SettingsControl,
   settingsFigures,
-  settingsStream,
   settingsWindow,
   windowSentence,
 } from './settings-words';
@@ -173,7 +172,6 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
     if (!current) {
       figs.replaceChildren();
       slimFigs.replaceChildren();
-      screen.setStream(settingsStream(providersNow, []));
       return;
     }
     const f = settingsFigures(current, stoppedNow ?? false, grantsNow);
@@ -191,7 +189,6 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
         }),
       );
     }
-    screen.setStream(settingsStream(providersNow, f));
   }
 
   // ---------------------------------------------------------------- sections and rows

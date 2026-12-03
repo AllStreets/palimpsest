@@ -55,7 +55,6 @@ import {
   satOutWords,
   shortName,
   sourceWord,
-  streamWords,
   TIER_NAMES,
   tierAria,
   troubleWords,
@@ -67,7 +66,7 @@ import { ago, el } from './controls';
 import { longDate } from './story';
 import { namesOf } from './pages';
 import { externalLink } from './external';
-import { osField, osKey, osRadios, weighKey, type Weight } from './os/control';
+import { osField, osKey, osRadios, revealChecked, stripRadios, weighKey, type Weight } from './os/control';
 import { stillMotion } from './os/motion';
 import type { OsCity, PinTarget } from './os/pins';
 import { figure, rangefinder, readoutRow, tickStrip, type Readout } from './os/readout';
@@ -1074,6 +1073,8 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
   /** The repo filter, segments under the rail: All, then each repo on the board. Built again only when the repos change. */
   let filterKey = '';
   let filter: ReturnType<typeof osRadios<string>> | null = null;
+  /** The strip and the pick it last scrolled into view, so a redraw does not pull back a strip he scrolled himself. */
+  let filterRevealed = '';
   function drawFilter(): void {
     const now = Date.now();
     const repoNames = [...new Set([...[...jobs.values()].filter((j) => sectionOf(j, now)).map((j) => j.repo), ...repos.filter((r) => r.connected && (r.market || r.halted)).map((r) => r.fullName)])].sort((a, b) =>
@@ -1100,10 +1101,25 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
         b.dataset.focus = `filter:${b.dataset.value}`;
         if (b.dataset.value) b.title = b.dataset.value;
       }
+      // One row that scrolls sideways, as Treasury's days do, however many repos stand (Dec 2 evening ask A). A
+      // rebuilt strip keeps where he had scrolled it.
+      stripRadios(filter.root);
+      const was = filterHost.querySelector<HTMLElement>('.os-radios-row')?.scrollLeft ?? 0;
       filterHost.replaceChildren(filter.root);
+      if (was) {
+        const row = filter.root.querySelector<HTMLElement>('.os-radios-row');
+        if (row) row.scrollLeft = was;
+      }
       if (had) filterHost.querySelector<HTMLElement>(`[data-focus="${CSS.escape(had)}"]`)?.focus({ preventScroll: true });
     } else filter.set(only ?? '');
     filterHost.hidden = repoNames.length < 2;
+    // The picked repo comes into view once laid out, when it changes or the strip is new; the strip alone moves.
+    const picked = `${filterKey}|${only ?? ''}`;
+    if (picked !== filterRevealed && !filterHost.hidden) {
+      filterRevealed = picked;
+      const root = filter.root;
+      requestAnimationFrame(() => revealChecked(root));
+    }
   }
 
   // ---------------------------------------------------------------- render
@@ -1171,7 +1187,6 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
     empty.textContent = boardEmpty(only);
     renderForm();
 
-    screen.setStream(streamWords(all, names, now));
     const waiting = sections.find((s) => s.key === 'waiting')?.jobs[0]?.id ?? null;
     const rest = focusId && numbers.has(focusId) ? focusId : waiting;
     screen.setTargets(targets, rest ?? undefined);

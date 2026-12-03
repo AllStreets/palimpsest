@@ -120,7 +120,6 @@ export function mountPage(parent: HTMLElement, name: string, o: PageOptions): Os
       fallback = f;
       apply();
     },
-    setStream: (words) => screen.setStream(words),
     show: () => screen.show(),
     hide: () => screen.hide(),
     get shown() {

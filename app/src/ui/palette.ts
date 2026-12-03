@@ -85,14 +85,10 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-label', 'Find anything in the city');
-  // The back pane, one step deeper, and the panel's marks: four brackets and the range rail, as every screen has
-  // them (os/panel.css). The command line is the near plate, proud of the panel at its left, as a screen's head.
-  const back = el('div', 'os-back');
-  back.setAttribute('aria-hidden', 'true');
+  // The panel's marks: four brackets, as every screen has them (os/panel.css), and nothing behind the panel.
   const frame = el('div', 'os-marks');
   frame.setAttribute('aria-hidden', 'true');
   for (const c of ['tl', 'tr', 'bl', 'br']) frame.append(el('span', `os-corner ${c}`));
-  frame.append(el('span', 'os-rail'));
   // The command line: its label hidden, a prompt, the field in the mono with a block caret drawn over it.
   const find = el('div', 'palette-find');
   const label = el('label', 'palette-vh', 'Find');
@@ -122,7 +118,7 @@ export function createPalette(parent: HTMLElement, opts: { sources?: PaletteSour
   list.setAttribute('aria-label', 'Results');
   const foot = el('p', 'palette-foot');
   foot.setAttribute('aria-live', 'polite');
-  root.append(back, frame, find, list, foot);
+  root.append(frame, find, list, foot);
   parent.append(scrim, root);
 
   /** The block caret: the mono's every letter one `ch` wide, so it stands at the selection's start, less the scroll. */

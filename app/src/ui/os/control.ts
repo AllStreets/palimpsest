@@ -14,7 +14,9 @@
  *
  * In the same family: osSwitch (a breaker in a reticle, its on-ink by weight),
  * osField (a readout well with its label above) and osRadios (segments, the
- * checked one locked in its own reticle).
+ * checked one locked in its own reticle). A long group of radios is made a
+ * one-row strip that scrolls sideways by stripRadios (Treasury's days, Jobs'
+ * repos).
  */
 import type { Switch } from '../controls.js';
 
@@ -266,4 +268,47 @@ export function osRadios<V extends string>(
       else group.removeAttribute('aria-disabled');
     },
   };
+}
+
+// ---------------------------------------------------------------- the strip: radios on one row, scrolled sideways
+
+/**
+ * Makes an osRadios group one row that scrolls sideways inside its own width,
+ * never the page (field.css .os-radios-strip): Treasury's report days, Jobs'
+ * repos. A vertical wheel over it scrolls it sideways while it has room to
+ * go, and then lets the page have the wheel. A segment picked by click or by
+ * the arrow keys comes into view, the strip alone moving. Listeners only: no
+ * frame runs unless a key asks for one.
+ */
+export function stripRadios(root: HTMLElement): void {
+  root.classList.add('os-radios-strip');
+  const row = root.querySelector<HTMLElement>('.os-radios-row');
+  if (!row) return;
+  row.addEventListener(
+    'wheel',
+    (e) => {
+      if (e.ctrlKey || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+      const room = row.scrollWidth - row.clientWidth;
+      if (room <= 0) return;
+      const at = row.scrollLeft;
+      if ((e.deltaY < 0 && at <= 0) || (e.deltaY > 0 && at >= room - 1)) return;
+      e.preventDefault();
+      row.scrollLeft = at + e.deltaY * (e.deltaMode === 1 ? 16 : 1);
+    },
+    { passive: false },
+  );
+  row.addEventListener('click', () => revealChecked(root));
+  row.addEventListener('keydown', () => requestAnimationFrame(() => revealChecked(root)));
+}
+
+/** Scrolls a strip, and only it, so its checked segment sits inside it with a little room. */
+export function revealChecked(root: HTMLElement): void {
+  const row = root.querySelector<HTMLElement>('.os-radios-row');
+  const on = row?.querySelector<HTMLElement>('.os-radio[aria-checked="true"]');
+  if (!row || !on || row.scrollWidth <= row.clientWidth) return;
+  const pad = 12;
+  const r = row.getBoundingClientRect();
+  const b = on.getBoundingClientRect();
+  if (b.right > r.right - pad) row.scrollLeft += b.right - (r.right - pad);
+  else if (b.left < r.left + pad) row.scrollLeft -= r.left + pad - b.left;
 }

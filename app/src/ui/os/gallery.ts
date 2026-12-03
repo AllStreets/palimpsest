@@ -160,7 +160,6 @@ function panelSpecimen(host: HTMLElement): () => void {
     list.append(row);
   }
   panel.list.append(list);
-  panel.setStream(SAMPLE_ROWS.flatMap(([line, figures]) => [line.split(':')[0], ...figures]));
   sheet.show();
   return () => panel.dispose();
 }
@@ -473,7 +472,6 @@ function pinsSpecimen(host: HTMLElement, city?: OsCity): () => void {
     list.append(row);
   }
   panel.list.append(list);
-  panel.setStream(rows.flatMap((r) => [r.campus ? r.campus.name : short(r.repo), ...r.figs]));
 
   pins.setTargets(targets);
   pins.show();

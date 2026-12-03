@@ -4,7 +4,7 @@ import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
 import { cleanText, money } from './board';
 import { el, plural } from './controls';
-import { balanceAria, balanceModel, balanceNote, benchReadouts, FLY_THERE, firmPinFigure, firmReadouts, firmsFigures, streamWords } from './firms-words';
+import { balanceAria, balanceModel, balanceNote, benchReadouts, FLY_THERE, firmPinFigure, firmReadouts, firmsFigures } from './firms-words';
 import { ROOT_NAMES } from './inspector';
 import { osKey } from './os/control';
 import type { OsCity, PinTarget } from './os/pins';
@@ -375,7 +375,6 @@ export function createFirms(parent: HTMLElement, opts: FirmsOptions): FirmsScree
     // The lock rests first on a firm in trouble: benched, else below zero.
     const trouble1 = targets.find((t) => ordered.find((f) => f.id === t.id && benched(f))) ?? targets.find((t) => ordered.find((f) => f.id === t.id && f.status === 'active' && f.balance < 0));
     screen.setTargets(targets, trouble1?.id);
-    screen.setStream(streamWords(ordered));
   }
 
   return {

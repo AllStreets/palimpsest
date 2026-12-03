@@ -342,7 +342,6 @@ export function createInspectionPage(parent: HTMLElement, opts: InspectionPageOp
     drawIn(parts.cost, JSON.stringify([i.id, i.cost]), () => [costSection(i)]);
 
     if (j) page.setSubject(pageSubject(j, (at) => !!opts.city?.frameOf(at)), { name: shortName(i.repo), figure: figs[0]?.v ?? '' });
-    page.setStream([shortName(i.repo), ...figs.map((f) => f.v)].map((w) => cleanText(w, 40)).filter(Boolean));
   }
 
   function clear(): void {

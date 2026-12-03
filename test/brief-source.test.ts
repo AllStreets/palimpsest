@@ -1,8 +1,7 @@
 /**
  * The Brief on the screens' layer (screens redesign Task 17), held by its
  * source where node cannot build its DOM: it mounts on the screens' shell
- * (os/screen.ts, Stage 4), whose stream is filled through OsPanel.setStream
- * and whose sheet is shown through sheet.show (which dressPanel wraps), keys are weighed rather than left as text buttons, and
+ * (os/screen.ts, Stage 4), which has no stream behind it now, and whose sheet is shown through sheet.show (which dressPanel wraps), keys are weighed rather than left as text buttons, and
  * the old dateline is gone with its import.
  */
 import assert from 'node:assert/strict';
@@ -16,10 +15,9 @@ const src = readFileSync(join(UI, 'brief.ts'), 'utf8');
 const words = readFileSync(join(UI, 'brief-words.ts'), 'utf8');
 const shell = readFileSync(join(UI, 'os', 'screen.ts'), 'utf8');
 
-test('the Brief fills its stream through the shell, never a stream of its own', () => {
-  assert.match(src, /screen\.setStream\(streamWords\(/);
-  assert.match(shell, /setStream: \(words\) => panel\.setStream\(words\)/);
-  assert.doesNotMatch(src, /createStream/);
+test('nothing streams behind the Brief: the sheet stands alone over the city (Dec 2 evening ask C)', () => {
+  assert.doesNotMatch(src, /setStream|createStream/);
+  assert.doesNotMatch(shell, /setStream/);
 });
 
 test('the Brief mounts on the shell, which dresses it as the panel and shows it through the sheet', () => {

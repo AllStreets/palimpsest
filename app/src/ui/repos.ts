@@ -22,7 +22,6 @@ import {
   ROOT_NOTE,
   rootChoiceName,
   STEPS,
-  streamWords,
 } from './repos-words';
 import './repos.css';
 
@@ -799,7 +798,6 @@ export function createRepos(parent: HTMLElement, opts: ReposOptions): ReposScree
       }));
     const halted = targets.find((t) => stored.get(t.id)?.halted)?.id;
     screen.setTargets(targets, halted);
-    screen.setStream(streamWords(connected, floors));
   }
 
   search.addEventListener('input', render);

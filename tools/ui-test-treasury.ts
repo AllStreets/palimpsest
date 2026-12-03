@@ -303,8 +303,18 @@ export async function treasuryChecks(page: Page, check: Check, shots: string, se
           const body = panel.querySelector('.sheet-body') as HTMLElement;
           const row = panel.querySelector('.report-days .os-radios-row') as HTMLElement;
           const on = row.querySelector('.os-radio[aria-checked="true"]') as HTMLElement;
+          // Measured with the head at rest: it spans the panel edge to edge now (Dec 2 evening ask B), so its hover lean
+          // under the pointer stands a few px past the edge by design, and is not the strip stretching anything.
+          const head = panel.querySelector('.sheet-head') as HTMLElement;
+          const lean = [head.style.transition, head.style.transform];
+          head.style.transition = 'none';
+          head.style.transform = 'none';
           const r = row.getBoundingClientRect();
           const b = on.getBoundingClientRect();
+          queueMicrotask(function () {
+            head.style.transform = lean[1];
+            head.style.transition = lean[0];
+          });
           return {
             panel: [panel.scrollWidth, panel.clientWidth],
             body: [body.scrollWidth, body.clientWidth],
@@ -312,15 +322,15 @@ export async function treasuryChecks(page: Page, check: Check, shots: string, se
             strip: [row.scrollWidth, row.clientWidth, Math.round(row.scrollLeft)],
             overflow: getComputedStyle(row).overflowX,
             inView: b.left >= r.left - 1 && b.right <= r.right + 1,
-            // What stands past the panel's right edge, its frame aside: the echo set back 16px and the corner marks are drawn outside on purpose.
+            // What stands past the panel's right edge, its corner marks aside (drawn 1px outside on purpose). Nothing stands behind the panel now.
             wide: [...panel.querySelectorAll('*')]
-              .filter((e) => !e.closest('.os-back, .os-marks') && e.getBoundingClientRect().right > panel.getBoundingClientRect().right + 0.5)
+              .filter((e) => !e.closest('.os-marks') && e.getBoundingClientRect().right > panel.getBoundingClientRect().right + 0.5)
               .slice(0, 6)
               .map((e) => `${e.tagName.toLowerCase()}.${[...e.classList].join('.')}:${Math.round(e.getBoundingClientRect().right - panel.getBoundingClientRect().right)}`),
           };
         });
       const s = await sizes();
-      check(s.wide.length === 0 && s.body[0] <= s.body[1] && s.panel[0] <= s.panel[1] + 16 && s.page[0] <= s.page[1], `the panel does not stretch: its scrollWidth is within its clientWidth, its frame's 16px echo aside (${JSON.stringify(s)})`);
+      check(s.wide.length === 0 && s.body[0] <= s.body[1] && s.panel[0] <= s.panel[1] + 1 && s.page[0] <= s.page[1], `the panel does not stretch: its scrollWidth is within its clientWidth, its corner marks' 1px aside (${JSON.stringify(s)})`);
       check(s.overflow === 'auto' && s.strip[0] > s.strip[1], `the strip scrolls instead (${s.strip.join(' / ')}, overflow ${s.overflow})`);
       check(s.inView && s.strip[2] > 0, `the picked latest day is scrolled into view (${JSON.stringify(s)})`);
       // The keyboard: Home walks to the oldest day and the strip follows; End comes back to the latest.

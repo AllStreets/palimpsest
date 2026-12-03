@@ -931,7 +931,6 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
       .map((f) => ({ id: pins.get(f.id)!.id, n: pins.get(f.id)!.n, at: subjectKey({ kind: 'floor', repo: j.repo, floorId: f.id }), name: FLOOR_HEAD[f.state], figure: shortName(j.repo), tone: f.state === 'scar' ? ('fail' as const) : f.state === 'waiting' ? ('warn' as const) : ('ok' as const) }));
     page.setSubject(pageSubject(j, (at) => !!opts.city?.frameOf(at)), { name: shortName(j.repo), figure: figs[0]?.v ?? '' });
     page.setTargets(targets);
-    page.setStream([shortName(j.repo), rail.said, ...figs.map((f) => f.v)].map((w) => cleanText(w, 40)).filter(Boolean));
   }
 
   function clear(): void {

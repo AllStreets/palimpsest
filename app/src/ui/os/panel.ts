@@ -1,22 +1,21 @@
 /**
- * The screens' panel: a sheet dressed as three panes at three depths. The
- * back pane stands farthest, wide and low behind the panel, lit on its right
- * and foot. The panel holds the list over its warm black ground, with the
- * stream of the brief's own words under it. The head is the nearest plate,
- * proud of the panel at its left and casting down and right onto the list.
- * Four amber brackets and a range rail mark the panel; it has no other edge.
+ * The screens' panel: a sheet standing alone over the city. The panel holds
+ * the list over its warm black ground. The head is the near plate, spanning
+ * the panel edge to edge and flat on top, casting down onto the list. Four
+ * amber brackets mark the panel; it has no other edge, and nothing stands
+ * behind it: no back pane, no rail, no stream (Connor's Dec 2 evening asks
+ * B and C).
  *
- * Hovering the panel leans the head with the pointer and the back pane
- * against it (leanPanes), by transform alone, from one frame at a time. It
- * opens with one scan across the head (motion.ts scanOnce). Under reduced
- * motion the panes stay at rest and no scan runs.
+ * Hovering the panel leans the head with the pointer (leanPanes), by
+ * transform alone, from one frame at a time. It opens with one scan across
+ * the head (motion.ts scanOnce). Under reduced motion the head stays at rest
+ * and no scan runs.
  *
  * Styles are in panel.css (through index.css); this module brings none, so
  * it runs in node for its tests.
  */
 import type { Sheet } from '../controls.js';
 import { scanOnce, stillMotion } from './motion.js';
-import { createStream } from './stream.js';
 import { parallaxOffset } from './tokens.js';
 
 export interface OsPanel {
@@ -25,10 +24,6 @@ export interface OsPanel {
   head: HTMLElement;
   /** The body: the list. */
   list: HTMLElement;
-  /** The back pane: the far one. */
-  back: HTMLElement;
-  /** The words the stream behind the list is made of. Rebuilt only when they change. */
-  setStream(words: string[]): void;
   /** Takes the dress off: the sheet is as createSheet made it. */
   dispose(): void;
 }
@@ -36,12 +31,13 @@ export interface OsPanel {
 const px = (o: { x: number; y: number }): string => `translate3d(${o.x.toFixed(2)}px, ${o.y.toFixed(2)}px, 0)`;
 
 /**
- * Leans `near` with the pointer over `host` and `far` against it. The host's
- * rect is read on pointerenter only; moves ask for one frame, and that frame
- * writes the two transforms. On pointerleave both go back to rest. Under
- * reduced motion nothing leans. Returns the unlean, which leaves both at rest.
+ * Leans `near` with the pointer over `host`, and `far` against it when there
+ * is one. The host's rect is read on pointerenter only; moves ask for one
+ * frame, and that frame writes the transforms. On pointerleave they go back
+ * to rest. Under reduced motion nothing leans. Returns the unlean, which
+ * leaves them at rest.
  */
-export function leanPanes(host: HTMLElement, near: HTMLElement, far: HTMLElement): () => void {
+export function leanPanes(host: HTMLElement, near: HTMLElement, far: HTMLElement | null = null): () => void {
   let rect: { left: number; top: number; width: number; height: number } | null = null;
   let at: { x: number; y: number } | null = null;
   let frame = 0;
@@ -50,10 +46,10 @@ export function leanPanes(host: HTMLElement, near: HTMLElement, far: HTMLElement
     frame = 0;
     if (rect && at) {
       near.style.transform = px(parallaxOffset(at, rect, 'near'));
-      far.style.transform = px(parallaxOffset(at, rect, 'far'));
+      if (far) far.style.transform = px(parallaxOffset(at, rect, 'far'));
     } else {
       near.style.transform = '';
-      far.style.transform = '';
+      if (far) far.style.transform = '';
     }
   };
   const ask = (): void => {
@@ -99,8 +95,8 @@ const mark = (cls: string): HTMLElement => {
 
 /**
  * Dresses `sheet` as the screens' panel. The sheet keeps its own head, body,
- * show and hide; the panel adds its marks, the back pane and the stream, and
- * runs one scan across the head each time the sheet opens.
+ * show and hide; the panel adds its four brackets and runs one scan across
+ * the head each time the sheet opens.
  */
 export function dressPanel(sheet: Sheet): OsPanel {
   const root = sheet.root;
@@ -109,25 +105,18 @@ export function dressPanel(sheet: Sheet): OsPanel {
   const list = sheet.body;
   root.classList.add('os-panel');
 
-  const back = document.createElement('div');
-  back.className = 'os-back';
-  back.setAttribute('aria-hidden', 'true');
-  root.prepend(back);
-
   const marks = document.createElement('div');
   marks.className = 'os-marks';
   marks.setAttribute('aria-hidden', 'true');
   for (const c of ['tl', 'tr', 'bl', 'br']) marks.append(mark(`os-corner ${c}`));
-  marks.append(mark('os-rail'));
   root.append(marks);
 
-  // The stream sits behind the list, from the head's foot down; the head's height changes with what it holds.
-  const stream = createStream(root);
+  // The head's foot, which the folding screens start their list under; the head's height changes with what it holds.
   const foot = (): void => root.style.setProperty('--os-head', `${head.offsetTop + head.offsetHeight}px`);
   const sized = typeof ResizeObserver === 'function' ? new ResizeObserver(foot) : null;
   sized?.observe(head);
 
-  const unlean = leanPanes(root, head, back);
+  const unlean = leanPanes(root, head);
 
   const show = sheet.show;
   sheet.show = function (this: Sheet): void {
@@ -142,15 +131,11 @@ export function dressPanel(sheet: Sheet): OsPanel {
     root,
     head,
     list,
-    back,
-    setStream: (words) => stream.fill(words),
     dispose() {
       sheet.show = show;
       unlean();
       sized?.disconnect();
-      stream.root.remove();
       marks.remove();
-      back.remove();
       root.style.removeProperty('--os-head');
       root.classList.remove('os-panel');
     },

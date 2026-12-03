@@ -808,7 +808,6 @@ export function createRunPage(parent: HTMLElement, opts: RunPageOptions): RunPag
 
     // The subject: the job's floor while it stands, else its repo's district, named by the repo.
     if (j) page.setSubject(pageSubject(j, (at) => !!opts.city?.frameOf(at)), { name: shortName(r.repo), figure: figs[0]?.v ?? '' });
-    page.setStream([shortName(r.repo), ...figs.map((f) => f.v)].map((w) => cleanText(w, 40)).filter(Boolean));
   }
 
   function clear(): void {

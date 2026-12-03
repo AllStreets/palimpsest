@@ -1,7 +1,7 @@
 /*
  * The command palette in the screens' language (stage 4 Task 10). A compact
  * panel at the top centre, made of the screens' parts: the warm black
- * ground, the four brackets and the range rail (os/panel.css .os-marks), the
+ * ground, the four brackets (os/panel.css .os-marks), the
  * two faces. No stream: it is too small. The scrim only darkens the city;
  * nothing is blurred. The palette's own pins (pins.ts `over`) stand between
  * the two, so the lock reads bright on the darkened city.

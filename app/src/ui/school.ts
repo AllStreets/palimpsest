@@ -82,7 +82,6 @@ import {
   SECTION_TITLE,
   signed,
   STATUS_WORD,
-  streamWords,
   TRAIN_KIND,
   trainerLine,
   trainLine,
@@ -845,7 +844,6 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     ledger.hidden = !onLedger;
     pageHost.hidden = onLedger;
     trail.hidden = onLedger;
-    if (v) screen.setStream(streamWords(v, now));
     if (onLedger) {
       title.textContent = 'Institute for Machine Judgment';
       title.title = '';

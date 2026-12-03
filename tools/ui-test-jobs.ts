@@ -484,6 +484,80 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string): P
     // for, beside runs those checks watch (a second site on kumo beside Ola's waiting run). Withdrawn here, as he
     // could, so the later checks find the runs where the seed left them.
     await withdrawAwardedSince(page, started);
+
+    // Dec 2 evening ask A: with thirty repos on the board, the filter stays one row that scrolls sideways inside the
+    // head, the picked repo scrolled into view, the arrow keys still moving the pick. The repos are answered by a
+    // route over GET /api/repos alone, after the contract above was recorded, so nothing is written.
+    const STRIP = 30;
+    const reposUrl = (u: URL): boolean => u.pathname === '/api/repos';
+    await page.route(reposUrl, async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const real = (await (await route.fetch()).json()) as Array<Record<string, unknown>>;
+      const like = real.find((r) => r.connected) ?? real[0];
+      const extra = Array.from({ length: STRIP }, (_, i) => ({ ...like, fullName: `strip-test/repo-${String(i).padStart(2, '0')}`, connected: true, market: true, halted: false }));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([...real, ...extra]) });
+    });
+    try {
+      await page.evaluate(() => {
+        location.hash = '#/';
+      });
+      await page.waitForTimeout(500);
+      await page.evaluate(() => {
+        location.hash = '#/jobs';
+      });
+      const many = await within(page, 8000, async () => (await page.locator('.jobs-filter .os-radio').count()) > STRIP);
+      check(many, `the filter holds ${STRIP} more repos (${await page.locator('.jobs-filter .os-radio').count()} segments)`);
+      const stripOf = (): Promise<{ rows: number; scroll: number; client: number; left: number; overflow: string; head: number; inView: boolean; beside: boolean }> =>
+        page.locator('.jobs-filter').evaluate((f) => {
+          const row = f.querySelector<HTMLElement>('.os-radios-row')!;
+          const segs = [...row.querySelectorAll<HTMLElement>('.os-radio')];
+          const on = row.querySelector<HTMLElement>('.os-radio[aria-checked="true"]')!;
+          const r = row.getBoundingClientRect();
+          const b = on.getBoundingClientRect();
+          const head = f.closest('.sheet-head')!.getBoundingClientRect();
+          return {
+            rows: new Set(segs.map((s) => Math.round(s.getBoundingClientRect().top))).size,
+            scroll: row.scrollWidth,
+            client: row.clientWidth,
+            left: Math.round(row.scrollLeft),
+            overflow: getComputedStyle(row).overflowX,
+            head: Math.round(r.right - head.right),
+            inView: b.left >= r.left - 1 && b.right <= r.right + 1,
+            beside: ((l) => (l.top + l.bottom) / 2 > r.top && (l.top + l.bottom) / 2 < r.bottom)(f.querySelector<HTMLElement>('.os-radios-label')!.getBoundingClientRect()),
+          };
+        });
+      const s0 = await stripOf();
+      check(s0.rows === 1 && s0.overflow === 'auto' && s0.scroll > s0.client && s0.head <= 0 && s0.beside, `the repos stand on one row, beside its label, that scrolls sideways inside the head (${JSON.stringify(s0)})`);
+      // The last repo picked by End from the focused pick: it comes into view, the strip alone moving.
+      const pageScroll = await page.evaluate(() => document.scrollingElement?.scrollLeft ?? 0);
+      await page.locator('.jobs-filter .os-radio[aria-checked="true"]').focus();
+      await page.keyboard.press('End');
+      await page.waitForTimeout(250);
+      const s1 = await stripOf();
+      const last = await page.locator('.jobs-filter .os-radio[aria-checked="true"]').getAttribute('data-repo');
+      check(last === `strip-test/repo-${String(STRIP - 1).padStart(2, '0')}` && s1.inView && s1.left > 0, `End picks the last repo and scrolls it into view (${last}, ${JSON.stringify(s1)})`);
+      check((await page.evaluate(() => document.scrollingElement?.scrollLeft ?? 0)) === pageScroll, 'the strip scrolls, never the page');
+      // A vertical wheel over the strip moves it sideways.
+      await page.keyboard.press('Home');
+      await page.waitForTimeout(250);
+      const box = await page.locator('.jobs-filter .os-radios-row').boundingBox();
+      if (box) {
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, 240);
+        await page.waitForTimeout(200);
+      }
+      const s2 = await stripOf();
+      check(s2.left > 0, `a wheel over the strip scrolls it sideways (${s2.left}px)`);
+      await page.screenshot({ path: join(shots, 'jobs-filter-strip.png') });
+      await page.locator('.jobs-filter [data-repo=""]').click();
+    } finally {
+      await page.unroute(reposUrl);
+      // Back over the city, so the board reads the real repos when it next opens.
+      await page.evaluate(() => {
+        location.hash = '#/';
+      });
+      await page.waitForTimeout(400);
+    }
   } finally {
     recorder.stop();
     await restore?.().catch(() => {});

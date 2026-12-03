@@ -229,6 +229,47 @@ input.os-field-control[type='number'] {
   cursor: default;
 }
 
+/*
+ * The strip (control.ts stripRadios): one row inside its own width, scrolled
+ * sideways, never the page, under a thin amber scrollbar. Treasury's days and
+ * Jobs' repos; it holds thirty repos as well as three.
+ */
+.os-radios-strip,
+.os-radios-strip .os-radios-row {
+  min-width: 0;
+  max-width: 100%;
+}
+.os-radios-strip .os-radios-row {
+  display: flex;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: 12px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(var(--os-amber-rgb), 0.3) transparent;
+}
+.os-radios-strip .os-radio {
+  flex: none;
+  /* The strip clips what stands outside a segment, so its ticks and its focus ring are drawn within it. */
+  --os-ret-out: 0px;
+}
+.os-radios-strip .os-radio.os-focus::after {
+  inset: 3px;
+}
+.os-radios-strip .os-radios-row::-webkit-scrollbar {
+  height: 4px;
+}
+.os-radios-strip .os-radios-row::-webkit-scrollbar-track {
+  background: transparent;
+}
+.os-radios-strip .os-radios-row::-webkit-scrollbar-thumb {
+  background: rgba(var(--os-amber-rgb), 0.3);
+}
+.os-radios-strip .os-radios-row::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--os-amber-rgb), 0.5);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .os-radio::before {
     transition: none;

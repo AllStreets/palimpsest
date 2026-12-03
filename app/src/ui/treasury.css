@@ -108,9 +108,9 @@
 /* The fold, Firms': scrolled, the full head fades and lifts away and the slim bar fades in. */
 .sheet.treasury.os-panel .sheet-head {
   position: absolute;
-  top: 14px;
-  left: -14px;
-  right: 22px;
+  top: 0;
+  left: 0;
+  right: 0;
   margin: 0;
 }
 .sheet.treasury.os-panel .sheet-head::after {
@@ -134,7 +134,7 @@
   display: flex;
   align-items: center;
   gap: 26px;
-  padding: 0 26px 0 40px;
+  padding: 0 34px 0 30px;
   background:
     linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
     linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
@@ -204,8 +204,8 @@
   opacity: 0;
 }
 .sheet.treasury.os-panel .sheet-body {
-  margin-top: 62px;
-  padding-top: calc(var(--os-head, 200px) - 62px + 18px);
+  margin-top: 48px;
+  padding-top: calc(var(--os-head, 200px) - 48px + 18px);
   mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
 }
 
@@ -706,47 +706,13 @@
 .treasury-days-host .os-radios-label {
   display: none;
 }
-/* The days: one strip inside the panel's width, the newest at the right end, scrolled sideways, never the page. */
+/* The days: one strip inside the panel's width, the newest at the right end, scrolled sideways, never the page (field.css .os-radios-strip). */
 .treasury-sec .treasury-days-host {
   flex: 0 1 auto;
   min-width: 0;
 }
 #treasury-sec-report::after {
   min-width: 24px;
-}
-.treasury-days-host .report-days,
-.treasury-days-host .report-days .os-radios-row {
-  min-width: 0;
-  max-width: 100%;
-}
-.treasury-days-host .report-days .os-radios-row {
-  display: flex;
-  overflow-x: auto;
-  overflow-y: hidden;
-  overscroll-behavior-x: contain;
-  scroll-padding-inline: 12px;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(var(--os-amber-rgb), 0.3) transparent;
-}
-.treasury-days-host .report-days .os-radio {
-  flex: none;
-  /* The strip clips what stands outside a day, so its ticks and its focus ring are drawn within it. */
-  --os-ret-out: 0px;
-}
-.treasury-days-host .report-days .os-radio.os-focus::after {
-  inset: 3px;
-}
-.treasury-days-host .report-days .os-radios-row::-webkit-scrollbar {
-  height: 4px;
-}
-.treasury-days-host .report-days .os-radios-row::-webkit-scrollbar-track {
-  background: transparent;
-}
-.treasury-days-host .report-days .os-radios-row::-webkit-scrollbar-thumb {
-  background: rgba(var(--os-amber-rgb), 0.3);
-}
-.treasury-days-host .report-days .os-radios-row::-webkit-scrollbar-thumb:hover {
-  background: rgba(var(--os-amber-rgb), 0.5);
 }
 .treasury-to-brief {
   display: flex;

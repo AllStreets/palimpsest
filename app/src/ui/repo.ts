@@ -11,7 +11,6 @@ import {
   CHECK_CAP_SHORT,
   CHECK_WORDS,
   districtReadouts,
-  districtStream,
   haltWords,
   isRoute,
   jobGroups,
@@ -1203,7 +1202,6 @@ export function createDistrictPage(parent: HTMLElement, opts: DistrictPageOption
       }));
     page.setSubject(on ? subjectKey({ kind: 'repo', repo: r.fullName }) : null, { name: short, figure: repoPinFigure(r, district ? floors.length : null) });
     page.setTargets(targets);
-    page.setStream(districtStream(r, district ? floors.length : null, now));
   }
 
   return {

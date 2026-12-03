@@ -1,10 +1,10 @@
 /*
- * The screens' panel (panel.ts dressPanel): a sheet as three panes at three
- * depths over the live city. No backdrop-filter anywhere: the city redraws
- * every frame. Panes move by transform alone.
+ * The screens' panel (panel.ts dressPanel): a sheet standing alone over the
+ * live city, with nothing behind it (Dec 2 evening ask C). No backdrop-filter
+ * anywhere: the city redraws every frame. The head moves by transform alone.
  *
- * Stacking inside the panel, far to near: the back pane (-3), the panel's
- * ground (-2), the stream (-1), the list, the marks (3), the head (4).
+ * Stacking inside the panel, far to near: the panel's ground (-2), the list,
+ * the marks (3), the head (4).
  */
 
 /* The scrim becomes a shade only where the panel stands; the city beyond stays clear. */
@@ -22,8 +22,8 @@
 .sheet.os-panel {
   top: 64px;
   left: 16px;
-  /* Room below for the back pane's lit foot. */
-  bottom: 36px;
+  /* The same margin below as at the left: nothing stands behind the panel now. */
+  bottom: 16px;
   background: none;
   border: none;
   color: var(--os-ink);
@@ -45,11 +45,10 @@
     radial-gradient(90% 30% at 0% 0%, rgba(var(--os-amber-rgb), 0.075), transparent 70%),
     linear-gradient(to bottom, transparent 70%, rgba(0, 0, 0, 0.3)),
     linear-gradient(to right, rgba(var(--os-ground-rgb), 0.95), rgba(var(--os-ground-rgb), 0.92) 60%, rgba(var(--os-ground-rgb), var(--os-ground-alpha)));
-  /* Cast down onto the back pane's foot and right onto its lit edge. */
-  box-shadow: var(--os-shadow-mid), 22px 10px 24px -12px rgba(0, 0, 0, 0.9);
+  box-shadow: var(--os-shadow-mid);
 }
 
-/* The marks: four amber brackets at the corners and the range rail down the right edge. */
+/* The marks: four amber brackets at the corners. */
 .os-marks {
   position: absolute;
   inset: 0;
@@ -87,109 +86,22 @@
   border-bottom-width: 2px;
   border-right-width: 2px;
 }
-/* The range rail: a hairline with a fine tick every 8px and a long one every 40px, fading at both ends. */
-.os-rail {
-  position: absolute;
-  top: 40px;
-  bottom: 40px;
-  right: 0;
-  width: 10px;
-  background:
-    linear-gradient(rgba(var(--os-amber-rgb), 0.38), rgba(var(--os-amber-rgb), 0.38)) right / 1px 100% no-repeat,
-    repeating-linear-gradient(to bottom, rgba(var(--os-amber-rgb), 0.55) 0 1px, transparent 1px 40px) right / 10px 100% no-repeat,
-    repeating-linear-gradient(to bottom, rgba(var(--os-amber-rgb), 0.3) 0 1px, transparent 1px 8px) right / 5px 100% no-repeat;
-  mask-image: linear-gradient(to bottom, transparent, #000 12%, #000 88%, transparent);
-}
-
-/* ---------------------------------------------------------------- the back pane, farthest */
-
-/*
- * The panel's own frame again, one step deeper: the same size, set back 16px
- * right and down, so its corners echo the panel's at one even offset. Lit
- * along its right and foot, its three visible corners bracketed thinner and
- * dimmer than the panel's, its own fine ticks; the panel casts onto it.
- */
-.os-back {
-  --back-arm: 18px;
-  --back-ink: rgba(var(--os-amber-rgb), 0.6);
-  position: absolute;
-  top: 16px;
-  bottom: -16px;
-  left: 16px;
-  right: -16px;
-  z-index: -3;
-  pointer-events: none;
-  background:
-    linear-gradient(var(--back-ink), var(--back-ink)) top right / var(--back-arm) 1.5px no-repeat,
-    linear-gradient(var(--back-ink), var(--back-ink)) top right / 1.5px var(--back-arm) no-repeat,
-    linear-gradient(var(--back-ink), var(--back-ink)) bottom right / var(--back-arm) 1.5px no-repeat,
-    linear-gradient(var(--back-ink), var(--back-ink)) bottom right / 1.5px var(--back-arm) no-repeat,
-    linear-gradient(var(--back-ink), var(--back-ink)) bottom left / var(--back-arm) 1.5px no-repeat,
-    linear-gradient(var(--back-ink), var(--back-ink)) bottom left / 1.5px var(--back-arm) no-repeat,
-    linear-gradient(to left, rgba(var(--os-amber-rgb), 0.32), rgba(var(--os-amber-rgb), 0.04) 60%) bottom / 100% 1px no-repeat,
-    linear-gradient(to top, rgba(var(--os-amber-rgb), 0.3), rgba(var(--os-amber-rgb), 0.04) 70%) right / 1px 100% no-repeat,
-    repeating-linear-gradient(to bottom, rgba(var(--os-amber-rgb), 0.18) 0 1px, transparent 1px 8px) right 4px top 40px / 4px calc(100% - 80px) no-repeat,
-    linear-gradient(to bottom, rgba(var(--os-ground-rgb), 0.7), rgba(var(--os-ground-rgb), 0.84));
-  box-shadow: var(--os-shadow-far);
-  transition: transform var(--os-slow) var(--os-ease);
-  will-change: transform;
-}
-
-/* ---------------------------------------------------------------- the stream, under the list */
-
-.os-stream {
-  position: absolute;
-  top: var(--os-head, 200px);
-  bottom: 0;
-  left: 0;
-  right: 0;
-  z-index: -1;
-  overflow: hidden;
-  pointer-events: none;
-}
-/* A column: the words read downward, upright, one composited layer falling by transform. */
-.os-stream-col {
-  position: absolute;
-  top: 0;
-  /* In a margin, never under a text column (stream.ts LANES). */
-  left: var(--os-l, auto);
-  right: var(--os-r, auto);
-  writing-mode: vertical-rl;
-  text-orientation: upright;
-  white-space: nowrap;
-  font-family: var(--os-mono);
-  font-size: 10.5px;
-  line-height: 14px;
-  color: var(--os-ice);
-  opacity: var(--os-o);
-  /* Each half of the doubled text a streak, brightest at its foot. */
-  mask-image: linear-gradient(to bottom, transparent 0, rgba(0, 0, 0, 0.5) 30%, #000 49%, transparent 50%, rgba(0, 0, 0, 0.5) 80%, #000 99%, transparent 100%);
-  transform: translateY(-50%);
-  will-change: transform;
-  animation: os-fall var(--os-t) linear var(--os-d) infinite;
-}
-@keyframes os-fall {
-  from {
-    transform: translateY(-50%);
-  }
-  to {
-    transform: translateY(0);
-  }
-}
 
 /* ---------------------------------------------------------------- the head, nearest */
 
 /*
- * The nearest plate: proud of the panel at the left, denser than it, lit
- * along its top and left edges in warm white, and casting a long shadow down
- * and right onto the list. The plate is the head's ::after, behind its words,
- * so a screen can fade it on its own (the Brief's fold).
+ * The nearest plate: the panel's full width, edge to edge with it and flat on
+ * its top, denser than the panel, lit evenly along its top edge in warm
+ * white, and casting down onto the list. Its words stand in the list's own
+ * margins, so the head and the rows share one column. The plate is the
+ * head's ::after, behind its words, so a screen can fade it on its own (the
+ * Brief's fold).
  */
 .sheet.os-panel .sheet-head {
   position: relative;
   z-index: 4;
-  margin: 14px 22px 0 -14px;
-  padding: 20px 26px 18px 40px;
+  margin: 0;
+  padding: 20px 34px 18px 30px;
   transition: transform var(--os-slow) var(--os-ease);
   will-change: transform;
 }
@@ -200,26 +112,12 @@
   z-index: -1;
   pointer-events: none;
   background:
-    linear-gradient(to right, rgba(255, 226, 180, 0.75), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
-    linear-gradient(to bottom, rgba(255, 226, 180, 0.6), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
-    radial-gradient(80% 120% at 0% 0%, rgba(var(--os-amber-rgb), 0.09), transparent 60%),
+    linear-gradient(to right, rgba(var(--os-amber-rgb), 0.2), rgba(255, 226, 180, 0.7) 50%, rgba(var(--os-amber-rgb), 0.2)) top / 100% 1px no-repeat,
+    radial-gradient(70% 120% at 50% 0%, rgba(var(--os-amber-rgb), 0.08), transparent 65%),
     linear-gradient(to bottom, rgba(16, 10, 6, 0.97), rgba(10, 6, 4, 0.96));
   box-shadow:
     inset 0 -1px 0 rgba(var(--os-amber-rgb), 0.28),
-    var(--os-shadow-near),
-    -6px 0 18px -10px rgba(0, 0, 0, 0.7);
-}
-/* Two ticks at the head's proud corner, the panel's bracket standing behind it. */
-.sheet.os-panel .sheet-head::before {
-  content: '';
-  position: absolute;
-  left: -1px;
-  top: -1px;
-  width: 14px;
-  height: 14px;
-  border-top: 2px solid var(--os-amber-hi);
-  border-left: 2px solid var(--os-amber-hi);
-  pointer-events: none;
+    var(--os-shadow-near);
 }
 .sheet.os-panel .sheet-title {
   font-family: var(--os-display);
@@ -241,14 +139,9 @@
   scrollbar-color: rgba(var(--os-amber-rgb), 0.25) transparent;
 }
 
-/* ---------------------------------------------------------------- reduced motion: every pane at rest */
+/* ---------------------------------------------------------------- reduced motion: the head at rest */
 
 @media (prefers-reduced-motion: reduce) {
-  .os-stream-col {
-    animation: none;
-    transform: translateY(-25%);
-  }
-  .os-back,
   .sheet.os-panel .sheet-head {
     transition: none;
   }

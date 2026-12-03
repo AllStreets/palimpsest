@@ -418,7 +418,6 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
     drawIn(parts.persona, JSON.stringify([a.id, a.instructions]), () => [personaSection(a)]);
     // The subject is its tower: pinned and locked, since no row of the page stands on anything of its own.
     page.setTargets([]);
-    page.setStream([name, cleanText(a.model, 40), ...(d.firm ? [cleanText(d.firm.name, 40)] : []), ...d.runs.slice(-6).map((r) => runState(r.outcome))]);
   }
 
   function clear(): void {

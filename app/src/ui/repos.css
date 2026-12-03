@@ -71,9 +71,9 @@
  */
 .sheet.repos.os-panel .sheet-head {
   position: absolute;
-  top: 14px;
-  left: -14px;
-  right: 22px;
+  top: 0;
+  left: 0;
+  right: 0;
   margin: 0;
 }
 .sheet.repos.os-panel .sheet-head::after {
@@ -97,7 +97,7 @@
   display: flex;
   align-items: center;
   gap: 26px;
-  padding: 0 26px 0 40px;
+  padding: 0 34px 0 30px;
   background:
     linear-gradient(to right, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.35) 40%, rgba(var(--os-amber-rgb), 0.04)) top / 100% 1px no-repeat,
     linear-gradient(to bottom, var(--os-amber-hi), rgba(var(--os-amber-rgb), 0.08)) left / 1px 100% no-repeat,
@@ -152,8 +152,8 @@
   transform: none;
 }
 .sheet.repos.os-panel .sheet-body {
-  margin-top: 62px;
-  padding-top: calc(var(--os-head, 240px) - 62px + 18px);
+  margin-top: 48px;
+  padding-top: calc(var(--os-head, 240px) - 48px + 18px);
   mask-image: linear-gradient(to bottom, transparent 0, transparent 14px, black 44px, black calc(100% - 30px), transparent);
 }
 

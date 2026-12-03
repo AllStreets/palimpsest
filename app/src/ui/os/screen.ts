@@ -45,7 +45,6 @@ export interface OsScreen {
    * no lock. A hovered or focused row no longer among the targets lets go of the lock.
    */
   setTargets(t: PinTarget[], fallback?: string | null): void;
-  setStream(words: string[]): void;
   show(): void;
   hide(): void;
   readonly shown: boolean;
@@ -250,7 +249,6 @@ export function mountScreen(parent: HTMLElement, name: string, o: ScreenOptions)
       else pinThese(t);
       aim();
     },
-    setStream: (words) => panel.setStream(words),
     show() {
       if (sheet.shown) return;
       sheet.show();
