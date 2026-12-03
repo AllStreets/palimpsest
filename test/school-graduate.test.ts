@@ -597,6 +597,26 @@ test('an abort before any call spends nothing', async () => {
   assert.deepEqual(schoolDiffs(), []);
 });
 
+test('an adapter whose weights went NaN in training is refused before any call: nothing raced, nothing spent', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  const file = join(paths().school, 'lora', 'adapters', LORA, 'adapters.safetensors');
+  const nan = safetensors();
+  nan.writeFloatLE(Number.NaN, nan.length - 4);
+  writeFileSync(file, nan);
+  await assert.rejects(evaluateAdapter(LORA, NOW), /not finite numbers/);
+  assert.equal(await graduateDue(NOW), null, 'the tick logs the refusal and races nothing');
+  assert.equal(calls.length, 0);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+  assert.deepEqual(await sealedVoyages(), []);
+  assert.deepEqual(liveTrains(), []);
+  // an infinity is refused the same way
+  const inf = safetensors();
+  inf.writeFloatLE(Number.POSITIVE_INFINITY, inf.length - 8);
+  writeFileSync(file, inf);
+  await assert.rejects(evaluateAdapter(LORA, NOW), /not finite numbers/);
+});
+
 test('after two stopped races the tick stops retrying until he asks', async () => {
   const a = await fakeArena('arena-a');
   trainedLora(LORA, { 'arena-a': a.sealedHash! });

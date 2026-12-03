@@ -750,6 +750,33 @@ export function adapterIntact(path: string): boolean {
   }
 }
 
+/**
+ * Whether every F32, F16 and BF16 weight of an intact adapter is a finite
+ * number. A train that diverged (lora-66f6304a went NaN between steps 50 and
+ * 150) saves weights that make the model write "!!!!" to its token cap: such
+ * an adapter is never raced, since every call would run to its cap and no
+ * sealed task could be scored. False when the file is not intact.
+ */
+export function adapterFinite(path: string): boolean {
+  if (!adapterIntact(path)) return false;
+  const buf = readFileSync(path);
+  const n = Number(buf.readBigUInt64LE(0));
+  const header = JSON.parse(buf.subarray(8, 8 + n).toString('utf8')) as Record<string, { dtype?: string; data_offsets?: [number, number] }>;
+  const base = 8 + n;
+  for (const [name, t] of Object.entries(header)) {
+    if (name === '__metadata__' || !t.data_offsets) continue;
+    const [a, b] = t.data_offsets;
+    if (t.dtype === 'F32') {
+      for (let i = base + a; i < base + b; i += 4) if ((buf.readUInt32LE(i) & 0x7f800000) === 0x7f800000) return false;
+    } else if (t.dtype === 'BF16') {
+      for (let i = base + a; i < base + b; i += 2) if ((buf.readUInt16LE(i) & 0x7f80) === 0x7f80) return false;
+    } else if (t.dtype === 'F16') {
+      for (let i = base + a; i < base + b; i += 2) if ((buf.readUInt16LE(i) & 0x7c00) === 0x7c00) return false;
+    }
+  }
+  return true;
+}
+
 /** The engine's copy of a LoRA's last whole checkpoint, under ctl where the trainer cannot write. */
 function goodCopy(id: string): string {
   return join(runsDir(), `${id}.good.safetensors`);
@@ -1380,7 +1407,9 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
   };
   canStart();
   const run = runById(loraId);
-  if (!run || !trainedAdapter(loraId)) throw new EvaluationRefused(`${loraId} is not a trained adapter, so it is not scored`);
+  const trained = run ? trainedAdapter(loraId) : null;
+  if (!run || !trained) throw new EvaluationRefused(`${loraId} is not a trained adapter, so it is not scored`);
+  if (!adapterFinite(trained.file)) throw new EvaluationRefused(`${loraId}'s weights are not finite numbers (its train diverged), so it is not raced and no sealed use is spent`);
   if (!baseReady()) throw new EvaluationRefused('The base model is not downloaded');
   scoringArenas(run);
   const g = await readGate('heavy', now);
