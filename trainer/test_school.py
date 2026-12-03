@@ -340,9 +340,11 @@ if __name__ == "__main__":
     unittest.main()
 
 
-def build_tiny_qwen(path, layers=2):
+def build_tiny_qwen(path, layers=2, dtype=None):
     """A random Qwen2-shaped model with `layers` layers and a byte-level tokenizer with a chat
-    template, written from a config into `path`. Nothing is downloaded: every weight is random."""
+    template, written from a config into `path`. Nothing is downloaded: every weight is random.
+    `dtype` ("float16") saves its weights in that type, as mlx-community's 4-bit Qwen2.5 holds its
+    scales, biases and norms."""
     import mlx.core as mx
     from mlx.utils import tree_flatten
     from mlx_lm.models import qwen2
@@ -373,6 +375,8 @@ def build_tiny_qwen(path, layers=2):
         json.dump(config, f)
     mx.random.seed(0)
     model = qwen2.Model(qwen2.ModelArgs.from_dict(config))
+    if dtype is not None:
+        model.set_dtype(getattr(mx, dtype))
     mx.save_safetensors(os.path.join(path, "model.safetensors"), dict(tree_flatten(model.parameters())))
 
 
@@ -406,12 +410,12 @@ class LoraTrain(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def args(self, iters, resume=False):
+    def args(self, iters, resume=False, lr="1e-5", base=None):
         a = [
-            "--model", self.base, "--train", "--data", self.data,
+            "--model", base or self.base, "--train", "--data", self.data,
             "--fine-tune-type", "lora", "--num-layers", "2", "--batch-size", "2", "--iters", str(iters),
-            "--learning-rate", "1e-5", "--max-seq-length", "256", "--mask-prompt", "--grad-checkpoint",
-            "--save-every", "2", "--adapter-path", self.adapters,
+            "--learning-rate", lr, "--max-seq-length", "256", "--mask-prompt", "--grad-checkpoint",
+            "--save-every", "2", "--steps-per-report", "1", "--adapter-path", self.adapters,
         ]
         if resume:
             a += ["--resume-adapter-file", os.path.join(self.adapters, "adapters.safetensors")]
@@ -449,7 +453,10 @@ class LoraTrain(unittest.TestCase):
         try:
             p.stdin.write(json.dumps(req) + "\n")
             p.stdin.flush()
+            # the validation and training loss lines come before the first progress line
             first = json.loads(p.stdout.readline())
+            while "step" not in first:
+                first = json.loads(p.stdout.readline())
             self.assertEqual(first, {"id": 7, "step": 1, "of": 100000})
             p.send_signal(signal.SIGTERM)
             stdout, stderr = p.communicate(timeout=120)
@@ -464,6 +471,57 @@ class LoraTrain(unittest.TestCase):
         self.assertLess(reply["step"], 100000)
         self.assertEqual(lines[-2], {"id": 7, "saved": reply["step"]}, "the step it stopped at is on disk")
         self.assertTrue(os.path.exists(os.path.join(self.adapters, "adapters.safetensors")))
+
+    def test_lora_train_reports_the_loss_of_every_step_and_the_validation_loss_before_the_first(self):
+        lines = self.run_lines({"id": 5, "cmd": "lora_train", "args": self.args(4), "start": 0, "of": 4})
+        self.assertTrue(lines[-1]["ok"], lines[-1])
+        self.assertNotIn("diverged", lines[-1])
+        losses = [l for l in lines if "loss" in l]
+        self.assertEqual([l["iteration"] for l in losses], [1, 2, 3, 4])
+        self.assertTrue(all(isinstance(l["loss"], float) and math.isfinite(l["loss"]) for l in losses), losses)
+        vals = [l for l in lines if "val_loss" in l]
+        self.assertEqual(vals[0]["iteration"], 0, "the validation loss of the weights it starts from")
+        self.assertTrue(math.isfinite(vals[0]["val_loss"]))
+
+    def test_lora_train_stops_at_the_first_loss_that_is_not_finite_and_says_it_diverged(self):
+        # a learning rate this size sends the weights to inf within a step or two: the loss goes NaN
+        lines = self.run_lines({"id": 6, "cmd": "lora_train", "args": self.args(40, lr="1e30"), "start": 0, "of": 40})
+        reply = lines[-1]
+        self.assertTrue(reply["ok"], reply)
+        bad = [l for l in lines if isinstance(l.get("loss"), str)]
+        self.assertEqual(len(bad), 1, "it stops at the first loss that is not finite")
+        self.assertIn(bad[0]["loss"], ("nan", "inf", "-inf"))
+        self.assertEqual(reply["diverged"], {"iteration": bad[0]["iteration"], "loss": bad[0]["loss"]})
+        self.assertEqual(reply["step"], bad[0]["iteration"], "no step is trained after it")
+        self.assertLess(reply["step"], 40)
+        # every line is JSON the engine can read: NaN is never written bare
+        self.assertFalse(any(isinstance(v, float) and not math.isfinite(v) for l in lines for v in l.values()))
+
+    def test_a_float16_base_trains_in_bfloat16(self):
+        # mlx-community's Qwen2.5-Coder-7B-Instruct-4bit holds its scales, biases and norms in float16;
+        # lora-66f6304a trained on it went NaN between steps 50 and 100 (Dec 3)
+        base16 = os.path.join(self.tmp.name, "base16")
+        build_tiny_qwen(base16, dtype="float16")
+        sys.path.insert(0, HERE)
+        try:
+            import school
+            import mlx.core as mx
+            from mlx.utils import tree_flatten
+            from mlx_lm.utils import load
+        finally:
+            sys.path.remove(HERE)
+        model, _ = load(base16)
+        self.assertIn(mx.float16, {v.dtype for _, v in tree_flatten(model.parameters())})
+        self.assertEqual(school.train_dtype(model), "float16")
+        dtypes = {v.dtype for _, v in tree_flatten(model.parameters())}
+        self.assertNotIn(mx.float16, dtypes)
+        self.assertIn(mx.bfloat16, dtypes)
+        self.assertIsNone(school.train_dtype(model), "a model with no float16 weight is left alone")
+
+        lines = self.run_lines({"id": 8, "cmd": "lora_train", "args": self.args(4, base=base16), "start": 0, "of": 4})
+        self.assertTrue(lines[-1]["ok"], lines[-1])
+        self.assertIn({"id": 8, "dtype": "bfloat16", "was": "float16"}, lines)
+        self.assertTrue(all(math.isfinite(l["loss"]) for l in lines if "loss" in l))
 
     def test_lora_train_refuses_a_flag_the_engine_never_sends(self):
         for extra in (["--report-to", "wandb"], ["--config", "x.yaml"], ["--test"]):

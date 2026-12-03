@@ -81,7 +81,7 @@ import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { checksNeverFinish, isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
 import { ci, pairedCi } from './stats.js';
 import { registerAbort, TURNED_OFF_REASON } from './tick.js';
-import { holdTrain, liveTrains, readGate, startTrain } from './trainer.js';
+import { holdTrain, liveTrains, readGate, startTrain, stopTrain } from './trainer.js';
 import { TRAINER_DIR, trainerEnv, trainerPython } from './trainer-env.js';
 
 export type LoraSkip = 'sealed' | 'secret' | 'too-large' | 'too-long' | 'not-unique' | 'no-edit';
@@ -827,6 +827,22 @@ export interface LoraRun {
   evaluationAskedAt?: string | null;
   /** The sha256 of the train and valid files it was built on (Dec 2): failed runs on the same data are capped. */
   dataHash?: string;
+  /** The last finite training loss the trainer reported, and its step (Dec 3). */
+  lastLoss?: { step: number; loss: number } | null;
+  /**
+   * Set when the train diverged (Dec 3): the step the loss stopped being a
+   * finite number (or the checkpoint that was not finite, `loss` null) and
+   * `good`, the step of the last finite checkpoint, kept as the engine's
+   * good copy (0 when there is none). Such a LoRA is failed, never raced.
+   */
+  diverged?: { step: number; loss: string | null; good: number } | null;
+}
+
+/** A loss as school.py writes it: a number, or "nan", "inf" or "-inf" (JSON has no NaN). */
+function lossOf(x: unknown): { finite: true; loss: number } | { finite: false; loss: string } | null {
+  if (typeof x === 'number') return Number.isFinite(x) ? { finite: true, loss: x } : { finite: false, loss: String(x) };
+  if (typeof x === 'string' && /^-?(nan|inf(inity)?)$/i.test(x.trim())) return { finite: false, loss: x.trim().toLowerCase() };
+  return null;
 }
 
 function writeRun(run: LoraRun): void {
@@ -889,6 +905,8 @@ export function loraArgs(o: { dir: string; iters: number; resume: boolean }): st
     '--mask-prompt',
     '--grad-checkpoint',
     '--save-every', String(LORA.saveEvery),
+    // the loss of every step: school.py stops on the first that is not finite (Dec 3)
+    '--steps-per-report', '1',
     '--adapter-path', o.dir,
   ];
   if (o.resume) args.push('--resume-adapter-file', join(o.dir, ADAPTER_FILE));
@@ -998,10 +1016,10 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     // Records from before the last-good copy existed
     run.good ??= 0;
     run.torn ??= [];
-    // A checkpoint is resumed from only when it is whole. A torn one goes back to the engine's last whole
-    // copy and its step, the difference counted as lost; with no whole copy it starts again from 0.
-    if (run.saved > 0 && !adapterIntact(join(dir, ADAPTER_FILE))) {
-      const back = run.good > 0 && run.good <= run.saved && adapterIntact(goodCopy(run.id)) ? run.good : 0;
+    // A checkpoint is resumed from only when it is whole and finite. A torn one goes back to the engine's last
+    // good copy and its step, the difference counted as lost; with no good copy it starts again from 0.
+    if (run.saved > 0 && !adapterFinite(join(dir, ADAPTER_FILE))) {
+      const back = run.good > 0 && run.good <= run.saved && adapterFinite(goodCopy(run.id)) ? run.good : 0;
       if (back > 0) copyFileSync(goodCopy(run.id), join(dir, ADAPTER_FILE));
       run.torn.push({ at: new Date(now).toISOString(), saved: run.saved, from: back, lost: run.saved - back });
       run.saved = back;
@@ -1023,6 +1041,16 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
 
     const current = run;
     let reply: { ok: boolean; error?: string } | null = null;
+    // The first sign the train diverged (Dec 3): a loss that is not a number, or a checkpoint that is not finite.
+    let diverged: { step: number; loss: string | null; why: string } | null = null;
+    const diverge = (step: number, loss: string | null, why: string): void => {
+      if (diverged) return;
+      diverged = { step, loss, why };
+      // school.py stops itself on a loss that is not finite; a checkpoint that is not is stopped here
+      if (loss !== null) return;
+      const t = liveTrains().find((x) => x.kind === 'lora' && x.status === 'running');
+      if (t) stopTrain(t.id, `diverged: ${why}`);
+    };
     const onLine = (line: SpawnLine) => {
       if (line.stream !== 'stdout' || !line.line.startsWith('{')) return;
       let d: Record<string, unknown>;
@@ -1032,11 +1060,27 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
         return;
       }
       if (!d || typeof d !== 'object') return;
+      const iteration = typeof d.iteration === 'number' && Number.isInteger(d.iteration) ? d.iteration : null;
+      const loss = lossOf(d.loss);
+      if (loss && iteration !== null) {
+        if (loss.finite) current.lastLoss = { step: iteration, loss: loss.loss };
+        else diverge(iteration, loss.loss, `the training loss was ${loss.loss} at step ${iteration}`);
+      }
+      const valLoss = lossOf(d.val_loss);
+      if (valLoss && !valLoss.finite && iteration !== null) diverge(iteration, valLoss.loss, `the validation loss was ${valLoss.loss} at step ${iteration}`);
+      const said = d.diverged as { iteration?: unknown; loss?: unknown } | undefined;
+      if (said && typeof said === 'object' && typeof said.iteration === 'number') {
+        const l = lossOf(said.loss);
+        diverge(said.iteration, l && !l.finite ? l.loss : 'nan', `the training loss was ${l && !l.finite ? l.loss : 'nan'} at step ${said.iteration}`);
+      }
       if (typeof d.saved === 'number' && Number.isInteger(d.saved) && d.saved > current.saved) {
         current.saved = Math.min(d.saved, current.iters);
-        // the checkpoint was written before its saved line: a whole one becomes the last good copy
+        // the checkpoint was written before its saved line: a whole, finite one becomes the last good copy
         const file = join(dir, ADAPTER_FILE);
-        if (adapterIntact(file)) {
+        const finite = adapterFinite(file);
+        // a torn one is a pause's doing (the resume handles it); a whole one that is not finite is a divergence
+        if (!finite && adapterIntact(file)) diverge(d.saved, null, `the checkpoint at step ${d.saved} is not finite`);
+        if (!diverged && finite) {
           try {
             mkdirSync(runsDir(), { recursive: true });
             copyFileSync(file, `${goodCopy(current.id)}.tmp`);
@@ -1072,7 +1116,13 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     run.trains.push(state.id);
     run.endedAt = state.endedAt;
     const got = reply as { ok: boolean; error?: string } | null;
-    if (state.status === 'paused') {
+    const div = diverged as { step: number; loss: string | null; why: string } | null;
+    if (div) {
+      // never trained on, resumed or raced; its last finite checkpoint stays as the good copy, labelled by its step
+      run.status = 'failed';
+      run.diverged = { step: div.step, loss: div.loss, good: run.good };
+      run.reason = `diverged: ${div.why}; ${run.good > 0 ? `the last finite checkpoint is step ${run.good}` : 'no checkpoint before it was finite'}`;
+    } else if (state.status === 'paused') {
       run.status = 'paused';
       run.reason = state.reason;
       run.pauses.push({ at: state.endedAt ?? new Date().toISOString(), train: state.id, reason: state.reason, done: state.steps?.done ?? run.saved, saved: run.saved, lost: state.steps?.lost ?? 0 });

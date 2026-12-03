@@ -319,6 +319,8 @@ test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer p
     '--mask-prompt',
     '--grad-checkpoint',
     '--save-every', '50',
+    // the loss of every step, so a step that goes NaN stops the train at once (Dec 3)
+    '--steps-per-report', '1',
     '--adapter-path', dir,
   ]);
 
@@ -506,6 +508,71 @@ test('a torn adapter resumes from the last whole copy and its step, counting the
   assert.equal(loraRuns()[0].saved, 200);
   finish(spawned[1], 600, 600);
   assert.equal((await second).status, 'trained');
+});
+
+test('a loss that is not a number fails the LoRA as diverged, and only a finite checkpoint becomes its good copy (Dec 3)', async () => {
+  // lora-66f6304a: finite at step 50, every weight NaN by step 100, and it trained on to 600 and was raced
+  baseReady();
+  const p = trainLora(NIGHT);
+  await flush();
+  const f = spawned[0];
+  const run = loraRuns()[0];
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, 0.01));
+  f.push(JSON.stringify({ id: 1, loss: 1.25, iteration: 50 }));
+  f.push(JSON.stringify({ id: 1, step: 50, of: 600 }));
+  f.push(JSON.stringify({ id: 1, saved: 50 }));
+  await flush();
+  assert.equal(loraRuns()[0].good, 50, 'the finite checkpoint at 50 is the good copy');
+  // the loss goes NaN at step 73 (JSON has no NaN: school.py writes it as a string)
+  f.push(JSON.stringify({ id: 1, loss: 'nan', iteration: 73 }));
+  await flush();
+  // the trainer stops itself; mlx-lm still writes the weights it ended with, which are NaN
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, NaN));
+  f.push(JSON.stringify({ id: 1, saved: 73 }));
+  f.push(JSON.stringify({ id: 1, ok: true, step: 73, of: 600, stopped: false, diverged: { iteration: 73, loss: 'nan' }, adapter: 'x' }));
+  f.end(0);
+  const r = await p;
+  assert.equal(r.status, 'failed');
+  assert.match(r.reason ?? '', /^diverged: the training loss was nan at step 73/);
+  assert.match(r.reason ?? '', /step 50/, 'the reason names the last finite checkpoint');
+  const after = loraRuns()[0];
+  assert.equal(after.status, 'failed');
+  assert.equal(after.good, 50, 'a NaN checkpoint never becomes the good copy');
+  assert.deepEqual(after.diverged, { step: 73, loss: 'nan', good: 50 });
+  assert.equal(after.lastLoss?.step, 50, 'the last finite loss is kept');
+  assert.equal(trainedAdapter(), null);
+});
+
+test('a checkpoint that is not finite stops the train and fails it as diverged, even when no loss line came (Dec 3)', async () => {
+  baseReady();
+  const p = trainLora(NIGHT);
+  await flush();
+  const f = spawned[0];
+  const run = loraRuns()[0];
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, 0.01));
+  f.push(JSON.stringify({ id: 1, step: 50, of: 600 }));
+  f.push(JSON.stringify({ id: 1, saved: 50 }));
+  await flush();
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, Infinity));
+  f.push(JSON.stringify({ id: 1, step: 100, of: 600 }));
+  f.push(JSON.stringify({ id: 1, saved: 100 }));
+  await flush();
+  assert.deepEqual(f.kills, ['SIGTERM'], 'the engine stops a train whose checkpoint is not finite');
+  finish(f, 101, 101, { stopped: true });
+  const r = await p;
+  assert.equal(r.status, 'failed');
+  assert.match(r.reason ?? '', /^diverged: the checkpoint at step 100 is not finite/);
+  assert.deepEqual(loraRuns()[0].diverged, { step: 100, loss: null, good: 50 });
+  assert.deepEqual(loraRuns()[0].pauses, [], 'a divergence is not a pause');
+  // a failed LoRA is never resumed: the next night starts a new one
+  const next = trainLora(NIGHT + 86_400_000);
+  await flush();
+  assert.equal(command(spawned[1]).start, 0);
+  assert.notEqual(loraRuns().at(-1)?.id, run.id);
+  finish(spawned[1], 600, 600, { ok: false });
+  await next;
 });
 
 test('the download env has HF_HUB_DISABLE_XET=1 and an empty HF_TOKEN and its proxy allows only the Hugging Face hosts', async () => {

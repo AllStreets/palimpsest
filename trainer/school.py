@@ -17,9 +17,9 @@ reading another request. Progress goes to stdout as {"id", "step", "of"} lines a
 {"id", "saved": step}, which is how the engine counts the steps a pause lost.
 """
 import contextlib
-import functools
 import importlib.metadata
 import json
+import math
 import os
 import platform
 import re
@@ -122,6 +122,30 @@ def lora_args(argv):
             raise ValueError(f"lora_train needs {needed}")
 
 
+def train_dtype(model):
+    """Casts every float16 weight of `model` to bfloat16 and answers "float16", or None when it held none.
+
+    mlx-community's Qwen2.5-Coder-7B-Instruct-4bit keeps its quantization scales and biases, its norms
+    and its attention biases in float16, so mlx-lm trains it in float16. Qwen2.5's activations outgrow
+    float16's range (65504) on long sequences; one step that overflows gives Adam an inf gradient and
+    every LoRA weight is NaN after it (lora-66f6304a, Dec 3: finite at step 50, NaN by step 100).
+    bfloat16 has float32's range. The 4-bit weights themselves (uint32) are left as they are.
+    """
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+
+    if not any(v.dtype == mx.float16 for _, v in tree_flatten(model.parameters())):
+        return None
+    model.set_dtype(mx.bfloat16, predicate=lambda d: d == mx.float16)
+    return "float16"
+
+
+def loss_value(x):
+    """A loss as a JSON value: the float, or "nan", "inf" or "-inf" (JSON has no NaN; the engine reads these)."""
+    v = float(x)
+    return v if math.isfinite(v) else str(v)
+
+
 def lora_train(request):
     """Fine-tune with mlx-lm's own trainer, in this process (ruling 24).
 
@@ -131,6 +155,11 @@ def lora_train(request):
     checkpoint mlx-lm writes (every `--save-every` and at the end). On SIGTERM it stops between
     steps; mlx-lm then writes the adapter as it stands, so the step reached is saved, not lost.
     mlx-lm's own report goes to stderr: stdout is the engine's.
+
+    Each loss mlx-lm reports is a {"loss": x, "iteration": step} line (or "val_loss"), x "nan",
+    "inf" or "-inf" when it is not finite; the first that is not stops the train before its next
+    step and the answer says {"diverged": {"iteration", "loss"}} (Dec 3). A float16 base is
+    trained in bfloat16 (`train_dtype`), said in a {"dtype": "bfloat16", "was": "float16"} line.
     """
     rid = request.get("id")
     argv = request.get("args")
@@ -154,6 +183,8 @@ def lora_train(request):
     out = sys.stdout
     done = [0]
     last_saved = [None]
+    # the first loss that is not finite: the train stops before its next step (Dec 3)
+    diverged = [None]
 
     def line(obj):
         print(json.dumps(obj), file=out, flush=True)
@@ -175,25 +206,57 @@ def lora_train(request):
                 line({"id": rid, "step": start + done[0], "of": of})
                 if done[0] % save_every == 0:
                     note_saved(done[0])
-            if stopping():
+            if stopping() or diverged[0] is not None:
                 return
             done[0] += 1
             yield batch
 
+    def report(key, value, iteration):
+        v = loss_value(value)
+        line({"id": rid, key: v, "iteration": iteration})
+        if isinstance(v, str) and diverged[0] is None:
+            diverged[0] = {"iteration": iteration, "loss": v}
+
+    class Losses:
+        # mlx-lm reports the training loss every --steps-per-report steps and the validation loss
+        # before the first step and every --steps-per-eval; both are counted from `start`
+        def on_train_loss_report(self, info):
+            report("loss", info["train_loss"], start + int(info["iteration"]))
+
+        def on_val_loss_report(self, info):
+            report("val_loss", info["val_loss"], start + int(info["iteration"]))
+
+    def train(**kw):
+        return trainer.train(**{**kw, "iterate_batches": batches, "training_callback": Losses()})
+
+    def load(*a, **kw):
+        loaded = real_load(*a, **kw)
+        was = train_dtype(loaded[0])
+        if was is not None:
+            line({"id": rid, "dtype": "bfloat16", "was": was})
+        return loaded
+
     real_train = lora.train
-    lora.train = functools.partial(trainer.train, iterate_batches=batches)
+    real_load = lora.load
+    lora.train = train
+    lora.load = load
     try:
         with contextlib.redirect_stdout(sys.stderr):
             lora.run(types.SimpleNamespace(**args))
     finally:
         lora.train = real_train
+        lora.load = real_load
     # zip() stops on the last step without asking for another batch: its line is written here
     if done[0] > 0 and done[0] == iters:
         line({"id": rid, "step": start + done[0], "of": of})
     # mlx-lm writes adapters.safetensors once more as it ends, the step reached
     note_saved(done[0])
     adapter = os.path.join(args["adapter_path"], "adapters.safetensors")
-    return {"step": start + done[0], "of": of, "stopped": stopping(), "adapter": adapter}
+    result = {"step": start + done[0], "of": of, "stopped": stopping(), "adapter": adapter}
+    if diverged[0] is not None:
+        # the adapter mlx-lm wrote last holds the weights it diverged to; the engine keeps the last finite one
+        result["diverged"] = diverged[0]
+    return result
 
 
 HF_REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")

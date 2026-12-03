@@ -188,6 +188,18 @@ function pause(l: Live, reason: string): void {
   unref(l.killTimer);
 }
 
+/**
+ * Stops one live train with `reason`, as a pause stops it (SIGTERM, then SIGKILL): the caller,
+ * which knows why (a LoRA whose checkpoint is not finite), records the outcome. False when no
+ * such train is running.
+ */
+export function stopTrain(id: string, reason: string): boolean {
+  const l = live.get(id);
+  if (!l || l.state.status !== 'running') return false;
+  pause(l, reason);
+  return true;
+}
+
 /** Pauses every live train with `reason` (the stop file, the school switched off, the engine shutting down). */
 export async function pauseAll(reason: string): Promise<void> {
   for (const l of live.values()) pause(l, reason);
