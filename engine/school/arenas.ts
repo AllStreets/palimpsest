@@ -217,8 +217,15 @@ const MAX_DIFF = 24_000;
 
 /** Source files larger than this are not mutated (a generated or vendored file, most likely). */
 const MAX_SOURCE_BYTES = 200_000;
-/** The test output a task keeps: its tail. */
+/** The test output a task keeps: its failures (`failureExcerpt`), else its tail. */
 const MAX_OUTPUT = 4_000;
+/**
+ * The bytes of a suite's output a grade reads its test names from (Dec 3). His
+ * palimpsest suite writes about 460 KB of TAP; at the tool's 64 KB the failures
+ * came after the cut, so no planted task named a failing test, each showed only
+ * passing ones, and a grade could never see a target pass.
+ */
+export const SUITE_OUTPUT_BYTES = 16 * 1024 * 1024;
 const SHA = /^[0-9a-f]{40}$/;
 
 /** The one build running now, if any. */
@@ -425,7 +432,10 @@ interface Graded {
   /** It passed (exit 0). */
   passed: boolean;
   aborted: boolean;
+  /** What a task shows: the failures, at most MAX_OUTPUT characters. */
   output: string;
+  /** The whole output with no path of this Mac in it, that test names are read from; absent when the suite did not run. */
+  raw?: string;
 }
 
 /**
@@ -466,15 +476,15 @@ async function grade(id: string, repo: Repo, prepare: Prepare | null, timeoutMs:
       if (why) return { skipped: true, failed: false, passed: false, aborted: false, ms: 0, output: why };
     }
     const t0 = Date.now();
-    const r = await execTool({ runId, runRoot, dir, command: repo.checks?.test ?? '', timeoutMs, stage: 'checks', signal, log });
+    const r = await execTool({ runId, runRoot, dir, command: repo.checks?.test ?? '', timeoutMs, stage: 'checks', signal, log, outCap: SUITE_OUTPUT_BYTES });
     const ms = Date.now() - t0;
     const aborted = signal.aborted;
     // A suite cut at its cap may exit non-zero on the SIGTERM: that is a hang, never a catch.
     if (ms >= timeoutMs || r.stderr.includes('[palimpsest] timed out after')) {
       return { skipped: false, ms, failed: false, passed: false, aborted, output: `the suite ran past ${Math.round(timeoutMs / 1000)} s` };
     }
-    const output = scrub(`${r.stdout}\n${r.stderr}`, [dir, runRoot]);
-    return { skipped: false, ms, failed: !aborted && r.refused === null && r.code !== null && r.code !== 0, passed: !aborted && r.refused === null && r.code === 0, aborted, output };
+    const raw = scrub(`${r.stdout}\n${r.stderr}`, [dir, runRoot], Infinity);
+    return { skipped: false, ms, failed: !aborted && r.refused === null && r.code !== null && r.code !== 0, passed: !aborted && r.refused === null && r.code === 0, aborted, output: failureExcerpt(raw, MAX_OUTPUT), raw };
   } finally {
     removeOwned(dir);
   }
@@ -497,7 +507,39 @@ function insideClone(dir: string, file: string): string | null {
   }
 }
 
-/** Test output with no path of this Mac in it, cut to its tail (`max` characters). */
+/**
+ * What of a test run a model is shown, at most `max` characters: all of it when
+ * it fits; else each failing
+ * TAP test (`not ok`) with its diagnostics (the error, expected and actual, the
+ * stack with its file and line) and the run's counts, from the start; when the
+ * output holds no TAP failure (node spec, Jest, pytest, Go print their failures
+ * last), its tail.
+ */
+export function failureExcerpt(text: string, max: number): string {
+  // an output that fits is shown whole: nothing of it is lost
+  if (text.length <= max) return text;
+  const lines = text.split('\n');
+  const blocks: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^(\s*)not ok \d+ - /.exec(lines[i]);
+    if (!m || /\s#\s*(?:TODO|SKIP)\b/i.test(lines[i])) continue;
+    const block = [lines[i]];
+    // its YAML block, `---` to `...` at its own indent
+    if (lines[i + 1]?.trimEnd() === `${m[1]}  ---`) {
+      for (let j = i + 1; j < lines.length; j++) {
+        block.push(lines[j]);
+        if (lines[j].trimEnd() === `${m[1]}  ...`) break;
+      }
+    }
+    blocks.push(block.join('\n'));
+  }
+  if (blocks.length === 0) return text.length > max ? text.slice(-max) : text;
+  const counts = lines.filter((l) => /^# (tests|suites|pass|fail|cancelled|skipped|todo) \d+\s*$/.test(l));
+  const out = [...blocks, ...counts].join('\n');
+  return out.length > max ? out.slice(0, max) : out;
+}
+
+/** Test output with no path of this Mac in it, cut to `max` characters by `failureExcerpt`. */
 function scrub(text: string, dirs: string[], max = MAX_OUTPUT): string {
   let s = text;
   for (const d of dirs) {
@@ -510,7 +552,7 @@ function scrub(text: string, dirs: string[], max = MAX_OUTPUT): string {
     for (const f of [...forms].sort((a, b) => b.length - a.length)) s = s.split(f).join('.');
   }
   s = redact(s).trim();
-  return s.length > max ? s.slice(-max) : s;
+  return failureExcerpt(s, max);
 }
 
 // ---------------------------------------------------------------- the base
@@ -976,7 +1018,7 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
       if (after.aborted) return await pause(stopReason());
       measure(after);
       c.state = after.skipped ? 'skipped' : after.passed ? 'kept' : 'dropped';
-      c.failing = c.state === 'kept' ? failingTests(before.output) : [];
+      c.failing = c.state === 'kept' ? failingTests(before.raw ?? before.output) : [];
       c.output = c.state === 'kept' ? before.output : '';
       writeState(state);
       putProgress(infoOf(state, 'building', null, now));
@@ -1034,7 +1076,7 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
       const g = await grade(state.id, repo, plantIn(c.mutant), mutantCapMs(state.headMs), signal, log);
       if (g.aborted) return await pause(stopReason());
       c.state = g.skipped ? 'skipped' : g.failed ? 'kept' : 'dropped';
-      c.failing = g.failed ? failingTests(g.output) : [];
+      c.failing = g.failed ? failingTests(g.raw ?? g.output) : [];
       c.output = g.failed ? g.output : '';
       writeState(state);
       putProgress(infoOf(state, 'building', null, now));
@@ -1568,7 +1610,7 @@ async function runSuite(s: Scratch, command: string, timeoutMs: number, signal: 
   const before = fingerprint(s.dir, guarded);
   const root = realpathSync.native(s.dir);
   const t0 = Date.now();
-  const r = await execTool({ runId: s.runId, runRoot: s.runRoot, dir: s.dir, command, timeoutMs, stage: 'checks', signal, log: noLog, readOnly: guarded.map((f) => join(root, f)) });
+  const r = await execTool({ runId: s.runId, runRoot: s.runRoot, dir: s.dir, command, timeoutMs, stage: 'checks', signal, log: noLog, readOnly: guarded.map((f) => join(root, f)), outCap: SUITE_OUTPUT_BYTES });
   const timedOut = Date.now() - t0 >= timeoutMs || r.stderr.includes('[palimpsest] timed out after');
   const after = fingerprint(s.dir, guarded);
   const tampered = guarded.filter((f) => before.get(f) !== after.get(f));

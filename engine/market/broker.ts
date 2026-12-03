@@ -87,6 +87,13 @@ export interface ExecToolInput {
    * the city's own callers, never from an agent's request.
    */
   capMs?: number;
+  /**
+   * The bytes of each stream returned, in place of MAX_RETURN_BYTES: an arena's
+   * grade reads its failing and passing test names from the whole suite's
+   * output, which can be far longer (Dec 3). Set only by the engine's own
+   * callers, never from an agent's request.
+   */
+  outCap?: number;
 }
 
 export type FileOp = 'read' | 'write' | 'edit' | 'list' | 'search';
@@ -339,6 +346,7 @@ async function runSandboxed(
   stdin: string | undefined,
   outCap: number,
   spoolIt: boolean,
+  errCap: number = MAX_RETURN_BYTES,
 ): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; aborted: boolean }> {
   // The design check's base checkout is its own side, with its own home, cache and tmp (Task 15).
   const side = o.side ?? 'head';
@@ -363,7 +371,7 @@ async function runSandboxed(
   };
   o.signal.addEventListener('abort', onAbort, { once: true });
   const out = new Capped(outCap);
-  const err = new Capped(MAX_RETURN_BYTES);
+  const err = new Capped(errCap);
   const spooler = spoolIt ? new Spooler(o.runId, o.log) : null;
   let done: Awaited<Spawned['done']> | null = null;
   try {
@@ -419,7 +427,8 @@ export async function execTool(o: ExecToolInput): Promise<ToolResult> {
   if (reason) return refuse(o, o.command, reason);
 
   o.log({ at: now(), kind: 'tool', text: `$ ${o.command}`, data: { stage: o.stage, timeoutMs } });
-  const r = await runSandboxed(o, ['/bin/sh', '-c', o.command], timeoutMs, undefined, MAX_RETURN_BYTES, true);
+  const cap = o.outCap !== undefined && Number.isSafeInteger(o.outCap) && o.outCap > MAX_RETURN_BYTES ? o.outCap : MAX_RETURN_BYTES;
+  const r = await runSandboxed(o, ['/bin/sh', '-c', o.command], timeoutMs, undefined, cap, true, cap);
   const code = r.aborted && r.code === 0 ? null : r.code;
   // How the command ended, for the log and for the audit runner (a passing test check vouches for a REAL finding).
   o.log({ at: now(), kind: 'engine', text: `exit ${code === null ? 'none' : code}: ${o.command}`, data: { exit: { command: o.command, code, stage: o.stage ?? null } } });

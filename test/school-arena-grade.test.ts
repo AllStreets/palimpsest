@@ -220,6 +220,33 @@ test('run_tests has no network', async () => {
   }
 });
 
+test('a loud suite whose failures come after the first 64 KB still names them, shows them, and grades a fix 1 (Dec 3)', async () => {
+  // AllStreets/palimpsest's suite writes about 460 KB of TAP: every one of its 56 planted tasks was
+  // built with no failing test named and an output of passing tests only, so no racer could see the bug.
+  const pad = "for (let i = 0; i < 1500; i++) test('a passing test that only pads the output, number ' + i, () => {});";
+  makeRepo(checks({ test: 'node --test test/math.test.js', install: 'touch installed.txt' }), {
+    'package.json': JSON.stringify({ name: 'widgets', type: 'module' }, null, 2),
+    'src/math.js': MATH,
+    'test/math.test.js': SUITE.replace("import { max, isEven } from '../src/math.js';", `import { max, isEven } from '../src/math.js';\n${pad}`),
+  });
+  const info = await arenas.buildPlanted(getRepo(FULL)!, NOW);
+  assert.equal(info.status, 'ready', info.reason ?? '');
+  const arena = arenas.toBeagleArena(info) as BeagleArena;
+  const tasks = arenas.arenaTasks(info.id);
+  for (const t of tasks) {
+    const truth = t.truth as PlantedTruth;
+    assert.ok(truth.failing.length > 0, `a kept task names the tests it breaks: ${truth.file}:${truth.line}`);
+    assert.ok(truth.failing.every((n) => n === 'max' || n === 'isEven'), `only the broken tests are named: ${truth.failing.join(', ')}`);
+    const shown = arena.show(t.input);
+    assert.match(shown, /not ok \d+ - (max|isEven)/, 'the output shown is the failure, not passing tests');
+    assert.doesNotMatch(shown, /the test runner named none/);
+  }
+  const { truth } = oneTarget(tasks);
+  const fix = { file: truth.file, find: truth.mutated, replace: truth.original };
+  assert.equal(await arena.grade({ edits: [fix] }, truth), 1, 'the target is seen passing past the first 64 KB');
+  assert.equal(await arena.grade({ edits: [] }, truth), 0);
+});
+
 test('show never contains the temp path', async () => {
   const { arena, tasks } = await readyArena();
   const forms = [tempDir, realpathSync(tempDir), paths().runs];
