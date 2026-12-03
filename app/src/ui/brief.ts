@@ -26,7 +26,7 @@ import { evidenceRef, tierPicker, verdictOf } from './audit';
 import { leadOf, VERDICT_MEANING } from './audit-words';
 import { cleanText } from './board';
 import { EFFECT } from './brief-actions';
-import { actedLine, actionLabel, briefMeta, FIX_TAG, briefTitle, capBounds, emptyMorning, grantState, HANDLED_HEAD, headFigures, itemReadouts, itemSentence, keyAria, keySum, kindWords, pinToneOf, sinceLine, toneOf, usageLine, waitingGroups, weightOf } from './brief-words';
+import { actedLine, actionLabel, briefMeta, FIX_TAG, briefTitle, capBounds, emptyMorning, grantState, HANDLED_HEAD, headFigures, itemReadouts, itemSentence, keyAria, keySum, kindWords, pinToneOf, sinceLine, toneOf, usageLine, WAITING_PARTS, waitingParts, weightOf } from './brief-words';
 import { agreementLine } from './school-words';
 import { WORK_KINDS } from '../../../shared/school-rules';
 import { el, textButton } from './controls';
@@ -63,8 +63,14 @@ export interface BriefOptions {
   city?: OsCity;
 }
 
-const SECTIONS: Array<[keyof Brief['sections'], string]> = [
-  ['waiting', 'Waiting on you'],
+/** A section on the page: the engine's own, or Proposed, the half of its waiting list that is proposed jobs. */
+type SecKey = keyof Brief['sections'] | 'proposed';
+/**
+ * The sections in page order. The engine's waiting list stands in two (Dec 3), as on the Jobs page: Waiting on you
+ * (signing in, a halted repo, the autonomy ask, the PRs for his review) first, then Proposed (brief-words WAITING_PARTS).
+ */
+const SECTIONS: ReadonlyArray<readonly [SecKey, string]> = [
+  ...WAITING_PARTS,
   ['overnight', 'Overnight'],
   ['recommendations', 'Recommended'],
   ['city', 'In the city'],
@@ -120,7 +126,7 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
   trouble.setAttribute('role', 'alert');
   trouble.hidden = true;
   sheet.body.append(trouble, lead, usage, empty);
-  const secs = new Map<keyof Brief['sections'], { box: HTMLElement; list: HTMLElement; key: HTMLElement; count: HTMLElement }>();
+  const secs = new Map<SecKey, { box: HTMLElement; list: HTMLElement; key: HTMLElement; count: HTMLElement; handled: { head: HTMLElement; list: HTMLElement } | null }>();
   for (const [k, name] of SECTIONS) {
     const box = el('section', 'brief-sec');
     box.dataset.sec = k;
@@ -135,18 +141,23 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
     const key = el('p', 'brief-key os-sr');
     key.hidden = true;
     box.append(h, key, list);
+    // Under Waiting on you and under Proposed, what he already settled today stands apart and quieter, after what
+    // still needs a click: a merged PR under the one, a posted or dismissed job under the other.
+    let handled: { head: HTMLElement; list: HTMLElement } | null = null;
+    if (k === 'waiting' || k === 'proposed') {
+      const hh = el('h3', 'brief-handled-head', HANDLED_HEAD);
+      hh.id = `brief-handled-head-${k}`;
+      const hl = el('ol', 'brief-list brief-handled');
+      hl.setAttribute('aria-labelledby', hh.id);
+      hh.hidden = true;
+      hl.hidden = true;
+      box.append(hh, hl);
+      handled = { head: hh, list: hl };
+    }
     box.hidden = true;
     sheet.body.append(box);
-    secs.set(k, { box, list, key, count });
+    secs.set(k, { box, list, key, count, handled });
   }
-  // Under Waiting on you, what he already settled today stands apart and quieter, after what still needs a click.
-  const handledHead = el('h3', 'brief-handled-head', HANDLED_HEAD);
-  handledHead.id = 'brief-handled-head';
-  const handledList = el('ol', 'brief-list brief-handled');
-  handledList.setAttribute('aria-labelledby', handledHead.id);
-  handledHead.hidden = true;
-  handledList.hidden = true;
-  secs.get('waiting')!.box.append(handledHead, handledList);
 
   /** Whether the since line types in on the next render: once per open. */
   let typeSince = false;
@@ -825,30 +836,30 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
     empty.hidden = items.length > 0;
     empty.textContent = `${emptyMorning()}.`;
     const seen = new Set<string>();
-    const groups = waitingGroups(b.sections.waiting);
-    // The autonomy ask leads what waits: it is the heaviest decision on the page, so it stands first, in its brackets.
-    const isAsk = (i: BriefItem): boolean => i.kind === 'autonomy' && i.actions.includes('grant');
-    const open = [...groups.open.filter(isAsk), ...groups.open.filter((i) => !isAsk(i))];
-    const handled = groups.handled;
+    // The waiting list in its two parts (Dec 3): Waiting on you, its blockers and the autonomy ask leading, then
+    // Proposed. The pins number the open rows in that page order, so the keyboard and the numbers agree.
+    const parts = new Map(waitingParts(b.sections.waiting).map((p) => [p.key, p]));
+    const open = [...parts.values()].flatMap((p) => p.open);
     const next = pinTargets(open);
     const numbers = new Map(next.map((x) => [x.id, x.n]));
     for (const [k] of SECTIONS) {
       const s = secs.get(k)!;
-      const list = b.sections[k];
+      const part = k === 'waiting' || k === 'proposed' ? parts.get(k)! : null;
+      const list = part ? [...part.open, ...part.handled] : b.sections[k as keyof Brief['sections']];
       s.box.hidden = list.length === 0;
-      const count = String(k === 'waiting' ? open.length : list.length).padStart(2, '0');
+      const count = String(part ? part.open.length : list.length).padStart(2, '0');
       if (s.count.textContent !== count) s.count.textContent = count;
       // What an audit does is said once, under the section that offers it.
       const due = list.some((i) => i.kind === 'audit-due');
       s.key.hidden = !due;
       if (due) s.key.textContent = 'An audit reads a fresh clone in a sandbox and proposes jobs where the README and the code part. Nothing runs until you post one.';
-      // Waiting on you: the rows that need a click, then what he settled today in a quieter list of its own.
-      if (k === 'waiting') {
-        s.list.hidden = open.length === 0;
-        handledHead.hidden = handled.length === 0;
-        handledList.hidden = handled.length === 0;
-        fill(s.list, open, now, seen, numbers);
-        fill(handledList, handled, now, seen, numbers, true);
+      // Waiting on you and Proposed: the rows that need a click, then what he settled today in a quieter list of its own.
+      if (part && s.handled) {
+        s.list.hidden = part.open.length === 0;
+        s.handled.head.hidden = part.handled.length === 0;
+        s.handled.list.hidden = part.handled.length === 0;
+        fill(s.list, part.open, now, seen, numbers);
+        fill(s.handled.list, part.handled, now, seen, numbers, true);
       } else fill(s.list, list, now, seen, numbers, true);
     }
     for (const id of [...rows.keys()]) if (!seen.has(id)) rows.delete(id);
@@ -886,8 +897,10 @@ export function createBrief(parent: HTMLElement, opts: BriefOptions): BriefScree
       quiet.clear();
       errors.clear();
       rows.clear();
-      for (const s of secs.values()) s.list.replaceChildren();
-      handledList.replaceChildren();
+      for (const s of secs.values()) {
+        s.list.replaceChildren();
+        s.handled?.list.replaceChildren();
+      }
     },
     prime(b, first) {
       brief = b;

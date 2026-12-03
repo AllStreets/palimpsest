@@ -499,3 +499,31 @@ export const HANDLED_HEAD = 'Handled today';
 export function waitingGroups(items: BriefItem[]): { open: BriefItem[]; handled: BriefItem[] } {
   return { open: items.filter((i) => !briefHandled(i)), handled: items.filter((i) => briefHandled(i)) };
 }
+
+/**
+ * The engine's one waiting list stands on the page in two parts, in the Jobs page's order and words (Dec 3): Waiting
+ * on you (what only he can settle: signing in, a halted repo, the autonomy ask, the PRs and fix PRs for his review),
+ * then Proposed (the jobs the audits propose, to post or dismiss).
+ */
+export const WAITING_PARTS: ReadonlyArray<readonly ['waiting' | 'proposed', string]> = [
+  ['waiting', 'Waiting on you'],
+  ['proposed', 'Proposed'],
+];
+
+/**
+ * Under Waiting on you, what stops the city until he acts leads: signing Claude in again, then a halted repo, then
+ * the autonomy ask (the heaviest decision on the page); the PRs and the rest follow in the engine's time order.
+ */
+const LEAD_RANK = (i: BriefItem): number => (i.kind === 'signin' ? 0 : i.kind === 'halt' ? 1 : i.kind === 'autonomy' && i.actions.includes('grant') ? 2 : 3);
+
+/**
+ * The two parts of what waits, in page order, each split as waitingGroups splits: what still needs a click, then
+ * what he settled today. The pins, the keyboard and the counts follow this order.
+ */
+export function waitingParts(items: BriefItem[]): Array<{ key: 'waiting' | 'proposed'; open: BriefItem[]; handled: BriefItem[] }> {
+  return WAITING_PARTS.map(([key]) => {
+    const g = waitingGroups(items.filter((i) => (i.kind === 'proposal' ? 'proposed' : 'waiting') === key));
+    // A stable sort: the rows of one rank keep the engine's order.
+    return { key, open: g.open.map((i, n) => [i, n] as const).sort((a, b) => LEAD_RANK(a[0]) - LEAD_RANK(b[0]) || a[1] - b[1]).map(([i]) => i), handled: g.handled };
+  });
+}

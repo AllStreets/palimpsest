@@ -111,7 +111,8 @@ async function stills(out: string, browser: Browser): Promise<void> {
     await page.waitForTimeout(1500);
     await shot(page, 'brief-folded');
     // What he settled today and what happened overnight: the quieter rows (polish round).
-    const settled = page.locator('.sheet.brief .brief-handled-head');
+    // Waiting on you and Proposed each have their own (Dec 3): the first one shown.
+    const settled = page.locator('.sheet.brief .brief-handled-head:not([hidden])').first();
     if (await settled.isVisible()) {
       await settled.evaluate((h) => {
         const body = h.closest('.sheet-body') as HTMLElement;

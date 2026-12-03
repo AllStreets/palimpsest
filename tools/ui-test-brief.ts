@@ -36,6 +36,7 @@ type Check = (ok: boolean, what: string) => void;
 const SIZE = { width: 1600, height: 1000 };
 const SECTIONS = [
   ['waiting', 'Waiting on you'],
+  ['proposed', 'Proposed'],
   ['overnight', 'Overnight'],
   ['recommendations', 'Recommended'],
   ['city', 'In the city'],
@@ -340,7 +341,7 @@ export async function briefChecks(page: Page, check: Check, shots: string, abort
     await fixChecks(page, check, brief, fixes);
     // A proposal's pin names what posting it would cost, the sum on its Post key (ruling: the cost, not the tier):
     // aimed at, its row puts the lock on its tower, and the lock's tag carries the pin's figure.
-    const post = sheet.locator('.brief-sec[data-sec="waiting"] .brief-list:not(.brief-handled) .brief-item[data-kind="proposal"]:has(.brief-act[data-action="accept"])').first();
+    const post = sheet.locator('.brief-sec[data-sec="proposed"] .brief-list:not(.brief-handled) .brief-item[data-kind="proposal"]:has(.brief-act[data-action="accept"])').first();
     if (await post.count()) {
       await post.scrollIntoViewIfNeeded();
       await post.hover();
@@ -352,7 +353,11 @@ export async function briefChecks(page: Page, check: Check, shots: string, abort
         b.scrollTop = 0;
       });
     } else check(false, 'a proposal with Post waits, for its pin');
-    const numbers = await sheet.locator('.brief-sec[data-sec="waiting"] .brief-list:not(.brief-handled) .brief-des').evaluateAll((els) => els.map((e) => e.textContent ?? ''));
+    // Numbered down the page: Waiting on you's rows, then Proposed's (Dec 3).
+    const pageOrder = await sheet.locator('.brief-sec:is([data-sec="waiting"], [data-sec="proposed"]) .brief-list:not(.brief-handled) .brief-item').evaluateAll((els) => els.map((e) => (e.closest('.brief-sec') as HTMLElement).dataset.sec + ':' + (e as HTMLElement).dataset.kind));
+    const firstProposed = pageOrder.findIndex((s) => s.startsWith('proposed:'));
+    check(firstProposed === -1 || (pageOrder.slice(firstProposed).every((s) => s === 'proposed:proposal') && pageOrder.slice(0, firstProposed).every((s) => !s.endsWith(':proposal'))), `the PRs and what else waits on him stand first, the proposed jobs under them (${pageOrder.join(' ')})`);
+    const numbers = await sheet.locator('.brief-sec:is([data-sec="waiting"], [data-sec="proposed"]) .brief-list:not(.brief-handled) .brief-des').evaluateAll((els) => els.map((e) => e.textContent ?? ''));
     const numbered = numbers.filter((n) => n !== '');
     check(numbered.length > 0 && numbered.every((n, i) => n === String(i + 1).padStart(2, '0')), `the waiting rows with a district are numbered in list order (${numbers.join(' ')})`);
     await page.waitForTimeout(500);
@@ -391,8 +396,9 @@ export async function briefChecks(page: Page, check: Check, shots: string, abort
       check(job.status !== 'proposed' && job.status !== 'withdrawn', `the job is posted (${job.status})`);
       check((await row.locator('.brief-act[data-action="accept"]').count()) === 0, 'and the row offers it no more');
       check(await page.evaluate(() => document.activeElement?.classList.contains('brief-acted') ?? false), 'focus lands on what the row now says');
-      // Settled, it leaves the rows that need a click for the quieter Handled today under them (audit 2026-11-17).
-      const waiting = sheet.locator('.brief-sec[data-sec="waiting"]');
+      // Settled, it leaves the rows that need a click for the quieter Handled today under them (audit 2026-11-17),
+      // still under Proposed (Dec 3).
+      const waiting = sheet.locator('.brief-sec[data-sec="proposed"]');
       check(await within(page, 3000, async () => (await waiting.locator(`.brief-handled .brief-item[data-item="${toAccept.id}"]`).count()) === 1), 'the posted proposal moves to Handled today');
       check(((await waiting.locator('.brief-handled-head').textContent()) ?? '').trim() === 'Handled today' && (await waiting.locator('.brief-handled-head').isVisible()), 'under its own quiet heading');
       const order = await waiting.locator('.brief-item').evaluateAll((els) => els.map((e) => !!e.closest('.brief-handled')));
@@ -616,11 +622,12 @@ export async function briefChecks(page: Page, check: Check, shots: string, abort
     const toDismiss = fresh.sections.waiting.find((i) => i.kind === 'proposal' && i.actions.includes('dismiss'));
     check(!!toDismiss, 'a proposal still waits with Dismiss');
     if (toDismiss) {
-      const waiting = sheet.locator('.brief-sec[data-sec="waiting"]');
+      // What waits stands in two sections (Dec 3): the head's figure and the lead count both, the two counts sum to it.
+      const waiting = sheet.locator('.brief-sec:is([data-sec="waiting"], [data-sec="proposed"])');
       const row = sheet.locator(`.brief-item[data-item="${toDismiss.id}"]`);
       const counts = async () => ({
         figure: ((await sheet.locator('.brief-figs .os-figure').first().locator('.os-figure-v').textContent()) ?? '').trim(),
-        section: ((await waiting.locator('.brief-sec-count').textContent()) ?? '').trim(),
+        section: String((await waiting.locator('.brief-sec-count').allTextContents()).reduce((s, t) => s + Number(t.trim() || 0), 0)).padStart(2, '0'),
         lead: ((await sheet.locator('.brief-lead').textContent()) ?? '').trim(),
         open: await waiting.locator('.brief-list:not(.brief-handled) .brief-item').count(),
         handled: (await waiting.locator(`.brief-handled .brief-item[data-item="${toDismiss.id}"]`).count()) === 1,

@@ -238,6 +238,34 @@ test('Waiting on you sets what needs a click first, then what he handled today, 
   assert.equal(HANDLED_HEAD, 'Handled today');
 });
 
+test('Waiting on you parts in two, as the Jobs page does: what waits on his review first, then Proposed, each with its own Handled today (Dec 3)', async () => {
+  const { waitingParts, WAITING_PARTS } = await import('../app/src/ui/brief-words.js');
+  const at = new Date(2026, 11, 3, 9).toISOString();
+  // In time order, as the engine sends them: proposals and PRs mixed.
+  const items = [
+    item({ id: 'prop1', kind: 'proposal', actions: ['why', 'dismiss', 'tier', 'accept'] }),
+    item({ id: 'pr1', kind: 'pr', actions: ['open-pr', 'diff', 'why'] }),
+    item({ id: 'prop2', kind: 'proposal', actions: ['why', 'dismiss', 'tier', 'accept'] }),
+    item({ id: 'fix1', kind: 'fix', actions: ['open-pr', 'diff'] }),
+    item({ id: 'halt1', kind: 'halt', actions: ['resume'] }),
+    item({ id: 'ask1', kind: 'autonomy', actions: ['grant', 'decline'] }),
+    item({ id: 'sign1', kind: 'signin', actions: [] }),
+    item({ id: 'posted', kind: 'proposal', acted: { action: 'accept', at } }),
+    item({ id: 'merged', kind: 'pr', acted: { action: 'dismiss', at } }),
+    item({ id: 'pr2', kind: 'pr', actions: ['open-pr', 'diff', 'why'] }),
+  ];
+  const p = waitingParts(items);
+  assert.deepEqual(p.map((x) => x.key), ['waiting', 'proposed'], 'the review group stands first, Proposed under it');
+  assert.deepEqual(WAITING_PARTS, [['waiting', 'Waiting on you'], ['proposed', 'Proposed']], 'the headings are the Jobs page words');
+  // What stops the city until he acts leads (sign in, a halted repo), then the autonomy ask, then the PRs in time order.
+  assert.deepEqual(p[0].open.map((i) => i.id), ['sign1', 'halt1', 'ask1', 'pr1', 'fix1', 'pr2']);
+  assert.deepEqual(p[0].handled.map((i) => i.id), ['merged']);
+  assert.deepEqual(p[1].open.map((i) => i.id), ['prop1', 'prop2']);
+  assert.deepEqual(p[1].handled.map((i) => i.id), ['posted']);
+  // The pins and the keyboard follow the page: every open row of the first part before any of the second.
+  assert.deepEqual(p.flatMap((x) => x.open.map((i) => i.id)), ['sign1', 'halt1', 'ask1', 'pr1', 'fix1', 'pr2', 'prop1', 'prop2']);
+});
+
 // ---------------------------------------------------------------- the words from fields (screens redesign Task 16)
 
 const figs = (f: BriefFigures): { figures: BriefFigures } => ({ figures: f });

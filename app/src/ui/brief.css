@@ -215,7 +215,7 @@
   letter-spacing: 0.02em;
   color: var(--os-amber);
 }
-.brief-sec:not([data-sec='waiting']) .brief-sec-name {
+.brief-sec:not([data-sec='waiting'], [data-sec='proposed']) .brief-sec-name {
   color: var(--os-ink2);
 }
 .brief-sec-head::after {
@@ -594,11 +594,11 @@
   color: var(--os-dim);
 }
 .brief-handled .brief-item,
-.brief-sec:not([data-sec='waiting']) .brief-item {
+.brief-sec:not([data-sec='waiting'], [data-sec='proposed']) .brief-item {
   padding: 11px 14px 11px 0;
 }
 .brief-handled .brief-head,
-.brief-sec:not([data-sec='waiting']) .brief-head {
+.brief-sec:not([data-sec='waiting'], [data-sec='proposed']) .brief-head {
   font-size: 18px;
   font-weight: 500;
   color: var(--os-ink2);

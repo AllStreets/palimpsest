@@ -632,6 +632,11 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
   return { drafts, tour, treasury: t };
 }
 
+/**
+ * The section each kind stands in. The waiting list goes out in time order; the page stands it in two, as the Jobs
+ * page does (Dec 3): Waiting on you (sign in, a halt, the autonomy ask, the PRs) first, then Proposed (brief-words
+ * waitingParts). The waiting count is the sum of both.
+ */
 const SECTION: Record<BriefItemKind, keyof Brief['sections']> = {
   pr: 'waiting',
   proposal: 'waiting',
