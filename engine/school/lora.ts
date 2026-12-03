@@ -78,7 +78,7 @@ import { listRepos } from '../repos.js';
 import { arenaInfo, creationRefused, listArenas, protectedReason, registerArenas, sealedRefs, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
-import { isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
+import { checksNeverFinish, isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
 import { ci, pairedCi } from './stats.js';
 import { registerAbort, TURNED_OFF_REASON } from './tick.js';
 import { holdTrain, liveTrains, readGate, startTrain } from './trainer.js';
@@ -629,11 +629,18 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   // CHECK_BUDGET_MS. A clock begun again per repo let a hung suite's checks hold the LoRA behind them all night.
   const began = Date.now();
   const clock = (): number => now + (Date.now() - began);
+  // A repo whose suite never finishes (its last checks all killed at the cap) is read without new checks (Dec 3).
+  const hung: string[] = [];
   for (const repo of listRepos()) {
     if (!repo.connected) continue;
+    let check = o.check === true;
+    if (check && checksNeverFinish(repo.fullName, now)) {
+      check = false;
+      hung.push(repo.fullName);
+    }
     let changes: VerifiedChange[];
     try {
-      changes = await verifiedChanges(repo, now, { check: o.check === true, signal: o.signal, clock });
+      changes = await verifiedChanges(repo, now, { check, signal: o.signal, clock });
     } catch (err) {
       failed[repo.fullName] = (err as Error).message ?? String(err);
       continue;
@@ -647,6 +654,7 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
       else failed[repo.fullName] = got.error;
     }
   }
+  if (hung.length) console.error(`palimpsest: the LoRA data build did not check ${hung.join(', ')}: checks never finish here (tried again after a week)`);
   examples.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.sha.localeCompare(b.sha));
 
   const nValid = examples.length ? Math.max(1, Math.round(examples.length * VALID_SHARE)) : 0;

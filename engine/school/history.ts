@@ -170,6 +170,27 @@ function putRow(fullName: string, sha: string, row: VerifiedRow): void {
   openDb().prepare('INSERT OR REPLACE INTO verified (repo, sha, json) VALUES (?, ?, ?)').run(fullName, sha, JSON.stringify(row));
 }
 
+/** A repo whose last this-many stored test checks all ran out of time is not checked again for a while (Dec 3). */
+export const HUNG_CHECKS = 5;
+/** How long such a repo waits before one more try. */
+export const HUNG_RETRY_MS = 7 * DAY_MS;
+const NO_CODE = / exited without a code/;
+
+/**
+ * True when `fullName`'s last HUNG_CHECKS or more stored test checks all ended without an exit code (the suite
+ * hung and was killed at its cap), and the newest of them is under HUNG_RETRY_MS old: its checks never finish,
+ * so a build spends none of its budget on them. After a week it is tried again.
+ */
+export function checksNeverFinish(fullName: string, now: number): boolean {
+  const checks = [...rowsOf(fullName).values()]
+    .map((r) => r.check)
+    .filter((c): c is NonNullable<VerifiedRow['check']> => c !== null && typeof c.at === 'string')
+    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  if (checks.length < HUNG_CHECKS) return false;
+  if (!checks.slice(0, HUNG_CHECKS).every((c) => !c.passed && NO_CODE.test(c.detail ?? ''))) return false;
+  return now - Date.parse(checks[0].at) < HUNG_RETRY_MS;
+}
+
 // ---------------------------------------------------------------- the mirror
 
 interface LogEntry {

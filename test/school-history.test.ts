@@ -310,6 +310,48 @@ test("the LoRA data build's checks share one clock and one CHECK_BUDGET_MS acros
   assert.ok(checked.every((c) => c.startsWith(`${FULL}:`)), 'the second repo starts past the budget');
 });
 
+test('the LoRA data build skips the checks of a repo whose last 5 checks all hung, says so once, and tries it again after a week (Dec 3)', async () => {
+  // Dec 3: coranto's suite hangs after its last test; 42 of 42 checks were killed at the cap, 2.5 hours a build.
+  const w = world();
+  const hang = (n: number, at: number, extra: object[] = []) => {
+    const db = openDb();
+    db.prepare('DELETE FROM verified WHERE repo = ?').run(FULL);
+    for (let i = 0; i < n; i++) {
+      const check = { passed: false, detail: 'node --test exited without a code: ok 12 - last', command: 'node --test', at: new Date(at - i * 1000).toISOString() };
+      db.prepare('INSERT INTO verified (repo, sha, json) VALUES (?, ?, ?)').run(FULL, String(i).padStart(40, 'f'), JSON.stringify({ check, change: null }));
+    }
+    for (const [i, check] of extra.entries()) db.prepare('INSERT INTO verified (repo, sha, json) VALUES (?, ?, ?)').run(FULL, String(i).padStart(40, 'e'), JSON.stringify({ check, change: null }));
+  };
+  const logged: string[] = [];
+  mock.method(console, 'error', (...args: unknown[]) => logged.push(args.map(String).join(' ')));
+  try {
+    hang(5, NOW - DAY);
+    await buildLoraData(NOW, { check: true });
+    assert.deepEqual(checked, [], 'no check is spent on a suite that never finishes');
+    assert.equal(logged.filter((l) => l.includes('checks never finish here')).length, 1, `said once: ${logged.join(' | ')}`);
+    assert.ok(logged.some((l) => l.includes(FULL)));
+
+    // four hung checks are not yet a pattern
+    hang(4, NOW - DAY);
+    await buildLoraData(NOW, { check: true });
+    assert.ok(checked.length > 0, 'four timeouts do not skip it');
+
+    // a newer check that finished (even failing with a code) ends the pattern
+    checked = [];
+    hang(5, NOW - 2 * DAY, [{ passed: false, detail: 'node --test exited 1', command: 'node --test', at: new Date(NOW - DAY).toISOString() }]);
+    await buildLoraData(NOW, { check: true });
+    assert.ok(checked.length > 0, 'the last five include one that finished');
+
+    // a week on, it is tried again
+    checked = [];
+    hang(5, NOW - 8 * DAY);
+    await buildLoraData(NOW, { check: true });
+    assert.ok(checked.length > 0, 'after a week the repo is checked again');
+  } finally {
+    mock.restoreAll();
+  }
+});
+
 test('with no test check declared, a surviving commit is verified without one', async () => {
   const w = world(null);
   const list = await verifiedChanges(w.repo, NOW, {});
