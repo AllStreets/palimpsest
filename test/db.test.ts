@@ -177,3 +177,11 @@ test('the ledger takes every school kind', () => {
   const id = record('school.enabled', { enabled: false, at: '2026-11-12T00:00:00.000Z' });
   assert.equal(entries(id - 1)[0]?.kind, 'school.enabled');
 });
+
+test('the engine connection waits for another reader lock instead of failing at once', async () => {
+  const { openDb, BUSY_TIMEOUT_MS } = await import('../engine/db.js');
+  const db = openDb();
+  const row = db.prepare('PRAGMA busy_timeout').get() as Record<string, number>;
+  assert.equal(Object.values(row)[0], BUSY_TIMEOUT_MS);
+  assert.ok(BUSY_TIMEOUT_MS >= 1000);
+});

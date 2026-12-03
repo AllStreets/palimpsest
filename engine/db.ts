@@ -376,6 +376,9 @@ function migrateJobKey(db: DatabaseSync): void {
 // reusing one pointed at a previous test's database.
 const connections = new Map<string, DatabaseSync>();
 
+/** How long a write waits for another connection's lock before it fails. */
+export const BUSY_TIMEOUT_MS = 5000;
+
 export function openDb(): DatabaseSync {
   // The path alone on every call: paths() makes the home's folders, a dozen mkdirs, which only a new connection needs
   // (Dec 2: the brief opened the database some hundred times a build, and spent a quarter of it there).
@@ -383,6 +386,10 @@ export function openDb(): DatabaseSync {
   let db = connections.get(dbPath);
   if (!db) {
     db = new DatabaseSync(paths().db);
+    // Wait up to 5 s for a lock instead of failing at once. A reader outside the engine (a repair tool's dry
+    // run, sqlite3 -readonly) holds a shared lock while it reads; without this, a write that met one failed
+    // with "database is locked" (Dec 3: a run for ember died at its start that way, and a bid's charge before it).
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     migrate(db);
     connections.set(dbPath, db);
   }
