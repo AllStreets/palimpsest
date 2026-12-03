@@ -9,7 +9,9 @@
  *   the city -> the model -> model x tier -> model x repo x tier -> agent x repo x tier
  *
  * The deepest cell the run falls in gives the median (`p50`); the 80th
- * percentile (`p80`) adds the 0.8 quantile of the leave-one-out residuals.
+ * percentile (`p80`) adds the 0.8 quantile of the leave-one-out residuals;
+ * the mean (`mean`, the cost the market floors prices at) adds the lognormal
+ * correction, expm1(mu + sigma^2 / 2), sigma^2 the residuals' variance.
  * `k` is the shrinkage chosen from SHRINK_GRID by leave-one-out error over
  * the same runs, every time the estimator is fitted. A model with no runs
  * at all is estimated from the city's.
@@ -40,6 +42,8 @@ export type CostLevel = 'agent-repo' | 'model-repo' | 'model-tier' | 'model' | '
 export interface CostCell {
   p50: number;
   p80: number;
+  /** The expected cost, expm1(mu + sigma^2 / 2): what a firm spends on average, and the floor of shading, the counteroffer and repricing. */
+  mean: number;
   level: CostLevel;
   /** Runs in that cell. */
   n: number;
@@ -58,11 +62,13 @@ export interface Estimator {
   n: number;
   /** The 0.8 quantile of the leave-one-out residuals, in log1p credits. */
   q80: number;
+  /** The variance of the leave-one-out residuals, in log1p credits squared. */
+  sigma2: number;
   estimate(q: CostQuery): CostCell | null;
 }
 
 /** The shrinkage weights tried, in runs' worth of the parent cell. */
-export const SHRINK_GRID = [0.5, 1, 2, 3, 5, 8, 13, 20] as const;
+export const SHRINK_GRID = [0, 0.25, 0.5, 1, 2, 3, 5, 8, 13, 20] as const;
 /** The weight used when there are too few runs to choose one. */
 const DEFAULT_K = 3;
 
@@ -147,15 +153,17 @@ export function fitEstimator(runs: readonly RunCost[]): Estimator | null {
     }
   }
   const q80 = Math.max(0, quantile(residuals, 0.8));
+  const sigma2 = residuals.length > 1 ? residuals.reduce((s, r) => s + r * r, 0) / residuals.length - (residuals.reduce((s, r) => s + r, 0) / residuals.length) ** 2 : 0;
   return {
     k,
     n: runs.length,
     q80,
+    sigma2,
     estimate(q) {
       const p = predict(sums, q, k, null);
       if (!p) return null;
       const p50 = cents(Math.expm1(p.mu));
-      return { p50, p80: Math.max(p50, cents(Math.expm1(p.mu + q80))), level: p.level, n: p.n };
+      return { p50, p80: Math.max(p50, cents(Math.expm1(p.mu + q80))), mean: Math.max(p50, cents(Math.expm1(p.mu + sigma2 / 2))), level: p.level, n: p.n };
     },
   };
 }
@@ -226,16 +234,21 @@ export function runCosts(before: string | null = null): RunCost[] {
     .map((r) => ({ agentId: r.agentId!, model: r.model!, repo: r.repo, tier: r.tier!, endedAt: r.endedAt!, credits: Number(r.credits) }));
 }
 
-let memo: { sig: string; est: Estimator | null } | null = null;
+/** How long a fitted estimator serves before it is fitted again, though no run has finished (a finished run's later charges). */
+export const REFIT_MS = 60_000;
 
-/** The estimator fitted on the live runs, refitted whenever a run finishes or a charge is written. */
-export function liveEstimator(): Estimator | null {
-  const db = openDb();
-  const r = db.prepare("SELECT COUNT(*) AS n FROM runs WHERE stage IN ('waiting', 'done')").get() as { n: number };
-  const c = db.prepare('SELECT MAX(id) AS id FROM credits').get() as { id: number | null };
-  const sig = `${home()} ${r.n} ${c.id ?? 0}`;
-  if (memo?.sig === sig) return memo.est;
+let memo: { sig: string; at: number; est: Estimator | null } | null = null;
+
+/**
+ * The estimator fitted on the live runs: fitted again when a run finishes
+ * (the count of finished runs changes) or REFIT_MS after the last fit, never
+ * on every charge written.
+ */
+export function liveEstimator(now: number = Date.now()): Estimator | null {
+  const r = openDb().prepare("SELECT COUNT(*) AS n FROM runs WHERE stage IN ('waiting', 'done')").get() as { n: number };
+  const sig = `${home()} ${r.n}`;
+  if (memo && memo.sig === sig && now - memo.at < REFIT_MS) return memo.est;
   const est = fitEstimator(runCosts());
-  memo = { sig, est };
+  memo = { sig, at: now, est };
   return est;
 }

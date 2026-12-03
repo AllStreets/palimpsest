@@ -29,8 +29,11 @@ test('the estimator prices a Sonnet job by its repo, not one Sonnet-wide figure'
   assert.equal(onexus.level, 'model-repo');
   assert.ok(onexus.p50 > 3.5 && onexus.p50 < 5.5, `ONEXUS ${onexus.p50}`);
   assert.ok(smadp.p50 > 7 && smadp.p50 < 9.5, `SMADP ${smadp.p50}`);
-  // The 80th percentile is never under the median.
+  // The 80th percentile is never under the median, and the mean (the lognormal correction, mu + sigma^2 / 2) is at least the median.
   assert.ok(onexus.p80 >= onexus.p50);
+  assert.ok(onexus.mean >= onexus.p50);
+  assert.equal(onexus.mean, Math.round(Math.expm1(Math.log1p(onexus.p50) + e.sigma2 / 2) * 100) / 100);
+  assert.ok(e.sigma2 > 0);
 });
 
 test('a local model is estimated from its own runs, far below Sonnet’s; a model with no runs falls back to the city', () => {
@@ -41,6 +44,13 @@ test('a local model is estimated from its own runs, far below Sonnet’s; a mode
   const unseen = e.estimate({ agentId: 'nova', model: 'mlx:grad-1', repo: 'a/elsewhere', tier: 'high' })!;
   assert.equal(unseen.level, 'city');
   assert.equal(unseen.n, 21);
+});
+
+test('the shrinkage grid reaches no pooling at all, and a quarter run', () => {
+  assert.deepEqual(SHRINK_GRID.slice(0, 3), [0, 0.25, 0.5]);
+  // With identical runs everywhere, nothing to shrink: the mean is the median.
+  const e = fitEstimator([run('a', 'm', 'r', 'low', 4), run('a', 'm', 'r', 'low', 4)])!;
+  assert.deepEqual(e.estimate({ agentId: 'a', model: 'm', repo: 'r', tier: 'low' }), { p50: 4, p80: 4, mean: 4, level: 'agent-repo', n: 2 });
 });
 
 test('no runs, no estimate', () => {

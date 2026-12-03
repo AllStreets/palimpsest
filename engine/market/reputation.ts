@@ -197,7 +197,8 @@ export function reputation(firmId: string, log: LedgerEntry[] = reputationLog(),
  * - a graduate of the Institute: its parent, the agents on its base model
  *   (the graduate row's `base`, matched by modelFamily);
  * - an agent bred from agents (`lineage.parents` that are agents): those;
- * - any other agent: every agent on its model, itself included; and, for a
+ * - any other agent: every agent on its model (the record guard and the overclaim read the
+ *   others' record, the agent's own being counted once as its own); and, for a
  *   model with no record yet, every agent of its kind (`wider`: the city's
  *   local, Claude or API models, market-rules poolOfModel), so a model the
  *   city has never seen work does not start on its stated chance alone.

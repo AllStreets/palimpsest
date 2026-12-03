@@ -517,12 +517,13 @@ test('shadedPrice shades a bid just short of break-even to the largest whole pri
 
 test('failureCost: a failed attempt costs the city its review, the reviewer’s pay and a share of the job for the attempt it uses (spec 3.1)', async () => {
   const { failureCost, FAILURE_ATTEMPT_SHARE, REVIEW_COST_DEFAULT } = await import('../shared/market-rules.js');
-  assert.deepEqual(FAILURE_ATTEMPT_SHARE, { first: 0.25, last: 0.5 });
+  // A quarter of the value for any attempt: on the last one, winBar's even-chance rule is the only extra guard (no double count).
+  assert.equal(FAILURE_ATTEMPT_SHARE, 0.25);
   assert.equal(REVIEW_COST_DEFAULT, 1.5);
   // The Juno case of Dec 2: a low job (20) on its first attempt, a review of about 1.5: 1.5 + 1 + 5 = 7.5.
   assert.deepEqual(failureCost(20, false, 1.5), { credits: 7.5, review: 1.5, reviewerPay: 1, attempt: 5, lastAttempt: false });
-  // On the last attempt a failure ends the job: half its value.
-  assert.deepEqual(failureCost(60, true, 1.2), { credits: 34.2, review: 1.2, reviewerPay: 3, attempt: 30, lastAttempt: true });
+  // The last attempt is charged the same quarter.
+  assert.deepEqual(failureCost(60, true, 1.2), { credits: 19.2, review: 1.2, reviewerPay: 3, attempt: 15, lastAttempt: true });
   // A review cost that is not a finite, non-negative number is read as the default.
   assert.equal(failureCost(20, false, Number.NaN).review, REVIEW_COST_DEFAULT);
   assert.equal(failureCost(20, false, -3).review, REVIEW_COST_DEFAULT);

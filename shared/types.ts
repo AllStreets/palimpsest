@@ -387,11 +387,12 @@ export interface Bid {
   repriced?: { from: number; cost: number; costSource: CostSource };
   /**
    * The cost estimate the bid was made against (Dec 3, spec 3.3): the
-   * firm's expected cost for the work when it bid, its 80th percentile when
-   * the estimator gave one, and where it came from, so pricing can be
-   * measured against it. Absent on bids before Dec 3.
+   * firm's expected cost for the work when it bid (`cost`, from `source`),
+   * and the cost estimator's median, 80th percentile and mean whatever the
+   * source (null with no runs to estimate from), so pricing and the
+   * estimator's coverage can be measured. Absent on bids before Dec 3.
    */
-  costEstimate?: { p50: number; p80: number | null; source: CostSource };
+  costEstimate?: { cost: number; source: CostSource; p50: number | null; p80: number | null; mean: number | null };
   /**
    * What a failed attempt would cost the city (Dec 3, spec 3.1): the F in
    * the bid's `ev`, p x value - price - (1 - p) x F. Absent on bids before

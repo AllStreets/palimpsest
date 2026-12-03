@@ -163,11 +163,12 @@ export function expectedValue(calibratedP: number, value: number, price: number,
 }
 
 /**
- * The share of the job's value a failed attempt burns (Dec 3, spec 3.1):
- * with MAX_ATTEMPTS 2, a first failure halves the job's remaining chances
- * (a quarter of its value), and a failure on the last attempt ends it (half).
+ * The share of the job's value a failed attempt burns (Dec 3, spec 3.1 and
+ * the Stage 1 start): a quarter, on any attempt. The last attempt is not
+ * charged more: winBar's even-chance rule is its one extra guard, so a
+ * last-attempt failure is not counted twice.
  */
-export const FAILURE_ATTEMPT_SHARE = { first: 0.25, last: 0.5 } as const;
+export const FAILURE_ATTEMPT_SHARE = 0.25;
 /** What one review of a failed run is taken to cost the city when the ledger has none to measure (Dec 3; the live mean was about 1.45). */
 export const REVIEW_COST_DEFAULT = 1.5;
 /** How many of the latest reviewed runs the measured review cost is the mean of. */
@@ -196,7 +197,7 @@ export interface FailureCost {
 export function failureCost(value: number, lastAttempt: boolean, reviewCost: number): FailureCost {
   const review = Number.isFinite(reviewCost) && reviewCost >= 0 ? tidy(reviewCost) : REVIEW_COST_DEFAULT;
   const reviewerPay = tidy(value * REVIEWER_SHARE);
-  const attempt = tidy(value * (lastAttempt ? FAILURE_ATTEMPT_SHARE.last : FAILURE_ATTEMPT_SHARE.first));
+  const attempt = tidy(value * FAILURE_ATTEMPT_SHARE);
   return { credits: tidy(review + reviewerPay + attempt), review, reviewerPay, attempt, lastAttempt };
 }
 

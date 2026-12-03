@@ -699,7 +699,7 @@ function place(cur: Job, round: string, a: Agent, answer: { plan: string; price:
     planKey: paid.planKey,
     ...(paid.reusedFrom ? { reusedFrom: paid.reusedFrom } : {}),
     ...(again ? { repriced: again.repriced } : {}),
-    costEstimate: { p50: est.cost, p80: est.p80, source: est.source },
+    costEstimate: { cost: est.cost, source: est.source, p50: est.estimate?.p50 ?? null, p80: est.estimate?.p80 ?? null, mean: est.estimate?.mean ?? null },
     failureCost: fail.credits,
   };
   saveRow(bid.id, cur.id, { round, bid });
@@ -770,33 +770,40 @@ function weighed(j: Pick<Job, 'value'>, bids: readonly Bid[], appraise: (b: Bid)
   return out;
 }
 
-/** The firm's expected cost for a bid's work, its 80th percentile when the estimator gave one, and where the figure came from, in words for the award's `why`. */
+/**
+ * The firm's expected cost for a bid's work (`cost`, the floor of shading,
+ * the counteroffer and repricing), where the figure came from, in words for
+ * the award's `why`, and the estimator's own figures whatever the source
+ * (null with no runs to estimate from), so the bid can record them.
+ */
 export interface Cost {
   cost: number;
-  p80: number | null;
   source: CostSource;
   words: string;
+  estimate: { p50: number; p80: number; mean: number } | null;
 }
 
 /**
  * What the work of a bid is expected to cost its firm (Dec 1, price
  * shading; Dec 3, spec 3.3): the trusted cost appraiser's estimate; else the
  * city's cost estimator, from real run costs by repo, model and tier, each
- * cell shrunk toward its parent (cost-estimate.ts; its median is the cost);
+ * cell shrunk toward its parent (cost-estimate.ts; its mean is the cost, so
+ * no firm is floored below what such runs spend on average);
  * else, with no finished run in the city at all, DEFAULT_RUN_COST for the
  * tier. `estimator` is the one to read (the replay passes one fitted on the
  * runs before the round); the live one by default.
  */
 export function expectedCost(j: Pick<Job, 'tier' | 'repo'> & Partial<Job>, b: Pick<Bid, 'firmId' | 'agentId' | 'plan' | 'price' | 'confidence'>, estimator: Estimator | null | undefined = undefined, model: string | null = null): Cost {
-  if (estimator === undefined) {
-    const est = appraiseCost(j as Job, b);
-    if (est !== null) return { cost: cents(est), p80: null, source: 'appraiser', words: "the appraiser's estimate" };
-  }
   const e = estimator === undefined ? liveEstimator() : estimator;
   const q = { agentId: b.agentId, model: model ?? agentById(b.agentId)?.model ?? '', repo: j.repo, tier: j.tier };
   const cell = e?.estimate(q) ?? null;
-  if (cell) return { cost: cell.p50, p80: cell.p80, source: 'estimate', words: costWords(cell, q) };
-  return { cost: DEFAULT_RUN_COST[j.tier], p80: null, source: 'default', words: `the default for a ${j.tier} job` };
+  const estimate = cell ? { p50: cell.p50, p80: cell.p80, mean: cell.mean } : null;
+  if (estimator === undefined) {
+    const est = appraiseCost(j as Job, b);
+    if (est !== null) return { cost: cents(est), source: 'appraiser', words: "the appraiser's estimate", estimate };
+  }
+  if (cell) return { cost: cell.mean, source: 'estimate', words: costWords(cell, q), estimate };
+  return { cost: DEFAULT_RUN_COST[j.tier], source: 'default', words: `the default for a ${j.tier} job`, estimate };
 }
 
 /**
@@ -875,7 +882,7 @@ interface Barred {
 /**
  * The record guard's view of an agent on a tier (Dec 2; Dec 3, spec 3.2):
  * its own finished runs there (tierRecord), its starting record (the same
- * runs of its model's agents, itself included, or of its parent for a
+ * runs of the other agents on its model or of its parent for a
  * graduate: reputation startingPool; of its kind's agents when its model has
  * none there), and the pass rate and verdict of market-rules guardRate.
  */
@@ -894,11 +901,13 @@ export interface GuardRecord {
 export function guardRecord(agentId: string, tier: Tier, before: string | null = null, agents?: readonly Agent[]): GuardRecord {
   const own = tierRecordOf([agentId], tier, before);
   const pool = startingPool(agentId, agents);
-  let prior = pool ? tierRecordOf(pool.agentIds, tier, before) : null;
+  // The others' runs alone: its own are counted once, as its own.
+  const others = (ids: readonly string[]) => ids.filter((id) => id !== agentId);
+  let prior = pool ? tierRecordOf(others(pool.agentIds), tier, before) : null;
   let priorFrom = pool ? (pool.from === 'parent' ? `its parent ${pool.label}` : `its model ${pool.label}`) : null;
-  // A model with no finished run on the tier starts from its kind's: the city's local, Claude or API models.
+  // A model with no finished run on the tier by another agent starts from its kind's: the city's local, Claude or API models.
   if (pool?.wider && (!prior || prior.runs === 0)) {
-    prior = tierRecordOf(pool.wider.agentIds, tier, before);
+    prior = tierRecordOf(others(pool.wider.agentIds), tier, before);
     priorFrom = pool.wider.label;
   }
   const usable = prior && prior.runs > 0 ? prior : null;
@@ -908,7 +917,7 @@ export function guardRecord(agentId: string, tier: Tier, before: string | null =
 
 /** A guard record in plain words: "0 of 1 low runs merged, with ollama:qwen3:1.7b's 0 of 2 as its starting record, a pass rate of 0.167, under 0.4". */
 function guardWords(g: GuardRecord, tier: Tier): string {
-  const start = g.prior && g.priorFrom ? `, with ${g.priorFrom}'s ${g.prior.merges} of ${g.prior.runs} as its starting record` : '';
+  const start = g.prior && g.priorFrom ? `, with ${g.priorFrom}${g.priorFrom.endsWith('s') ? "'" : "'s"} ${g.prior.merges} of ${g.prior.runs} as its starting record` : '';
   return `${g.own.merges} of ${g.own.runs} ${tier} runs merged${start}, a ${g.prior ? '' : 'smoothed '}pass rate of ${g.rate}, under ${COUNTER_MIN_RECORD}`;
 }
 
