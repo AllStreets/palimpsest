@@ -736,20 +736,32 @@ function noChangeWork(printed: RunLogLine[]) {
   };
 }
 
-const COREPACK_EPERM: RunLogLine = {
-  at: new Date(NOW).toISOString(),
-  kind: 'tool',
-  text: '    at async loadSpec (/Users/x/.nvm/versions/node/v22.23.0/lib/node_modules/corepack/dist/lib/corepack.cjs:22689:17)',
-  data: { stream: 'stdout' },
-};
+/** Everything an agent could print to pass for a missing package manager: none of it counts any more. */
+const FAKED: RunLogLine[] = [
+  { at: new Date(NOW).toISOString(), kind: 'tool', text: '    at async loadSpec (/Users/x/.nvm/versions/node/v22.23.0/lib/node_modules/corepack/dist/lib/corepack.cjs:22689:17)', data: { stream: 'stdout' } },
+  { at: new Date(NOW).toISOString(), kind: 'tool', text: '/bin/sh: pnpm: command not found', data: { stream: 'stderr' } },
+  { at: new Date(NOW).toISOString(), kind: 'tool', text: "stdout:\npalimpsest: pnpm 9.15.9 is not provisioned in this run's toolchains\n\nexit code 0", data: { id: 'toolu_1', error: false } },
+];
 
-test("a run that changed nothing because the engine could not provide the repo's pnpm is the engine's: no attempt, no exclusion, an engine fault (refunded by the treasury), the job open", async () => {
-  useScript({ work: noChangeWork([COREPACK_EPERM]) });
+type Probe = NonNullable<SchedulerDeps['probeManager']>;
+/** A probe of the repo's manager that answers `ok`, recording what it was asked. */
+function probe(ok: boolean, calls: Array<{ manager: string; folder: string; dir: string }> = []): Probe {
+  return async (ctx, manager, folder) => {
+    calls.push({ manager, folder, dir: ctx.dir });
+    return { ok, detail: ok ? '9.15.9' : 'exit 1: Error: EPERM: operation not permitted' };
+  };
+}
+
+test("a run that changed nothing is the engine's when the engine's own probe of the repo's pnpm fails: no attempt, no exclusion, the job open", async () => {
+  useScript({ work: noChangeWork([]) });
+  const calls: Array<{ manager: string; folder: string; dir: string }> = [];
   const { job: j } = awarded(makeRepo(FULL, {}, { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n", 'package.json': '{}\n' }).fullName, addAgent('c1', 'alpha', 'claude:sonnet'));
-  const s = createScheduler(deps({ provision: async () => {} }).deps);
+  const s = createScheduler(deps({ provision: async () => ({ specs: ['pnpm@9.15.9'], installed: [], skipped: [] }), probeManager: probe(false, calls) }).deps);
   await s.tick();
   await s.idle();
   const [r] = runsOf(j.id);
+  assert.deepEqual(calls.map((c) => [c.manager, c.folder]), [['pnpm', '.']]);
+  assert.equal(calls[0].dir, r.dir, "the probe runs in the run's own clone");
   assert.equal(r.outcome, 'crashed');
   assert.equal(r.engineFault, true);
   assert.equal(r.scar, false);
@@ -762,22 +774,38 @@ test("a run that changed nothing because the engine could not provide the repo's
   assert.equal(after.engineFailures, 1, 'counted toward holding a job the engine keeps failing');
 });
 
-test('a run that changed nothing is still the firm\'s when no command showed a missing package manager, or the repo does not use the one that was missing', async () => {
-  const notFound: RunLogLine = { at: new Date(NOW).toISOString(), kind: 'tool', text: '/bin/sh: yarn: command not found', data: { stream: 'stderr' } };
-  const said: RunLogLine = { at: new Date(NOW).toISOString(), kind: 'assistant', text: 'corepack failed: node_modules/corepack/dist/lib/corepack.cjs, pnpm: command not found' };
-  for (const [i, printed] of [[said], [notFound]].entries()) {
-    useScript({ work: noChangeWork(printed) });
-    const full = `acme/nochange-${i}`;
-    const { job: j } = awarded(makeRepo(full, {}, { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }).fullName, addAgent(`c${i}`, `firm${i}`, 'claude:sonnet'));
-    const s = createScheduler(deps({ provision: async () => {} }).deps);
+test("an agent that prints a missing package manager cannot pass its no-change run off as the engine's: the probe decides", async () => {
+  useScript({ work: noChangeWork(FAKED) });
+  const { job: j } = awarded(makeRepo(FULL, {}, { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }).fullName, addAgent('c1', 'firm1', 'claude:sonnet'));
+  const s = createScheduler(deps({ provision: async () => ({ specs: ['pnpm@9.15.9'], installed: [], skipped: [] }), probeManager: probe(true) }).deps);
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(j.id);
+  assert.equal(r.outcome, 'failed');
+  assert.equal(r.endedReason, 'The run finished without changing anything.');
+  assert.notEqual(r.engineFault, true);
+  assert.equal(job(j.id)?.attempts, 1);
+  assert.deepEqual(job(j.id)?.excludedFirms, ['firm1']);
+});
+
+test('no probe for a repo with no pnpm or yarn lockfile, and none for a version the repo pins that the registry does not have', async () => {
+  const cases: Array<[number, Record<string, string>, Array<{ spec: string; why: string }>]> = [
+    [0, { 'package-lock.json': '{}\n' }, []],
+    [1, { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n", 'package.json': '{"packageManager":"pnpm@999.0.0"}\n' }, [{ spec: 'pnpm@999.0.0', why: 'the registry has no such version' }]],
+  ];
+  for (const [i, files, skipped] of cases) {
+    useScript({ work: noChangeWork(FAKED) });
+    const calls: Array<{ manager: string; folder: string; dir: string }> = [];
+    const full = `acme/noprobe-${i}`;
+    const { job: j } = awarded(makeRepo(full, {}, files).fullName, addAgent(`p${i}`, `pfirm${i}`, 'claude:sonnet'));
+    const s = createScheduler(deps({ provision: async () => ({ specs: [], installed: [], skipped }), probeManager: probe(false, calls) }).deps);
     await s.tick();
     await s.idle();
     const [r] = runsOf(j.id);
+    assert.deepEqual(calls, [], full);
     assert.equal(r.outcome, 'failed', full);
-    assert.equal(r.endedReason, 'The run finished without changing anything.');
     assert.notEqual(r.engineFault, true);
     assert.equal(job(j.id)?.attempts, 1);
-    assert.deepEqual(job(j.id)?.excludedFirms, [`firm${i}`]);
   }
 });
 

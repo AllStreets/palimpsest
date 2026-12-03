@@ -476,7 +476,14 @@ export function checksEcosystems(checks: Pick<RepoChecks, 'install' | 'ecosystem
 }
 
 /** Dependabot's ecosystems (a dependency job's `dependency.ecosystem`) as the registries' ecosystems; Actions updates need none. */
-const DEPENDABOT_ECOSYSTEMS: Record<string, Ecosystem> = { npm_and_yarn: 'npm', bun: 'npm', pip: 'python', uv: 'python', cargo: 'rust', gomod: 'go' };
+const DEPENDABOT_ECOSYSTEMS: ReadonlyMap<string, Ecosystem> = new Map<string, Ecosystem>([
+  ['npm_and_yarn', 'npm'],
+  ['bun', 'npm'],
+  ['pip', 'python'],
+  ['uv', 'python'],
+  ['cargo', 'rust'],
+  ['gomod', 'go'],
+]);
 
 /**
  * The ecosystems a run opens registries for: the repo's (checksEcosystems),
@@ -486,7 +493,8 @@ const DEPENDABOT_ECOSYSTEMS: Record<string, Ecosystem> = { npm_and_yarn: 'npm', 
  * site/pnpm-lock.yaml.
  */
 export function runEcosystems(checks: Pick<RepoChecks, 'install' | 'ecosystems'> | null | undefined, job: Pick<Job, 'dependency'> | null | undefined): Ecosystem[] {
-  const own = job?.dependency ? DEPENDABOT_ECOSYSTEMS[job.dependency.ecosystem] : undefined;
+  // A Map: the ecosystem comes from a branch name, and `constructor` must never find an inherited property.
+  const own = job?.dependency ? DEPENDABOT_ECOSYSTEMS.get(job.dependency.ecosystem) : undefined;
   return [...new Set([...checksEcosystems(checks), ...(own ? [own] : [])])];
 }
 

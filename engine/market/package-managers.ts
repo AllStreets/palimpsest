@@ -110,11 +110,16 @@ function projectDirs(dir: string): string[] {
 }
 
 export interface Needed {
-  /** Exact specs to provision, e.g. `pnpm@9.15.9` or `pnpm@9.12.0+sha512.<hex>`. */
+  /** Exact specs to provision, e.g. `pnpm@9.15.9` or `pnpm@9.12.0+sha512.<hex>`, at most MAX_SPECS. */
   specs: string[];
   /** The managers the clone uses, for the log. */
   managers: Array<'pnpm' | 'yarn'>;
+  /** Specs past MAX_SPECS, named and never installed. */
+  dropped: string[];
 }
+
+/** The most manager versions one clone has provisioned: each is a download and disk, and the clone chooses them. */
+export const MAX_SPECS = 2;
 
 /**
  * The manager versions a clone's projects need: for each folder with a
@@ -122,19 +127,29 @@ export interface Needed {
  * what the shim would pick there.
  */
 export function neededSpecs(dir: string): Needed {
+  // In the order the folders are found (the root first): the cap keeps the clone's main projects.
   const specs = new Set<string>();
   const managers = new Set<'pnpm' | 'yarn'>();
   for (const d of projectDirs(dir)) {
     const project = shim.readProject(d);
     const uses: Array<'pnpm' | 'yarn'> = [];
-    if (existsSync(join(d, 'pnpm-lock.yaml')) || project.pin?.name === 'pnpm') uses.push('pnpm');
-    if (existsSync(join(d, 'yarn.lock')) || project.pin?.name === 'yarn') uses.push('yarn');
+    if (isFile(join(d, 'pnpm-lock.yaml')) || project.pin?.name === 'pnpm') uses.push('pnpm');
+    if (isFile(join(d, 'yarn.lock')) || project.pin?.name === 'yarn') uses.push('yarn');
     for (const m of uses) {
       managers.add(m);
       specs.add(shim.wanted(m, project).spec);
     }
   }
-  return { specs: [...specs].sort(), managers: [...managers].sort() };
+  const all = [...specs];
+  return { specs: all.slice(0, MAX_SPECS), managers: [...managers].sort(), dropped: all.slice(MAX_SPECS) };
+}
+
+function isFile(p: string): boolean {
+  try {
+    return lstatSync(p).isFile();
+  } catch {
+    return false;
+  }
 }
 
 /** `pnpm@9.12.0+sha512.abc` as its name and version. */
@@ -211,11 +226,16 @@ export interface ProvisionOptions {
 }
 
 export interface Provisioned {
-  /** What the clone needs. */
+  /** What the clone needs (at most MAX_SPECS). */
   specs: string[];
   /** What this call installed (the rest was already there). */
   installed: string[];
+  /** Versions the clone asks for that the registry does not have: the repo's pin, not the engine's failure. */
+  skipped: Array<{ spec: string; why: string }>;
 }
+
+/** corepack's words when the registry has no such version (HTTP 404 for the tarball). */
+const NO_SUCH_VERSION = /Server answered with HTTP 404 when performing the request/;
 
 /** One provisioning at a time: two runs never write the cache at once. */
 let queue: Promise<unknown> = Promise.resolve();
@@ -234,18 +254,22 @@ export function provisionPackageManagers(dir: string, o: ProvisionOptions = {}):
 }
 
 async function provisionNow(dir: string, o: ProvisionOptions): Promise<Provisioned> {
-  const { specs } = neededSpecs(dir);
-  if (!specs.length) return { specs, installed: [] };
+  const { specs, dropped } = neededSpecs(dir);
+  const note = (text: string) => o.log?.({ at: new Date().toISOString(), kind: 'engine', text: `[palimpsest] ${text}` });
+  if (dropped.length) note(`the clone asks for more than ${MAX_SPECS} package manager versions; not provisioned: ${dropped.join(', ')}`);
+  if (!specs.length) return { specs, installed: [], skipped: [] };
   const root = o.root ?? toolchainsDir();
   mkdirSync(corepackHome(root), { recursive: true });
   const missing = specs.filter((s) => !isProvisioned(s, root));
+  const installed: string[] = [];
+  const skipped: Provisioned['skipped'] = [];
   if (missing.length) {
     const runner = o.runner ?? getRunner();
     // Never the network from a test: one that reaches here without a fake runner fails loudly (test safety rule 4).
     if (runner === realRunner && process.env.NODE_TEST_CONTEXT) throw new Error(`corepack install ${missing.join(' ')} refused in tests: pass a fake runner`);
     const script = o.corepack === undefined ? hostCorepack() : o.corepack;
     if (!script) throw new Error(`the engine could not provide ${missing.join(', ')}: its node (${process.execPath}) has no corepack`);
-    o.log?.({ at: new Date().toISOString(), kind: 'engine', text: `[palimpsest] provisioning ${missing.join(', ')} for the run (host corepack, outside the sandbox)` });
+    note(`provisioning ${missing.join(', ')} for the run (host corepack, outside the sandbox)`);
     const env: Record<string, string> = {
       PATH: [dirname(process.execPath), '/usr/bin', '/bin'].join(':'),
       HOME: root,
@@ -253,13 +277,24 @@ async function provisionNow(dir: string, o: ProvisionOptions): Promise<Provision
       COREPACK_ENABLE_DOWNLOAD_PROMPT: '0',
       COREPACK_ENABLE_AUTO_PIN: '0',
     };
-    const r = await runner(process.execPath, [script, 'install', '-g', ...missing], { cwd: root, env, timeoutMs: 5 * 60_000 });
-    const still = missing.filter((s) => !isProvisioned(s, root));
-    if (r.code !== 0 || still.length) {
-      const tail = `${r.stderr}\n${r.stdout}`.trim().split('\n').slice(-4).join(' ');
-      throw new Error(`the engine could not provide ${(still.length ? still : missing).join(', ')}: corepack install exited ${r.code}${tail ? `: ${tail}` : ''}`);
+    // One version per call, so a pin the registry lacks never blocks the others.
+    for (const spec of missing) {
+      const r = await runner(process.execPath, [script, 'install', '-g', spec], { cwd: root, env, timeoutMs: 5 * 60_000 });
+      if (r.code === 0 && isProvisioned(spec, root)) {
+        installed.push(spec);
+        continue;
+      }
+      const out = `${r.stderr}\n${r.stdout}`;
+      if (r.code !== 0 && NO_SUCH_VERSION.test(out)) {
+        const why = 'the registry has no such version (corepack got HTTP 404): the repo pins a version that does not exist';
+        skipped.push({ spec, why });
+        note(`not provisioned: ${spec}, ${why}`);
+        continue;
+      }
+      const tail = out.trim().split('\n').slice(-4).join(' ');
+      throw new Error(`the engine could not provide ${spec}: corepack install exited ${r.code}${tail ? `: ${tail}` : ''}`);
     }
   }
   installShims(root);
-  return { specs, installed: missing };
+  return { specs, installed, skipped };
 }

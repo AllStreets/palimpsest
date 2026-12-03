@@ -8,7 +8,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -66,12 +66,12 @@ test('a clone needs the pnpm its lockfiles were written by and the exact version
   const repo = join(t, 'repo');
   mkdirSync(join(repo, '.git'), { recursive: true });
   write(join(repo, 'pyproject.toml'), '[project]\nname = "x"\n');
-  assert.deepEqual(neededSpecs(repo), { specs: [], managers: [] });
+  assert.deepEqual(neededSpecs(repo), { specs: [], managers: [], dropped: [] });
 
   // ONEXUS-Agents' shape: a Python root with an Astro site in /site, pnpm-lock.yaml 9.0 and no pin.
   write(join(repo, 'site', 'package.json'), JSON.stringify({ name: 'site', dependencies: { astro: '^7.4.7' } }));
   write(join(repo, 'site', 'pnpm-lock.yaml'), LOCK9);
-  assert.deepEqual(neededSpecs(repo), { specs: ['pnpm@9.15.9'], managers: ['pnpm'] });
+  assert.deepEqual(neededSpecs(repo), { specs: ['pnpm@9.15.9'], managers: ['pnpm'], dropped: [] });
 
   // A pinned project and a yarn one beside it; node_modules is never searched.
   write(join(repo, 'app', 'package.json'), JSON.stringify({ packageManager: 'pnpm@9.12.0+sha512.4abf725084d7' }));
@@ -79,7 +79,19 @@ test('a clone needs the pnpm its lockfiles were written by and the exact version
   write(join(repo, 'web', 'package.json'), '{}');
   write(join(repo, 'web', 'yarn.lock'), '# yarn lockfile v1\n');
   write(join(repo, 'site', 'node_modules', 'x', 'pnpm-lock.yaml'), LOCK6);
-  assert.deepEqual(neededSpecs(repo), { specs: ['pnpm@9.12.0+sha512.4abf725084d7', 'pnpm@9.15.9', 'yarn@1.22.22'], managers: ['pnpm', 'yarn'] });
+  // At most two versions per clone, in the order the folders are found (root first, then by name): the rest are named, never installed.
+  assert.deepEqual(neededSpecs(repo), { specs: ['pnpm@9.12.0+sha512.4abf725084d7', 'pnpm@9.15.9'], managers: ['pnpm', 'yarn'], dropped: ['yarn@1.22.22'] });
+});
+
+test("a package.json or lockfile that is a symlink is never followed: the host reads only the clone's own regular files", () => {
+  const repo = join(t, 'repo');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  write(join(t, 'elsewhere', 'package.json'), JSON.stringify({ packageManager: 'pnpm@8.15.9' }));
+  write(join(t, 'elsewhere', 'pnpm-lock.yaml'), LOCK6);
+  mkdirSync(join(repo, 'site'), { recursive: true });
+  symlinkSync(join(t, 'elsewhere', 'package.json'), join(repo, 'site', 'package.json'));
+  symlinkSync(join(t, 'elsewhere', 'pnpm-lock.yaml'), join(repo, 'site', 'pnpm-lock.yaml'));
+  assert.deepEqual(shim.readProject(join(repo, 'site')), { pin: null, lockMajor: null });
 });
 
 test('provisioning installs what is missing with the host corepack, outside the sandbox, once, and writes the shims', async () => {
@@ -95,7 +107,7 @@ test('provisioning installs what is missing with the host corepack, outside the 
     return { stdout: '', stderr: '', code: 0 };
   };
   const got = await provisionPackageManagers(repo, { root, runner, corepack: '/host/corepack.js' });
-  assert.deepEqual(got, { specs: ['pnpm@9.15.9'], installed: ['pnpm@9.15.9'] });
+  assert.deepEqual(got, { specs: ['pnpm@9.15.9'], installed: ['pnpm@9.15.9'], skipped: [] });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].cmd, process.execPath);
   assert.deepEqual(calls[0].args, ['/host/corepack.js', 'install', '-g', 'pnpm@9.15.9']);
@@ -106,7 +118,7 @@ test('provisioning installs what is missing with the host corepack, outside the 
   assert.ok(existsSync(join(root, 'pm-shim.cjs')));
 
   // Already there: no second corepack call.
-  assert.deepEqual(await provisionPackageManagers(repo, { root, runner, corepack: '/host/corepack.js' }), { specs: ['pnpm@9.15.9'], installed: [] });
+  assert.deepEqual(await provisionPackageManagers(repo, { root, runner, corepack: '/host/corepack.js' }), { specs: ['pnpm@9.15.9'], installed: [], skipped: [] });
   assert.equal(calls.length, 1);
 });
 
@@ -119,6 +131,16 @@ test('a version corepack cannot install is named, and nothing is provisioned for
   await assert.rejects(provisionPackageManagers(repo, { root, runner: failing, corepack: '/host/corepack.js' }), /could not provide pnpm@9\.15\.9: corepack install exited 1: Error when performing the request/);
   await assert.rejects(provisionPackageManagers(repo, { root, runner: failing, corepack: null }), /could not provide pnpm@9\.15\.9: its node .* has no corepack/);
 
+  // A version the registry does not have is the repo's own pin, not the engine's failure: skipped with a note.
+  write(join(repo, 'package.json'), JSON.stringify({ packageManager: 'pnpm@999.0.0' }));
+  const notes: string[] = [];
+  const missing: Runner = async () => ({ stdout: '', stderr: 'Internal Error: Server answered with HTTP 404 when performing the request to https://registry.npmjs.org/pnpm/-/pnpm-999.0.0.tgz', code: 1 });
+  const got = await provisionPackageManagers(repo, { root, runner: missing, corepack: '/host/corepack.js', log: (l) => notes.push(l.text) });
+  assert.deepEqual(got.installed, []);
+  assert.deepEqual(got.skipped.map((x) => x.spec), ['pnpm@999.0.0']);
+  assert.match(got.skipped[0].why, /the registry has no such version/);
+  assert.ok(notes.some((n) => /pnpm@999\.0\.0, the registry has no such version/.test(n)), notes.join('\n'));
+
   const py = join(t, 'py');
   mkdirSync(join(py, '.git'), { recursive: true });
   let called = false;
@@ -126,7 +148,7 @@ test('a version corepack cannot install is named, and nothing is provisioned for
     called = true;
     return { stdout: '', stderr: '', code: 0 };
   };
-  assert.deepEqual(await provisionPackageManagers(py, { root: join(t, 'other'), runner, corepack: '/host/corepack.js' }), { specs: [], installed: [] });
+  assert.deepEqual(await provisionPackageManagers(py, { root: join(t, 'other'), runner, corepack: '/host/corepack.js' }), { specs: [], installed: [], skipped: [] });
   assert.equal(called, false);
 });
 
@@ -196,6 +218,8 @@ test('a dependency job opens its own ecosystem\'s registry to the run, beside th
   assert.deepEqual(runEcosystems(python, dep('github_actions')), ['python'], 'no registry for an Actions update');
   assert.deepEqual(runEcosystems(python, { dependency: null }), ['python']);
   assert.deepEqual(runEcosystems(null, dep('gomod')), ['go']);
+  // A name that is an inherited property of a plain object is no ecosystem.
+  for (const name of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) assert.deepEqual(runEcosystems(python, dep(name)), ['python'], name);
 });
 
 test('under the tool profile the shim runs pnpm below a home whose package.json is denied, and the managers stay read-only', {

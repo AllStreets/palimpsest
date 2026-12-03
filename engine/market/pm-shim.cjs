@@ -75,9 +75,14 @@ function upward(start) {
   return out;
 }
 
-/** The text of `file`, null when it is not there, and undefined when it may not be read (the walk stops there). */
+/**
+ * The text of `file`, null when it is not there or is not a regular file
+ * (a symlink is never followed: the engine reads the clone on the host),
+ * and undefined when it may not be read (the walk stops there).
+ */
 function readOrNull(file) {
   try {
+    if (!fs.lstatSync(file).isFile()) return null;
     return fs.readFileSync(file, 'utf8');
   } catch (err) {
     return err && (err.code === 'ENOENT' || err.code === 'ENOTDIR') ? null : undefined;

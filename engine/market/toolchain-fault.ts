@@ -5,14 +5,16 @@
  * corepack shim the sandbox breaks, and each spent an attempt and kept its
  * firm off the job).
  *
- * Narrow on purpose. It counts only when all of these hold:
- * - the run changed nothing;
- * - the clone uses that manager (its lockfile is there);
- * - a command's own output, while the agent worked, shows the manager
- *   could not start: corepack failing (its stack, or its download refused),
- *   the shell's "command not found" for it, or the engine's shim saying the
- *   version is not provisioned.
- * The agent's own words never count, only what a command printed.
+ * The live rule (runs.ts) never reads what the agent's commands printed: an
+ * agent can print anything (`echo "pnpm: command not found"`). At a
+ * no-change end in a clone with a pnpm or yarn lockfile, the engine itself
+ * runs `<manager> --version` in that lockfile's folder, under the run's own
+ * sandbox and environment, and the run is the engine's only when that probe
+ * fails. managerFolders says where to probe.
+ *
+ * missingManager reads a log line: only the one-off repair of the Dec 3 runs
+ * (tools/repair-toolchain-runs.ts, a dry-run plan he reads) uses it, on logs
+ * written before the probe existed.
  */
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,6 +32,42 @@ const LOCKFILES: Record<string, PackageManager> = {
 
 const SKIP = new Set(['node_modules', '.git', '.venv', 'venv', 'target', 'dist', 'build']);
 
+/** Each package manager of a clone with the first folder (relative, `.` for the root) holding its lockfile, root first, four folders deep. */
+export function managerFolders(dir: string, maxDepth = 4): Array<{ manager: PackageManager; folder: string }> {
+  const first = new Map<PackageManager, string>();
+  const walk = (d: string, rel: string, depth: number) => {
+    let names: string[];
+    try {
+      names = readdirSync(d).sort();
+    } catch {
+      return;
+    }
+    for (const n of names) {
+      const m = Object.hasOwn(LOCKFILES, n) ? LOCKFILES[n] : undefined;
+      if (m && !first.has(m) && isFile(join(d, n))) first.set(m, rel);
+    }
+    if (depth >= maxDepth) return;
+    for (const n of names) {
+      if (SKIP.has(n) || n.startsWith('.')) continue;
+      try {
+        if (lstatSync(join(d, n)).isDirectory()) walk(join(d, n), rel === '.' ? n : `${rel}/${n}`, depth + 1);
+      } catch {
+        // gone or unreadable
+      }
+    }
+  };
+  walk(dir, '.', 0);
+  return (['npm', 'pnpm', 'yarn'] as const).filter((m) => first.has(m)).map((m) => ({ manager: m, folder: first.get(m) as string }));
+}
+
+function isFile(p: string): boolean {
+  try {
+    return lstatSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** The package managers a clone's lockfiles belong to, searched four folders deep (site/pnpm-lock.yaml is one). */
 export function repoManagers(dir: string, maxDepth = 4): PackageManager[] {
   const found = new Set<PackageManager>();
@@ -40,7 +78,7 @@ export function repoManagers(dir: string, maxDepth = 4): PackageManager[] {
     } catch {
       return;
     }
-    for (const n of names) if (LOCKFILES[n] && existsSync(join(d, n))) found.add(LOCKFILES[n]);
+    for (const n of names) if (Object.hasOwn(LOCKFILES, n) && existsSync(join(d, n))) found.add(LOCKFILES[n]);
     if (depth >= maxDepth) return;
     for (const n of names) {
       if (SKIP.has(n) || n.startsWith('.')) continue;

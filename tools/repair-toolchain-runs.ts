@@ -8,9 +8,11 @@
  * runner read each as the firm's failure: an attempt spent and the firm kept
  * off the job, until both jobs failed for good. The engine now provisions
  * pnpm and yarn itself (engine/market/package-managers.ts), and a no-change
- * run whose commands show the repo's own manager could not start ends as
- * the engine's (engine/market/toolchain-fault.ts); this gives back what the
- * old rule took.
+ * run ends as the engine's when the engine's own probe of the repo's manager
+ * fails in the run's sandbox (runs.ts probeToolchain); this gives back what
+ * the old rule took. These runs predate the probe, so the evidence here is
+ * their logs' real corepack crash (EPERM on ~/package.json, the refused
+ * download), which the probe would have hit too; he reads the plan first.
  *
  * Usage, with the engine stopped and his OK:
  *

@@ -75,7 +75,7 @@ import { CHECKS_UNKNOWN, checksKnown, getRepo, learnChecks, lessonTexts, listRep
 import { getSettings } from '../settings.js';
 import { chargesItself } from './anthropic-api.js';
 import { award, bidById, collectBids, firmExamples, openBidding } from './bids.js';
-import { forgetRun, startBroker, type Broker, type ToolStage } from './broker.js';
+import { execTool, forgetRun, startBroker, type Broker, type ToolStage } from './broker.js';
 import {
   abortAllLeases,
   abortLease,
@@ -104,7 +104,7 @@ import { quoteAsData } from './quote.js';
 import { reapEndedRunDirs, reapRun, runQuiet } from './reaper.js';
 import { provisionPackageManagers } from './package-managers.js';
 import { sandboxOff } from './sandbox.js';
-import { missingManager, repoManagers, toolchainFaultReason, type PackageManager } from './toolchain-fault.js';
+import { managerFolders, toolchainFaultReason } from './toolchain-fault.js';
 import { sandboxCheckBin } from './sandbox-check.js';
 import { layScar, ship as defaultShip, type ShipContext } from './ship.js';
 import { commitAll, diffOf, removeRunDir, removeTree, createRunDir, sweepRunDirs } from './worktree.js';
@@ -228,7 +228,14 @@ export interface SchedulerDeps {
    * sandboxed command finds them (default provisionPackageManagers, the
    * host's corepack outside the sandbox). A throw ends the run as the engine's.
    */
-  provision?: (dir: string, log: (line: RunLogLine) => void) => Promise<unknown>;
+  provision?: (dir: string, log: (line: RunLogLine) => void) => Promise<{ skipped?: Array<{ spec: string }> } | void>;
+  /**
+   * Dec 3: at a no-change end in a clone with a pnpm or yarn lockfile, runs
+   * `<manager> --version` in `folder` (relative to the clone) under the run's
+   * own sandbox and environment (default probeManager). Its failure, never
+   * anything the agent's commands printed, makes the run the engine's.
+   */
+  probeManager?: (ctx: ProbeContext, manager: 'pnpm' | 'yarn', folder: string) => Promise<{ ok: boolean; detail: string }>;
   /**
    * Fetches the repo's latest commits into its local mirror (default syncMirror), before a bidding round and before a
    * run clones the mirror, so neither works on old code. Tests pass a stand-in: no test ever reaches the network.
@@ -286,6 +293,7 @@ function defaults(): Config {
     sweep: () => sweepEndedRuns(),
     preflight: defaultPreflight,
     provision: (dir, log) => provisionPackageManagers(dir, { log }),
+    probeManager: defaultProbe,
     sync: syncMirror,
     bidSyncMs: BID_SYNC_MS,
     watchMs: WATCH_MS,
@@ -367,8 +375,8 @@ interface LiveRun {
   deadlineHit: boolean;
   /** Its agent already went home (it parked for a reviewer before this review was taken up): no second trip at the end. */
   agentHome?: boolean;
-  /** Command output, while the agent worked, that showed a package manager could not start (toolchain-fault.ts), capped. */
-  toolchainLines?: RunLogLine[];
+  /** Managers whose pinned version the registry does not have (provisioning skipped it): the repo's, never probed. */
+  unprovidable?: Set<string>;
 }
 
 /** An error in the city's own work (git, disk, the reaper), never blamed on the agent. */
@@ -426,15 +434,42 @@ export async function killJob(jobId: string, reason = 'The issue was closed.'): 
   for (const st of live.values()) if (st.run.jobId === jobId) kill(st.run.id, reason);
 }
 
-const ALL_MANAGERS: PackageManager[] = ['npm', 'pnpm', 'yarn'];
+export interface ProbeContext {
+  runId: string;
+  runRoot: string;
+  dir: string;
+  log: (line: RunLogLine) => void;
+  signal: AbortSignal;
+}
 
-/** The repo's own package manager that a command showed could not start while the agent worked, or null. */
-function missingToolchain(st: LiveRun, dir: string): PackageManager | null {
-  if (!st.toolchainLines?.length) return null;
-  const managers = repoManagers(dir);
-  for (const line of st.toolchainLines) {
-    const m = missingManager(line, managers);
-    if (m) return m;
+/** How long the engine gives `<manager> --version`. */
+const PROBE_MS = 60_000;
+
+function shellQuote(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/** `<manager> --version` in `folder` of the run's clone, through the broker's own path: the run's tool profile and environment. */
+export async function defaultProbe(ctx: ProbeContext, manager: 'pnpm' | 'yarn', folder: string): Promise<{ ok: boolean; detail: string }> {
+  // Never a host package manager from a test (it would download): a test passes its own probe.
+  if (process.env.NODE_TEST_CONTEXT) throw new Error(`the ${manager} probe refused in tests: pass probeManager`);
+  const r = await execTool({ runId: ctx.runId, runRoot: ctx.runRoot, dir: ctx.dir, log: ctx.log, signal: ctx.signal, command: `cd -- ${shellQuote(folder)} && ${manager} --version`, timeoutMs: PROBE_MS, stage: 'working' });
+  const ok = r.code === 0 && !r.refused && !r.timedOut;
+  const detail = (r.refused ? `refused: ${r.refused}` : `exit ${r.code ?? 'none'}: ${`${r.stdout}\n${r.stderr}`.trim().split('\n').slice(-3).join(' ')}`).slice(0, 500);
+  return { ok, detail };
+}
+
+/**
+ * The repo's own pnpm or yarn the engine cannot run in this run's sandbox,
+ * by its own probe, or null. What the agent's commands printed plays no part.
+ */
+async function probeToolchain(st: LiveRun, dir: string): Promise<'pnpm' | 'yarn' | null> {
+  for (const { manager, folder } of managerFolders(dir)) {
+    if (manager !== 'pnpm' && manager !== 'yarn') continue;
+    if (st.unprovidable?.has(manager)) continue;
+    const r = await config.probeManager({ runId: st.run.id, runRoot: st.runRoot, dir, log: logTo(st), signal: st.lease.signal }, manager, folder);
+    engineLog(st, `[palimpsest] probe: ${manager} --version in ${folder}: ${r.ok ? 'ran' : `failed (${r.detail})`}`);
+    if (!r.ok) return manager;
   }
   return null;
 }
@@ -446,10 +481,6 @@ function engineLog(st: LiveRun, text: string): void {
 /** Every line goes to `<runRoot>/log.jsonl`; at most LOG_PER_SECOND a second also go out as `run.log`. */
 function logTo(st: LiveRun): (line: RunLogLine) => void {
   return (line) => {
-    if (st.toolStage === 'working' && missingManager(line, ALL_MANAGERS)) {
-      const kept = (st.toolchainLines ??= []);
-      if (kept.length < 20) kept.push(line);
-    }
     try {
       appendFileSync(join(st.runRoot, 'log.jsonl'), JSON.stringify(line) + '\n');
     } catch {
@@ -916,7 +947,8 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     // The clone's pnpm and yarn, from the host's corepack outside the sandbox: one the engine cannot provide is its
     // own failure, never the agent's, and the job goes back on the board with no attempt spent.
     try {
-      await guarded(st, config.provision(dir, log));
+      const provided = await guarded(st, config.provision(dir, log));
+      st.unprovidable = new Set((provided?.skipped ?? []).map((x) => x.spec.split('@')[0]));
     } catch (err) {
       if (err instanceof Killed || st.lease.signal.aborted) throw err;
       return end(st, 'crashed', `The engine could not provide the repo's package manager: ${errText(err)}`, { job: 'engine' });
@@ -961,8 +993,8 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     await city(st, () => config.quiet(st.runRoot));
     const head = await city(st, () => commitAll(dir, st.job.title, st.job.id));
     if (!head) {
-      // The agent could not even start the repo's own package manager: the engine failed to provide it (Dec 3).
-      const missing = missingToolchain(st, dir);
+      // The engine's own probe: the repo's pnpm or yarn does not run in this sandbox, so the engine failed to provide it (Dec 3).
+      const missing = await city(st, () => probeToolchain(st, dir));
       if (missing) return end(st, 'crashed', toolchainFaultReason(missing), { job: 'engine' });
       return end(st, 'failed', 'The run finished without changing anything.', { job: 'fail', exclude: true });
     }

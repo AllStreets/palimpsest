@@ -5,12 +5,12 @@
  * not.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { isCommandOutput, missingManager, repoManagers, toolchainFaultReason } from '../engine/market/toolchain-fault.js';
+import { isCommandOutput, managerFolders, missingManager, repoManagers, toolchainFaultReason } from '../engine/market/toolchain-fault.js';
 import type { RunLogLine } from '../shared/types.js';
 
 const at = '2026-12-03T05:16:20.962Z';
@@ -70,4 +70,21 @@ test("a clone's managers come from its lockfiles, nested ones too, never from no
     rmSync(dir, { recursive: true, force: true });
   }
   assert.match(toolchainFaultReason('pnpm'), /could not provide pnpm, the repo's own package manager/);
+});
+
+test('the probe goes to the first folder holding each lockfile, root first, never through a symlinked lockfile or node_modules', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'palimpsest-folders-'));
+  try {
+    assert.deepEqual(managerFolders(dir), []);
+    mkdirSync(join(dir, 'site', 'node_modules', 'x'), { recursive: true });
+    writeFileSync(join(dir, 'site', 'node_modules', 'x', 'yarn.lock'), '');
+    writeFileSync(join(dir, 'site', 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    mkdirSync(join(dir, 'web'));
+    symlinkSync(join(dir, 'site', 'pnpm-lock.yaml'), join(dir, 'web', 'yarn.lock'));
+    assert.deepEqual(managerFolders(dir), [{ manager: 'pnpm', folder: 'site' }]);
+    writeFileSync(join(dir, 'yarn.lock'), '');
+    assert.deepEqual(managerFolders(dir), [{ manager: 'pnpm', folder: 'site' }, { manager: 'yarn', folder: '.' }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
