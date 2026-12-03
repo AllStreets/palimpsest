@@ -809,6 +809,8 @@ export interface LoraRun {
   id: string;
   /** The base model's repo, as it was when this LoRA started. */
   base: string;
+  /** Which of the school's bases (shared/bases.ts) it trains on (Stage 3); absent on a record from before, which is base A. */
+  baseId?: string;
   /** `trained` only once every step is saved and the trainer answered ok: only then may it be evaluated. */
   status: 'training' | 'paused' | 'trained' | 'failed';
   reason: string | null;
@@ -915,11 +917,17 @@ export function loraRuns(): LoraRun[] {
  * is never evaluated (Review Focus 1) nor served (ruling 26).
  */
 export function trainedAdapter(id?: string): { id: string; path: string; file: string } | null {
-  const run = loraRuns().filter((r) => r.status === 'trained' && (id === undefined || r.id === id)).at(-1);
+  // base A's alone (Stage 3): the graduates' server and the sealed race serve A's base, so another base's adapter is never offered
+  const run = loraRuns().filter((r) => r.status === 'trained' && onBase(r, 'a') && (id === undefined || r.id === id)).at(-1);
   if (!run) return null;
   const path = adapterDir(run.id);
   const file = join(path, ADAPTER_FILE);
   return adapterIntact(file) ? { id: run.id, path, file } : null;
+}
+
+/** Whether `run` trains on base `id`: a record from before Stage 3 has no baseId and is base A's. */
+export function onBase(run: Pick<LoraRun, 'baseId'>, id: string): boolean {
+  return (run.baseId ?? 'a') === id;
 }
 
 /** The base is ready when the setting says so and its files are there. */
@@ -928,9 +936,9 @@ export function baseReady(): boolean {
 }
 
 /** Ruling 24's argv for `mlx_lm.lora`, as `lora_train` passes it on: the full run, or the remaining steps from the checkpoint. */
-export function loraArgs(o: { dir: string; iters: number; resume: boolean }): string[] {
+export function loraArgs(o: { dir: string; iters: number; resume: boolean; model?: string; maxSeq?: number }): string[] {
   const args = [
-    '--model', loraBaseDir(),
+    '--model', o.model ?? loraBaseDir(),
     '--train',
     '--data', join(o.dir, 'data'),
     '--fine-tune-type', 'lora',
@@ -938,7 +946,7 @@ export function loraArgs(o: { dir: string; iters: number; resume: boolean }): st
     '--batch-size', String(LORA.batch),
     '--iters', String(o.iters),
     '--learning-rate', LORA.lr.toExponential(),
-    '--max-seq-length', String(LORA.maxSeq),
+    '--max-seq-length', String(o.maxSeq ?? LORA.maxSeq),
     '--mask-prompt',
     '--grad-checkpoint',
     '--save-every', String(LORA.saveEvery),
@@ -1010,6 +1018,35 @@ export interface LoraTrainResult {
 let training = false;
 
 /**
+ * Another of the school's bases to train instead of A (Stage 3, rotation.ts): its folder, the longest
+ * sequence it trains at (examples over it are left out of its copy of the data, never cut short),
+ * its size for the local credits and its repo for the record.
+ */
+export interface LoraBase {
+  id: string;
+  dir: string;
+  repo: string;
+  maxSeq: number;
+  gb: number;
+}
+
+/** Keeps the lines of a chat jsonl whose estimated tokens fit `maxSeq`; returns how many were kept. */
+function fitLines(from: string, to: string, maxSeq: number): number {
+  const kept = readFileSync(from, 'utf8')
+    .split('\n')
+    .filter((l) => l.trim())
+    .filter((l) => {
+      try {
+        return estimateTokens((JSON.parse(l) as { messages: ChatMessage[] }).messages) <= maxSeq;
+      } catch {
+        return false;
+      }
+    });
+  writeFileSync(to, kept.map((l) => `${l}\n`).join(''));
+  return kept.length;
+}
+
+/**
  * Trains the school's LoRA (ruling 24) one night's stretch at a time,
  * behind the heavy gate. Refused without the base model, or under
  * `LORA.min` examples ("n of 100 verified changes"). A new LoRA builds the
@@ -1021,16 +1058,19 @@ let training = false;
  * `optimizerReset: true`. It is `trained` only when every step is saved and
  * the trainer answered ok; a trained LoRA is not trained again.
  */
-export async function trainLora(now: number = Date.now()): Promise<LoraTrainResult> {
+export async function trainLora(now: number = Date.now(), o: { base?: LoraBase } = {}): Promise<LoraTrainResult> {
   const answer = (status: LoraTrainResult['status'], reason: string | null, lora: LoraRun | null = null, train: TrainState | null = null): LoraTrainResult => ({ status, reason, lora, train });
-  if (!baseReady()) return answer('refused', 'The base model is not downloaded');
+  // base A unless rotation.ts names another (Stage 3); A's path is as it was
+  const other = o.base && o.base.id !== 'a' ? o.base : null;
+  const baseId = other?.id ?? 'a';
+  if (other ? !existsSync(join(other.dir, 'config.json')) : !baseReady()) return answer('refused', 'The base model is not downloaded');
   if (training) return answer('waiting', 'a LoRA is already training');
   training = true;
   // The data build can take hours (its test checks): what follows it reads the gate at the time it is (Dec 3).
   const began = Date.now();
   const at = (): number => now + (Date.now() - began);
   try {
-    let run = loraRuns().filter((r) => r.status !== 'failed').at(-1) ?? null;
+    let run = loraRuns().filter((r) => r.status !== 'failed' && onBase(r, baseId)).at(-1) ?? null;
     if (run?.status === 'trained') return answer('trained', null, run);
     // nothing is built or started for a train the switch or the gate would refuse now
     if (!getSettings().school.enabled) return answer('waiting', 'the Institute is off', run);
@@ -1041,12 +1081,22 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     if (!run) {
       // the sealed splits the data is about to be built without: only these may ever score this adapter
       const sealedArenas = heldOutSplits();
-      const data = await dataBuilder(now, { check: true });
-      const n = recordUsable(data, now).usable;
+      let data = await dataBuilder(now, { check: true });
+      let n = recordUsable(data, now).usable;
+      if (other && other.maxSeq < LORA.maxSeq) {
+        // a base that trains shorter (C at 4096) keeps only the examples that fit, never one cut short
+        const fit = join(paths().school, 'tmp', `fit-${other.id}`);
+        mkdirSync(fit, { recursive: true });
+        const train = fitLines(data.path, join(fit, 'train.jsonl'), other.maxSeq);
+        const valid = fitLines(data.validPath, join(fit, 'valid.jsonl'), other.maxSeq);
+        n = train + valid;
+        data = { ...data, path: join(fit, 'train.jsonl'), validPath: join(fit, 'valid.jsonl') };
+        if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes fit ${other.maxSeq} tokens`);
+      }
       // LORA.min also keeps valid.jsonl (the newest 10%) at 10 or more, never under the batch mlx-lm needs
       if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes`);
       const dataHash = dataHashOf(data);
-      const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash);
+      const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash && onBase(r, baseId));
       if (failures.length >= LORA_FAIL_CAP) {
         const last = failures.at(-1)!;
         const why = `The LoRA failed ${failures.length} times on the same data, last: ${last.reason ?? 'no reason given'}. The Institute does not train it again until the data changes`;
@@ -1060,7 +1110,8 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
       const trainExamples = readFileSync(data.path, 'utf8').split('\n').filter((l) => l.trim()).length;
       run = {
         id: `lora-${randomUUID().slice(0, 8)}`,
-        base: getSettings().school.baseModel,
+        base: other?.repo ?? getSettings().school.baseModel,
+        ...(other ? { baseId: other.id } : {}),
         status: 'training',
         reason: null,
         iters: Math.max(1, Math.min(LORA.iters, LORA.epochs * trainExamples)),
@@ -1203,8 +1254,8 @@ export async function trainLora(now: number = Date.now()): Promise<LoraTrainResu
     const state = await startTrain({
       kind: 'lora',
       gate: 'heavy',
-      command: { id: 1, cmd: 'lora_train', args: loraArgs({ dir, iters, resume: resumed }), start: from, of: run.iters },
-      gb: LORA.gb,
+      command: { id: 1, cmd: 'lora_train', args: loraArgs({ dir, iters, resume: resumed, ...(other ? { model: other.dir, maxSeq: other.maxSeq } : {}) }), start: from, of: run.iters },
+      gb: other?.gb ?? LORA.gb,
       onLine,
       now: startAt,
       resumeFrom: from,

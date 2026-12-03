@@ -49,6 +49,8 @@ import type {
 } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { schoolOrigin } from '../school/roster.js';
+import { familyTree } from '../school/genomes.js';
+import { baseReady } from '../school/lora.js';
 import { HttpError, readObjectBody, sendJson, sendText } from '../http.js';
 import { query } from '../ledger.js';
 import { home as dataHome, paths } from '../home.js';
@@ -439,7 +441,18 @@ function agentDetail(a: Agent): AgentDetail {
     calibration: { overclaim, samples },
     towerFirmId: tower?.firmId ?? null,
     school: schoolOf(a),
+    family: familyOf(),
   };
+}
+
+/** The Institute's family tree for the agent page (Stage 3); an empty one when it cannot be read, so the page never fails on it. */
+function familyOf(): AgentDetail['family'] {
+  try {
+    return schoolScrub(familyTree(baseReady())) as AgentDetail['family'];
+  } catch (err) {
+    console.error('palimpsest: the family tree could not be read:', err);
+    return { bases: [], genomes: [] };
+  }
 }
 
 /** A school agent's voyage or graduate row, the voyage as the school's routes serve it (no genome body) and scrubbed as they are. */

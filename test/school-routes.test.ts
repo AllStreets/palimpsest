@@ -19,7 +19,7 @@ import { realRunner, setRunner, type Runner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { record } from '../engine/ledger.js';
 import { resetGateCache } from '../engine/school/gate.js';
-import { buildSettled, resetSchoolApi, setBaseDownloader, setTrainerProbe } from '../engine/school/api.js';
+import { buildSettled, resetSchoolApi, setBaseDownloader, setOtherBaseDownloader, setTrainerProbe } from '../engine/school/api.js';
 import { holdTrain } from '../engine/school/trainer.js';
 import { entries } from '../engine/ledger.js';
 import { trainerStatus } from '../engine/school/trainer-env.js';
@@ -329,6 +329,34 @@ test('download-base answers 202 on his click and is the only caller of downloadB
   };
   walk(join(import.meta.dirname, '..', 'engine'));
   assert.deepEqual(callers, ['engine/school/api.ts']);
+});
+
+test('a base\'s download answers 202 on his click, A and unknown bases are 404, and the view lists the bases and the family tree', async () => {
+  const asked: string[] = [];
+  setOtherBaseDownloader(async (id) => {
+    asked.push(id);
+    return { status: 'failed', reason: 'stand-in' };
+  });
+  try {
+    assert.equal((await call('POST', '/api/school/bases/c/download')).status, 202);
+    assert.equal((await call('POST', '/api/school/bases/a/download')).status, 404);
+    assert.equal((await call('POST', '/api/school/bases/z/download')).status, 404);
+    const s = server!;
+    assert.equal((await fetch(`http://127.0.0.1:${s.port}/api/school/bases/b/download`, { method: 'POST' })).status, 403, 'a write needs the header');
+    await new Promise((res) => setTimeout(res, 20));
+    assert.deepEqual(asked, ['c']);
+    const view = (await call('GET', '/api/school')).json;
+    const c = view.bases.find((b: { id: string }) => b.id === 'c');
+    assert.equal(c.repo, 'mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit');
+    assert.equal(c.licence, 'apache-2.0');
+    assert.match(c.revision, /^[0-9a-f]{40}$/);
+    assert.equal(c.onDisk, false);
+    assert.deepEqual(c.last, { status: 'failed', reason: 'stand-in' });
+    assert.deepEqual(view.family.genomes, []);
+    assert.equal(view.family.bases.length, 4);
+  } finally {
+    setOtherBaseDownloader(null);
+  }
 });
 
 test('settings refuse idleMinutes 2 and a malformed designer without running ollama', async () => {

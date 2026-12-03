@@ -199,7 +199,8 @@ export function startSchool(o: SchoolOptions = {}): School {
   // loaded when first used, like the arenas: voyages.ts registers its voyage's abort here
   const sail = o.sail ?? (async (now: number) => (await import('./voyages.js')).sailDue(now));
   // loaded when first used, like the voyages (lora.ts reaches back here through arenas.ts)
-  const lora = o.lora ?? (async (now: number) => (await import('./lora.js')).trainLora(now));
+  // rotation.ts picks the night's base (Stage 3); until its first night, and whenever it picks A, it is `trainLora(now)` as before
+  const lora = o.lora ?? (async (now: number) => (await import('./rotation.js')).trainNight(now));
   const graduate = o.graduate ?? (async (now: number) => (await import('./lora.js')).graduateDue(now));
   const mine = o.mine ?? (async (now: number) => (await import('./history-rows.js')).mineHistory(now));
   /** Nets tried tonight that came back thin or failed: not tried again until the next night. */

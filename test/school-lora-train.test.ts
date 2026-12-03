@@ -285,6 +285,50 @@ test('the train reads the gate at the time the data build ended, not when the pa
   assert.ok(asked.at(-1)! - NIGHT >= HOURS, `the last gate read is after the build: ${asked.map((t) => t - NIGHT).join(', ')}`);
 });
 
+test('another base (Stage 3) trains in its own folder at its own sequence, apart from A\'s runs, and is never served', async () => {
+  baseReady();
+  examples = 150;
+  const cDir = join(paths().school, 'lora', 'bases', 'c');
+  const C = { id: 'c', dir: cDir, repo: 'mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit', maxSeq: 4096, gb: 15.1 };
+  assert.equal((await trainLora(NIGHT, { base: C })).reason, 'The base model is not downloaded', 'C without its files is refused');
+  mkdirSync(cDir, { recursive: true });
+  writeFileSync(join(cDir, 'config.json'), '{}');
+  // one example in five is too long for 4096: it is left out of C's copy, never cut short
+  const realData = fakeData;
+  setLoraDataBuilder(async (now, o) => {
+    const d = await realData(now, o);
+    const long = { messages: [{ role: 'user', content: 'x'.repeat(4096 * 3) }] };
+    const lines = readFileSync(d.path, 'utf8').split('\n').filter(Boolean);
+    writeFileSync(d.path, lines.map((l, i) => (i % 5 === 0 ? JSON.stringify(long) : l)).join('\n') + '\n');
+    return d;
+  });
+  const p = trainLora(NIGHT, { base: C });
+  await flush();
+  assert.equal(spawned.length, 1);
+  const run = loraRuns()[0];
+  assert.equal(run.baseId, 'c');
+  assert.equal(run.base, C.repo);
+  const args = command(spawned[0]).args;
+  assert.equal(flag(args, '--model'), cDir);
+  assert.equal(flag(args, '--max-seq-length'), '4096');
+  const kept = readFileSync(join(paths().school, 'lora', 'adapters', run.id, 'data', 'train.jsonl'), 'utf8').split('\n').filter(Boolean);
+  assert.ok(kept.every((l) => !l.includes('xxxx')), 'no example over 4096 is kept');
+  assert.equal(run.examples, kept.length + 15);
+  finish(spawned[0], run.iters, run.iters);
+  const done = await p;
+  assert.equal(done.status, 'trained');
+  // A's train finds no run of its own, and C's adapter is never offered to the graduates' server
+  assert.equal(trainedAdapter(), null);
+  const a = trainLora(NIGHT);
+  await flush();
+  assert.equal(spawned.length, 2, 'A starts its own LoRA');
+  const aRun = loraRuns().find((r) => r.baseId === undefined)!;
+  assert.ok(aRun, 'the run of A carries no baseId, as before');
+  assert.equal(flag(command(spawned[1]).args, '--model'), loraBaseDir());
+  finish(spawned[1], aRun.iters, aRun.iters);
+  await a;
+});
+
 test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer profile and HF_HUB_OFFLINE', async () => {
   delete process.env.PALIMPSEST_SANDBOX;
   baseReady();

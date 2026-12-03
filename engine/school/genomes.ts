@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 
 import { BASES, baseSpec, type BaseId } from '../../shared/bases.js';
 import { LORA } from '../../shared/school-rules.js';
-import type { GenomeV2, LineageEdge } from '../../shared/types.js';
+import type { FamilyTree, GenomeV2, LineageEdge } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { record } from '../ledger.js';
 import { canonical } from '../market/replay.js';
@@ -152,11 +152,6 @@ export function settleLora(id: string, o: { trained: boolean; sha256: string | n
   const g = getGenome(id);
   if (!g?.adapter || !g.recipe) return g;
   return updateGenome(id, 'genome.trained', { status: o.trained ? 'trained' : 'failed', adapter: { ...g.adapter, sha256: o.sha256 }, recipe: { ...g.recipe, dataHash: o.dataHash } });
-}
-
-export interface FamilyTree {
-  bases: Array<{ id: BaseId; label: string; repo: string; revision: string | null; licence: string; onDisk: boolean }>;
-  genomes: Array<{ id: string; name: string; generation: number; base: BaseId; status: GenomeV2['status']; parents: Array<{ id: string; how: LineageEdge['how'] }>; recipe: GenomeV2['recipe']; loraId: string | null; screen: GenomeV2['screen'] }>;
 }
 
 /** The family tree as the agent page shows it: each base, then each genome with its parents and recipe. */

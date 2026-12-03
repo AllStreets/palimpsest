@@ -1114,8 +1114,26 @@ export interface LineageEdge {
   at: string;
 }
 
+/** The Institute's family tree as the agent page shows it (Stage 3): each base, then each genome with its parents and recipe. */
+export interface FamilyTree {
+  bases: Array<{ id: GenomeV2['base']['id']; label: string; repo: string; revision: string | null; licence: string; onDisk: boolean }>;
+  genomes: Array<{
+    id: string;
+    name: string;
+    generation: number;
+    base: GenomeV2['base']['id'];
+    status: GenomeV2['status'];
+    parents: Array<{ id: string; how: LineageEdge['how'] }>;
+    recipe: GenomeV2['recipe'];
+    loraId: string | null;
+    screen: GenomeV2['screen'];
+  }>;
+}
+
 export interface AgentDetail {
   agent: Agent;
+  /** The Institute's family tree (Stage 3), with this agent's own genome marked by `agent.lineage.genomeId` when it has one. */
+  family?: FamilyTree;
   firm: Firm | null;
   tower: TowerSpec | null;
   runs: RunView[];

@@ -18,8 +18,9 @@ import type { IncomingMessage } from 'node:http';
 
 import { FEATURES } from '../../shared/net-features.js';
 import { LORA, voyageQueued, WORK_KINDS } from '../../shared/school-rules.js';
-import type { ArenaInfo, Graduate, NetName, NetVersion, SchoolSettings, Settings, TrainState, VoyageView, WorkKind } from '../../shared/types.js';
+import type { ArenaInfo, FamilyTree, Graduate, NetName, NetVersion, SchoolSettings, Settings, TrainState, VoyageView, WorkKind } from '../../shared/types.js';
 import { AUDIT_MODEL_SHAPE } from '../../shared/market-rules.js';
+import { baseSpec, type BaseId } from '../../shared/bases.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { HttpError, readJsonBody } from '../http.js';
@@ -34,7 +35,9 @@ import { campusView } from './campus.js';
 import { agreement, agreements } from './decisions.js';
 import { gateNow, startTrainNow, stopTrainNow } from './gate.js';
 import { verifiedCounts } from './history.js';
-import { baseReady, downloadBase, graduates, readUsable, type LoraSkip } from './lora.js';
+import { baseReady, downloadBase, graduates, readUsable, type DownloadResult, type LoraSkip } from './lora.js';
+import { baseDownloading, baseOnDisk, basesView, downloadBaseOf } from './bases.js';
+import { familyTree } from './genomes.js';
 import { netCard, netCards, versions } from './nets.js';
 import { registerAbort } from './tick.js';
 import { liveTrains } from './trainer.js';
@@ -101,6 +104,30 @@ let lastDownload: { running: boolean; status: 'ready' | 'failed' | null; reason:
 export function resetSchoolApi(): void {
   trainerCache = null;
   lastDownload = null;
+  lastBaseDownloads.clear();
+}
+
+/** How his click downloads another base: bases.ts's download, or a stand-in a test installs so nothing comes down. */
+let otherBaseDownloader: (id: BaseId) => Promise<DownloadResult> = (id) => downloadBaseOf(id);
+
+/** Replaces how another base is downloaded (tests), or `null` for bases.ts's real download. */
+export function setOtherBaseDownloader(fn: ((id: BaseId) => Promise<DownloadResult>) | null): void {
+  otherBaseDownloader = fn ?? ((id) => downloadBaseOf(id));
+}
+
+/** How each base's last click ended, since the engine started. */
+const lastBaseDownloads = new Map<BaseId, { status: 'ready' | 'failed'; reason: string | null }>();
+
+/** His click on another base: it downloads in the background, one base at a time (bases.ts); the school view says how it went. */
+function startBaseDownload(id: BaseId): { status: 'ready' | 'downloading' } {
+  if (baseOnDisk(id)) return { status: 'ready' };
+  if (baseDownloading(id)) return { status: 'downloading' };
+  lastBaseDownloads.delete(id);
+  void otherBaseDownloader(id).then(
+    (r) => void lastBaseDownloads.set(id, { status: r.status, reason: r.reason }),
+    (err: unknown) => void lastBaseDownloads.set(id, { status: 'failed', reason: `The base did not download: ${err instanceof Error ? err.message : String(err)}` }),
+  );
+  return { status: 'downloading' };
 }
 
 /** The trainer's status without its Python's path. */
@@ -230,6 +257,10 @@ export interface SchoolView {
     /** His last click on "Download the base model": running, or how it ended (null before any click since the engine started). */
     download: { running: boolean; status: 'ready' | 'failed' | null; reason: string | null } | null;
   };
+  /** The school's bases (Stage 3): each pinned repo, revision and licence, on disk or downloading, and his last click on each. */
+  bases: Array<ReturnType<typeof basesView>[number] & { last: { status: 'ready' | 'failed'; reason: string | null } | null }>;
+  /** The family tree: each base and every genome bred on it, with its parents and recipe. */
+  family: FamilyTree;
 }
 
 export async function schoolView(now: number = Date.now()): Promise<SchoolView> {
@@ -265,6 +296,8 @@ export async function schoolView(now: number = Date.now()): Promise<SchoolView> 
       counts, baseReady: baseReady(),
       download: lastDownload ? { ...lastDownload } : null,
     },
+    bases: basesView().map((b) => ({ ...b, last: lastBaseDownloads.get(b.id) ?? null })),
+    family: familyTree(baseReady()),
   };
 }
 
@@ -487,6 +520,13 @@ export async function handleSchoolApi(req: IncomingMessage, pathname: string, me
   }
   if (pathname === '/api/school/download-base' && method === 'POST') {
     const r = startDownload();
+    return out(r.status === 'ready' ? 200 : 202, r);
+  }
+  if ((m = pathname.match(/^\/api\/school\/bases\/([^/]+)\/download$/)) && method === 'POST') {
+    const spec = baseSpec(m[1]);
+    // A comes down by its own click above; B, C and D here, each his click alone (Stage 3)
+    if (!spec || spec.id === 'a') throw new HttpError(404, { error: 'unknown base' });
+    const r = startBaseDownload(spec.id);
     return out(r.status === 'ready' ? 200 : 202, r);
   }
   if ((m = pathname.match(/^\/api\/school\/arenas\/([^/]+)\/([^/]+)$/)) && method === 'POST') {
