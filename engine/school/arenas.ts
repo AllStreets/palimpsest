@@ -1112,6 +1112,56 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
   }
 }
 
+// ---------------------------------------------------------------- repair (tools/repair-arena-tasks.ts)
+
+/** A kept planted bug graded again: its failing tests and what its task shows, or why that could not be read. */
+export type Regraded = { ok: true; ms: number; failing: string[]; output: string } | { ok: false; ms: number; why: string };
+
+/**
+ * One kept planted bug of a ready arena graded again exactly as a build grades
+ * it now (whole-suite output, `failingTests`, `failureExcerpt`): a fresh clone
+ * of the arena base, the bug planted, the repo's test command under the tool
+ * profile with no network, cut at `mutantCapMs(headMs)`. For arenas built
+ * before the grade read the whole suite (Dec 3), whose tasks name no failing
+ * test. Not ok when the suite did not fail (it passed, hung, was refused or stopped).
+ */
+export async function regradePlanted(id: string, repo: Repo, mutant: Mutant, headMs: number | null | undefined, signal: AbortSignal, log: (l: RunLogLine) => void): Promise<Regraded> {
+  const g = await grade(id, repo, plantIn(mutant), mutantCapMs(headMs), signal, log);
+  if (g.aborted) return { ok: false, ms: g.ms, why: 'stopped' };
+  if (g.skipped) return { ok: false, ms: g.ms, why: g.output };
+  if (!g.failed) return { ok: false, ms: g.ms, why: g.passed ? 'the suite passed with the bug planted' : g.output || 'the suite did not run' };
+  return { ok: true, ms: g.ms, failing: failingTests(g.raw ?? g.output), output: g.output };
+}
+
+/** Removes the grading root `regradePlanted` left. */
+export async function clearGradeRoot(id: string): Promise<void> {
+  await clearRoot(gradeRunId(id));
+}
+
+/** The build state's headMs of an arena (each grade's cap), or null. */
+export function headMsOf(id: string): number | null {
+  return readState(id)?.headMs ?? null;
+}
+
+/**
+ * Puts `fill` (candidate key to failing tests and output) on the kept
+ * candidates of a planted arena's build state and writes its tasks again from
+ * them, to `arena_tasks` and Beagle's store, as the build wrote them; returns
+ * the counts and Beagle's new sealed hash. The arena's row is the caller's.
+ */
+export async function rewritePlantedTasks(id: string, repo: Repo, fill: ReadonlyMap<string, { failing: string[]; output: string }>): Promise<{ counts: ArenaInfo['tasks']; sealedHash: string }> {
+  const state = readState(id);
+  if (!state || kindOf(state) !== 'planted' || !state.candidates) throw new Error(`${id} has no planted build state`);
+  for (const c of state.candidates) {
+    const f = fill.get(c.key);
+    if (c.state !== 'kept' || !f) continue;
+    c.failing = f.failing;
+    c.output = f.output;
+  }
+  writeState(state);
+  return writeTasks(id, repo, state.candidates.filter((c) => c.state === 'kept'), []);
+}
+
 /**
  * At engine start: a build the last engine was running when it stopped can
  * never report again. Its `building` row becomes `paused` with
