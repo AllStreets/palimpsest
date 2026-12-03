@@ -140,6 +140,28 @@ def train_dtype(model):
     return "float16"
 
 
+def serve(argv, server=None, cast=train_dtype):
+    """mlx_lm.server, the model it loads (the base and its adapter) cast as `train_dtype` casts a train's.
+
+    A graduate's adapter is trained on the base in bfloat16 (Dec 3); served over the float16 base,
+    its activations could overflow as the train's did. mlx_lm 0.32.2's server has no dtype flag, so
+    its `load` is wrapped. `argv` is mlx_lm.server's own command line, from "mlx_lm.server" on.
+    The engine runs this as `python -I -B -c <import school; school.serve(sys.argv[1:])> mlx_lm.server ...`.
+    """
+    if server is None:
+        import mlx_lm.server as server
+    real_load = server.load
+
+    def load(*a, **kw):
+        loaded = real_load(*a, **kw)
+        cast(loaded[0])
+        return loaded
+
+    server.load = load
+    sys.argv = list(argv)
+    return server.main()
+
+
 def loss_value(x):
     """A loss as a JSON value: the float, or "nan", "inf" or "-inf" (JSON has no NaN; the engine reads these)."""
     v = float(x)

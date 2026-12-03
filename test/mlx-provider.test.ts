@@ -15,6 +15,7 @@ import { beginHeavy, ensureServer, GraduatesDown, heavyRunning, MLX_GB, MLX_IDLE
 import type { RunLogLine, WorkInput } from '../engine/market/provider.js';
 import { providerFor } from '../engine/market/providers.js';
 import { loraBaseDir } from '../engine/school/lora.js';
+import { TRAINER_DIR } from '../engine/school/trainer-env.js';
 import { schoolOff, startSchool } from '../engine/school/tick.js';
 import { setGate, startTrain } from '../engine/school/trainer.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
@@ -334,7 +335,10 @@ test('the server starts once under the profile with loopback bind only and stops
   assert.deepEqual([f.cmd, ...f.args.slice(0, 2)], ['/usr/bin/sandbox-exec', '-f', profile]);
   const argv = f.args.slice(2);
   assert.equal(argv[0], process.env.PALIMPSEST_PYTHON);
-  assert.deepEqual(argv.slice(1, 5), ['-I', '-B', '-m', 'mlx_lm.server']);
+  // mlx_lm.server through school.serve, which casts the float16 base to bfloat16 as a train does (Dec 3)
+  assert.deepEqual(argv.slice(1, 4), ['-I', '-B', '-c']);
+  assert.equal(argv[4], `import sys; sys.path.insert(0, ${JSON.stringify(TRAINER_DIR)}); import school; sys.exit(school.serve(sys.argv[1:]))`);
+  assert.equal(argv[5], 'mlx_lm.server');
   assert.equal(flag(argv, '--model'), loraBaseDir());
   assert.equal(flag(argv, '--adapter-path'), adapterDir(LORA_1));
   assert.equal(flag(argv, '--host'), '127.0.0.1');

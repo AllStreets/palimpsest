@@ -40,13 +40,21 @@ import { openDb } from '../db.js';
 import { getRunner, getSpawner, signalGroup, type Spawned } from '../exec.js';
 import { paths } from '../home.js';
 import { getSettings } from '../settings.js';
-import { trainerEnv, trainerPython } from '../school/trainer-env.js';
+import { TRAINER_DIR, trainerEnv, trainerPython } from '../school/trainer-env.js';
 import { planPrompt, reviewPrompt, systemPrompt } from './claude.js';
 import { parseAnswer, planAnswer, PLAN_JSON, reviewAnswer, REVIEW_JSON } from './ollama.js';
 import type { AuditInput, AuditResult, CompleteInput, CompleteResult, JudgeInput, PlanInput, Provider, ReviewInput, Usage } from './provider.js';
 import { withSpent } from './provider.js';
 import { wrap } from './sandbox.js';
 import { auditLoopTools, runLoop, runToolLoop, type ChatChunk, type ChatMessage, type ChatTransport, type ToolCall, type ToolSpec } from './toolloop.js';
+
+/**
+ * The Python a server runs: mlx_lm.server through `school.serve` (trainer/school.py), which casts
+ * the model it loads to bfloat16 where the base holds float16, as `train_dtype` casts a train's
+ * (Dec 3); mlx_lm 0.32.2's server has no dtype flag. Its argv from "mlx_lm.server" on is the
+ * server's own; the command line still names mlx_lm.server and --model, which `isOurServer` reads.
+ */
+export const SERVE_CODE = `import sys; sys.path.insert(0, ${JSON.stringify(TRAINER_DIR)}); import school; sys.exit(school.serve(sys.argv[1:]))`;
 
 /** A server with no call for this long is stopped (ruling 26). */
 export const MLX_IDLE_MS = 10 * 60_000;
@@ -374,8 +382,9 @@ async function start(model: ModelRef, adapter: { id: string; path: string | null
   mkdirSync(tmp, { recursive: true });
   const tail: string[] = [];
   const argv = wrap(
-    // -I: no cwd or user site on the path, no PYTHON* variables; -B: no bytecode written into a venv it borrows
-    [python, '-I', '-B', '-m', 'mlx_lm.server', '--model', base, ...(adapter.path === null ? [] : ['--adapter-path', adapter.path]), '--host', LOOPBACK, '--port', String(port)],
+    // -I: no cwd or user site on the path, no PYTHON* variables; -B: no bytecode written into a venv it borrows.
+    // mlx_lm.server through school.serve: the float16 base served in bfloat16, as it is trained (Dec 3)
+    [python, '-I', '-B', '-c', SERVE_CODE, 'mlx_lm.server', '--model', base, ...(adapter.path === null ? [] : ['--adapter-path', adapter.path]), '--host', LOOPBACK, '--port', String(port)],
     'trainer',
     { school, tmp, bindPort: port, name: 'trainer-serve.sb' },
     (line) => tail.push(`[palimpsest] ${line}`),

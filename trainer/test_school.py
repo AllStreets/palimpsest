@@ -615,3 +615,51 @@ class DownloadBase(unittest.TestCase):
             if offline is not None:
                 os.environ["HF_HUB_OFFLINE"] = offline
         self.assertEqual(os.listdir(dest), [".part"], "the partial files stay in .part for the next click")
+
+
+class Serve(unittest.TestCase):
+    """The graduates' and the race's server: mlx_lm.server, its model cast as train_dtype casts a
+    train's (Dec 3). A faked server and cast: no mlx, no Metal."""
+
+    def school(self):
+        sys.path.insert(0, HERE)
+        try:
+            import school
+        finally:
+            sys.path.remove(HERE)
+        return school
+
+    def test_serve_casts_what_the_server_loads_and_runs_its_main_with_the_argv(self):
+        import types
+
+        school = self.school()
+        seen = {}
+        model = object()
+
+        def load(path, adapter_path=None):
+            seen["load"] = (path, adapter_path)
+            return (model, "tokenizer", {"config": True})
+
+        def main():
+            seen["argv"] = list(sys.argv)
+            seen["loaded"] = server.load("/base", adapter_path="/adapter")
+            return 0
+
+        server = types.SimpleNamespace(load=load, main=main)
+        cast = []
+        argv = ["mlx_lm.server", "--model", "/base", "--port", "5"]
+        saved = list(sys.argv)
+        try:
+            self.assertEqual(school.serve(argv, server=server, cast=cast.append), 0)
+        finally:
+            sys.argv = saved
+        self.assertEqual(seen["argv"], argv, "mlx_lm.server parses the engine's flags as its own")
+        self.assertEqual(seen["load"], ("/base", "/adapter"))
+        self.assertEqual(cast, [model], "the model it loads (with its adapter) is cast once")
+        self.assertEqual(seen["loaded"], (model, "tokenizer", {"config": True}), "what load answers is passed on whole")
+
+    def test_the_default_cast_is_train_dtype(self):
+        import inspect
+
+        school = self.school()
+        self.assertIs(inspect.signature(school.serve).parameters["cast"].default, school.train_dtype)
