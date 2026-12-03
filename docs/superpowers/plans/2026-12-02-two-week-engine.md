@@ -36,7 +36,7 @@ A new figure joins these: the share of merged work done by local models.
 - Give Kiln a Claude hire, so a second firm can compete on every tier.
 - Decide whether to revive one bankrupt firm (Quickset or Ashlar & Vane) through a city grant, with a record guard.
 - Every change is a tool with a dry run and a database backup.
-- **Done when:** at least 3 Claude workers win awards in a day, and no single agent wins more than 60% of awards.
+- **Done when:** each eligible Claude worker wins at least one contested award a day, counted by distinct jobs and leaving out re-awards after the engine's own failures. (Dec 3: met. Once all three could bid on every tier, Sabine won 55% of awards, and Tamsin and Anselm 4 each. Her edge is an earned calibration record, not a rule.)
 
 ### 2. Local models doing real work (Dec 4 to 10)
 - Grow the LoRA set (20 of 100) from verified merges, now that the market produces them.
