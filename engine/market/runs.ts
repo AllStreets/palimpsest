@@ -44,7 +44,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSyn
 import { join } from 'node:path';
 
 import { localDay } from '../../shared/day.js';
-import { AWAITING_REVIEWER, checksEcosystems, isGraduateWorker, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS } from '../../shared/market-rules.js';
+import { AWAITING_REVIEWER, checksEcosystems, isGraduateWorker, runEcosystems, LIVE_JOB_STATUSES, MAX_ATTEMPTS, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS } from '../../shared/market-rules.js';
 import type {
   Agent,
   Bid,
@@ -102,7 +102,9 @@ import type { Provider, RunLogLine, Usage, WorkInput } from './provider.js';
 import { providerFor } from './providers.js';
 import { quoteAsData } from './quote.js';
 import { reapEndedRunDirs, reapRun, runQuiet } from './reaper.js';
+import { provisionPackageManagers } from './package-managers.js';
 import { sandboxOff } from './sandbox.js';
+import { missingManager, repoManagers, toolchainFaultReason, type PackageManager } from './toolchain-fault.js';
 import { sandboxCheckBin } from './sandbox-check.js';
 import { layScar, ship as defaultShip, type ShipContext } from './ship.js';
 import { commitAll, diffOf, removeRunDir, removeTree, createRunDir, sweepRunDirs } from './worktree.js';
@@ -222,6 +224,12 @@ export interface SchedulerDeps {
   /** Why no agent run may start, or null (default: the sandbox membership helper must build). */
   preflight?: () => Promise<string | null>;
   /**
+   * Dec 3: puts the pnpm and yarn versions the run's clone needs where every
+   * sandboxed command finds them (default provisionPackageManagers, the
+   * host's corepack outside the sandbox). A throw ends the run as the engine's.
+   */
+  provision?: (dir: string, log: (line: RunLogLine) => void) => Promise<unknown>;
+  /**
    * Fetches the repo's latest commits into its local mirror (default syncMirror), before a bidding round and before a
    * run clones the mirror, so neither works on old code. Tests pass a stand-in: no test ever reaches the network.
    */
@@ -277,6 +285,7 @@ function defaults(): Config {
     reap: reapRun,
     sweep: () => sweepEndedRuns(),
     preflight: defaultPreflight,
+    provision: (dir, log) => provisionPackageManagers(dir, { log }),
     sync: syncMirror,
     bidSyncMs: BID_SYNC_MS,
     watchMs: WATCH_MS,
@@ -358,6 +367,8 @@ interface LiveRun {
   deadlineHit: boolean;
   /** Its agent already went home (it parked for a reviewer before this review was taken up): no second trip at the end. */
   agentHome?: boolean;
+  /** Command output, while the agent worked, that showed a package manager could not start (toolchain-fault.ts), capped. */
+  toolchainLines?: RunLogLine[];
 }
 
 /** An error in the city's own work (git, disk, the reaper), never blamed on the agent. */
@@ -415,6 +426,19 @@ export async function killJob(jobId: string, reason = 'The issue was closed.'): 
   for (const st of live.values()) if (st.run.jobId === jobId) kill(st.run.id, reason);
 }
 
+const ALL_MANAGERS: PackageManager[] = ['npm', 'pnpm', 'yarn'];
+
+/** The repo's own package manager that a command showed could not start while the agent worked, or null. */
+function missingToolchain(st: LiveRun, dir: string): PackageManager | null {
+  if (!st.toolchainLines?.length) return null;
+  const managers = repoManagers(dir);
+  for (const line of st.toolchainLines) {
+    const m = missingManager(line, managers);
+    if (m) return m;
+  }
+  return null;
+}
+
 function engineLog(st: LiveRun, text: string): void {
   logTo(st)({ at: new Date().toISOString(), kind: 'engine', text });
 }
@@ -422,6 +446,10 @@ function engineLog(st: LiveRun, text: string): void {
 /** Every line goes to `<runRoot>/log.jsonl`; at most LOG_PER_SECOND a second also go out as `run.log`. */
 function logTo(st: LiveRun): (line: RunLogLine) => void {
   return (line) => {
+    if (st.toolStage === 'working' && missingManager(line, ALL_MANAGERS)) {
+      const kept = (st.toolchainLines ??= []);
+      if (kept.length < 20) kept.push(line);
+    }
     try {
       appendFileSync(join(st.runRoot, 'log.jsonl'), JSON.stringify(line) + '\n');
     } catch {
@@ -858,7 +886,8 @@ function resizeWall(st: LiveRun): void {
 async function lifecycle(st: LiveRun): Promise<Run> {
   const log = logTo(st);
   let phase: 'before' | 'work' | 'after' = 'before';
-  let ecosystems = checksEcosystems(st.repo.checks);
+  // The repo's registries, and a dependency job's own (a Python repo's npm site, Dec 3).
+  let ecosystems = runEcosystems(st.repo.checks, st.job);
   try {
     boundary(st, 'preparing');
     // The clone comes from the local mirror, so the mirror first gets the repo's latest commits: a run on old code
@@ -876,13 +905,21 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     // Checks never read (or naming no command) are read now from the run's own clone, before the baseline and the install need them.
     if (!checksKnown(st.repo.checks)) {
       st.repo = learnChecks(st.repo.fullName, detectChecks(dir)) ?? st.repo;
-      ecosystems = checksEcosystems(st.repo.checks);
+      ecosystems = runEcosystems(st.repo.checks, st.job);
       if (checksKnown(st.repo.checks)) engineLog(st, '[palimpsest] the repo\'s checks were not known; they were read from its files');
     }
     // Never a run blind: with nothing to install or check, the job goes back on the board and the repo halts with the reason.
     if (!checksKnown(st.repo.checks)) {
       haltRepo(st.repo.fullName, CHECKS_UNKNOWN, iso(), { exceptRun: st.run.id });
       return end(st, 'crashed', `${CHECKS_UNKNOWN}.`, { job: 'reopen' });
+    }
+    // The clone's pnpm and yarn, from the host's corepack outside the sandbox: one the engine cannot provide is its
+    // own failure, never the agent's, and the job goes back on the board with no attempt spent.
+    try {
+      await guarded(st, config.provision(dir, log));
+    } catch (err) {
+      if (err instanceof Killed || st.lease.signal.aborted) throw err;
+      return end(st, 'crashed', `The engine could not provide the repo's package manager: ${errText(err)}`, { job: 'engine' });
     }
     st.egress = await guarded(st, startEgress(st.run.id, log));
     if (st.agent.model.startsWith('claude:')) {
@@ -923,7 +960,12 @@ async function lifecycle(st: LiveRun): Promise<Run> {
     // A stray the reaper cannot clear is counted as the city's failure: runQuiet does not say whether the survivor was the agent's.
     await city(st, () => config.quiet(st.runRoot));
     const head = await city(st, () => commitAll(dir, st.job.title, st.job.id));
-    if (!head) return end(st, 'failed', 'The run finished without changing anything.', { job: 'fail', exclude: true });
+    if (!head) {
+      // The agent could not even start the repo's own package manager: the engine failed to provide it (Dec 3).
+      const missing = missingToolchain(st, dir);
+      if (missing) return end(st, 'crashed', toolchainFaultReason(missing), { job: 'engine' });
+      return end(st, 'failed', 'The run finished without changing anything.', { job: 'fail', exclude: true });
+    }
     st.run = { ...st.run, headSha: head };
     saveRun(st.run);
     await city(st, () => config.quiet(st.runRoot));

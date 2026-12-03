@@ -441,7 +441,8 @@ export function repoMarketDefaults(): Pick<Repo, 'market' | 'label' | 'checks' |
 
 /** The registries a job may reach while it installs and works, by the repo's ecosystems (ruling 21). */
 export const REGISTRY_HOSTS: Record<'npm' | 'python' | 'rust' | 'go', string[]> = {
-  npm: ['registry.npmjs.org'],
+  // yarn 1 resolves and fetches from registry.yarnpkg.com (its default, and every yarn.lock's URLs): npm's registry by its other name.
+  npm: ['registry.npmjs.org', 'registry.yarnpkg.com'],
   python: ['pypi.org', 'files.pythonhosted.org'],
   rust: ['index.crates.io', 'static.crates.io', 'crates.io'],
   go: ['proxy.golang.org', 'sum.golang.org'],
@@ -472,6 +473,21 @@ export function installEcosystems(command: string | null | undefined): Ecosystem
  */
 export function checksEcosystems(checks: Pick<RepoChecks, 'install' | 'ecosystems'> | null | undefined): Ecosystem[] {
   return [...new Set([...(checks?.ecosystems ?? []), ...installEcosystems(checks?.install)])];
+}
+
+/** Dependabot's ecosystems (a dependency job's `dependency.ecosystem`) as the registries' ecosystems; Actions updates need none. */
+const DEPENDABOT_ECOSYSTEMS: Record<string, Ecosystem> = { npm_and_yarn: 'npm', bun: 'npm', pip: 'python', uv: 'python', cargo: 'rust', gomod: 'go' };
+
+/**
+ * The ecosystems a run opens registries for: the repo's (checksEcosystems),
+ * then a dependency job's own. A Python repo with an npm site in /site
+ * (ONEXUS-Agents, Dec 3) opened only PyPI, so its runs on the site's
+ * Dependabot updates could never reach registry.npmjs.org to regenerate
+ * site/pnpm-lock.yaml.
+ */
+export function runEcosystems(checks: Pick<RepoChecks, 'install' | 'ecosystems'> | null | undefined, job: Pick<Job, 'dependency'> | null | undefined): Ecosystem[] {
+  const own = job?.dependency ? DEPENDABOT_ECOSYSTEMS[job.dependency.ecosystem] : undefined;
+  return [...new Set([...checksEcosystems(checks), ...(own ? [own] : [])])];
 }
 
 /** Why push mode cannot be on (ruling 23). */

@@ -20,6 +20,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
 import { onRealDataHome } from '../home.js';
+import { corepackHome, provisionedRoot, shimBin } from './package-managers.js';
 
 export interface ProfileInput {
   /** `<home>/runs/<runId>` (or a baseline or scratch root). */
@@ -712,20 +713,31 @@ export function nodeRoot(execPath: string = process.execPath, home: string = hom
  * one it was installed under is read and run like a toolchain. It is added
  * only when no toolchain or system path already holds it.
  */
-export function detectToolchains(home: string = homedir(), execPath: string = process.execPath): string[] {
+export function detectToolchains(home: string = homedir(), execPath: string = process.execPath, packageManagers: string | null = provisionedRoot()): string[] {
   const found = ['.nvm', '.cargo/bin', '.rustup', 'go/bin', '.pyenv', '.local/bin']
     .map((p) => join(home, p))
     .filter((p) => existsSync(p));
   const root = nodeRoot(execPath, home);
   const holds = (t: string): boolean => root !== null && (root === realish(t) || root.startsWith(realish(t) + '/'));
   if (root && !found.some(holds) && !SYSTEM_READ.some(holds)) found.push(root);
+  // The engine's provisioned pnpm and yarn (package-managers.ts): read and run, never written, by every run.
+  if (packageManagers) found.push(packageManagers);
   return found;
+}
+
+/** The provisioned package managers' folder among `toolchains` (the one holding the shims), or null. */
+function packageManagerRoot(toolchains: string[]): string | null {
+  return toolchains.find((t) => existsSync(join(t, 'pm-shim.cjs')) && existsSync(shimBin(t))) ?? null;
 }
 
 /** The bin directories to put on PATH for the detected toolchains. */
 function toolchainBins(toolchains: string[]): string[] {
   const bins: string[] = [];
+  // The package manager shims come first, ahead of the node toolchain's corepack shims of the same names.
+  const pm = packageManagerRoot(toolchains);
+  if (pm) bins.push(shimBin(pm));
   for (const t of toolchains) {
+    if (t === pm) continue;
     if (t.endsWith('/.nvm')) {
       const nodeDir = dirname(process.execPath);
       if (nodeDir.startsWith(t + '/')) {
@@ -868,6 +880,14 @@ export function childEnv(runRoot: string, extra: ChildEnvExtra = {}): Record<str
     GOCACHE: join(cache, 'go'),
     CI: '1',
   };
+  const pm = packageManagerRoot(toolchains);
+  if (pm) {
+    // Anything that still reaches corepack (`corepack pnpm@9 ...`) reads the provisioned cache, never downloads
+    // into the run's home, and never pins itself into a package.json.
+    env.COREPACK_HOME = corepackHome(pm);
+    env.COREPACK_ENABLE_DOWNLOAD_PROMPT = '0';
+    env.COREPACK_ENABLE_AUTO_PIN = '0';
+  }
   const rustup = toolchains.find((t) => t.endsWith('/.rustup'));
   if (rustup) env.RUSTUP_HOME = rustup;
   const pyenv = toolchains.find((t) => t.endsWith('/.pyenv'));

@@ -98,7 +98,7 @@ test('install runs with the install stage and the repo\'s ecosystems', async () 
 
   assert.equal(r.name, 'install');
   assert.equal(r.status, 'pass');
-  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org', 'index.crates.io', 'static.crates.io', 'crates.io'] }]);
+  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org', 'registry.yarnpkg.com', 'index.crates.io', 'static.crates.io', 'crates.io'] }]);
   assert.equal(spawned.length, 1);
   assert.equal(spawned[0].cmd, '/bin/sh');
   assert.deepEqual(spawned[0].args, ['-c', 'npm ci && cargo fetch']);
@@ -116,7 +116,7 @@ test('an install he set by hand opens the registries its own command names, thou
   const stages: Array<{ stage: string; hosts: string[] }> = [];
   const r = await installDeps(context(stages, []), repo(checks({ install: 'npm ci --prefix backend && npm ci --prefix frontend', ecosystems: [] })));
   assert.equal(r.status, 'pass');
-  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org'] }]);
+  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org', 'registry.yarnpkg.com'] }]);
 });
 
 test('the ecosystems an install command names, and the checks read with them', () => {
@@ -170,7 +170,7 @@ test('a registry-only lockfile opens only the registry', async () => {
   lock(ctx.dir, 'https://registry.npmjs.org/beagle/-/beagle-0.1.0.tgz');
   const r = await installDeps(ctx, repo(checks({ install: 'npm ci', ecosystems: ['npm'] })));
   assert.equal(r.status, 'pass');
-  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org'] }]);
+  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org', 'registry.yarnpkg.com'] }]);
 });
 
 test('a codeload tarball in the lockfile also opens codeload.github.com, and nothing else', async () => {
@@ -179,7 +179,7 @@ test('a codeload tarball in the lockfile also opens codeload.github.com, and not
   lock(ctx.dir, `https://codeload.github.com/AllStreets/beagle/tar.gz/${SHA}`);
   const r = await installDeps(ctx, repo(checks({ install: 'npm ci', ecosystems: ['npm'] })));
   assert.equal(r.status, 'pass');
-  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org', 'codeload.github.com'] }]);
+  assert.deepEqual(stages, [{ stage: 'install', hosts: ['registry.npmjs.org', 'registry.yarnpkg.com', 'codeload.github.com'] }]);
 });
 
 test('a git+ssh dependency fails the install with a reason naming it, before anything runs', async () => {

@@ -223,12 +223,12 @@ test('hostAllowed matches exact hosts and listed suffixes only', () => {
 });
 
 test('hostsFor follows ruling 21', () => {
-  assert.deepEqual(hostsFor('install', ['npm'], 'claude:sonnet'), ['registry.npmjs.org']);
+  assert.deepEqual(hostsFor('install', ['npm'], 'claude:sonnet'), ['registry.npmjs.org', 'registry.yarnpkg.com']);
   assert.deepEqual(hostsFor('install', ['python', 'rust', 'go'], null), [
     'pypi.org', 'files.pythonhosted.org', 'index.crates.io', 'static.crates.io', 'crates.io', 'proxy.golang.org', 'sum.golang.org',
   ]);
-  assert.deepEqual(hostsFor('working', ['npm'], 'claude:opus'), ['registry.npmjs.org', ...CLAUDE_HOSTS]);
-  assert.deepEqual(hostsFor('working', ['npm'], 'ollama:qwen3:1.7b'), ['registry.npmjs.org']);
+  assert.deepEqual(hostsFor('working', ['npm'], 'claude:opus'), ['registry.npmjs.org', 'registry.yarnpkg.com', ...CLAUDE_HOSTS]);
+  assert.deepEqual(hostsFor('working', ['npm'], 'ollama:qwen3:1.7b'), ['registry.npmjs.org', 'registry.yarnpkg.com']);
   assert.deepEqual(hostsFor('checks', ['npm'], 'claude:opus'), []);
   assert.deepEqual(CLAUDE_HOSTS, ['api.anthropic.com']);
   for (const stage of ['install', 'working'] as const) {

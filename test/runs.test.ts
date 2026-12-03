@@ -58,7 +58,7 @@ import { engineFault } from '../engine/market/treasury.js';
 import { patchSettings } from '../engine/settings.js';
 import { addRepoLesson, CHECKS_UNKNOWN, getRepo, updateRepoMarket } from '../engine/repos.js';
 import { AWAITING_REVIEWER, MAX_REVIEW_WAIT_MS, REVIEW_RETRY_MS, repoMarketDefaults } from '../shared/market-rules.js';
-import type { Agent, Bid, CheckResult, Firm, Inspection, Job, ModelRef, Repo, Run } from '../shared/types.js';
+import type { Agent, Bid, CheckResult, Firm, Inspection, Job, ModelRef, Repo, Run, RunLogLine } from '../shared/types.js';
 import type { InspectContext } from '../engine/guild/inspect.js';
 
 const MIN = 60_000;
@@ -724,6 +724,92 @@ test('a provider that says its crash was the engine\'s reopens the job without a
   assert.equal(job(j.id)?.attempts, 0);
   assert.equal(job(j.id)?.status, 'open');
   assert.deepEqual(job(j.id)?.excludedFirms, []);
+});
+
+/** Work that tries the repo's package manager, prints what the command printed, and changes nothing. */
+function noChangeWork(printed: RunLogLine[]) {
+  return async (i: WorkInput) => {
+    i.log({ at: new Date(NOW).toISOString(), kind: 'tool', text: '$ cd site && pnpm install --lockfile-only', data: { stage: 'working', timeoutMs: 120000 } });
+    for (const line of printed) i.log(line);
+    i.log({ at: new Date(NOW).toISOString(), kind: 'assistant', text: "I didn't update astro: pnpm doesn't run here." });
+    return { summary: "I didn't update astro.", usage: { weightedTokens: 2400, seconds: 30, usd: 0, credits: 4 }, ended: 'finished' as const, reason: null };
+  };
+}
+
+const COREPACK_EPERM: RunLogLine = {
+  at: new Date(NOW).toISOString(),
+  kind: 'tool',
+  text: '    at async loadSpec (/Users/x/.nvm/versions/node/v22.23.0/lib/node_modules/corepack/dist/lib/corepack.cjs:22689:17)',
+  data: { stream: 'stdout' },
+};
+
+test("a run that changed nothing because the engine could not provide the repo's pnpm is the engine's: no attempt, no exclusion, an engine fault (refunded by the treasury), the job open", async () => {
+  useScript({ work: noChangeWork([COREPACK_EPERM]) });
+  const { job: j } = awarded(makeRepo(FULL, {}, { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n", 'package.json': '{}\n' }).fullName, addAgent('c1', 'alpha', 'claude:sonnet'));
+  const s = createScheduler(deps({ provision: async () => {} }).deps);
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(j.id);
+  assert.equal(r.outcome, 'crashed');
+  assert.equal(r.engineFault, true);
+  assert.equal(r.scar, false);
+  assert.match(r.endedReason ?? '', /could not provide pnpm, the repo's own package manager/);
+  assert.ok(engineFault(r));
+  const after = job(j.id) as Job;
+  assert.equal(after.status, 'open');
+  assert.equal(after.attempts, 0);
+  assert.deepEqual(after.excludedFirms, []);
+  assert.equal(after.engineFailures, 1, 'counted toward holding a job the engine keeps failing');
+});
+
+test('a run that changed nothing is still the firm\'s when no command showed a missing package manager, or the repo does not use the one that was missing', async () => {
+  const notFound: RunLogLine = { at: new Date(NOW).toISOString(), kind: 'tool', text: '/bin/sh: yarn: command not found', data: { stream: 'stderr' } };
+  const said: RunLogLine = { at: new Date(NOW).toISOString(), kind: 'assistant', text: 'corepack failed: node_modules/corepack/dist/lib/corepack.cjs, pnpm: command not found' };
+  for (const [i, printed] of [[said], [notFound]].entries()) {
+    useScript({ work: noChangeWork(printed) });
+    const full = `acme/nochange-${i}`;
+    const { job: j } = awarded(makeRepo(full, {}, { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }).fullName, addAgent(`c${i}`, `firm${i}`, 'claude:sonnet'));
+    const s = createScheduler(deps({ provision: async () => {} }).deps);
+    await s.tick();
+    await s.idle();
+    const [r] = runsOf(j.id);
+    assert.equal(r.outcome, 'failed', full);
+    assert.equal(r.endedReason, 'The run finished without changing anything.');
+    assert.notEqual(r.engineFault, true);
+    assert.equal(job(j.id)?.attempts, 1);
+    assert.deepEqual(job(j.id)?.excludedFirms, [`firm${i}`]);
+  }
+});
+
+test("the run's clone gets its package managers provisioned before the install, and one the engine cannot provide ends the run as the engine's", async () => {
+  useScript({});
+  const seen: string[] = [];
+  const { job: j } = awarded(makeRepo(FULL, {}, { 'pnpm-lock.yaml': "lockfileVersion: '9.0'\n" }).fullName, addAgent('c1', 'alpha', 'claude:sonnet'));
+  let installed = false;
+  const s = createScheduler(
+    deps({
+      provision: async (dir) => {
+        seen.push(dir);
+        assert.equal(installed, false, 'before the install');
+        throw new Error('the engine could not provide pnpm@9.15.9: corepack install exited 1');
+      },
+      installDeps: async () => {
+        installed = true;
+        return skipped;
+      },
+    }).deps,
+  );
+  await s.tick();
+  await s.idle();
+  const [r] = runsOf(j.id);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0], r.dir);
+  assert.equal(r.outcome, 'crashed');
+  assert.equal(r.engineFault, true);
+  assert.match(r.endedReason ?? '', /could not provide pnpm@9\.15\.9/);
+  assert.equal(installed, false);
+  assert.equal(job(j.id)?.status, 'open');
+  assert.equal(job(j.id)?.attempts, 0);
 });
 
 /** Puts an open job back up and awards it to `a`, as a round would. */
