@@ -52,6 +52,7 @@ A new figure joins these: the share of merged work done by local models.
   - the award rate;
   - the reasons runs fail.
 - It reads the same data as `npm run scorecard`, so the numbers match.
+- **Status (Dec 3):** done. Treasury shows the two-week test from GET /api/scorecard, the same reader as the CLI (commit 05ce29f).
 
 ### 4. The away week (Dec 10 to 14)
 - Connor is mostly away, with push mode on the non-deploying repos and a fresh job board stocked by the city.
