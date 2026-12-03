@@ -687,7 +687,7 @@ function sentence(row: LedgerRow, names: Names): string {
     case 'merge.detected':
       return `Merged${d.pr ? ` as pull request #${Number(d.pr)}` : ''}.`;
     case 'merge.reverted':
-      return 'The merge was reverted.';
+      return d.kind === 'declined' ? 'The merge was reverted: you declined it.' : 'The merge was reverted.';
     case 'deploy.ok':
       return 'The production deploy on Vercel went through.';
     case 'deploy.failed':

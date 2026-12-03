@@ -994,6 +994,12 @@ test("every kind's sentence stays word for word beside its figures", () => {
   assert.equal(text('halt:acme/gears'), 'A city merge was reverted: Tidy the gear table. The market there stays off until you resume it.');
   const revert = allItems(b).find((i) => i.kind === 'revert')!;
   assert.equal(revert.text, 'A merge of "Fix the header" on acme/widgets was reverted (c0ffee1). The market there is halted until you resume it.');
+  // a revert he marked declined: nothing broke and nothing halted
+  const declined = record('merge.reverted', { repo: FULL, jobId: merged.id, mergeSha: 'decade1234567890abcdef', kind: 'declined' });
+  assert.equal(
+    allItems(briefData(Date.now())).find((i) => i.id === `revert:${declined}`)!.text,
+    'You declined "Fix the header" on acme/widgets and reverted it (decade1). The firm pays back what it was paid; the market there keeps going.',
+  );
   assert.equal(allItems(b).find((i) => i.kind === 'note')!.text, 'The tests took eleven minutes.');
   assert.equal(text('audit-due:acme/new'), 'Its README has not been checked against its code. An audit reads the clone in a sandbox and proposes jobs for what is missing; nothing runs until you accept one.');
   assert.equal(title('usage'), 'The five-hour window is at 45%');

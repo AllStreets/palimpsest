@@ -28,7 +28,8 @@
  *   and the `decisions` table), with the guess's inputs copied on for the
  *   master's rows; never the city's own acts (`autonomy.acted` by jobId),
  *   whose undoing by him is an `undo` that suspends the pair (autonomy.ts,
- *   through hooks.ts).
+ *   through hooks.ts). A revert also declines the job's proposal key
+ *   (`resolveProposalRevert`), so the nets learn not to propose its kind.
  *   `installDecisions()` hears them on the bus (main.ts installs it).
  * - `agreement(kind, repo?)` and `agreements()`: the window autonomy reads.
  *
@@ -554,10 +555,7 @@ export function resolve(job: Job, by: Decision['by'], at: number = Date.now(), o
   const agreed = forced ? false : before ? pred.p !== null && pred.p >= 0.5 === approved : null;
   const predictionId = before ? pred.id : null;
   const decision: Decision = { key, kind, repo: job.repo, jobId: job.id, approved, by, predictionId, agreed, at: new Date(at).toISOString() };
-  const inputs = predictionId !== null ? inputsOf(predictionId) : null;
-  record('decision.resolved', { ...decision, ...(inputs ? { inputs } : {}) });
-  openDb().prepare('INSERT INTO decisions (key, at, kind, repo, json) VALUES (?, ?, ?, ?, ?)').run(key, decision.at, kind, job.repo, JSON.stringify(decision));
-  emit('decision.resolved', { decision });
+  write(decision);
   if (pair) {
     try {
       (o.suspend ?? hookSuspend)(pair.kind, pair.repo, UNDO_REASON, at);
@@ -565,6 +563,45 @@ export function resolve(job: Job, by: Decision['by'], at: number = Date.now(), o
       console.error(`palimpsest: the ${pair.kind} pair on ${pair.repo} could not be suspended: ${errText(err)}`);
     }
   }
+  return decision;
+}
+
+/** Writes one decision: the ledger row (with the guess's inputs copied on), the table row, and the bus. */
+function write(decision: Decision): void {
+  const inputs = decision.predictionId !== null ? inputsOf(decision.predictionId) : null;
+  record('decision.resolved', { ...decision, ...(inputs ? { inputs } : {}) });
+  openDb().prepare('INSERT INTO decisions (key, at, kind, repo, json) VALUES (?, ?, ?, ?, ?)').run(decision.key, decision.at, decision.kind, decision.repo, JSON.stringify(decision));
+  emit('decision.resolved', { decision });
+}
+
+/**
+ * His revert of a job's merge (broken or declined, Dec 3) also declines the
+ * proposal it came from, so the nets learn not to propose that kind of
+ * work: on a job proposed by the city (`propose:readme-gap`,
+ * `propose:harness`), a `by: 'revert'` decline on its proposal key that
+ * supersedes his accept, judged against the guess the accept was judged
+ * against; on a proposal the city accepted itself under a grant, a decline
+ * agreed false (as `resolve` treats a revert of the city's own merge). A
+ * key already declined, or a job never proposed, records nothing. Returns
+ * the decision, or null.
+ */
+export function resolveProposalRevert(job: Job, at: number = Date.now()): Decision | null {
+  const kind = workKind(job, null);
+  if (!kind.startsWith('propose:')) return null;
+  const key = itemKey(kind, job.id);
+  const latest = resolutions(key).at(-1);
+  if (latest && !latest.approved) return null;
+  let pred: Prediction | null;
+  let forced = false;
+  if (latest) pred = latest.predictionId !== null ? predictionById(latest.predictionId) : null;
+  else if (actedRows(job.id).some((r) => r.kind === kind && r.ok === true)) {
+    pred = registered(key);
+    forced = true;
+  } else return null;
+  const before = pred !== null && Date.parse(pred.at) < at;
+  const agreed = forced ? false : before ? pred!.p !== null && pred!.p < 0.5 : null;
+  const decision: Decision = { key, kind, repo: job.repo, jobId: job.id, approved: false, by: 'revert', predictionId: before ? pred!.id : null, agreed, at: new Date(at).toISOString() };
+  write(decision);
   return decision;
 }
 
@@ -604,7 +641,10 @@ function hear(type: string, data: unknown, at: number, suspend: Suspend): void {
     // Ruling 19: the pair that acted on the job is revoked first, before the window and before the repo halts.
     noteRevert(d);
     const j = typeof d.jobId === 'string' ? storedJob(d.jobId) : null;
-    if (j && !isDependencyJob(j)) resolve(j, 'revert', at, { suspend });
+    if (j && !isDependencyJob(j)) {
+      resolve(j, 'revert', at, { suspend });
+      resolveProposalRevert(j, at);
+    }
   }
 }
 

@@ -48,8 +48,8 @@
  * and main is still the tip the change was checked on, or holds it for him
  * (`merge.held`) when they fail or are still running after 30 minutes.
  *
- * The revert watch halts a repo whose city merge was reverted (self-halt),
- * and notes (never halting, never scarring) a fix of his that followed a
+ * The revert watch halts a repo whose city merge was reverted as broken
+ * (self-halt; one he marks `Palimpsest: declined` does not halt), and notes (never halting, never scarring) a fix of his that followed a
  * city merge into the files it touched (`merge.followup`, ruling 9).
  */
 import { appendFileSync, existsSync, mkdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
@@ -1272,6 +1272,27 @@ function revertSubject(subject: string, title: string, pr: number | null): boole
   return subject === plain || subject.startsWith(`${plain} (#`) || (pr !== null && (subject === `Revert "${t} (#${pr})"` || subject.startsWith(`Revert "${t} (#${pr})" (#`)));
 }
 
+/**
+ * What a revert says of the change it undid (Dec 3): `declined` when he did
+ * not want it (nothing broke), `broken` otherwise. He marks a decline with
+ * `Palimpsest: declined` (any case, any spacing after the colon) in the
+ * revert commit's message, or in the commit that merged it to the default
+ * branch: GitHub's merge commit of a revert PR carries the PR's title, and a
+ * squash carries its description. An unmarked revert is `broken`, as every
+ * revert was before.
+ */
+export type RevertKind = 'declined' | 'broken';
+const DECLINED_MARK = /\bpalimpsest:\s*declined\b/i;
+
+type CommitText = { sha: string; subject: string; body: string };
+
+/** The kind of the revert `hit`, read from it and from any commit in `after` that merged it (`hit` a parent after the first). */
+export function revertKind(after: ReadonlyArray<CommitText & { parents: string[] }>, hit: CommitText): RevertKind {
+  const says = (c: CommitText) => DECLINED_MARK.test(c.subject) || DECLINED_MARK.test(c.body);
+  if (says(hit)) return 'declined';
+  return after.some((c) => c.sha !== hit.sha && c.parents.slice(1).includes(hit.sha) && says(c)) ? 'declined' : 'broken';
+}
+
 export interface RevertRead {
   /** False when the mirror or a merge's history could not be read. */
   ok: boolean;
@@ -1294,8 +1315,9 @@ export interface RevertRead {
  * subject is `Revert "<title>"` or GitHub's squash form
  * `Revert "<title> (#n)"`, against the exact title sent to GitHub. A merge
  * gh named no commit for is found in the history first. A hit marks the
- * floor (and the agent's) reverted, records `merge.reverted` and halts the
- * repo until he clears it. A merge not reverted is read for a follow-up
+ * floor (and the agent's) reverted and records `merge.reverted` with its
+ * `kind` (`revertKind`); a `broken` one halts the repo until he clears it,
+ * a `declined` one does not. A merge not reverted is read for a follow-up
  * fix (ruling 9), recorded once per floor as `merge.followup`; that never
  * halts and never scars. A floor whose follow-up window was already read
  * closed is not read for a follow-up again (it is still read for reverts).
@@ -1316,6 +1338,8 @@ export async function watchRevertsFor(repo: Repo, now: number = Date.now(), o: {
     return { ok: false, reverted: [], reason, skipped: false };
   }
   const hits: string[] = [];
+  // Only a revert of something that broke halts the repo; one he declined still costs the firm (treasury, reputation).
+  const broken: string[] = [];
   const failures: string[] = [];
   for (const f of lit) {
     const e = f.earned!;
@@ -1348,20 +1372,22 @@ export async function watchRevertsFor(repo: Repo, now: number = Date.now(), o: {
         const cur = earnedFloors(towerId).find((x) => x.id === id);
         if (cur?.earned) updateEarnedFloor(id, { earned: { ...cur.earned, reverted: true } });
       }
-      const data = { jobId: e.jobId, runId: e.runId, repo: repo.fullName, floorId: f.id, mergeSha, revertSha: hit.sha, at: iso(now) };
+      const kind = revertKind(after, hit);
+      const data = { jobId: e.jobId, runId: e.runId, repo: repo.fullName, floorId: f.id, mergeSha, revertSha: hit.sha, kind, at: iso(now) };
       record('merge.reverted', data);
       // Ruling 19: the pair that merged this job on its own is revoked here, before the bus hears it and
       // before the repo halts below (hooks.ts; autonomy.ts installs it, and a second call revokes nothing twice).
       noteRevert(data);
       emit('merge.reverted', data);
       hits.push(f.title);
+      if (kind === 'broken') broken.push(f.title);
     } catch (err) {
       const reason = `could not read ${repo.fullName} after ${mergeSha?.slice(0, 7) ?? 'its merge'}: ${errText(err)}`;
       console.warn(`palimpsest: ${reason}`);
       failures.push(reason);
     }
   }
-  if (hits.length) haltRepo(repo.fullName, `A city merge was reverted: ${hits.join('; ').slice(0, 300)}`, iso(now));
+  if (broken.length) haltRepo(repo.fullName, `A city merge was reverted: ${broken.join('; ').slice(0, 300)}`, iso(now));
   return { ok: failures.length === 0, reverted: hits, reason: failures.length ? failures.join('; ').slice(0, 500) : null, skipped: false };
 }
 

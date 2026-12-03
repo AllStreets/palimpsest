@@ -315,14 +315,19 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
     }
   }
   for (const e of query({ kind: 'merge.reverted', from: since })) {
-    const d = e.data as { repo: string; jobId?: string; mergeSha?: string };
+    const d = e.data as { repo: string; jobId?: string; mergeSha?: string; kind?: string };
     const j = d.jobId ? storedJob(d.jobId) : null;
+    const sha = d.mergeSha ? ` (${d.mergeSha.slice(0, 7)})` : '';
     drafts.push({
       id: `revert:${e.id}`,
       kind: 'revert',
       repo: d.repo,
       title: j?.title ?? 'A city merge',
-      text: `A merge of "${j?.title ?? 'a city merge'}" on ${d.repo} was reverted${d.mergeSha ? ` (${d.mergeSha.slice(0, 7)})` : ''}. The market there is halted until you resume it.`,
+      // A revert he marked declined (ship.ts revertKind) halts nothing; any other is breakage and halted the repo.
+      text:
+        d.kind === 'declined'
+          ? `You declined "${j?.title ?? 'a city merge'}" on ${d.repo} and reverted it${sha}. The firm pays back what it was paid; the market there keeps going.`
+          : `A merge of "${j?.title ?? 'a city merge'}" on ${d.repo} was reverted${sha}. The market there is halted until you resume it.`,
       at: e.at,
       refs: d.jobId ? { jobId: d.jobId } : {},
       actions: ['why', 'dismiss'],

@@ -25,7 +25,7 @@ import { fakeProvider } from '../engine/market/fake-provider.js';
 import { setProvider } from '../engine/market/providers.js';
 import { run as storedRun, startRun } from '../engine/market/runs.js';
 import { createScheduler } from './quiet-scheduler.js';
-import { followupOf, pollPRs, pushFlags, pushTarget, resetShipping, ship, shipClone, watchReverts, watchRevertsFor, PR_POLL_MS, REVERT_WATCH_MS } from '../engine/market/ship.js';
+import { followupOf, pollPRs, pushFlags, pushTarget, resetShipping, revertKind, ship, shipClone, watchReverts, watchRevertsFor, PR_POLL_MS, REVERT_WATCH_MS } from '../engine/market/ship.js';
 import { replay } from '../engine/market/replay.js';
 // the school's hooks, as the engine installs them through tick.ts
 import '../engine/school/decisions.js';
@@ -1184,7 +1184,49 @@ test('watchRevertsFor with force reads a repo inside the 30-minute throttle', as
   assert.deepEqual(forced.reverted, [job.title]);
   assert.ok(gitCalls.some((a) => a.includes('fetch')), 'force syncs the mirror');
   assert.equal(kinds('merge.reverted').length, 1);
+  assert.equal(kinds('merge.reverted')[0].data.kind, 'broken', 'an unmarked revert is read as breakage');
   assert.ok(getRepo(FULL)?.halted);
+});
+
+test('revertKind: "Palimpsest: declined" on the revert, or on the commit that merged it, is declined; anything else is broken', () => {
+  const c = (sha: string, subject: string, body = '', parents: string[] = []) => ({ sha, parents, at: '', author: '', subject, body, lines: 0 });
+  const hit = c('r'.repeat(40), 'Revert "x"', 'This reverts commit abc.');
+  assert.equal(revertKind([hit], hit), 'broken');
+  assert.equal(revertKind([hit], { ...hit, body: 'This reverts commit abc.\n\nPalimpsest: declined' }), 'declined');
+  assert.equal(revertKind([hit], { ...hit, body: 'palimpsest:declined, not wanted' }), 'declined', 'case and spacing do not matter');
+  assert.equal(revertKind([hit], { ...hit, body: 'Palimpsest: declinedness' }), 'broken', 'the whole word');
+  // GitHub's merge of a revert PR: the PR title lands in the merge commit's body
+  const merge = c('m'.repeat(40), 'Merge pull request #13 from AllStreets/revert-10', 'Revert #10 (Palimpsest: declined)', ['p'.repeat(40), hit.sha]);
+  assert.equal(revertKind([merge, hit], hit), 'declined');
+  // a marker on an unrelated commit does not count
+  const other = c('o'.repeat(40), 'Unrelated', 'Palimpsest: declined', ['p'.repeat(40)]);
+  assert.equal(revertKind([other, hit], hit), 'broken');
+});
+
+test('a revert he marks "Palimpsest: declined" is recorded declined and does not halt the repo', async () => {
+  const { repo, job, w, mergeSha } = await mergedPr();
+  git(w, 'revert', '--no-commit', '-m', '1', mergeSha);
+  git(w, 'commit', '-q', '-m', `Revert "Merge pull request #12"\n\nThis reverts commit ${mergeSha}.\n\nPalimpsest: declined`);
+  git(w, 'push', '-q', 'origin', 'HEAD:main');
+  const out = await watchRevertsFor(getRepo(repo.fullName)!, Date.now(), { force: true });
+  assert.deepEqual(out.reverted, [job.title]);
+  const [row] = kinds('merge.reverted');
+  assert.equal(row.data.kind, 'declined');
+  assert.equal(earnedFloors(TOWER)[0].earned?.reverted, true, 'the floor is still marked reverted');
+  assert.ok(!getRepo(FULL)?.halted, 'a declined change is no breakage: the market keeps going');
+  assert.equal(kinds('repo.halted').length, 0);
+});
+
+test('a revert PR merged with "Palimpsest: declined" in its title is declined', async () => {
+  const { repo, w, mergeSha } = await mergedPr();
+  git(w, 'checkout', '-q', '-b', 'revert-12');
+  git(w, 'revert', '--no-edit', '-m', '1', mergeSha);
+  git(w, 'checkout', '-q', 'main');
+  git(w, 'merge', '-q', '--no-ff', '-m', 'Merge pull request #13 from AllStreets/revert-12\n\nRevert #12: not wanted (Palimpsest: declined)', 'revert-12');
+  git(w, 'push', '-q', 'origin', 'HEAD:main');
+  await watchRevertsFor(getRepo(repo.fullName)!, Date.now(), { force: true });
+  assert.equal(kinds('merge.reverted')[0].data.kind, 'declined');
+  assert.ok(!getRepo(FULL)?.halted);
 });
 
 test('a floor read after its follow-up window closed is not read for a follow-up again', async () => {

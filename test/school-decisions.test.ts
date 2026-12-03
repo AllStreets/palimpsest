@@ -300,6 +300,55 @@ test('a revert after an approve supersedes it as a decline', () => {
   assert.equal(resolved(p.id).length, 0);
 });
 
+test('a revert also declines the proposal he accepted, against the guess the accept had', () => {
+  installNet(constant('master', 2, 0.8));
+  const j = propose();
+  later();
+  acceptProposed(j.id);
+  const [accept] = resolved(j.id);
+  assert.equal(accept.key, `propose:readme-gap:${j.id}`);
+  assert.equal(accept.agreed, true);
+  later();
+  // the job ran and he merged its PR
+  const r = storeRun(`run-${j.id}`, j.id);
+  resolve(storedJob(j.id)!, 'merge', clock, { run: r });
+  later();
+  const data = { jobId: j.id, runId: r.id, repo: FULL, floorId: 'f1', mergeSha: 'd'.repeat(40), revertSha: 'e'.repeat(40), kind: 'declined', at: new Date(clock).toISOString() };
+  record('merge.reverted', data);
+  emit('merge.reverted', data);
+  const rows = resolved(j.id);
+  const merge = rows.filter((d) => d.key.startsWith('merge:'));
+  assert.deepEqual(merge.map((d) => [d.approved, d.by]), [[true, 'merge'], [false, 'revert']]);
+  const prop = rows.filter((d) => d.key === accept.key);
+  assert.equal(prop.length, 2);
+  assert.equal(prop[1].approved, false);
+  assert.equal(prop[1].by, 'revert');
+  assert.equal(prop[1].kind, 'propose:readme-gap');
+  assert.equal(prop[1].predictionId, accept.predictionId, 'judged against the guess the accept was judged against');
+  assert.equal(prop[1].agreed, false, 'the master guessed approve at 0.8');
+  assert.deepEqual(prop[1].inputs, accept.inputs);
+  // the proposal window reads the decline
+  const g = agreement('propose:readme-gap');
+  assert.equal(g.rows, 1);
+  assert.equal(g.agreed, 0);
+  // heard again, nothing more
+  emit('merge.reverted', data);
+  assert.equal(resolved(j.id).length, rows.length);
+  // a harness job's proposal key is its own kind
+  const h = storeJob('job-harness', { source: 'harness', status: 'proposed', tier: 'low' });
+  registerPrediction(h, null, clock);
+  later();
+  transition(storedJob(h.id)!, 'open');
+  later();
+  emit('merge.reverted', { ...data, jobId: h.id });
+  const hp = resolved(h.id).filter((d) => d.key === `propose:harness:${h.id}`);
+  assert.deepEqual(hp.map((d) => [d.approved, d.by]), [[true, 'accept'], [false, 'revert']]);
+  // a job never proposed (an issue) has no proposal key to decline
+  const m = storeJob('job-manual', { status: 'merged' });
+  emit('merge.reverted', { ...data, jobId: m.id });
+  assert.equal(resolved(m.id).length, 0);
+});
+
 // ---------------------------------------------------------------- prospective only
 
 test('a decision with no earlier prediction has agreed null and is in no window', () => {
