@@ -396,7 +396,7 @@ async function requestOf(repo: Repo, c: VerifiedChange): Promise<string> {
 type Built = { example: LoraExample } | { skip: LoraSkip } | { error: string };
 
 /** The read_file call and result turns for one file, as the arena's read_file answers. */
-function readTurns(file: string, text: string): ChatMessage[] {
+export function readTurns(file: string, text: string): ChatMessage[] {
   const lines = text.split('\n');
   const out: ChatMessage[] = [];
   for (let from = 1; from <= lines.length; from += READ_LINES) {
@@ -410,8 +410,8 @@ function readTurns(file: string, text: string): ChatMessage[] {
 }
 
 /** The system turn as Beagle's runner writes it, for a genome with every arena tool and no instructions. */
-function systemOf(repo: Repo): string {
-  const arena = toBeagleArena({ id: 'lora', repo: repo.fullName, kind: 'past' });
+export function editSystem(repo: string): string {
+  const arena = toBeagleArena({ id: 'lora', repo, kind: 'past' });
   const tools = arena.tools;
   return [
     arena.describe,
@@ -421,6 +421,42 @@ function systemOf(repo: Repo): string {
     'Reply with JSON only.',
     `To use a tool, reply {"action": "<tool name>", "args": {...}}. To answer, reply {"action": "answer", "answer": ${JSON.stringify(arena.answer)}}.\nTools:\n${tools.map((t) => `- ${t.name}: ${t.describe} Arguments: ${JSON.stringify(t.args)}`).join('\n')}`,
   ].join('\n');
+}
+
+/** How a training example's user turn ends. */
+export const TRAIN_ASK = 'Make the change to the source.';
+
+export interface EditPromptInput {
+  /** The system turn (`editSystem(repo)`). */
+  system: string;
+  /** The repository's full name. */
+  repo: string;
+  /** What the change was asked to do. */
+  request: string;
+  /** The diff of the tests it added or changed, when it has one (cut at MAX_TEST_DIFF). */
+  tests?: string;
+  /** The paths the work may change (a market job's scope), when it is bounded by one. */
+  scope?: readonly string[];
+  /** The last line of the user turn (TRAIN_ASK by default). */
+  ask?: string;
+  /** The files shown before the answer, each as the arena's read_file turns. */
+  reads: Array<{ file: string; text: string }>;
+}
+
+/**
+ * The prompt an edit answer follows (Dec 2): the system turn, the user turn
+ * (the repo and the request, the tests' diff, the scope and the ask) and a
+ * read_file call and result for each file shown. A LoRA example is this
+ * with its answer after it; a graduate's market work (grad-work.ts) is
+ * asked with this, so what it was trained on and what it is asked cannot
+ * drift apart.
+ */
+export function editPrompt(o: EditPromptInput): ChatMessage[] {
+  const parts = [`A change to ${o.repo} was asked for:`, o.request];
+  if (o.tests !== undefined) parts.push('', 'The tests it added or changed:', o.tests.length > MAX_TEST_DIFF ? o.tests.slice(0, MAX_TEST_DIFF) : o.tests);
+  if (o.scope) parts.push('', 'The scope (the only paths you may change; inside it, tests may be changed and new files made):', ...(o.scope.length ? o.scope.map((g) => `- ${g}`) : ['- (none: nothing may be changed)']));
+  parts.push('', o.ask ?? TRAIN_ASK);
+  return [{ role: 'system', content: o.system }, { role: 'user', content: parts.join('\n') }, ...o.reads.flatMap((r) => readTurns(r.file, r.text))];
 }
 
 async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, system: string): Promise<Built> {
@@ -451,7 +487,7 @@ async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sys
     }
   }
 
-  const reads: ChatMessage[] = [];
+  const reads: Array<{ file: string; text: string }> = [];
   const edits: ArenaEdit[] = [];
   for (const f of sources) {
     // A source file the change created is answered as the arena creates one: an empty find, its whole text the replace.
@@ -473,12 +509,13 @@ async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sys
     let check = before;
     for (const e of got) check = check.replace(e.find, () => e.replace);
     if (check !== after) return { skip: 'not-unique' };
-    reads.push(...readTurns(f.path, before));
+    reads.push({ file: f.path, text: before });
     edits.push(...got.map((e) => ({ file: f.path, find: e.find, replace: e.replace })));
   }
   if (edits.length > MAX_EDITS) return { skip: 'too-long' };
 
-  const parts = [`A change to ${repo.fullName} was asked for:`, await requestOf(repo, c)];
+  const request = await requestOf(repo, c);
+  let testsDiff: string | undefined;
   if (tests.length) {
     let diff = '';
     for (const f of tests) {
@@ -489,14 +526,11 @@ async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sys
       if (before === null || after === null) return { error: `a test file of ${c.ref} is not text or could not be read` };
       diff += testDiff(f.path, before, after, a && b ? await blobDiff(repo, a, b) : null);
     }
-    parts.push('', 'The tests it added or changed:', diff.length > MAX_TEST_DIFF ? diff.slice(0, MAX_TEST_DIFF) : diff);
+    testsDiff = diff;
   }
-  parts.push('', 'Make the change to the source.');
 
   const messages: ChatMessage[] = [
-    { role: 'system', content: system },
-    { role: 'user', content: parts.join('\n') },
-    ...reads,
+    ...editPrompt({ system, repo: repo.fullName, request, ...(testsDiff !== undefined ? { tests: testsDiff } : {}), reads }),
     { role: 'assistant', content: JSON.stringify({ action: 'answer', answer: { edits } }) },
   ];
   // Anything redact() would touch keeps the whole example out; redacting it would break the edits.
@@ -508,7 +542,7 @@ async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sys
 
 /** One verified change as an example, or why it is skipped (a dry count of what a build would find, read only). */
 export function loraExampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string> = sealedRefs()): Promise<Built> {
-  return exampleOf(repo, c, sealed, systemOf(repo));
+  return exampleOf(repo, c, sealed, editSystem(repo.fullName));
 }
 
 /** A test file's diff with its own name in the headers (blob diffs name the blobs). */
@@ -595,7 +629,7 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
       failed[repo.fullName] = (err as Error).message ?? String(err);
       continue;
     }
-    const system = systemOf(repo);
+    const system = editSystem(repo.fullName);
     for (const c of changes) {
       if (o.signal?.aborted) break;
       const got = await exampleOf(repo, c, sealed, system);

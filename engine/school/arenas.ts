@@ -62,7 +62,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, normalize, sep } from 'node:path';
 
 import { localCredits } from '../../shared/credits.js';
-import { poolOfModel } from '../../shared/market-rules.js';
+import { denied, globRegex, poolOfModel } from '../../shared/market-rules.js';
 import { ARENA, arenaRefusal, BUSY_REFUSAL, GATE, RACE_REFUSAL } from '../../shared/school-rules.js';
 import type { ArenaInfo, ModelRef, Repo, TrainState } from '../../shared/types.js';
 import { openDb } from '../db.js';
@@ -1306,17 +1306,60 @@ export function protectedReason(rel: string, command: string): string | null {
  * when all applied, else why not (and the clone is thrown away by the caller).
  */
 export function applyEdits(dir: string, edits: unknown, command: string): string | null {
+  return applyEditsWith(dir, edits, (file) => protectedReason(file, command) ?? (isSourceFile(file) ? null : `${file} is not a source file; only source files may be edited`));
+}
+
+/**
+ * What `applyEditsWith` wrote, to undo it (`rollbackEdits`): each file's
+ * text before (null for a file it created), and each folder it made.
+ */
+export interface EditJournal {
+  files: Array<{ file: string; before: string | null }>;
+  dirs: string[];
+}
+
+export function newJournal(): EditJournal {
+  return { files: [], dirs: [] };
+}
+
+/**
+ * Why a graduate's market work may not change `file` (Dec 2), or null: the
+ * allowed set is the job's scope, test files included; never a hidden file
+ * or folder (any part starting with a dot), never a path `denied()` keeps
+ * out of every scope, and nothing at all under an empty scope.
+ */
+export function scopeRefusal(file: string, scope: readonly string[]): string | null {
+  if (file.split('/').some((p) => p.startsWith('.'))) return `${file} is hidden or lies in a hidden folder; it is never changed here`;
+  const deny = denied(file);
+  if (deny) return `${file} is never in scope (${deny})`;
+  if (!scope.length || !scope.some((g) => globRegex(g).test(file))) return `${file} is outside the job's scope`;
+  return null;
+}
+
+/**
+ * Applies an answer's edits to a graduate's market clone (Dec 2) by the
+ * arena's rules (no link, no climb out, no other case, each find exactly
+ * once, an empty find creating a new file under `createSource`'s rules and
+ * deny-list), with the allowed set the job's scope (`scopeRefusal`) in
+ * place of "source files that are not tests". Every write is journaled,
+ * for the caller to undo. Null when all applied, else why not.
+ */
+export function applyScopedEdits(dir: string, edits: unknown, scope: readonly string[], journal: EditJournal): string | null {
+  return applyEditsWith(dir, edits, (file) => scopeRefusal(file, scope), journal);
+}
+
+/** The arena's applier with what may be changed as a parameter: `allow` says why a file may not be, or null. */
+function applyEditsWith(dir: string, edits: unknown, allow: (file: string) => string | null, journal?: EditJournal): string | null {
   if (!Array.isArray(edits)) return 'edits must be a list';
   if (edits.length > MAX_EDITS) return `at most ${MAX_EDITS} edits`;
   for (const e of edits as Array<Partial<ArenaEdit> | null>) {
     if (!e || typeof e !== 'object' || typeof e.file !== 'string' || typeof e.find !== 'string' || typeof e.replace !== 'string') return 'each edit needs a file, a find and a replace';
     const file = relPath(e.file);
     if (!file || file === '.') return `${e.file} is not a file of the repository`;
-    const asked = protectedReason(file, command);
+    const asked = allow(file);
     if (asked) return asked;
-    if (!isSourceFile(file)) return `${file} is not a source file; only source files may be edited`;
     if (e.find === '') {
-      const bad = createSource(dir, file, e.replace);
+      const bad = createSource(dir, file, e.replace, journal);
       if (bad) return bad;
       continue;
     }
@@ -1324,13 +1367,51 @@ export function applyEdits(dir: string, edits: unknown, command: string): string
     if (!underClone(dir, file, 'file')) return `there is no ${file} (in that spelling), or it is a link`;
     const p = insideClone(dir, file);
     if (!p) return `there is no ${file} (in that spelling), or it is a link`;
-    if (e.find === '') return `the find text for ${file} is empty`;
     const text = readFileSync(p, 'utf8');
     const n = text.split(e.find).length - 1;
     if (n !== 1) return `the find text appears ${n} times in ${file}; it must appear exactly once`;
+    journal?.files.push({ file, before: text });
     writeFileSync(p, text.replace(e.find, () => e.replace!));
   }
   return null;
+}
+
+/**
+ * Undoes what a journal recorded, newest first: each file put back as it
+ * was (a file it made removed), then each folder it made removed when
+ * empty. A path whose folder is no longer a real folder of the clone (a
+ * link put in its place) is left alone. Whatever ran in the clone must be
+ * stopped first. Empties the journal.
+ */
+export function rollbackEdits(dir: string, journal: EditJournal): void {
+  for (const { file, before } of journal.files.splice(0).reverse()) {
+    const parent = file.includes('/') ? file.slice(0, file.lastIndexOf('/')) : '.';
+    if (!underClone(dir, parent, 'dir')) continue;
+    const p = join(dir, file);
+    try {
+      // Still the regular file it was, in its spelling: written back in place, its mode kept.
+      if (before !== null && underClone(dir, file, 'file')) {
+        writeFileSync(p, before);
+        continue;
+      }
+      rmSync(p, { recursive: true, force: true });
+      if (before !== null) writeFileSync(p, before, { flag: 'wx' });
+    } catch {
+      // best effort: the inspection sees whatever is left
+    }
+  }
+  for (const d of journal.dirs.splice(0).reverse()) {
+    try {
+      if (underClone(dir, d, 'dir') && readdirSync(join(dir, d)).length === 0) rmSync(join(dir, d), { recursive: true });
+    } catch {
+      // best effort
+    }
+  }
+}
+
+/** Test output for a model: no path of this Mac in it (the given folders, the data home, the temp folder, his home), cut to its last `max` characters. */
+export function testOutputFor(text: string, dirs: string[], max: number): string {
+  return noLocalPaths(scrub(text, dirs, max));
 }
 
 /**
@@ -1369,7 +1450,7 @@ export function creationRefused(file: string): string | null {
  * one is made one level at a time inside it; the file is opened exclusive,
  * so a link put in its place is never followed. Null when made, else why not.
  */
-function createSource(dir: string, file: string, text: string): string | null {
+function createSource(dir: string, file: string, text: string, journal?: EditJournal): string | null {
   const parts = file.split('/');
   const shadow = creationRefused(file);
   if (shadow) return shadow;
@@ -1393,6 +1474,7 @@ function createSource(dir: string, file: string, text: string): string | null {
     if (!st) {
       try {
         mkdirSync(p);
+        journal?.dirs.push(at);
       } catch {
         return `the folder ${at} could not be made`;
       }
@@ -1401,6 +1483,7 @@ function createSource(dir: string, file: string, text: string): string | null {
   }
   try {
     writeFileSync(join(dir, file), text, { flag: 'wx' });
+    journal?.files.push({ file, before: null });
   } catch {
     return `${file} could not be created`;
   }

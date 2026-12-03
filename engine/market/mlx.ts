@@ -34,7 +34,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { localCredits } from '../../shared/credits.js';
 import { AUDIT_CAPS, AUDIT_LOCAL_RESULT } from '../../shared/market-rules.js';
 import { LORA } from '../../shared/school-rules.js';
-import type { ModelRef } from '../../shared/types.js';
+import type { Agent, ModelRef } from '../../shared/types.js';
 import { AUDIT_PERSONA, auditPrompt, checkCommands } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { getRunner, getSpawner, signalGroup, type Spawned } from '../exec.js';
@@ -677,6 +677,15 @@ async function once(model: ModelRef, messages: ChatMessage[], signal: AbortSigna
   }
 }
 
+/**
+ * Whether `a` works in the graduate's edit mode (grad-work.ts): a school
+ * agent on an `mlx:grad-` model. Every other agent, an `mlx:lora-` or
+ * `mlx:base` one included, keeps the tool loop.
+ */
+export function isGraduateWorker(a: Pick<Agent, 'model' | 'lineage'>): boolean {
+  return a.lineage?.origin === 'school' && typeof a.model === 'string' && a.model.startsWith('mlx:grad-');
+}
+
 function mlxRef(model: string): ModelRef {
   if (!/^mlx:[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(model)) throw new Error(`bad mlx model name ${JSON.stringify(model.slice(0, 80))}`);
   return model as ModelRef;
@@ -723,6 +732,28 @@ export function mlxProvider(): Provider {
         return { summary: '', usage: usageOf(0), ended: 'crashed', reason, spendsAttempt: false };
       }
       let refused: string | null = null;
+      // a graduate works in the form it was trained on: one JSON answer of edits, a second after failing tests (grad-work.ts)
+      if (isGraduateWorker(i.agent)) {
+        // loaded on use: it reaches lora.ts, which reaches back into the market
+        const { gradWork } = await import('./grad-work.js');
+        const r = await gradWork(
+          i,
+          async (messages, signal) => {
+            const started = Date.now();
+            try {
+              const reply = await withServer(model, signal, (url, sig) => post(url, { messages, stream: false, max_tokens: MLX_MAX_TOKENS }, sig));
+              return { text: readReply(reply).text, seconds: (Date.now() - started) / 1000 };
+            } catch (err) {
+              if (err instanceof GraduatesDown) refused = err.message;
+              throw withSpent(err instanceof Error ? err : new Error(String(err)), usageOf((Date.now() - started) / 1000));
+            }
+          },
+          { creditsFor: (s) => localCredits(s, MLX_GB) },
+        );
+        if (refused !== null && r.ended === 'crashed') return { ...r, reason: refused, spendsAttempt: false as const };
+        if (r.ended === 'crashed' && !getSettings().school.enabled) return { ...r, reason: SCHOOL_OFF, spendsAttempt: false as const };
+        return r;
+      }
       const inner = mlxTransport(model);
       const transport: ChatTransport = {
         async *chat(messages, tools, signal) {

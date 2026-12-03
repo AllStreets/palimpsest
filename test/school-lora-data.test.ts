@@ -17,7 +17,8 @@ import { paths } from '../engine/home.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { getRepo } from '../engine/repos.js';
 import { applyEdits } from '../engine/school/arenas.js';
-import { buildLoraData, estimateTokens, hunksToEdits, secretPath, type LoraExample } from '../engine/school/lora.js';
+import { marketPrompt } from '../engine/market/grad-work.js';
+import { buildLoraData, editPrompt, editSystem, estimateTokens, hunksToEdits, secretPath, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { LORA } from '../shared/school-rules.js';
@@ -234,6 +235,21 @@ test('each verified change is an example and a sealed one is skipped as sealed',
   assert.ok(!text.includes('alias.ts'), 'a symlinked file is never read nor edited');
   assert.match(text, /src\/s\.ts/);
   assert.ok(!gitCalls.some((a) => a.join(' ').includes('alias.ts')), 'git never reads the link by name');
+});
+
+test("an example's prompt is editPrompt's, the builder a graduate's market work is asked with", async () => {
+  const w = world();
+  const got = await buildLoraData(NOW);
+  const util = got.examples.find((e) => e.sha === w.util)!;
+  const user = util.messages[1].content;
+  const tests = user.slice(user.indexOf('The tests it added or changed:\n') + 'The tests it added or changed:\n'.length, user.lastIndexOf(`\n\n${TRAIN_ASK}`));
+  assert.match(tests, /^--- \/dev\/null\n\+\+\+ b\/test\/util\.test\.ts/);
+  const prompt = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'Make b answer two\n\nThe callers want two.', tests, reads: [{ file: 'src/util.ts', text: UTIL }] });
+  assert.deepEqual(util.messages.slice(0, -1), prompt, 'everything before the answer is the shared builder');
+  // The market prompt shares its system turn and its read turns.
+  const market = marketPrompt({ repo: FULL, title: 't', body: 'b', acceptance: [], scope: ['test/**'] }, [{ file: 'src/util.ts', text: UTIL }]);
+  assert.equal(market[0].content, util.messages[0].content);
+  assert.deepEqual(market.slice(2), util.messages.slice(2, -1));
 });
 
 test('a 30 KB file skips the change', async () => {
