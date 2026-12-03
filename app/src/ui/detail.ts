@@ -616,6 +616,25 @@ const STATUS_WORDS: Partial<Record<string, string>> = {
   withdrawn: 'Withdrawn.',
 };
 
+/**
+ * A refresh of a waiting dependency PR (Dec 3, engine/market/refresh.ts), in words: the city merged the default
+ * branch in and regenerated the lockfile another merge had changed, or it could not, and why. Null for any other row.
+ */
+export function refreshWords(row: LedgerRow): string | null {
+  if (row.kind !== 'pr.refreshed' && row.kind !== 'pr.conflicted') return null;
+  const d = (row.data ?? {}) as Record<string, unknown>;
+  const pr = typeof d.pr === 'number' && d.pr > 0 ? `Pull request #${d.pr}` : 'The pull request';
+  const base = cleanText(d.base, 60) || 'main';
+  if (row.kind === 'pr.conflicted') {
+    const why = cleanText(d.why, 300).replace(/\.$/, '');
+    return `${pr} conflicts with ${base}; the city could not refresh it${why ? `: ${why}` : ''}.`;
+  }
+  const files = Array.isArray(d.lockfiles) ? d.lockfiles.map((f) => cleanText(f, 120)).filter(Boolean) : [];
+  const tools = Array.isArray(d.managers) ? [...new Set(d.managers.map((m) => cleanText(m, 40)).filter(Boolean))] : [];
+  const what = files.length ? files.join(', ') : 'the lockfile';
+  return `The city refreshed ${pr.charAt(0).toLowerCase()}${pr.slice(1)}: another merge had changed its lockfile, so it merged ${base} in and regenerated ${what}${tools.length ? ` with ${tools.join(' and ')}` : ''}. Its checks passed again before it was pushed.`;
+}
+
 function sentence(row: LedgerRow, names: Names): string {
   const d = (row.data ?? {}) as Record<string, any>;
   const t = (v: unknown, max = 200) => cleanText(v, max);
@@ -682,6 +701,9 @@ function sentence(row: LedgerRow, names: Names): string {
     }
     case 'pr.opened':
       return `Pull request #${Number(d.number) || 0} opened.`;
+    case 'pr.refreshed':
+    case 'pr.conflicted':
+      return refreshWords(row) ?? 'The pull request was refreshed.';
     case 'pushed':
       return 'Pushed to the default branch.';
     case 'merge.detected':

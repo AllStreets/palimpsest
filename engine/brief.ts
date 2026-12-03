@@ -31,6 +31,7 @@ import { acceptProposed, dismissProposed, job as storedJob, listJobs, plain, red
 import { listMilestones, weekTour } from './market/milestones.js';
 import { claimOf, latestReport, num, reportData, type ReportData } from './market/report.js';
 import { listRuns, resumeRepo } from './market/runs.js';
+import { refreshing, refreshState } from './market/refresh.js';
 import { getRepo, listRepos } from './repos.js';
 import { decline, grant, grants, kindWords, revoke } from './school/autonomy.js';
 import { repoAcceptShare } from './school/datasets.js';
@@ -195,6 +196,20 @@ function mondayOf(ms: number): string {
   const d = new Date(ms);
   const back = (d.getDay() + 6) % 7;
   return localDay(new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime());
+}
+
+/**
+ * A waiting PR's line (Dec 3): ready for his review, or not while another merge left it conflicting. A dependency
+ * PR the city is refreshing onto the default branch is said so, and shows as ready again only once the refresh's
+ * checks passed and it was pushed; one it could not refresh says so plainly, with why (refresh.ts).
+ */
+function prWaitingText(r: Run, who: string, closes: string): string {
+  const def = getRepo(r.repo)?.defaultBranch ?? 'main';
+  if (refreshing(r.id)) return `${who} conflicts with ${def}; the city is refreshing it, and it waits for your review again once its checks pass.`;
+  const fresh = refreshState(r);
+  if (fresh?.kind === 'conflicted') return `${who} conflicts with ${def}; the city could not refresh it${fresh.why ? `: ${plain(fresh.why, 300).replace(/\.$/, '')}` : ''}.`;
+  if (fresh?.kind === 'refreshed') return `${who} waits for your review. Another merge had changed its lockfile, so the city merged ${def} into it and regenerated the lockfile.${closes}`;
+  return `${who} waits for your review.${closes}`;
 }
 
 /** What Resume puts back up for bids on `repo`: the value of its jobs halted from anywhere but waiting (resumeJob reopens those). */
@@ -399,7 +414,7 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
       kind: 'pr',
       repo: r.repo,
       title: j?.title ?? r.jobId,
-      text: `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)} waits for your review.${closes(j)}`,
+      text: prWaitingText(r, `PR #${r.prNumber} on ${r.repo} by ${firm(r.firmId)}`, closes(j)),
       at: r.startedAt,
       refs: { jobId: r.jobId, runId: r.id, firmId: r.firmId, ...(r.prUrl ? { prUrl: redact(r.prUrl) } : {}), ...(r.inspectionId ? { inspectionId: r.inspectionId } : {}) },
       actions: ['open-pr', 'diff', 'why'],

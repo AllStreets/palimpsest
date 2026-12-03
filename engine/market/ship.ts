@@ -377,6 +377,21 @@ async function deleteCityBranch(ship: string, runRoot: string, url: string, bran
 }
 
 /**
+ * Pushes a refreshed head to the city's own branch `palimpsest/<jobId>` (refresh.ts): the merge of the default
+ * branch into the PR, whose first parent is the head the PR already has, so the push is a fast-forward. Never
+ * forced: a branch that moved on GitHub since is rejected and stays as it is.
+ */
+export async function pushCityBranch(repo: Repo, runRoot: string, clone: string, sha: string, branch: string): Promise<PushResult> {
+  if (!/^palimpsest\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(branch)) throw new Error(`Refused push to ${branch}: not the city's own branch`);
+  if (!SHA.test(sha)) throw new Error(`Refused push of ${sha}`);
+  const url = await pushTarget(repo);
+  const ref = `refs/heads/${branch}`;
+  return push(clone, runRoot, url, [`${sha}:${ref}`], [ref]);
+}
+
+export type { PushResult };
+
+/**
  * Pushes `headSha` to the city's branch. A leftover branch of an earlier
  * attempt (the push is rejected) is deleted and pushed again only when no
  * open PR comes from it.
@@ -1017,6 +1032,23 @@ async function recheck(ctx: RunContext, name: Extract<CheckName, 'test' | 'build
 // ---------------------------------------------------------------- the PR poll
 
 const lastPoll = new Map<string, number>();
+
+/**
+ * What the PR poll tells the refresh of stale dependency PRs (refresh.ts installs these as it loads): a waiting
+ * PR GitHub reports as conflicting with its base, and a city PR that merged (another waiting dependency PR on the
+ * same lockfile may now conflict). Neither waits: the refresh runs on its own, one at a time.
+ */
+export interface RefreshHooks {
+  /** What GitHub says of a waiting PR's mergeability, each time the poll reads it. */
+  polled?: (r: Run, mergeable: PRState['mergeable']) => void;
+  conflicted?: (r: Run) => void;
+  merged?: (r: Run) => void;
+}
+let refreshHooks: RefreshHooks = {};
+
+export function setRefreshHooks(h: RefreshHooks): void {
+  refreshHooks = h;
+}
 const lastWatch = new Map<string, number>();
 /**
  * Floors whose follow-up window was already read closed (a read at or after
@@ -1124,6 +1156,11 @@ async function merged(r0: Run, s: PRState, city: { style: 'squash' | 'merge' } |
   lightFloors(r, r.jobId, at, his ? HIS_CHANGES_NOTE : null);
   finishWaitingRun(r.id, 'merged', null, { mergeSha, ...(r.hisChanges ? { hisChanges: r.hisChanges } : {}) });
   settleWaitingJob(r.jobId, 'merged', {}, { prUrl: r.prUrl ?? undefined, summary: r.summary ?? undefined });
+  try {
+    refreshHooks.merged?.(r);
+  } catch (err) {
+    console.warn(`palimpsest: the refresh after ${r.repo}#${r.prNumber} merged did not start: ${errText(err)}`);
+  }
 }
 
 /** What a run whose PR he closed without merging ends with. */
@@ -1152,7 +1189,13 @@ export async function pollPRs(now: number = Date.now()): Promise<void> {
       const s = await prState(r.repo, r.prNumber);
       if (s.state === 'MERGED') await merged(r, s);
       else if (s.state === 'CLOSED') closed(r);
-      else await tryQueuedMerge(r, s, now);
+      else {
+        await tryQueuedMerge(r, s, now);
+        refreshHooks.polled?.(r, s.mergeable);
+        // Another merge rewrote what this PR changes (a lockfile, Dec 3): a dependency PR is refreshed onto its base.
+        // Only while its head is still the one the city pushed; his own commits on it are his to sort out.
+        if (s.mergeable === 'CONFLICTING' && s.headRefOid === r.headSha) refreshHooks.conflicted?.(r);
+      }
     } catch (err) {
       console.warn(`palimpsest: could not read ${r.repo}#${r.prNumber}: ${errText(err)}`);
     }

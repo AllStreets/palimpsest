@@ -541,13 +541,18 @@ export interface PRState {
   /** The PR head's sha when it merged: the city pays only when it is the sha it pushed. */
   headRefOid: string | null;
   baseRefName: string | null;
+  /**
+   * Whether GitHub can merge the PR into its base as it stands: CONFLICTING when another merge changed the same
+   * lines (a lockfile both rewrote), UNKNOWN while GitHub has not worked it out yet (it does once asked).
+   */
+  mergeable: 'MERGEABLE' | 'CONFLICTING' | 'UNKNOWN';
 }
 
 /** A pull request's fate: open, merged (with its merge commit) or closed without a merge. */
 export async function prState(fullName: string, number: number): Promise<PRState> {
   checkName(fullName);
   checkIssue(number);
-  const result = await runGh(['pr', 'view', String(number), '-R', fullName, '--json', 'state,mergedAt,mergeCommit,closedAt,headRefOid,baseRefName']);
+  const result = await runGh(['pr', 'view', String(number), '-R', fullName, '--json', 'state,mergedAt,mergeCommit,closedAt,headRefOid,baseRefName,mergeable']);
   const row = JSON.parse(result.stdout) as {
     state?: string;
     mergedAt?: string | null;
@@ -555,6 +560,7 @@ export async function prState(fullName: string, number: number): Promise<PRState
     closedAt?: string | null;
     headRefOid?: string | null;
     baseRefName?: string | null;
+    mergeable?: string | null;
   };
   const state = row.state === 'MERGED' ? 'MERGED' : row.state === 'CLOSED' ? 'CLOSED' : 'OPEN';
   const oid = row.mergeCommit?.oid ?? null;
@@ -565,6 +571,7 @@ export async function prState(fullName: string, number: number): Promise<PRState
     closedAt: row.closedAt || null,
     headRefOid: typeof row.headRefOid === 'string' && /^[0-9a-f]{40}$/.test(row.headRefOid) ? row.headRefOid : null,
     baseRefName: typeof row.baseRefName === 'string' ? row.baseRefName : null,
+    mergeable: row.mergeable === 'CONFLICTING' ? 'CONFLICTING' : row.mergeable === 'MERGEABLE' ? 'MERGEABLE' : 'UNKNOWN',
   };
 }
 

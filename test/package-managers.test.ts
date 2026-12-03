@@ -290,3 +290,27 @@ test('under the tool profile the shim runs pnpm below a home whose package.json 
   assert.ok(!existsSync(join(root, 'new')));
   chmodSync(bin, 0o555);
 });
+
+test("a command can ask the shim for the CI's pnpm (refresh.ts): it runs that version before any pin, and it is provisioned beside the clone's", async () => {
+  const root = provisioned();
+  const repo = join(t, 'repo');
+  mkdirSync(join(repo, '.git'), { recursive: true });
+  write(join(repo, 'site', 'package.json'), JSON.stringify({ packageManager: 'pnpm@9.15.9' }));
+  write(join(repo, 'site', 'pnpm-lock.yaml'), LOCK9);
+  const r = runShim(root, 'pnpm', join(repo, 'site'), ['-v'], { [shim.CI_PNPM_ENV]: '9.12.0' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal((JSON.parse(r.stdout) as { version: string }).version, '9.12.0');
+  // Anything but a plain x.y.z is ignored: the pin stands.
+  assert.equal((JSON.parse(runShim(root, 'pnpm', join(repo, 'site'), ['-v'], { [shim.CI_PNPM_ENV]: 'latest' }).stdout) as { version: string }).version, '9.15.9');
+
+  const fresh = join(t, 'toolchains-ci');
+  const calls: string[][] = [];
+  const runner: Runner = async (_cmd, args) => {
+    calls.push(args);
+    for (const spec of args.slice(3)) fakeManager(fresh, spec.split('@')[0] as 'pnpm', spec.split('@')[1]);
+    return { stdout: '', stderr: '', code: 0 };
+  };
+  const got = await provisionPackageManagers(repo, { root: fresh, runner, corepack: '/host/corepack.js', extra: ['pnpm@9.12.3', 'npm@10.0.0', 'pnpm@latest'] });
+  assert.deepEqual(got.specs, ['pnpm@9.15.9', 'pnpm@9.12.3']);
+  assert.deepEqual(calls.map((a) => a[3]), ['pnpm@9.15.9', 'pnpm@9.12.3']);
+});

@@ -20,6 +20,7 @@ import {
   parseDiff,
   redactDiff,
   redactLog,
+  refreshWords,
   Transcript,
   verdict,
   type Names,
@@ -394,4 +395,14 @@ test('a check says its key reason whole, cut only between sentences', async () =
   // One sentence too long to keep whole is cut at a clause, never mid-word.
   const clause = `${'word '.repeat(70)}; ${'more '.repeat(30)}`;
   assert.match(checkSummary(clause), /word…$/);
+});
+
+test("a refreshed or conflicting dependency PR reads plainly on the job's page", () => {
+  const at = '2026-12-03T10:00:00.000Z';
+  const done: LedgerRow = { id: 1, at, kind: 'pr.refreshed', data: { pr: 386, base: 'main', lockfiles: ['site/pnpm-lock.yaml'], managers: ['pnpm 9.15.9'] } };
+  assert.equal(refreshWords(done), 'The city refreshed pull request #386: another merge had changed its lockfile, so it merged main in and regenerated site/pnpm-lock.yaml with pnpm 9.15.9. Its checks passed again before it was pushed.');
+  const left: LedgerRow = { id: 2, at, kind: 'pr.conflicted', data: { pr: 387, base: 'main', why: 'README.md conflicts too, and it is not a lockfile or the manifest the update bumps.' } };
+  assert.equal(refreshWords(left), 'Pull request #387 conflicts with main; the city could not refresh it: README.md conflicts too, and it is not a lockfile or the manifest the update bumps.');
+  for (const t of [refreshWords(done), refreshWords(left)]) assert.doesNotMatch(t ?? '', /[—–]|--/);
+  assert.equal(refreshWords({ id: 3, at, kind: 'pushed', data: {} }), null);
 });

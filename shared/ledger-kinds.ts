@@ -106,6 +106,10 @@ export const LEDGER_KINDS = [
   'genome.raced',
   'genome.graduated',
   'genome.retired',
+  // Dec 3: a waiting dependency PR that another merge left conflicting (a rewritten lockfile): refreshed onto its
+  // base by the city with a merge commit, or left for him with why it could not be.
+  'pr.refreshed',
+  'pr.conflicted',
 ] as const;
 
 export type LedgerKind = (typeof LEDGER_KINDS)[number];

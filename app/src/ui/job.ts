@@ -5,7 +5,7 @@ import { placeHref } from '../router';
 import { estimateCellTip, estimateHeaderTip, estimateSource, BID_TERMS, nextBidsWords } from './bid-words';
 import { bidOrder, cleanText, closesIn, githubUrl, money, pct, progressWords, stageOf } from './board';
 import { ago, el, plural } from './controls';
-import { acceptanceTicks, awardRounds, issueBlocks, ledgerTrail, type Names, type Round, verdict } from './detail';
+import { acceptanceTicks, awardRounds, issueBlocks, ledgerTrail, type Names, refreshWords, type Round, verdict } from './detail';
 import { drawIn, empty, forget, pageSection, para, slimBar, type PageRow, pageRow } from './firm';
 import {
   attemptReadouts,
@@ -113,6 +113,12 @@ interface FloorFact {
   id: string;
   state: 'waiting' | 'lit' | 'scar' | 'removed';
   at: string;
+}
+
+/** The newest refresh entry of a waiting run that is still about its head (a refresh of an older head says nothing now). */
+function lastRefresh(ledger: LedgerRow[], r: RunView): LedgerRow | null {
+  const last = ledger.filter((x) => (x.kind === 'pr.refreshed' || x.kind === 'pr.conflicted') && (x.data as { runId?: unknown } | null)?.runId === r.id).at(-1);
+  return last && (last.data as { headSha?: unknown }).headSha === r.headSha ? last : null;
 }
 
 /** The floors this job laid on its repo's tower, with where each stands now, from the ledger. */
@@ -748,6 +754,10 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
     const flaky = flakyNote(insp);
     if (flaky) inst.append(el('p', 'jp-flaky', flaky));
     if (r.outcome === null && r.stage === 'awaiting-reviewer') inst.append(el('p', 'jp-parked', stageOf(j, r.stage)));
+    // A waiting dependency PR another merge left conflicting (Dec 3): refreshed by the city, or not, and why.
+    const fresh = r.outcome === null && r.stage === 'waiting' ? lastRefresh(d.ledger, r) : null;
+    const freshWords = fresh ? refreshWords(fresh) : null;
+    if (fresh && freshWords) inst.append(el('p', `jp-refresh ${fresh.kind === 'pr.conflicted' ? 'conflicted' : 'refreshed'}`, freshWords));
     const links = el('p', 'job-attempt-links');
     if (insp) links.append(pageLink('job-insp-link', `${PAGE_WORDS.inspection}: ${verdict(insp).text}`, 'inspection', insp.id));
     const pr = githubUrl(r.prUrl);

@@ -9,6 +9,7 @@ import { inspect } from './guild/inspect.js';
 import { installDeps } from './market/install.js';
 import { backfillMilestones, installMilestones } from './market/milestones.js';
 import { pollPRs, ship, watchReverts } from './market/ship.js';
+import { installRefresh, stopRefreshes } from './market/refresh.js';
 import { pollFixPRs } from './fix-prs.js';
 import { pollDependencies } from './dependencies.js';
 import { watchDeploys } from './market/deploy-watch.js';
@@ -146,6 +147,8 @@ async function main(): Promise<void> {
       ensureDailyReport(day);
     },
   });
+  // Dec 3: a waiting dependency PR another merge left conflicting is refreshed onto main by the city (refresh.ts).
+  installRefresh();
   scheduler.start();
   // Phase 4 ruling 12: the nightly retrain. Each tick does nothing while the school is off or the light gate says no;
   // never started on a sample home (sampleMain) or by a test (tests call startSchool themselves, with fakes).
@@ -163,6 +166,8 @@ async function main(): Promise<void> {
   const closeAll = async () => {
     school.stop();
     await pauseAll(ENGINE_STOPPED_REASON);
+    // a PR refresh under way stops with its sandboxed install; its clone is removed as it ends
+    await stopRefreshes().catch((err) => console.error('palimpsest: the PR refreshes could not be stopped:', err));
     // a base model download in progress stops too; its partial files resume at his next click
     stopDownload();
     stopBaseDownloads();

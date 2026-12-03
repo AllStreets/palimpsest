@@ -225,6 +225,18 @@ function hideDeniedConfig() {
   };
 }
 
+/**
+ * The variable the engine sets on a command that must run the pnpm the repo's CI runs (refresh.ts reads it from
+ * the workflows' pnpm/action-setup `version`): an exact version, taken before any pin or lockfile.
+ */
+const CI_PNPM_ENV = 'PALIMPSEST_PNPM_VERSION';
+
+/** The project as read, with the CI's pnpm version standing in as its pin when one is given (and is a plain x.y.z). */
+function withCiPin(manager, project, value) {
+  if (manager !== 'pnpm' || typeof value !== 'string' || !/^\d+\.\d+\.\d+$/.test(value)) return project;
+  return { ...project, pin: { name: 'pnpm', version: value, spec: `pnpm@${value}` } };
+}
+
 function main() {
   const tool = process.argv[2];
   const args = process.argv.slice(3);
@@ -240,7 +252,7 @@ function main() {
   } catch {
     available = [];
   }
-  const project = readProject(process.cwd());
+  const project = withCiPin(t.manager, readProject(process.cwd()), process.env[CI_PNPM_ENV]);
   const picked = choose(t.manager, project, available);
   if (!picked) {
     const w = wanted(t.manager, project);
@@ -267,6 +279,6 @@ function main() {
   require('node:module').runMain(target);
 }
 
-module.exports = { choose, wanted, readProject, parsePin, pnpmMajorForLockfile, asMissing, PNPM_BY_MAJOR, PNPM_DEFAULT_MAJOR, YARN_DEFAULT, TOOLS };
+module.exports = { choose, wanted, readProject, withCiPin, CI_PNPM_ENV, parsePin, pnpmMajorForLockfile, asMissing, PNPM_BY_MAJOR, PNPM_DEFAULT_MAJOR, YARN_DEFAULT, TOOLS };
 
 if (require.main === module) main();

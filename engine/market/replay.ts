@@ -477,6 +477,15 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
       }
       return s;
     }
+    case 'pr.refreshed': {
+      // The city merged the default branch into a waiting PR and pushed it (refresh.ts): the PR's head is that merge.
+      const r = s.runs[str(d.runId) ?? ''];
+      if (r && r.outcome === null && str(d.headSha)) r.headSha = str(d.headSha);
+      return s;
+    }
+    case 'pr.conflicted':
+      // A refresh that could not be made: read from the ledger itself for his brief, no table holds it.
+      return s;
     case 'pushed':
     case 'merge.detected':
       // The run's end and the job's move carry what changed.

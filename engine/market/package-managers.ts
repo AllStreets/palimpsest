@@ -44,6 +44,9 @@ interface ShimModule {
   readProject(cwd: string): Project;
   pnpmMajorForLockfile(text: string): number | null;
   TOOLS: Record<string, { manager: 'pnpm' | 'yarn'; bin: string }>;
+  PNPM_BY_MAJOR: Record<number, string>;
+  /** The variable a command sets to run the pnpm the repo's CI runs (refresh.ts). */
+  CI_PNPM_ENV: string;
 }
 
 /** The shim's own logic, loaded from the file the sandbox runs, so the engine provisions what the shim will pick. */
@@ -223,6 +226,11 @@ export interface ProvisionOptions {
   /** The host corepack script (default the one beside the engine's node). */
   corepack?: string | null;
   log?: (line: RunLogLine) => void;
+  /**
+   * Exact pnpm versions to provision beside what the clone asks for: the one the repo's CI runs, read from its
+   * workflows (refresh.ts). Only `pnpm@x.y.z`; anything else is ignored.
+   */
+  extra?: string[];
 }
 
 export interface Provisioned {
@@ -254,7 +262,9 @@ export function provisionPackageManagers(dir: string, o: ProvisionOptions = {}):
 }
 
 async function provisionNow(dir: string, o: ProvisionOptions): Promise<Provisioned> {
-  const { specs, dropped } = neededSpecs(dir);
+  const needed = neededSpecs(dir);
+  const { dropped } = needed;
+  const specs = [...new Set([...needed.specs, ...(o.extra ?? []).filter((x) => /^pnpm@\d+\.\d+\.\d+$/.test(x))])];
   const note = (text: string) => o.log?.({ at: new Date().toISOString(), kind: 'engine', text: `[palimpsest] ${text}` });
   if (dropped.length) note(`the clone asks for more than ${MAX_SPECS} package manager versions; not provisioned: ${dropped.join(', ')}`);
   if (!specs.length) return { specs, installed: [], skipped: [] };
