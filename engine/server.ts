@@ -60,6 +60,17 @@ const HEARTBEAT_MS = 15_000;
 /** How long a close waits for a request still in flight before its connection is cut. */
 const CLOSE_GRACE_MS = 1_000;
 
+/**
+ * How long an idle keep-alive socket stays open (Dec 3). Node's default is 5 s,
+ * and its timer runs before the socket is read: when the engine's one thread
+ * was held past it, the first thing the engine did when free was close the
+ * page's idle socket, with a request already sent on it, and fetch said the
+ * engine did not answer ("Accept failed"). Ten minutes is longer than a
+ * browser keeps an idle socket, so the page closes its own first and never
+ * sends on one the engine is closing. close() still closes idle sockets at once.
+ */
+export const KEEP_ALIVE_MS = 10 * 60_000;
+
 /** The Vite dev server's port: its page calls the engine through the dev proxy. */
 const DEV_PORT = 4771;
 
@@ -684,6 +695,8 @@ export async function startServer(opts: StartServerOptions = {}): Promise<Starte
       }
     })();
   });
+
+  server.keepAliveTimeout = KEEP_ALIVE_MS;
 
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once('error', rejectListen);

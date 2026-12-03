@@ -390,6 +390,15 @@ export function openDb(): DatabaseSync {
     // run, sqlite3 -readonly) holds a shared lock while it reads; without this, a write that met one failed
     // with "database is locked" (Dec 3: a run for ember died at its start that way, and a bid's charge before it).
     db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    // WAL (Dec 3): readers and the writer no longer wait on each other. In the rollback journal a reader outside the
+    // engine held each engine write for the whole busy timeout, and the engine's one thread with it: 5 s and more
+    // with no request answered, long enough for the server to drop the page's idle socket under his Accept. The mode
+    // stays with the file; a switch that meets a lock is tried again at the next start, and the engine runs as before.
+    try {
+      db.exec('PRAGMA journal_mode = WAL');
+    } catch (err) {
+      console.error('palimpsest: the database stays in its old journal mode for now:', err instanceof Error ? err.message : err);
+    }
     migrate(db);
     connections.set(dbPath, db);
   }

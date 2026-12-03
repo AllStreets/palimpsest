@@ -185,3 +185,25 @@ test('the engine connection waits for another reader lock instead of failing at 
   assert.equal(Object.values(row)[0], BUSY_TIMEOUT_MS);
   assert.ok(BUSY_TIMEOUT_MS >= 1000);
 });
+
+test('a write never waits on a reader outside the engine: the database is in WAL mode (Dec 3)', async () => {
+  // In the rollback journal a reader's shared lock (sqlite3 -readonly, a repair tool's dry run) held every engine
+  // write for the whole busy timeout, and the engine's one thread with it: 5 s and more with no request answered,
+  // long enough for the server to drop the page's idle keep-alive socket under his Accept.
+  const { openDb } = await import('../engine/db.js');
+  const db = openDb();
+  const mode = db.prepare('PRAGMA journal_mode').get() as { journal_mode: string };
+  assert.equal(mode.journal_mode, 'wal');
+  const outside = new DatabaseSync(paths().db, { readOnly: true });
+  try {
+    outside.exec('BEGIN');
+    outside.prepare('SELECT count(*) AS n FROM ledger').get();
+    const t = performance.now();
+    record('school.enabled', { enabled: false, at: '2026-12-03T17:40:00.000Z' });
+    assert.ok(performance.now() - t < 1000, `the write waited ${Math.round(performance.now() - t)} ms on an outside reader`);
+    outside.exec('COMMIT');
+  } finally {
+    outside.close();
+  }
+  assert.equal(entries().at(-1)?.kind, 'school.enabled');
+});
