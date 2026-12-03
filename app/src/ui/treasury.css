@@ -701,6 +701,162 @@
   column-gap: 16px;
 }
 
+/* ---------------------------------------------------------------- the two-week test: the scorecard, still (no motion) */
+
+.treasury-score .score-reads {
+  column-gap: 22px;
+  margin: 6px 0 12px;
+}
+.treasury-score .score-reads .os-readout-v {
+  font-size: 22px;
+}
+.score-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 18px 26px;
+  align-items: start;
+}
+@media (max-width: 860px) {
+  .score-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.score-trend-box {
+  margin: 0;
+  min-width: 0;
+}
+.score-trend {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 190px;
+  overflow: visible;
+}
+.score-trend .score-base {
+  stroke: rgba(var(--os-amber-rgb), 0.35);
+  stroke-width: 1;
+}
+.score-trend .score-base.is-faint {
+  stroke: rgba(var(--os-ice-rgb), 0.2);
+}
+.score-trend .score-bar {
+  fill: rgba(var(--os-amber-rgb), 0.5);
+}
+.score-trend .score-bar.is-now {
+  fill: var(--os-amber);
+}
+.score-trend .score-line {
+  fill: none;
+  stroke: var(--os-ice);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+.score-trend .score-dot {
+  fill: var(--os-ground);
+  stroke: var(--os-ice);
+  stroke-width: 1.5;
+}
+.score-trend .score-dot.is-now {
+  fill: var(--os-ice);
+}
+.score-trend text {
+  font-family: var(--os-mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.score-trend .score-n {
+  fill: var(--os-amber-hi);
+}
+.score-trend .score-n.is-zero {
+  fill: var(--os-dim);
+}
+.score-trend .score-cost {
+  fill: var(--os-ice);
+  font-size: 9px;
+}
+.score-trend .score-week {
+  fill: var(--os-dim);
+  font-family: var(--os-display);
+  font-size: 11px;
+  letter-spacing: 0.02em;
+}
+.score-trend .is-now:is(.score-week, .score-n, .score-cost) {
+  fill: var(--os-amber-hi);
+  font-weight: 600;
+}
+.score-key {
+  display: flex;
+  gap: 16px;
+  margin-top: 4px;
+  font-family: var(--os-display);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  color: var(--os-ink2);
+}
+.score-key > span::before {
+  content: '';
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+.score-key-bar::before {
+  width: 8px;
+  height: 10px;
+  background: var(--os-amber);
+}
+.score-key-line::before {
+  width: 14px;
+  height: 0;
+  border-top: 1.5px solid var(--os-ice);
+}
+.score-fails-box {
+  min-width: 0;
+}
+.score-sub {
+  margin: 0 0 6px;
+  font-family: var(--os-display);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-ink2);
+}
+.score-fails {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.score-fail {
+  display: grid;
+  grid-template-columns: 2.4em minmax(0, 1fr);
+  grid-template-rows: auto 3px;
+  column-gap: 8px;
+  row-gap: 3px;
+  align-items: baseline;
+}
+.score-fail-n {
+  grid-row: 1 / span 2;
+  text-align: right;
+  font-size: 15px;
+  color: var(--os-fail);
+}
+.score-fail-what {
+  font-size: 13px;
+  color: var(--os-ink);
+  overflow-wrap: anywhere;
+}
+.score-fail-gauge {
+  display: block;
+  height: 3px;
+  background: rgba(var(--os-amber-rgb), 0.08);
+}
+.score-fail-fill {
+  display: block;
+  height: 100%;
+  background: rgba(255, 122, 94, 0.6);
+}
+
 /* ---------------------------------------------------------------- the daily report */
 
 .treasury-days-host .os-radios-label {

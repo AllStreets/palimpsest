@@ -14,7 +14,8 @@
  * name and a model's are untrusted: only ever cleaned (board.ts cleanText)
  * and set as text by the page.
  */
-import type { BudgetWindow, SpendPeriod, TreasuryView } from '../../../shared/types.js';
+import type { BudgetWindow, ScorecardWeek, SpendPeriod, TreasuryView } from '../../../shared/types.js';
+import { scoreWeek } from '../../../shared/scorecard.js';
 import { runsHoldingSlots, windowNowPct } from '../../../shared/market-rules.js';
 import { resetWords } from './time-words.js';
 import { cleanText, githubUrl } from './board.js';
@@ -399,3 +400,128 @@ export function reportBlocks(md: string): ReportBlock[] {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- the two-week test (two-week engine plan, step 3)
+
+/** The scorecard's section in the treasury. */
+export const SCORE_TITLE = 'The two-week test';
+
+/** How many weeks the trend draws, the newest at the right. */
+export const SCORE_WEEKS = 8;
+
+/** A failure reason's words (shared/scorecard.ts ReasonKind); a check is named by its check. */
+export const REASON_WORDS: Record<string, string> = {
+  inconclusive: 'Inspection reached no verdict',
+  reviewer: 'No reviewer could take it',
+  sync: 'Could not fetch the repo',
+  setup: 'Build and test commands unknown',
+  install: 'Install failed',
+  'no-change': 'Finished without a change',
+  capped: 'Ran into a cap',
+  'hard-stop': 'Hit the hard stop',
+  stopped: 'Engine or stop switch stopped it',
+  killed: 'Stopped before it finished',
+  'sign-in': 'Claude could not sign in',
+  provider: 'The model stopped or crashed',
+  engine: 'The engine failed',
+  crashed: 'Crashed mid-run',
+  inspection: 'Failed inspection',
+  other: 'Other',
+};
+
+const CHECK_WORDS: Record<string, string> = {
+  install: 'install',
+  test: 'tests',
+  typecheck: 'typecheck',
+  lint: 'lint',
+  build: 'build',
+  deploy: 'deploy',
+  ci: 'CI',
+  review: 'review',
+  scope: 'scope',
+  design: 'design',
+};
+
+/** A failure reason in words: a failed check as "Failed the tests check", a category from REASON_WORDS. An unknown key is cleaned, never trusted. */
+export function reasonWords(reason: string): string {
+  if (reason.startsWith('check:')) {
+    const name = reason.slice(6);
+    return `Failed the ${CHECK_WORDS[name] ?? cleanText(name, 24)} check`;
+  }
+  return REASON_WORDS[reason] ?? cleanText(reason, 40);
+}
+
+/** This week's row, or null when the books hold nothing yet this week. */
+export function scoreThisWeek(weeks: ScorecardWeek[], now: number): ScorecardWeek | null {
+  const k = scoreWeek(now);
+  return weeks.find((w) => w.week === k) ?? null;
+}
+
+const shareWord = (x: number | null | undefined): string => (x === null || x === undefined || !Number.isFinite(x) ? 'none' : `${Math.round(x * 100)}%`);
+const quietIf = (none: boolean): { tone?: Tone } => (none ? { tone: 'quiet' } : {});
+
+/**
+ * This week's four figures: merged and kept, credits per merge, the local
+ * share and the award rate. "none" where there is nothing to divide by.
+ */
+export function scoreReadouts(w: ScorecardWeek | null): Array<Readout & { key: string }> {
+  const merged = w?.merged ?? 0;
+  const per = w?.perMerge ?? null;
+  const rounds = w?.rounds ?? 0;
+  return [
+    { key: 'merged', v: String(merged), k: 'merged and kept', ...quietIf(merged === 0) },
+    { key: 'per-merge', v: per === null ? 'none' : figure(per), k: 'credits per merge', ...quietIf(per === null) },
+    { key: 'local', v: shareWord(w?.localShare), k: 'by local models', ...quietIf(w?.localShare == null) },
+    { key: 'award', v: shareWord(w?.awardRate), k: rounds > 0 ? `of ${rounds} ${rounds === 1 ? 'round' : 'rounds'} awarded` : 'of rounds awarded', ...quietIf(w?.awardRate == null) },
+  ];
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** A week's Monday as its label: "16 Nov". */
+export function weekLabel(week: string): string {
+  const [, m, d] = week.split('-').map(Number);
+  return `${d} ${MONTHS[m - 1] ?? ''}`.trim();
+}
+
+export interface TrendWeek {
+  week: string;
+  label: string;
+  merged: number;
+  perMerge: number | null;
+  current: boolean;
+}
+
+/**
+ * The trend's weeks: the last SCORE_WEEKS Mondays up to this one, each with
+ * its merges and its credits per merge, a week with no row as nothing merged.
+ * Each scale's top is the largest figure shown, at least 1.
+ */
+export function scoreTrend(weeks: ScorecardWeek[], now: number, count = SCORE_WEEKS): { weeks: TrendWeek[]; maxMerged: number; maxPerMerge: number } {
+  const byWeek = new Map(weeks.map((w) => [w.week, w]));
+  const current = scoreWeek(now);
+  const [y, m, d] = current.split('-').map(Number);
+  const out: TrendWeek[] = [];
+  for (let i = count - 1; i >= 0; i--) {
+    // Noon, so a clock change cannot move the day.
+    const k = scoreWeek(new Date(y, m - 1, d - 7 * i, 12).getTime());
+    const w = byWeek.get(k);
+    out.push({ week: k, label: weekLabel(k), merged: w?.merged ?? 0, perMerge: w?.perMerge ?? null, current: k === current });
+  }
+  return {
+    weeks: out,
+    maxMerged: Math.max(1, ...out.map((w) => w.merged)),
+    maxPerMerge: Math.max(1, ...out.map((w) => w.perMerge ?? 0)),
+  };
+}
+
+/** The trend said whole, for a reader: each week's merges and its credits per merge. */
+export function trendLabel(t: ReturnType<typeof scoreTrend>): string {
+  return `Merged and kept per week, and credits per merge: ${t.weeks.map((w) => `week of ${w.label}, ${w.merged} merged, ${w.perMerge === null ? 'no merge to cost' : `${figure(w.perMerge)} credits each`}`).join('; ')}.`;
+}
+
+/** What the failure list says with nothing to rank. */
+export const NO_FAILURES = 'No run has failed this week.';
+/** What the section says before the engine answers, and when it cannot. */
+export const SCORE_READING = 'Reading the scorecard.';
+export const SCORE_UNREAD = 'The engine did not answer for the scorecard.';

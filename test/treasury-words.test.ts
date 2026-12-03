@@ -11,6 +11,8 @@ import * as voiceOf from '../app/src/ui/treasury-words.js';
 import { assertVoice, exportedStrings } from './voice.js';
 
 import { runsHoldingSlots } from '../shared/market-rules.js';
+import { REASON_KINDS } from '../shared/scorecard.js';
+import type { ScorecardWeek } from '../shared/types.js';
 import { calibrationLine, latestReportDay, pauseWords, reportBlocks, reportDays, resetWords, runningWords, spendFigure } from '../app/src/ui/treasury-words.js';
 
 const H = 3_600_000;
@@ -328,4 +330,59 @@ test('the report picker ends at the latest day, which it opens on, whatever orde
   assert.equal(latestReportDay(['2026-11-30', '2026-12-01', '2026-11-29']), '2026-12-01');
   assert.equal(latestReportDay([]), null);
   assert.deepEqual(reportDays(live, 0), []);
+});
+
+// ---------------------------------------------------------------- the two-week test (two-week engine plan, step 3)
+
+function scoreRow(over: Partial<ScorecardWeek> = {}): ScorecardWeek {
+  return { week: '2026-11-09', runs: 10, merged: 4, unattended: 1, reverted: 0, broken: 1, credits: 120, perMerge: 30, localMerged: 1, localShare: 0.25, rounds: 6, awarded: 3, awardRate: 0.5, failures: [], ...over };
+}
+
+test('the two-week test: this week read as four figures, none where nothing divides', () => {
+  assert.equal(voiceOf.SCORE_TITLE, 'The two-week test');
+  const r = voiceOf.scoreReadouts(scoreRow());
+  assert.deepEqual(r.map((x) => [x.key, x.v, x.k]), [
+    ['merged', '4', 'merged and kept'],
+    ['per-merge', '30.00', 'credits per merge'],
+    ['local', '25%', 'by local models'],
+    ['award', '50%', 'of 6 rounds awarded'],
+  ]);
+  assert.ok(r.every((x) => x.tone === undefined));
+  const none = voiceOf.scoreReadouts(null);
+  assert.deepEqual(none.map((x) => x.v), ['0', 'none', 'none', 'none']);
+  assert.ok(none.every((x) => x.tone === 'quiet'), 'nothing yet reads quiet');
+  assert.equal(voiceOf.scoreReadouts(scoreRow({ rounds: 1, awarded: 1, awardRate: 1 }))[3].k, 'of 1 round awarded');
+  // This week is found by its Monday, local.
+  const weeks = [scoreRow({ week: '2026-11-02' }), scoreRow({ week: '2026-11-09', merged: 7 })];
+  assert.equal(voiceOf.scoreThisWeek(weeks, NOW)?.merged, 7);
+  assert.equal(voiceOf.scoreThisWeek(weeks, NOW + 7 * 24 * H), null);
+  assertVoice([...r, ...none].flatMap((x) => [x.v, x.k ?? '']), 'treasury-words');
+});
+
+test('the two-week test: the trend runs eight weeks up to this one, a missing week as nothing merged', () => {
+  const t = voiceOf.scoreTrend([scoreRow({ week: '2026-10-26', merged: 2, perMerge: 50 }), scoreRow({ week: '2026-11-09', merged: 6, perMerge: 12.5 })], NOW);
+  assert.equal(t.weeks.length, 8);
+  assert.equal(t.weeks[7].week, '2026-11-09');
+  assert.equal(t.weeks[7].current, true);
+  assert.equal(t.weeks[0].week, '2026-09-21');
+  assert.deepEqual(t.weeks.map((w) => w.merged), [0, 0, 0, 0, 0, 2, 0, 6]);
+  assert.equal(t.weeks[6].perMerge, null);
+  assert.equal(t.maxMerged, 6);
+  assert.equal(t.maxPerMerge, 50);
+  assert.equal(t.weeks[7].label, '9 Nov');
+  assert.equal(voiceOf.scoreTrend([], NOW).maxMerged, 1, 'an empty scale still has a top');
+  const said = voiceOf.trendLabel(t);
+  assert.match(said, /week of 9 Nov, 6 merged, 12\.50 credits each/);
+  assert.match(said, /week of 2 Nov, 0 merged, no merge to cost/);
+  assertVoice([said, ...t.weeks.map((w) => w.label)], 'treasury-words');
+});
+
+test('the two-week test: a failure reason in plain words, an unknown one cleaned', () => {
+  assert.equal(voiceOf.reasonWords('check:test'), 'Failed the tests check');
+  assert.equal(voiceOf.reasonWords('check:ci'), 'Failed the CI check');
+  assert.equal(voiceOf.reasonWords('inconclusive'), 'Inspection reached no verdict');
+  assert.equal(voiceOf.reasonWords('capped'), 'Ran into a cap');
+  assert.ok(!voiceOf.reasonWords('weird‮<b>x</b>').includes('‮'), 'a bidi override is cleaned out');
+  for (const k of REASON_KINDS) assert.ok(voiceOf.REASON_WORDS[k], `${k} has words`);
+  assertVoice([...Object.values(voiceOf.REASON_WORDS), voiceOf.NO_FAILURES, voiceOf.SCORE_READING, voiceOf.SCORE_UNREAD, voiceOf.reasonWords('check:review')], 'treasury-words');
 });

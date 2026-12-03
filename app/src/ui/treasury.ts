@@ -1,4 +1,4 @@
-import type { CreditEntry, FirmView, Quarter, ReportView, SpendPeriod, TreasuryView } from '../../../shared/types';
+import type { CreditEntry, FirmView, Quarter, ReportView, ScorecardView, SpendPeriod, TreasuryView } from '../../../shared/types';
 import { api, type EngineEvent } from '../api';
 import { placeHref, routeHref } from '../router';
 import { cleanText, githubUrl, money } from './board';
@@ -12,7 +12,8 @@ import { figure as headFigure, rangefinder, readoutRow, type Readout } from './o
 import { mountScreen } from './os/screen';
 import { coalesce, namesOf, outLink, refusal } from './pages';
 import { figure } from './story';
-import { beamPayers, calibrationLine, entriesToRead, KIND_WORDS, latestReportDay, noBeamWords, nowReadouts, pauseReadout, pauseWords, reportBlocks, reportDays, resetWords, spendBeam, treasuryFigures, treasuryPinFigure, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
+import { beamPayers, calibrationLine, entriesToRead, KIND_WORDS, latestReportDay, NO_FAILURES, noBeamWords, nowReadouts, pauseReadout, pauseWords, reasonWords, reportBlocks, reportDays, resetWords, SCORE_READING, SCORE_TITLE, SCORE_UNREAD, scoreReadouts, scoreThisWeek, scoreTrend, spendBeam, treasuryFigures, treasuryPinFigure, trendLabel, weekLabel, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
+import { scoreWeek } from '../../../shared/scorecard';
 import { clock } from './time-words';
 import './market.css';
 import './firms.css';
@@ -52,6 +53,21 @@ function dayLabel(day: string): { short: string; date: string } {
   return { short: WEEKDAY[at.getDay()], date: `${d} ${MONTH[m - 1]}` };
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
+  const n = document.createElementNS(SVG_NS, tag) as SVGElement;
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+}
+
+/** A figure in the trend, centred on x, set as text. */
+function svgText(cls: string, x: number, y: number, text: string): SVGElement {
+  const t = svgEl('text', { class: cls, x: x.toFixed(1), y: y.toFixed(1), 'text-anchor': 'middle' });
+  t.textContent = text;
+  return t;
+}
+
 /** What each drawn part last showed, so a part is drawn again only when what it says changes. */
 const drawn = new WeakMap<HTMLElement, string>();
 
@@ -86,7 +102,9 @@ function payerRow(p: SpendPeriod, key: string): { credits: number; entries: numb
  * same length, so where the money went reads against what it ran on. Below
  * it a row per payer, in the beam's order, each opening to its entries, a
  * firm's balance on Firms' instrument. Now is one readout row at the list's
- * foot, then the daily report. Every firm payer whose tower stands is pinned
+ * foot, then the two-week test (the scorecard: this week's figures, an
+ * eight-week trend in plain SVG and why runs failed), then the daily report.
+ * Every firm payer whose tower stands is pinned
  * on it, the school's rows on the campus clock. Its one write is Resume.
  * Updates from the event stream.
  */
@@ -125,6 +143,14 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   const nowHost = el('div', 'treasury-now');
   nowHost.setAttribute('role', 'group');
   nowHost.setAttribute('aria-label', 'Now');
+  // The two-week test: the scorecard `npm run scorecard` prints, read from the same reader (GET /api/scorecard).
+  const scoreHead = sectionHead(SCORE_TITLE, 'score');
+  const scoreWhen = el('span', 'treasury-sec-aside');
+  scoreHead.el.append(scoreWhen);
+  const scoreSec = el('section', 'treasury-score');
+  scoreSec.setAttribute('aria-labelledby', scoreHead.el.id);
+  const scoreBody = el('div', 'score-body');
+  scoreSec.append(scoreHead.el, scoreBody);
   const reportHead = sectionHead('Daily report', 'report');
   const reportSec = el('section', 'treasury-report');
   reportSec.setAttribute('aria-labelledby', reportHead.el.id);
@@ -137,7 +163,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   toBrief.append(briefLink, el('span', 'treasury-to-brief-k', 'holds what waits on you'));
   const reportBody = el('article', 'report');
   reportSec.append(reportHead.el, toBrief, reportBody);
-  body.append(trouble, spendHead.el, beamHost, roster, nowHost, reportSec);
+  body.append(trouble, spendHead.el, beamHost, roster, nowHost, scoreSec, reportSec);
 
   // A row aimed at lights its own segment of the beam, as a segment aimed at lights its row (through the shell).
   let litKey: string | null = null;
@@ -176,10 +202,25 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   /** The day the strip last scrolled into view, so a redraw does not pull back a strip he scrolled himself. */
   let daysRevealed = '';
 
+  let score: ScorecardView | null = null;
+  let scoreFailed = false;
+  /** The scorecard, read with the rest; the engine counts it at most once a minute. A refusal keeps what was shown. */
+  const readScore = (): Promise<ScorecardView | null> =>
+    api.scorecard().then(
+      (v) => {
+        scoreFailed = false;
+        return v;
+      },
+      () => {
+        scoreFailed = true;
+        return score;
+      },
+    );
+
   let reportStale = true;
   const read = coalesce(async () => {
     try {
-      [t, firms, quarters] = await Promise.all([api.treasury(), api.firms().catch(() => firms), api.quarters().catch(() => quarters)]);
+      [t, firms, quarters, score] = await Promise.all([api.treasury(), api.firms().catch(() => firms), api.quarters().catch(() => quarters), readScore()]);
       trouble.hidden = true;
       // The open rows' entries are read again with the rest; the closed ones when next opened.
       for (const key of [...entryCache.keys()]) if (!open.has(key.slice(key.indexOf('|') + 1))) entryCache.delete(key);
@@ -643,7 +684,106 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
     }
   }
 
-  // ---------------------------------------------------------------- render
+  // ---------------------------------------------------------------- the two-week test
+
+  /**
+   * The trend as plain SVG: a bar a week for the merges kept, over a line of
+   * the credits each merge cost, each on its own scale, one column a week and
+   * this week lit at the right. A week with no merge has no point, so the line
+   * breaks there. Every figure is set as text.
+   */
+  function trendNode(tr: ReturnType<typeof scoreTrend>): SVGSVGElement {
+    const W = 400;
+    const H = 164;
+    const PAD = 6;
+    const col = (W - 2 * PAD) / tr.weeks.length;
+    const BAR_TOP = 16;
+    const BAR_BASE = 76;
+    const LINE_TOP = 104;
+    const LINE_BASE = 138;
+    const s = svgEl('svg', { class: 'score-trend', viewBox: `0 0 ${W} ${H}`, focusable: 'false' }) as SVGSVGElement;
+    s.setAttribute('role', 'img');
+    s.setAttribute('aria-label', trendLabel(tr));
+    s.append(svgEl('line', { class: 'score-base', x1: String(PAD), x2: String(W - PAD), y1: String(BAR_BASE + 0.5), y2: String(BAR_BASE + 0.5) }));
+    s.append(svgEl('line', { class: 'score-base is-faint', x1: String(PAD), x2: String(W - PAD), y1: String(LINE_BASE + 0.5), y2: String(LINE_BASE + 0.5) }));
+    const pts: Array<[number, number] | null> = [];
+    tr.weeks.forEach((w, i) => {
+      const cx = PAD + col * i + col / 2;
+      const h = (w.merged / tr.maxMerged) * (BAR_BASE - BAR_TOP);
+      const bw = Math.min(30, col * 0.46);
+      const bar = svgEl('rect', { class: `score-bar${w.current ? ' is-now' : ''}`, x: (cx - bw / 2).toFixed(1), y: (BAR_BASE - h).toFixed(1), width: bw.toFixed(1), height: Math.max(0, h).toFixed(1) });
+      bar.dataset.week = w.week;
+      s.append(bar);
+      if (w.merged > 0 || w.current) s.append(svgText(`score-n${w.current ? ' is-now' : ''}${w.merged === 0 ? ' is-zero' : ''}`, cx, BAR_BASE - h - 4, String(w.merged)));
+      s.append(svgText(`score-week${w.current ? ' is-now' : ''}`, cx, H - 4, w.current ? 'this week' : w.label));
+      if (w.perMerge === null) {
+        pts.push(null);
+        return;
+      }
+      const y = LINE_BASE - (w.perMerge / tr.maxPerMerge) * (LINE_BASE - LINE_TOP);
+      pts.push([cx, y]);
+    });
+    // The line, broken where a week had no merge to cost.
+    let d = '';
+    let pen = false;
+    for (const p of pts) {
+      if (!p) {
+        pen = false;
+        continue;
+      }
+      d += `${pen ? 'L' : 'M'}${p[0].toFixed(1)} ${p[1].toFixed(1)} `;
+      pen = true;
+    }
+    if (d) s.append(svgEl('path', { class: 'score-line', d: d.trim() }));
+    pts.forEach((p, i) => {
+      if (!p) return;
+      const w = tr.weeks[i];
+      s.append(svgEl('circle', { class: `score-dot${w.current ? ' is-now' : ''}`, cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: w.current ? '3.5' : '2.5' }));
+      s.append(svgText(`score-cost${w.current ? ' is-now' : ''}`, p[0], p[1] - 7, w.perMerge! >= 100 ? String(Math.round(w.perMerge!)) : w.perMerge!.toFixed(1)));
+    });
+    return s;
+  }
+
+  function scoreNodes(now: number): Node[] {
+    if (!score) return [el('p', 'entries-note', scoreFailed ? SCORE_UNREAD : SCORE_READING)];
+    const week = scoreThisWeek(score.weeks, now);
+    const out: Node[] = [];
+    const reads = readoutRow(scoreReadouts(week));
+    if (reads) {
+      reads.classList.add('score-reads');
+      const keys = scoreReadouts(week);
+      [...reads.children].forEach((c, i) => ((c as HTMLElement).dataset.score = keys[i].key));
+      out.push(reads);
+    }
+    const grid = el('div', 'score-grid');
+    const trend = el('figure', 'score-trend-box');
+    const key = el('figcaption', 'score-key');
+    key.append(el('span', 'score-key-bar', 'merged and kept'), el('span', 'score-key-line', 'credits per merge'));
+    trend.append(trendNode(scoreTrend(score.weeks, now)), key);
+    const fails = el('div', 'score-fails-box');
+    fails.append(el('h3', 'score-sub', 'Why runs failed this week'));
+    const ranked = week?.failures ?? [];
+    if (!ranked.length) fails.append(el('p', 'entries-note', NO_FAILURES));
+    else {
+      const top = Math.max(...ranked.map((r) => r.n));
+      const list = el('ol', 'score-fails');
+      for (const r of ranked) {
+        const li = el('li', 'score-fail');
+        li.dataset.reason = r.reason;
+        const gauge = el('span', 'score-fail-gauge');
+        gauge.setAttribute('aria-hidden', 'true');
+        const fill = el('span', 'score-fail-fill');
+        fill.style.width = `${Math.round((r.n / top) * 100)}%`;
+        gauge.append(fill);
+        li.append(el('span', 'score-fail-n os-figs', String(r.n)), el('span', 'score-fail-what', reasonWords(r.reason)), gauge);
+        list.append(li);
+      }
+      fails.append(list);
+    }
+    grid.append(trend, fails);
+    out.push(grid);
+    return out;
+  }
 
   // ---------------------------------------------------------------- render
 
@@ -713,6 +853,11 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       return [el('span', 'treasury-now-name', 'Now'), row];
     });
 
+    // The two-week test.
+    const thisWeek = scoreWeek(now);
+    scoreWhen.textContent = `week of ${weekLabel(thisWeek)}`;
+    draw(scoreBody, JSON.stringify([score?.weeks ?? null, scoreFailed, thisWeek]), () => scoreNodes(now));
+
     // The report.
     dayPicker(v);
     draw(reportBody, JSON.stringify([v.reports, day, report?.day, report?.markdown.length]), () => reportNodes(v));
@@ -760,6 +905,8 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       report = null;
       reportStale = true;
       t = null;
+      score = null;
+      scoreFailed = false;
     },
   };
 }

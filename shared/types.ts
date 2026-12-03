@@ -1397,3 +1397,40 @@ export interface Graduate {
   at: string;
   agentId: string | null;
 }
+
+/**
+ * One week of the two-week test's scorecard (GET /api/scorecard, and `npm run
+ * scorecard`, from one reader: engine/market/scorecard.ts). `week` is its
+ * Monday, local. Merged counts runs merged and not reverted; `unattended` the
+ * merged ones run while he was away; `broken` the crashed and killed runs.
+ * Credits are the runs' own plus the bids'.
+ */
+export interface ScorecardWeek {
+  week: string;
+  runs: number;
+  merged: number;
+  unattended: number;
+  reverted: number;
+  broken: number;
+  credits: number;
+  /** Credits over merged; null with no merge. */
+  perMerge: number | null;
+  /** Of the merged, those a local model (Ollama, MLX) did. */
+  localMerged: number;
+  /** localMerged over merged, 0 to 1; null with no merge. */
+  localShare: number | null;
+  /** Award rounds that drew a bid (job.awarded rows), and those that chose one. */
+  rounds: number;
+  awarded: number;
+  /** awarded over rounds; null with no round that drew a bid. */
+  awardRate: number | null;
+  /** The week's commonest reasons runs failed (shared/scorecard.ts ReasonKind), the commonest first. */
+  failures: Array<{ reason: string; n: number }>;
+}
+
+export interface ScorecardView {
+  /** Oldest first. */
+  weeks: ScorecardWeek[];
+  /** When it was counted, ISO. */
+  at: string;
+}

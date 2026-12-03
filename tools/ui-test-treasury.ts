@@ -14,6 +14,8 @@
  * beam and its pin, Now as one readout row, Resume as a spend key and nothing
  * weighing grant, and no write from opening it.
  *
+ * The two-week test (the scorecard) is checked against GET /api/scorecard and its reader, and shot as treasury-score.png.
+ *
  * Saves treasury.png, treasury-spend.png, treasury-stale.png and report.png at 1600 x 1000 for the quality rounds.
  *
  * Every write the page sends while the checks run (any method but GET, with
@@ -31,7 +33,7 @@ import type { Page, Request } from 'playwright';
 
 import { SAMPLE_USED } from '../engine/sample.js';
 import { LIVE_JOB_STATUSES, runsHoldingSlots } from '../shared/market-rules.js';
-import type { Job, TreasuryView } from '../shared/types.js';
+import type { Job, ScorecardView, TreasuryView } from '../shared/types.js';
 import { missingSeededDays } from './seeded-reports.js';
 
 type Check = (ok: boolean, what: string) => void;
@@ -354,6 +356,54 @@ export async function treasuryChecks(page: Page, check: Check, shots: string, se
       await go(page, '#/');
       await go(page, '#/treasury');
       await within(page, 6000, async () => (await sheet.locator('.report-days .os-radio').count()) === Math.min(days.length, 7));
+    }
+
+    // ------------------------------------------------------------ the two-week test (two-week engine plan, step 3)
+    {
+      const { scorecardWeeks } = await import('../engine/market/scorecard.js');
+      const { scoreWeek } = await import('../shared/scorecard.js');
+      const score = await api<ScorecardView>(page, '/api/scorecard');
+      check(JSON.stringify(score.weeks) === JSON.stringify(scorecardWeeks(openDb())), `GET /api/scorecard answers the rows npm run scorecard counts (${score.weeks.length} weeks)`);
+      const sec = sheet.locator('.treasury-score');
+      check((await sheet.locator('#treasury-sec-score .treasury-sec-name').textContent()) === 'The two-week test', 'the treasury holds the two-week test, under its own section head');
+      const order = await page.evaluate(() => [...document.querySelectorAll('.sheet.treasury .sheet-body > *')].map((e) => e.className.split(' ')[0]));
+      check(order.indexOf('treasury-score') > order.indexOf('treasury-now') && order.indexOf('treasury-score') < order.indexOf('treasury-report'), `between Now and the daily report (${order.join(', ')})`);
+      check(await within(page, 6000, async () => (await sec.locator('.score-reads .os-readout').count()) === 4), 'this week reads as four figures');
+      const week = score.weeks.find((w) => w.week === scoreWeek(Date.now())) ?? null;
+      const cell = (k: string) => sec.locator(`.score-reads .os-readout[data-score="${k}"] .os-readout-v`);
+      check((await cell('merged').textContent()) === String(week?.merged ?? 0), `merged and kept reads as the scorecard (${await cell('merged').textContent()} against ${week?.merged ?? 0})`);
+      const share = (x: number | null | undefined) => (x == null ? 'none' : `${Math.round(x * 100)}%`);
+      check((await cell('local').textContent()) === share(week?.localShare), `the local share reads as the scorecard (${await cell('local').textContent()})`);
+      check((await cell('award').textContent()) === share(week?.awardRate), `the award rate reads as the scorecard (${await cell('award').textContent()})`);
+      check((await cell('per-merge').textContent()) === (week?.perMerge == null ? 'none' : week.perMerge.toFixed(2)), `credits per merge reads as the scorecard (${await cell('per-merge').textContent()})`);
+      const trend = sec.locator('svg.score-trend');
+      check((await trend.count()) === 1 && (await trend.locator('rect.score-bar').count()) === 8 && (await trend.getAttribute('role')) === 'img', `the trend is plain SVG, a bar a week for eight weeks (${await trend.locator('rect.score-bar').count()})`);
+      check(/^Merged and kept per week, and credits per merge: /.test((await trend.getAttribute('aria-label')) ?? ''), 'and says itself whole for a reader');
+      check((await trend.locator('rect.score-bar.is-now').getAttribute('data-week')) === scoreWeek(Date.now()), 'this week is lit at the right');
+      const ranked = week?.failures ?? [];
+      const items = sec.locator('.score-fail');
+      check((await items.count()) === ranked.length && (ranked.length > 0 || /No run has failed this week/.test((await sec.locator('.score-fails-box').textContent()) ?? '')), `the failure reasons are a short ranked list (${await items.count()} against ${ranked.length})`);
+      if (ranked.length) check(JSON.stringify(await items.evaluateAll((ls) => ls.map((l) => (l as HTMLElement).dataset.reason))) === JSON.stringify(ranked.map((r) => r.reason)), 'in the scorecard’s order, the commonest first');
+      check((await sec.locator('img, script, iframe, canvas').count()) === 0, 'the section is text and SVG, never markup or a canvas');
+      const words = (await sec.textContent()) ?? '';
+      check(!words.includes('—') && !words.includes('--'), 'in plain words, no em dash and no "--"');
+      check((await sec.evaluate((s) => s.getAnimations({ subtree: true }).length)) === 0, 'the section runs no animation');
+      await sec.evaluate((s) => {
+        const b = s.closest('.sheet-body') as HTMLElement;
+        b.scrollTop += s.getBoundingClientRect().top - b.getBoundingClientRect().top - 60;
+      });
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: join(shots, 'treasury-score.png') });
+      // Hidden, the page keeps nothing running: no animation under the treasury's sheet.
+      await go(page, '#/');
+      await page.waitForTimeout(600);
+      const hiddenAnims = await page.evaluate(() => {
+        const s = document.querySelector('.sheet.treasury');
+        return s ? s.getAnimations({ subtree: true }).filter((a) => a.playState === 'running').length : 0;
+      });
+      check(hiddenAnims === 0, `the hidden treasury runs no animation (${hiddenAnims})`);
+      await go(page, '#/treasury');
+      await within(page, 6000, async () => (await sheet.locator('.treasury-score .os-readout').count()) === 4);
     }
 
     // ------------------------------------------------------------ a hostile firm name (Review Focus 5)

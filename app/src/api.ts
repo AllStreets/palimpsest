@@ -27,6 +27,7 @@ import type {
   Settings,
   Tier,
   TreasuryView,
+  ScorecardView,
   UsageReading,
   VoyageView,
   Agreement,
@@ -349,6 +350,8 @@ export const api = {
   shotUrl: (inspectionId: string, route: string, which: 'before' | 'after') => `/api/inspections/${enc(inspectionId)}/shot/${enc(route)}/${which}`,
   treasury: () => request<TreasuryView>('GET', '/api/treasury'),
   resumeStale: () => request<TreasuryView>('POST', '/api/treasury/resume-stale'),
+  /** The two-week test's scorecard, a row a week, oldest first (engine/market/scorecard.ts, the same reader as npm run scorecard). */
+  scorecard: () => request<ScorecardView>('GET', '/api/scorecard'),
   /** The credits entries behind a row of the treasury's spend tables: a firm's (or 'city') or a model's, today or this week. */
   credits: (q: { period: 'today' | 'week'; firm?: string; model?: string; kind?: string }) => request<CreditEntries>('GET', `/api/treasury/credits${queryOf(q)}`),
   /** A day's report, or the newest with `'latest'`. */

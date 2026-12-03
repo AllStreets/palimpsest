@@ -40,6 +40,7 @@ import type {
   RunDetail,
   RunLogLine,
   RunView,
+  ScorecardView,
   SiteState,
   Tier,
   TrainState,
@@ -50,7 +51,7 @@ import { openDb } from '../db.js';
 import { schoolOrigin } from '../school/roster.js';
 import { HttpError, readObjectBody, sendJson, sendText } from '../http.js';
 import { query } from '../ledger.js';
-import { paths } from '../home.js';
+import { home as dataHome, paths } from '../home.js';
 import { getRepo, isValidFullName, BAD_NAME } from '../repos.js';
 import { handleSchoolApi, schoolScrub, trainedSince, voyageOut } from '../school/api.js';
 import { jobSchool } from '../school/decisions.js';
@@ -70,6 +71,8 @@ import { activeTrips } from './trips.js';
 import { isStale, latestReading, storedCalibration } from '../usage.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { CITY_KEY, creditEntries, periodBounds, spendBetween } from './spend.js';
+import { SCORECARD_TTL_MS, scorecard } from './scorecard.js';
+import { subscribe } from '../events.js';
 
 /**
  * What a sample engine (Task 21) adds to the live view and Settings: the
@@ -563,6 +566,24 @@ function reportFor(day: string): ReportView {
   return { day, markdown: readFileSync(file, 'utf8'), data: (written?.data as { data?: unknown } | undefined)?.data ?? null };
 }
 
+// ------------------------------------------------------------------ the scorecard
+
+/** The scorecard last counted, for which home and when: kept a minute, cleared when a run ends. */
+let scoreCache: { home: string; at: number; view: ScorecardView } | null = null;
+let scoreWatch: (() => void) | null = null;
+
+/** The two-week test's scorecard (engine/market/scorecard.ts), counted at most once a minute and again after a run ends. */
+function scorecardView(now = Date.now()): ScorecardView {
+  scoreWatch ??= subscribe((e) => {
+    if (e.type === 'run.ended') scoreCache = null;
+  });
+  const home = dataHome();
+  if (scoreCache && scoreCache.home === home && now - scoreCache.at < SCORECARD_TTL_MS && now >= scoreCache.at) return scoreCache.view;
+  const view = scorecard(openDb(), now);
+  scoreCache = { home, at: now, view };
+  return view;
+}
+
 // ------------------------------------------------------------------ the router
 
 /**
@@ -731,6 +752,7 @@ export async function handleMarketApi(
 
   // treasury, reports, providers
   if (pathname === '/api/treasury' && method === 'GET') return send(200, treasuryView());
+  if (pathname === '/api/scorecard' && method === 'GET') return send(200, scorecardView());
   if (pathname === '/api/treasury/credits' && method === 'GET') return send(200, creditsFor(search));
   if (pathname === '/api/treasury/resume-stale' && method === 'POST') {
     // Only a stale or unreadable reading can be resumed past: a resume taken now must not carry the city past a later one.
