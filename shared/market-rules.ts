@@ -151,9 +151,63 @@ export function calibrated(confidence: number, overclaim: number): number {
   return tidy(clamp01(confidence) * (1 - clamp01(overclaim)));
 }
 
-/** Expected value of a bid to the city: calibrated pass probability times the job's value, minus the price. */
-export function expectedValue(calibratedP: number, value: number, price: number): number {
-  return tidy(calibratedP * value - price);
+/**
+ * Expected value of a bid to the city (Dec 3, spec 3.1): calibrated pass
+ * probability times the job's value, minus the price, minus the chance of
+ * failing times what a failed attempt costs the city (`failure`, failureCost;
+ * zero is the rule before Dec 3).
+ */
+export function expectedValue(calibratedP: number, value: number, price: number, failure: number = 0): number {
+  const f = Number.isFinite(failure) && failure > 0 ? failure : 0;
+  return tidy(calibratedP * value - price - (1 - calibratedP) * f);
+}
+
+/**
+ * The share of the job's value a failed attempt burns (Dec 3, spec 3.1):
+ * with MAX_ATTEMPTS 2, a first failure halves the job's remaining chances
+ * (a quarter of its value), and a failure on the last attempt ends it (half).
+ */
+export const FAILURE_ATTEMPT_SHARE = { first: 0.25, last: 0.5 } as const;
+/** What one review of a failed run is taken to cost the city when the ledger has none to measure (Dec 3; the live mean was about 1.45). */
+export const REVIEW_COST_DEFAULT = 1.5;
+/** How many of the latest reviewed runs the measured review cost is the mean of. */
+export const REVIEW_COST_WINDOW = 20;
+
+/** What a failed attempt costs the city, and its parts (Dec 3, spec 3.1). */
+export interface FailureCost {
+  /** The whole cost, F in the award's expected value. */
+  credits: number;
+  /** The review and judge calls of one inspection, measured from the ledger. */
+  review: number;
+  /** REVIEWER_SHARE of the job's value, paid to the reviewer's firm. */
+  reviewerPay: number;
+  /** The attempt the failure uses: FAILURE_ATTEMPT_SHARE of the value. */
+  attempt: number;
+  /** Whether the job is on its last attempt. */
+  lastAttempt: boolean;
+}
+
+/**
+ * The city's cost of a failed attempt on a job worth `value` (Dec 3, spec
+ * 3.1): the review (`reviewCost`, measured from the ledger; REVIEW_COST_DEFAULT
+ * when it is not a finite, non-negative number), the reviewer's pay, and the
+ * attempt it burns.
+ */
+export function failureCost(value: number, lastAttempt: boolean, reviewCost: number): FailureCost {
+  const review = Number.isFinite(reviewCost) && reviewCost >= 0 ? tidy(reviewCost) : REVIEW_COST_DEFAULT;
+  const reviewerPay = tidy(value * REVIEWER_SHARE);
+  const attempt = tidy(value * (lastAttempt ? FAILURE_ATTEMPT_SHARE.last : FAILURE_ATTEMPT_SHARE.first));
+  return { credits: tidy(review + reviewerPay + attempt), review, reviewerPay, attempt, lastAttempt };
+}
+
+/** What a failure cost is made of, in plain words: "a review of 1.50, the reviewer's pay of 1 and 5 for the attempt it uses". */
+export function failureParts(f: FailureCost): string {
+  return `a review of ${creditsText(f.review)}, the reviewer's pay of ${creditsText(f.reviewerPay)} and ${creditsText(f.attempt)} for the ${f.lastAttempt ? 'last attempt' : 'attempt'} it uses`;
+}
+
+/** A failure cost in plain words: "7.50 (a review of 1.50, the reviewer's pay of 1 and 5 for the attempt it uses)". */
+export function failureWords(f: FailureCost): string {
+  return `${creditsText(f.credits)} (${failureParts(f)})`;
 }
 
 /**
@@ -183,6 +237,12 @@ export const SHADE_MAX_CUT = 0.1;
 /** The least pass probability a bid may have to be shaded: an agent more likely to fail than pass is not bought cheap. */
 export const SHADE_MIN_P = 0.5;
 
+/** The largest whole price at which p x value - price - (1 - p) x failure is at least SHADE_MARGIN: shading's and the counteroffer's reach. */
+function reachOf(p: number, value: number, failure: number): number {
+  const f = Number.isFinite(failure) && failure > 0 ? failure : 0;
+  return Math.floor(tidy(p * value - (1 - p) * f - SHADE_MARGIN));
+}
+
 /** Why a bid is or is not shaded (Dec 1): `price` when it is; else what stopped it, with the price it would have needed (`reach`). */
 export type ShadeCheck =
   | { kind: 'positive' }
@@ -196,15 +256,15 @@ export type ShadeCheck =
  * Whether a bid is shaded at the award (Dec 1), and to what. A bid whose
  * expected value at `asked` is above zero is left alone (`positive`).
  * Otherwise its reach is the largest whole price at which p x value -
- * price is at least SHADE_MARGIN; under 1 or not below `asked` it is
+ * price - (1 - p) x failure (the failure cost, Dec 3) is at least SHADE_MARGIN; under 1 or not below `asked` it is
  * `hopeless`. It is then refused when p is under SHADE_MIN_P (`chance`),
  * when the reach cuts more than SHADE_MAX_CUT of `asked` (`cut`), or when
  * the reach is below `cost()`, the firm's expected cost for the work
  * (`cost`; read last, and only then). Else it is shaded to the reach.
  */
-export function shadeCheck(p: number, value: number, asked: number, cost: () => number): ShadeCheck {
-  if (expectedValue(p, value, asked) > 0) return { kind: 'positive' };
-  const reach = Math.floor(tidy(p * value - SHADE_MARGIN));
+export function shadeCheck(p: number, value: number, asked: number, cost: () => number, failure: number = 0): ShadeCheck {
+  if (expectedValue(p, value, asked, failure) > 0) return { kind: 'positive' };
+  const reach = reachOf(p, value, failure);
   if (!Number.isFinite(reach) || reach < 1 || reach >= asked) return { kind: 'hopeless' };
   if (p < SHADE_MIN_P) return { kind: 'chance', reach };
   if (asked - reach > tidy(SHADE_MAX_CUT * asked)) return { kind: 'cut', reach };
@@ -236,8 +296,35 @@ export function smoothedPassRate(merges: number, runs: number): number {
  * smoothed pass rate must be at least COUNTER_MIN_RECORD. Wren at 0 merged of
  * 3 is at 0.2 and is not offered; Oskar at 1 of 3 is at 0.4 and is.
  */
-export function counterRecordOk(merges: number, runs: number): boolean {
-  return runs < COUNTER_MIN_RUNS || smoothedPassRate(merges, runs) >= COUNTER_MIN_RECORD;
+export function counterRecordOk(merges: number, runs: number, prior: RecordPrior | null = null): boolean {
+  return guardRate(merges, runs, prior).ok;
+}
+
+/** How many runs' worth a new agent's starting record counts for in the record guard (Dec 3, spec 3.2). */
+export const RECORD_PRIOR_WEIGHT = 3;
+
+/** A starting record (Dec 3, spec 3.2): the finished runs on the tier, and their merges, of the agent's model (or, for a graduate, its parent). */
+export interface RecordPrior {
+  merges: number;
+  runs: number;
+}
+
+/**
+ * The record guard's pass rate for an agent on a tier (Dec 3, spec 3.2).
+ * With a prior (its model's or its parent's record on the tier, with at
+ * least one run), the agent's own runs are added to RECORD_PRIOR_WEIGHT runs
+ * at the prior's pass rate q, (merges + w q + 1) / (runs + w + 2), and it is
+ * judged at once: a new agent is no longer judged by its stated chance alone.
+ * With none it is Dec 2's smoothed rate, judged from COUNTER_MIN_RUNS runs of
+ * its own. `ok` is whether it may win or be offered a price.
+ */
+export function guardRate(merges: number, runs: number, prior: RecordPrior | null): { rate: number; judged: boolean; ok: boolean } {
+  const usable = prior !== null && Number.isFinite(prior.runs) && prior.runs > 0;
+  const q = usable ? Math.min(1, Math.max(0, prior.merges / prior.runs)) : 0;
+  const w = usable ? RECORD_PRIOR_WEIGHT : 0;
+  const rate = usable ? tidy((merges + w * q + 1) / (runs + w + 2)) : smoothedPassRate(merges, runs);
+  const judged = runs + w >= COUNTER_MIN_RUNS;
+  return { rate, judged, ok: !judged || rate >= COUNTER_MIN_RECORD };
 }
 
 /** What became of a counteroffer to one bid (Dec 2): `accepted` or `declined` at `price` against the firm's `cost`; else why none was made. */
@@ -260,9 +347,9 @@ export type CounterOffer =
  * expected value at the agreed price is above zero, and the firm is never
  * paid below its cost.
  */
-export function counterOffer(p: number, value: number, asked: number, cost: () => number): CounterOffer {
-  if (expectedValue(p, value, asked) > 0) return { kind: 'positive' };
-  const reach = Math.floor(tidy(p * value - SHADE_MARGIN));
+export function counterOffer(p: number, value: number, asked: number, cost: () => number, failure: number = 0): CounterOffer {
+  if (expectedValue(p, value, asked, failure) > 0) return { kind: 'positive' };
+  const reach = reachOf(p, value, failure);
   if (!Number.isFinite(reach) || reach < 1 || reach >= asked) return { kind: 'hopeless' };
   if (p < COUNTER_MIN_P) return { kind: 'chance' };
   const c = cost();
@@ -270,8 +357,8 @@ export function counterOffer(p: number, value: number, asked: number, cost: () =
 }
 
 /** The price a bid is shaded to at the award, or null when it is not shaded (shadeCheck). */
-export function shadedPrice(p: number, value: number, asked: number, cost: number): number | null {
-  const c = shadeCheck(p, value, asked, () => cost);
+export function shadedPrice(p: number, value: number, asked: number, cost: number, failure: number = 0): number | null {
+  const c = shadeCheck(p, value, asked, () => cost, failure);
   return c.kind === 'shaded' ? c.price : null;
 }
 
@@ -290,15 +377,18 @@ export function overclaimOf(resolved: Array<{ confidence: number; passed: boolea
 /**
  * An agent's own overclaim, which the award trims its bids by (Dec 1): with
  * n of its own resolved bids under OVERCLAIM_WINDOW, (n * mean + k *
- * NEW_AGENT_OVERCLAIM) / (n + k) with k = OWN_RECORD_WEIGHT, so a new agent
- * starts at NEW_AGENT_OVERCLAIM and its record takes over one bid at a time;
+ * start) / (n + k) with k = OWN_RECORD_WEIGHT, so a new agent starts at
+ * `start` (its model's or parent's overclaim since Dec 3, reputation.ts
+ * startingOverclaim; NEW_AGENT_OVERCLAIM when neither has a record) and its
+ * record takes over one bid at a time;
  * with a full window, overclaimOf of its last OVERCLAIM_WINDOW.
  */
-export function agentOverclaimOf(resolved: Array<{ confidence: number; passed: boolean }>): number {
+export function agentOverclaimOf(resolved: Array<{ confidence: number; passed: boolean }>, start: number = NEW_AGENT_OVERCLAIM): number {
   const mean = overclaimOf(resolved);
   const n = Math.min(resolved.length, OVERCLAIM_WINDOW);
   if (n >= OVERCLAIM_WINDOW) return mean;
-  return tidy((n * mean + OWN_RECORD_WEIGHT * NEW_AGENT_OVERCLAIM) / (n + OWN_RECORD_WEIGHT));
+  const prior = Number.isFinite(start) ? clamp01(start) : NEW_AGENT_OVERCLAIM;
+  return tidy((n * mean + OWN_RECORD_WEIGHT * prior) / (n + OWN_RECORD_WEIGHT));
 }
 
 /** score = 0.5 * passRate + 0.3 * (1 - brier) + 0.2 * durability, each unknown term at 0.5 (ruling 5). */

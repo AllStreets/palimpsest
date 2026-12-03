@@ -26,7 +26,12 @@ export interface PlanInput {
    * and the counteroffer read (bids.ts expectedCost), and where it came from,
    * so the plan prices near it. Absent from callers that do not know it.
    */
-  cost?: { credits: number; words: string };
+  cost?: {
+    credits: number;
+    words: string;
+    /** What a failed attempt would cost the city (Dec 3, market-rules failureCost), the F the award charges a bid (1 - p) of. */
+    failure?: { credits: number; words: string };
+  };
 }
 
 export interface WorkInput {

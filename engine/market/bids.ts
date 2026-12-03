@@ -59,6 +59,20 @@
  * as a shaded winner is (`askedPrice`, `countered`); `job.awarded` lists every
  * offer under `counteroffers`.
  *
+ * The economy fixes of Dec 3 (spec 2026-12-03 sections 3.1 to 3.3):
+ * - Every EV counts what a failed attempt costs the city: p x V - price -
+ *   (1 - p) x F, F the review spend measured from the ledger, the reviewer's
+ *   pay and a share of the job for the attempt it uses (cityFailureCost).
+ *   The award, shading, the counteroffer and the plan prompt all use it, and
+ *   `job.awarded` records F with the value and attempts it was worked out at.
+ * - A new agent starts from its model's record, or its parent's for a
+ *   graduate, or, for a model with none, its kind's (the city's local,
+ *   Claude or API models; reputation startingPool): its overclaim, and the
+ *   record guard's prior worth RECORD_PRIOR_WEIGHT runs (guardRecord).
+ * - `expectedCost` reads the city's cost estimator (cost-estimate.ts) in
+ *   place of the agent's mean and its Claude model's mean, and each bid
+ *   records the estimate it was made against (`costEstimate`).
+ *
  * Storage: each bid, and each agent that sat out, is a row in `bids` keyed
  * to the job and to the round (the window's `bidsCloseAt`), so a job that
  * reopens starts its next round clean.
@@ -70,8 +84,9 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 
-import { benched, BID_COOL_OFF, COUNTER_MIN_P, denied, MAX_ATTEMPTS, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, counterRecordOk, creditsText, DEFAULT_RUN_COST, expectedValue, planInput, roundOpen, RUN_COST_WINDOW, SHADE_MARGIN, shadeCheck, smoothedPassRate } from '../../shared/market-rules.js';
-import type { Agent, Bid, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
+import { benched, BID_COOL_OFF, COUNTER_MIN_P, denied, MAX_ATTEMPTS, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, creditsText, DEFAULT_RUN_COST, expectedValue, failureCost, failureParts, failureWords, guardRate, planInput, REVIEW_COST_DEFAULT, REVIEW_COST_WINDOW, roundOpen, SHADE_MARGIN, shadeCheck, type FailureCost, type RecordPrior } from '../../shared/market-rules.js';
+import type { Agent, Bid, CostSource, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
+import { costWords, liveEstimator, type Estimator } from './cost-estimate.js';
 import { isSourceFile, isTestFile } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -86,7 +101,7 @@ import { job as storedJob, transition } from './jobs.js';
 import { EXCHANGE, siteOf, startTrip, whereIs } from './trips.js';
 import type { Usage } from './provider.js';
 import { providerFor } from './providers.js';
-import { agentCalibration, reputation, reputationLog, resolvedBids } from './reputation.js';
+import { agentCalibration, reputation, reputationLog, resolvedBids, startingPool, type StartingPool } from './reputation.js';
 
 export const MIN_PRICE = 1;
 export const MIN_CONFIDENCE = 0.05;
@@ -593,10 +608,16 @@ interface Paid {
 /** Rounds a kept plan goes unawarded, at one price, before the city prices it again (Dec 2). */
 export const REPRICE_AFTER = 2;
 
-/** The firm's expected cost for an agent's work on a job before it has planned: expectedCost on a bid with no plan yet, at the job's value. */
-function planCost(j: Job, a: Agent): { credits: number; words: string } {
+/**
+ * The firm's expected cost for an agent's work on a job before it has
+ * planned (expectedCost on a bid with no plan yet, at the job's value), and
+ * what a failed attempt would cost the city (Dec 3), so the plan prices near
+ * its cost under the award's real rule.
+ */
+function planCost(j: Job, a: Agent): { credits: number; words: string; failure: { credits: number; words: string } } {
   const c = expectedCost(j, { firmId: a.firmId, agentId: a.id, plan: '', price: j.value, confidence: 0 });
-  return { credits: c.cost, words: c.words };
+  const f = cityFailureCost(j);
+  return { credits: c.cost, words: c.words, failure: { credits: f.credits, words: failureParts(f) } };
 }
 
 /**
@@ -633,8 +654,8 @@ function unawardedRounds(jobId: string, agentId: string, planKey: string): numbe
  * Juno (0 of 1) keep the prices they asked. Null when it stays as it is.
  */
 function repriceKept(j: Job, b: Pick<Bid, 'firmId' | 'agentId' | 'plan' | 'price' | 'confidence'>): { price: number; repriced: NonNullable<Bid['repriced']> } | null {
-  const rec = tierRecord(b.agentId, j.tier);
-  if (rec.merges < 1 || !counterRecordOk(rec.merges, rec.runs)) return null;
+  const rec = guardRecord(b.agentId, j.tier);
+  if (rec.own.merges < 1 || !rec.ok) return null;
   const c = expectedCost(j, b);
   const price = Math.min(j.value, Math.max(MIN_PRICE, Math.ceil(tidy(c.cost))));
   if (price >= b.price) return null;
@@ -658,6 +679,9 @@ function place(cur: Job, round: string, a: Agent, answer: { plan: string; price:
   const resolved = resolvedBids(log);
   const rep = reputation(a.firmId, log, resolved);
   const cal = calibrate(confidence, agentCalibration(a.id, log, resolved).overclaim);
+  // What a failure would cost the city (Dec 3), and the cost estimate the bid is made against, kept on the bid for pricing analysis.
+  const fail = cityFailureCost(cur);
+  const est = expectedCost(cur, { firmId: a.firmId, agentId: a.id, plan, price, confidence });
   const bid: Bid = {
     id: `bid-${randomUUID().replace(/-/g, '').slice(0, 12)}`,
     jobId: cur.id,
@@ -669,12 +693,14 @@ function place(cur: Job, round: string, a: Agent, answer: { plan: string; price:
     calibrated: cal,
     // the appraiser's estimate once it is trusted and the school is on (Decision 14); else the firm's pass rate at this size, as in Phase 2
     ...estimateOf(cur, { firmId: a.firmId, agentId: a.id, plan, price, confidence }, rep.passRate[TIER_SIZE[cur.tier]] ?? null),
-    ev: expectedValue(cal, cur.value, price),
+    ev: expectedValue(cal, cur.value, price, fail.credits),
     cost: paid.cost,
     at: new Date(clock()).toISOString(),
     planKey: paid.planKey,
     ...(paid.reusedFrom ? { reusedFrom: paid.reusedFrom } : {}),
     ...(again ? { repriced: again.repriced } : {}),
+    costEstimate: { p50: est.cost, p80: est.p80, source: est.source },
+    failureCost: fail.credits,
   };
   saveRow(bid.id, cur.id, { round, bid });
   record('bid.placed', { bid, calls: paid.calls, charged: { kind: 'bid', credits: paid.cost, by: paid.by } });
@@ -732,82 +758,68 @@ function betterWeighed(a: Weighed, b: Weighed): number {
  * could not appraise (one failure and no bid is weighed, so no firm gains
  * from another's missing estimate).
  */
-function weighed(j: Job, bids: readonly Bid[]): Weighed[] | null {
+function weighed(j: Pick<Job, 'value'>, bids: readonly Bid[], appraise: (b: Bid) => number | null, failure: number): Weighed[] | null {
   if (bids.length === 0) return null;
   const out: Weighed[] = [];
   for (const b of bids) {
-    const a = appraisal(j, b);
+    const a = appraise(b);
     if (a === null) return null;
     const p = tidy((b.calibrated + a) / 2);
-    out.push({ bid: { ...b, appraisal: a, appraisalSource: 'appraiser' }, p, ev: expectedValue(p, j.value, b.price) });
+    out.push({ bid: { ...b, appraisal: a, appraisalSource: 'appraiser' }, p, ev: expectedValue(p, j.value, b.price, failure) });
   }
   return out;
 }
 
-/** The firm's expected cost for a bid's work, and where the figure came from, in words for the award's `why`. */
-interface Cost {
+/** The firm's expected cost for a bid's work, its 80th percentile when the estimator gave one, and where the figure came from, in words for the award's `why`. */
+export interface Cost {
   cost: number;
-  source: NonNullable<Bid['shadeCostSource']>;
+  p80: number | null;
+  source: CostSource;
   words: string;
 }
 
 /**
  * What the work of a bid is expected to cost its firm (Dec 1, price
- * shading): the trusted cost appraiser's estimate; else the mean of what
- * the agent's last RUN_COST_WINDOW finished runs on the job's tier cost its
- * firm; else, for a new Claude agent, what its model's runs on the tier cost
- * (modelCost, Dec 2); else DEFAULT_RUN_COST for the tier.
+ * shading; Dec 3, spec 3.3): the trusted cost appraiser's estimate; else the
+ * city's cost estimator, from real run costs by repo, model and tier, each
+ * cell shrunk toward its parent (cost-estimate.ts; its median is the cost);
+ * else, with no finished run in the city at all, DEFAULT_RUN_COST for the
+ * tier. `estimator` is the one to read (the replay passes one fitted on the
+ * runs before the round); the live one by default.
  */
-export function expectedCost(j: Job, b: Pick<Bid, 'firmId' | 'agentId' | 'plan' | 'price' | 'confidence'>): Cost {
-  const est = appraiseCost(j, b);
-  if (est !== null) return { cost: cents(est), source: 'appraiser', words: "the appraiser's estimate" };
-  const kinds = SPEND_KINDS.map(() => '?').join(', ');
-  const runs = openDb()
-    .prepare(
-      `SELECT COALESCE((SELECT SUM(c.amount) FROM credits c WHERE c.run_id = r.id AND c.firm_id = ? AND c.kind IN (${kinds})), 0) AS credits
-       FROM runs r JOIN jobs j ON j.id = r.job_id
-       WHERE json_extract(r.json, '$.agentId') = ? AND r.stage IN ('waiting', 'done') AND json_extract(j.json, '$.tier') = ?
-       ORDER BY json_extract(r.json, '$.startedAt') DESC, r.id DESC LIMIT ?`,
-    )
-    .all(b.firmId, ...SPEND_KINDS, b.agentId, j.tier, RUN_COST_WINDOW) as Array<{ credits: number }>;
-  if (runs.length > 0) {
-    const mean = runs.reduce((s, r) => s + r.credits, 0) / runs.length;
-    const words = runs.length === 1 ? `the agent's one ${j.tier} run` : `the mean of the agent's last ${runs.length} ${j.tier} runs`;
-    return { cost: cents(mean), source: 'record', words };
+export function expectedCost(j: Pick<Job, 'tier' | 'repo'> & Partial<Job>, b: Pick<Bid, 'firmId' | 'agentId' | 'plan' | 'price' | 'confidence'>, estimator: Estimator | null | undefined = undefined, model: string | null = null): Cost {
+  if (estimator === undefined) {
+    const est = appraiseCost(j as Job, b);
+    if (est !== null) return { cost: cents(est), p80: null, source: 'appraiser', words: "the appraiser's estimate" };
   }
-  const prior = modelCost(j.tier, agentById(b.agentId)?.model ?? null);
-  if (prior) return prior;
-  return { cost: DEFAULT_RUN_COST[j.tier], source: 'default', words: `the default for a ${j.tier} job` };
+  const e = estimator === undefined ? liveEstimator() : estimator;
+  const q = { agentId: b.agentId, model: model ?? agentById(b.agentId)?.model ?? '', repo: j.repo, tier: j.tier };
+  const cell = e?.estimate(q) ?? null;
+  if (cell) return { cost: cell.p50, p80: cell.p80, source: 'estimate', words: costWords(cell, q) };
+  return { cost: DEFAULT_RUN_COST[j.tier], p80: null, source: 'default', words: `the default for a ${j.tier} job` };
 }
 
 /**
- * A new Claude agent's cost before it has a run of its own on the tier
- * (Dec 2): the mean of what the last RUN_COST_WINDOW finished runs on the
- * tier on the same model cost their firms, whoever ran them. A Claude run's
- * cost is its tokens on that model, so a new hire on claude:sonnet costs
- * about what the city's other Sonnet runs cost, not half the job's value;
- * at the tier default it was told to ask 30 on a normal job whose Sonnet
- * runs cost 7, and its firm declined every counteroffer under 30. A local
- * model keeps the default: its runs cost next to nothing, and a new local
- * agent priced at that would win on price before the record guard has
- * three runs to read (Dec 2's reason for the guard). Null when there is no
- * such run, or the model is not a Claude one.
+ * What one review of a failed run costs the city (Dec 3, spec 3.1): the mean
+ * of the review and judge charges per run over the latest
+ * REVIEW_COST_WINDOW runs that had any, written before `before` when given;
+ * REVIEW_COST_DEFAULT when there are none.
  */
-function modelCost(tier: Tier, model: Agent['model'] | null): Cost | null {
-  if (!model || !(model.startsWith('claude:') || model.startsWith('anthropic:'))) return null;
-  const kinds = SPEND_KINDS.map(() => '?').join(', ');
-  const runs = openDb()
+export function reviewCost(before: string | null = null): { credits: number; runs: number } {
+  const rows = openDb()
     .prepare(
-      `SELECT COALESCE((SELECT SUM(c.amount) FROM credits c WHERE c.run_id = r.id AND c.firm_id = json_extract(r.json, '$.firmId') AND c.kind IN (${kinds})), 0) AS credits
-       FROM runs r JOIN jobs j ON j.id = r.job_id
-       WHERE json_extract(r.json, '$.model') = ? AND r.stage IN ('waiting', 'done') AND json_extract(j.json, '$.tier') = ?
-       ORDER BY json_extract(r.json, '$.startedAt') DESC, r.id DESC LIMIT ?`,
+      `SELECT SUM(amount) AS credits FROM credits
+       WHERE kind IN ('review', 'judge') AND run_id IS NOT NULL AND (? IS NULL OR at < ?)
+       GROUP BY run_id ORDER BY MAX(id) DESC LIMIT ?`,
     )
-    .all(...SPEND_KINDS, model, tier, RUN_COST_WINDOW) as Array<{ credits: number }>;
-  if (runs.length === 0) return null;
-  const mean = runs.reduce((s, r) => s + r.credits, 0) / runs.length;
-  const words = runs.length === 1 ? `the one ${tier} run on ${model}, as the agent has none of its own` : `the mean of the last ${runs.length} ${tier} runs on ${model}, as the agent has none of its own`;
-  return { cost: cents(mean), source: 'model', words };
+    .all(before, before, REVIEW_COST_WINDOW) as Array<{ credits: number }>;
+  if (rows.length === 0) return { credits: REVIEW_COST_DEFAULT, runs: 0 };
+  return { credits: cents(rows.reduce((s, r) => s + Number(r.credits), 0) / rows.length), runs: rows.length };
+}
+
+/** What a failed attempt on `j` would cost the city now (Dec 3, market-rules failureCost): its review, the reviewer's pay and the attempt it uses. */
+export function cityFailureCost(j: Pick<Job, 'value' | 'attempts'>, before: string | null = null): FailureCost {
+  return failureCost(j.value, j.attempts >= MAX_ATTEMPTS - 1, reviewCost(before).credits);
 }
 
 function cents(x: number): number {
@@ -830,11 +842,12 @@ interface Shaded {
  * market-rules shadeCheck: a chance of passing of at least one half, a cut
  * of at most a tenth, and no lower than the firm's expected cost. A bid it
  * could reach but may not is left at its asked price and the `why` says
- * why. `cost` reads each bid's expected cost once per award.
+ * why. `cost` reads each bid's expected cost once per award. Every EV here
+ * counts what a failure would cost the city (`failure`, Dec 3).
  */
-function shade(j: Job, b: Bid, p: number, cost: (b: Bid) => Cost): Shaded {
-  const ev = expectedValue(p, j.value, b.price);
-  const check = shadeCheck(p, j.value, b.price, () => cost(b).cost);
+function shade(j: Pick<Job, 'value'>, b: Bid, p: number, cost: (b: Bid) => Cost, failure: number): Shaded {
+  const ev = expectedValue(p, j.value, b.price, failure);
+  const check = shadeCheck(p, j.value, b.price, () => cost(b).cost, failure);
   if (check.kind === 'positive' || check.kind === 'hopeless') return { bid: b, p, ev, line: null };
   const name = nameOf(b.agentId);
   const asked = creditsText(b.price);
@@ -844,11 +857,11 @@ function shade(j: Job, b: Bid, p: number, cost: (b: Bid) => Cost): Shaded {
   const c = cost(b);
   if (check.kind === 'cost') return { bid: b, p, ev, line: `${name} could not be shaded: ${check.reach} would be below the expected cost of ${creditsText(c.cost)} (${c.words}).` };
   const price = check.price;
-  const shaded: Bid = { ...b, askedPrice: b.price, price, ev: expectedValue(b.calibrated, j.value, price), shadeCost: c.cost, shadeCostSource: c.source };
+  const shaded: Bid = { ...b, askedPrice: b.price, price, ev: expectedValue(b.calibrated, j.value, price, failure), shadeCost: c.cost, shadeCostSource: c.source };
   return {
     bid: shaded,
     p,
-    ev: expectedValue(p, j.value, price),
+    ev: expectedValue(p, j.value, price, failure),
     line: `${name} asked ${creditsText(b.price)} and was shaded to ${price}, still above the expected cost of ${creditsText(c.cost)} (${c.words}).`,
   };
 }
@@ -860,18 +873,56 @@ interface Barred {
 }
 
 /**
- * Whether a bid may win the award at all (Dec 2). The counteroffer's record
- * guard holds for every award: an agent with COUNTER_MIN_RUNS or more
- * finished runs on the tier and a smoothed pass rate there under
- * COUNTER_MIN_RECORD cannot win. And on a job with one attempt left
+ * The record guard's view of an agent on a tier (Dec 2; Dec 3, spec 3.2):
+ * its own finished runs there (tierRecord), its starting record (the same
+ * runs of its model's agents, itself included, or of its parent for a
+ * graduate: reputation startingPool; of its kind's agents when its model has
+ * none there), and the pass rate and verdict of market-rules guardRate.
+ */
+export interface GuardRecord {
+  own: { runs: number; merges: number };
+  prior: RecordPrior | null;
+  pool: StartingPool | null;
+  /** Whose record the prior is, in words: "its model ollama:qwen3:1.7b", "its parent ...", "the city's local models". */
+  priorFrom: string | null;
+  rate: number;
+  judged: boolean;
+  ok: boolean;
+}
+
+/** The record guard for `agentId` on `tier`, from the runs that ended before `before` when it is given (the replay's view of a past round). */
+export function guardRecord(agentId: string, tier: Tier, before: string | null = null, agents?: readonly Agent[]): GuardRecord {
+  const own = tierRecordOf([agentId], tier, before);
+  const pool = startingPool(agentId, agents);
+  let prior = pool ? tierRecordOf(pool.agentIds, tier, before) : null;
+  let priorFrom = pool ? (pool.from === 'parent' ? `its parent ${pool.label}` : `its model ${pool.label}`) : null;
+  // A model with no finished run on the tier starts from its kind's: the city's local, Claude or API models.
+  if (pool?.wider && (!prior || prior.runs === 0)) {
+    prior = tierRecordOf(pool.wider.agentIds, tier, before);
+    priorFrom = pool.wider.label;
+  }
+  const usable = prior && prior.runs > 0 ? prior : null;
+  const g = guardRate(own.merges, own.runs, usable);
+  return { own, prior: usable, pool: usable ? pool : null, priorFrom: usable ? priorFrom : null, ...g };
+}
+
+/** A guard record in plain words: "0 of 1 low runs merged, with ollama:qwen3:1.7b's 0 of 2 as its starting record, a pass rate of 0.167, under 0.4". */
+function guardWords(g: GuardRecord, tier: Tier): string {
+  const start = g.prior && g.priorFrom ? `, with ${g.priorFrom}'s ${g.prior.merges} of ${g.prior.runs} as its starting record` : '';
+  return `${g.own.merges} of ${g.own.runs} ${tier} runs merged${start}, a ${g.prior ? '' : 'smoothed '}pass rate of ${g.rate}, under ${COUNTER_MIN_RECORD}`;
+}
+
+/**
+ * Whether a bid may win the award at all (Dec 2). The record guard holds for
+ * every award: an agent whose pass rate on the tier, its own runs added to
+ * its starting record (guardRecord, Dec 3), is under COUNTER_MIN_RECORD
+ * cannot win; with no starting record it is judged only from
+ * COUNTER_MIN_RUNS runs of its own. And on a job with one attempt left
  * (attempts at MAX_ATTEMPTS - 1), a bid needs a calibrated chance of at
  * least COUNTER_MIN_P, since one more failure ends the job. Null when it may.
  */
-export function winBar(j: Pick<Job, 'tier' | 'attempts'>, b: Pick<Bid, 'agentId' | 'calibrated'>, lastAttempt: boolean = j.attempts >= MAX_ATTEMPTS - 1): Barred | null {
-  const rec = tierRecord(b.agentId, j.tier);
-  if (!counterRecordOk(rec.merges, rec.runs)) {
-    return { kind: 'record', reason: `${rec.merges} of ${rec.runs} ${j.tier} runs merged, a smoothed pass rate of ${smoothedPassRate(rec.merges, rec.runs)}, under ${COUNTER_MIN_RECORD}` };
-  }
+export function winBar(j: Pick<Job, 'tier' | 'attempts'>, b: Pick<Bid, 'agentId' | 'calibrated'>, lastAttempt: boolean = j.attempts >= MAX_ATTEMPTS - 1, rec: GuardRecord = guardRecord(b.agentId, j.tier)): Barred | null {
+  if (!rec.ok) return { kind: 'record', reason: guardWords(rec, j.tier) };
   if (lastAttempt && b.calibrated < COUNTER_MIN_P) {
     return { kind: 'chance', reason: `the job has one attempt left and a calibrated chance of ${b.calibrated} is under ${COUNTER_MIN_P}` };
   }
@@ -889,14 +940,15 @@ export interface Counteroffer {
   p: number;
   /** The firm's expected cost the answer was made by; absent on an offer the agent's record kept back, whose cost is not read. */
   cost?: number;
-  costSource?: NonNullable<Bid['shadeCostSource']>;
+  costSource?: CostSource;
   accepted: boolean;
   /**
-   * Why no offer was made though the chance allowed one: the agent's own
-   * record on the tier (COUNTER_MIN_RUNS or more finished runs, a smoothed
-   * pass rate under COUNTER_MIN_RECORD). `offered` is then what it would have been.
+   * Why no offer was made though the chance allowed one: the agent's record
+   * on the tier (guardRecord). `runs` and `merges` are its own, `prior` its
+   * starting record when it has one (Dec 3), `rate` the guard's pass rate.
+   * `offered` is then what it would have been.
    */
-  excluded?: { reason: 'record'; runs: number; merges: number; rate: number };
+  excluded?: { reason: 'record'; runs: number; merges: number; rate: number; prior?: RecordPrior };
 }
 
 /** The repairs (their `run.note` `repair`) that took a failed run back from its firm: it no longer counts against the agent's record. */
@@ -912,16 +964,24 @@ export const PARDONS = ['toolless-review', 'local-refusal'] as const;
  * tools, or a lone local refusal before the second opinion).
  */
 export function tierRecord(agentId: string, tier: Tier): { runs: number; merges: number } {
+  return tierRecordOf([agentId], tier, null);
+}
+
+/** tierRecord summed over several agents (a starting pool), counting the runs that ended before `before` when it is given. */
+export function tierRecordOf(agentIds: readonly string[], tier: Tier, before: string | null): { runs: number; merges: number } {
+  if (agentIds.length === 0) return { runs: 0, merges: 0 };
   const pardons = PARDONS.map(() => '?').join(', ');
+  const ids = agentIds.map(() => '?').join(', ');
   const row = openDb()
     .prepare(
       `SELECT COUNT(*) AS runs, COALESCE(SUM(CASE WHEN json_extract(r.json, '$.outcome') = 'merged' THEN 1 ELSE 0 END), 0) AS merges
        FROM runs r JOIN jobs j ON j.id = r.job_id
-       WHERE json_extract(r.json, '$.agentId') = ? AND r.stage = 'done' AND json_extract(r.json, '$.outcome') IS NOT NULL AND json_extract(j.json, '$.tier') = ?
+       WHERE json_extract(r.json, '$.agentId') IN (${ids}) AND r.stage = 'done' AND json_extract(r.json, '$.outcome') IS NOT NULL AND json_extract(j.json, '$.tier') = ?
          AND json_extract(r.json, '$.outcome') NOT IN ('crashed', 'killed') AND json_extract(r.json, '$.engineFault') IS NOT 1
+         AND (? IS NULL OR COALESCE(json_extract(r.json, '$.endedAt'), json_extract(r.json, '$.startedAt')) < ?)
          AND NOT EXISTS (SELECT 1 FROM ledger l WHERE l.kind = 'run.note' AND l.run_id = r.id AND json_extract(l.json, '$.repair') IN (${pardons}))`,
     )
-    .get(agentId, tier, ...PARDONS) as { runs: number; merges: number };
+    .get(...agentIds, tier, before, before, ...PARDONS) as { runs: number; merges: number };
   return { runs: Number(row.runs), merges: Number(row.merges) };
 }
 
@@ -929,34 +989,35 @@ export function tierRecord(agentId: string, tier: Tier): { runs: number; merges:
  * The counteroffer (Dec 2), for a round in which no bid is worth its price
  * even after shading. The bids at COUNTER_MIN_P or better are offered, best
  * chance first (ties to the lower price, then the earlier bid), the largest
- * whole price that keeps SHADE_MARGIN at that chance; each firm takes it by
- * market-rules counterOffer, by its expected cost and no model call. The
- * first that takes it wins at the agreed price; the stored bid keeps what it
- * asked. Every offer made, taken or declined, is returned for the ledger.
+ * whole price that keeps SHADE_MARGIN at that chance after what a failure
+ * would cost the city (Dec 3); each firm takes it by market-rules
+ * counterOffer, by its expected cost and no model call. The first that takes
+ * it wins at the agreed price; the stored bid keeps what it asked. Every
+ * offer made, taken or declined, is returned for the ledger.
  */
-function counter(j: Job, bids: ReadonlyArray<{ bid: Bid; p: number }>, cost: (b: Bid) => Cost, barred: ReadonlyMap<string, Barred> = new Map()): { chosen: Bid | null; offers: Counteroffer[]; lines: string[] } {
+function counter(j: Pick<Job, 'value' | 'tier'>, bids: ReadonlyArray<{ bid: Bid; p: number }>, cost: (b: Bid) => Cost, guard: (agentId: string) => GuardRecord, barred: ReadonlyMap<string, Barred>, fail: FailureCost): { chosen: Bid | null; offers: Counteroffer[]; lines: string[] } {
   const order = [...bids].sort((x, y) => y.p - x.p || x.bid.price - y.bid.price || x.bid.at.localeCompare(y.bid.at) || x.bid.id.localeCompare(y.bid.id));
   const offers: Counteroffer[] = [];
   const lines: string[] = [];
+  const F = fail.credits;
   for (const { bid: b, p } of order) {
     // A bid under even odds on the job's last attempt may not win (winBar): it is offered nothing.
     if (barred.get(b.id)?.kind === 'chance') continue;
     // Whether an offer could be made at all, before its cost or the agent's record is read.
-    const could = counterOffer(p, j.value, b.price, () => 0);
+    const could = counterOffer(p, j.value, b.price, () => 0, F);
     // In order of chance: once one is under even odds, so is every bid after it.
     if (could.kind === 'chance') break;
     if (could.kind !== 'accepted' && could.kind !== 'declined') continue;
     const name = nameOf(b.agentId);
     const firmName = firm(b.firmId)?.name ?? b.firmId;
     // The record guard: an agent that has done poorly on this tier is not offered a price, whatever its stated chance.
-    const rec = tierRecord(b.agentId, j.tier);
-    if (!counterRecordOk(rec.merges, rec.runs)) {
-      const rate = smoothedPassRate(rec.merges, rec.runs);
-      offers.push({ bidId: b.id, agentId: b.agentId, firmId: b.firmId, askedPrice: b.price, offered: could.price, p, accepted: false, excluded: { reason: 'record', runs: rec.runs, merges: rec.merges, rate } });
-      lines.push(`The city made ${name} no offer: ${rec.merges} of ${rec.runs} ${j.tier} runs merged, a smoothed pass rate of ${rate}, under ${COUNTER_MIN_RECORD}.`);
+    const rec = guard(b.agentId);
+    if (!rec.ok) {
+      offers.push({ bidId: b.id, agentId: b.agentId, firmId: b.firmId, askedPrice: b.price, offered: could.price, p, accepted: false, excluded: { reason: 'record', runs: rec.own.runs, merges: rec.own.merges, rate: rec.rate, ...(rec.prior ? { prior: rec.prior } : {}) } });
+      lines.push(`The city made ${name} no offer: ${guardWords(rec, j.tier)}.`);
       continue;
     }
-    const o = counterOffer(p, j.value, b.price, () => cost(b).cost);
+    const o = counterOffer(p, j.value, b.price, () => cost(b).cost, F);
     if (o.kind !== 'accepted' && o.kind !== 'declined') continue;
     const c = cost(b);
     const accepted = o.kind === 'accepted';
@@ -966,9 +1027,9 @@ function counter(j: Job, bids: ReadonlyArray<{ bid: Bid; p: number }>, cost: (b:
       continue;
     }
     lines.push(
-      `No bid had a positive expected value at its price, so the city offered ${name} ${o.price} credits, the most at which a ${Math.round(p * 100)}% chance of passing is still worth awarding. ${firmName} took it: ${o.price} covers its expected cost of ${creditsText(c.cost)} (${c.words}).`,
+      `No bid had a positive expected value at its price, so the city offered ${name} ${o.price} credits, the most at which a ${Math.round(p * 100)}% chance of passing is still worth awarding once a failure's cost to the city of ${creditsText(F)} is counted. ${firmName} took it: ${o.price} covers its expected cost of ${creditsText(c.cost)} (${c.words}).`,
     );
-    const chosen: Bid = { ...b, askedPrice: b.price, price: o.price, ev: expectedValue(b.calibrated, j.value, o.price), shadeCost: c.cost, shadeCostSource: c.source, countered: true };
+    const chosen: Bid = { ...b, askedPrice: b.price, price: o.price, ev: expectedValue(b.calibrated, j.value, o.price, F), shadeCost: c.cost, shadeCostSource: c.source, countered: true };
     return { chosen, offers, lines };
   }
   return { chosen: null, offers, lines };
@@ -984,12 +1045,114 @@ function describe(b: Bid): string {
 }
 
 /**
+ * What the award reads besides the bids (Dec 3): what a failure would cost
+ * the city, each bid's expected cost, each agent's record guard, and the
+ * appraiser's estimate of a bid (null when the school does not weigh in).
+ * The live award reads them from the store; the replay
+ * (tools/replay-awards.ts) from the ledger as it stood before the round.
+ */
+export interface AwardContext {
+  failure: FailureCost;
+  cost: (b: Bid) => Cost;
+  guard: (agentId: string) => GuardRecord;
+  appraise: (b: Bid) => number | null;
+}
+
+/** What the award decided, before anything is written. */
+export interface Decision {
+  chosen: Bid | null;
+  /** Phase 2's choice, without the appraiser. */
+  plainChoice: Bid | null;
+  /** Every bid as the award ranks it, best first, at the price it would be paid. */
+  ranked: Bid[];
+  /** The bids with the pass probability they were ranked on and their EV there, in rank order. */
+  weighedRanked: Array<{ bid: Bid; p: number; ev: number }>;
+  /** Whether the appraiser weighed in, and whether it changed the choice. */
+  school: boolean;
+  moved: boolean;
+  appraisals: Record<string, number | null> | null;
+  countered: { chosen: Bid | null; offers: Counteroffer[]; lines: string[] } | null;
+  shadeLines: string[];
+  barred: Map<string, Barred>;
+}
+
+/**
+ * The award's choice among a round's bids (Dec 2; failure cost Dec 3),
+ * with nothing read but `ctx` and nothing written. Every bid's EV is worked
+ * out afresh with the round's failure cost; each is shaded on the pass
+ * probability it is ranked by; bids the record guard or the last attempt
+ * bars may not win; the highest EV above zero wins; with none, the
+ * counteroffer. With the appraiser (Decision 14) each bid is ranked on the
+ * mean of its calibrated chance and the appraisal.
+ */
+export function decide(j: Pick<Job, 'value' | 'tier' | 'attempts'>, bids0: readonly Bid[], ctx: AwardContext): Decision {
+  const F = ctx.failure.credits;
+  const bids = bids0.map((b) => ({ ...b, ev: expectedValue(b.calibrated, j.value, b.price, F), failureCost: F }));
+  const phase2Shaded = bids.map((b) => shade(j, b, b.calibrated, ctx.cost, F));
+  const phase2 = phase2Shaded.map((s) => s.bid).sort(better);
+  // Who may not win at all (Dec 2, winBar): a poor record on the tier, or under even odds on the last attempt.
+  const lastAttempt = j.attempts >= MAX_ATTEMPTS - 1;
+  const barred = new Map<string, Barred>();
+  for (const b of bids) {
+    const why = winBar(j, b, lastAttempt, ctx.guard(b.agentId));
+    if (why) barred.set(b.id, why);
+  }
+  const plain = phase2.find((b) => b.ev > 0 && !barred.has(b.id)) ?? null;
+  // Decision 14: with a trusted appraiser and the school on, each bid's pass probability is the mean of its calibrated confidence and the appraisal.
+  const school = weighed(j, bids, ctx.appraise, F)?.map((w) => shade(j, w.bid, w.p, ctx.cost, F)) ?? null;
+  const schoolRanked = school ? [...school].sort(betterWeighed) : null;
+  const schoolBest = schoolRanked ? (schoolRanked.find((w) => w.ev > 0 && !barred.has(w.bid.id))?.bid ?? null) : null;
+  // The counteroffer (Dec 2): no bid worth its price, even shaded, so the city offers the best chances a break-even price, on the same pass probability.
+  // Phase 2's own counteroffer is worked out under the appraiser too, so `moved` compares like with like.
+  const plainCounter = plain ? null : counter(j, phase2Shaded, ctx.cost, ctx.guard, barred, ctx.failure);
+  const schoolCounter = schoolRanked && !schoolBest ? counter(j, schoolRanked, ctx.cost, ctx.guard, barred, ctx.failure) : null;
+  const countered = schoolRanked ? schoolCounter : plainCounter;
+  const plainChoice = plain ?? plainCounter?.chosen ?? null;
+  const chosen = schoolRanked ? (schoolBest ?? schoolCounter?.chosen ?? null) : plainChoice;
+  // A countered winner is weighed as agreed: it stands in the list at the price it is paid, as a shaded one does.
+  const swap = (b: Bid) => (chosen?.countered && b.id === chosen.id ? chosen : b);
+  const ranked = (schoolRanked ? schoolRanked.map((w) => w.bid) : phase2).map(swap);
+  const weighedRanked = schoolRanked
+    ? schoolRanked.map((w) => ({ bid: swap(w.bid), p: w.p, ev: swap(w.bid) === w.bid ? w.ev : expectedValue(w.p, j.value, swap(w.bid).price, F) }))
+    : ranked.map((b) => ({ bid: b, p: b.calibrated, ev: b.ev }));
+  const moved = school !== null && (chosen?.id ?? null) !== (plainChoice?.id ?? null);
+  const shadeLines = (school ?? phase2Shaded)
+    .filter((s) => s.line !== null)
+    .sort((x, y) => ranked.findIndex((b) => b.id === x.bid.id) - ranked.findIndex((b) => b.id === y.bid.id))
+    .map((s) => s.line as string);
+  return {
+    chosen,
+    plainChoice,
+    ranked,
+    weighedRanked,
+    school: school !== null,
+    moved,
+    appraisals: school ? Object.fromEntries(school.map((w) => [w.bid.id, w.bid.appraisal])) : null,
+    countered,
+    shadeLines,
+    barred,
+  };
+}
+
+/** The live award's context: the failure cost now, each bid's expected cost and each agent's record guard read once, and the appraiser as the school answers. */
+function liveContext(j: Job): AwardContext {
+  const costs = new Map<string, Cost>();
+  const guards = new Map<string, GuardRecord>();
+  return {
+    failure: cityFailureCost(j),
+    cost: (b) => costs.get(b.id) ?? (costs.set(b.id, expectedCost(j, b)), costs.get(b.id)!),
+    guard: (id) => guards.get(id) ?? (guards.set(id, guardRecord(id, j.tier)), guards.get(id)!),
+    appraise: (b) => appraisal(j, b),
+  };
+}
+
+/**
  * Awards the job once its window has closed or every eligible agent has bid
  * or sat out; before that it returns null and changes nothing. The highest
  * EV above zero wins and the job moves to `awarded`; with none above zero it
  * goes back to `open` (it reopens next tick) and null is returned. Either
  * way `job.awarded` records every bid considered, every agent that sat out,
- * the choice and why.
+ * the choice and why, and the failure cost every EV counted (Dec 3).
  */
 export function award(j: Job, now: number = Date.now()): Bid | null {
   const cur = storedJob(j.id);
@@ -999,37 +1162,11 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
   const everyone = eligibleAgents(cur).every((a) => answered.has(a.id));
   if (now < Date.parse(cur.bidsCloseAt) && !everyone) return null;
 
-  // Price shading (Dec 1): each bid, fresh or kept, is shaded on the pass probability the award ranks it by, before it is ranked.
-  const costs = new Map<string, Cost>();
-  const costOf = (b: Bid): Cost => costs.get(b.id) ?? (costs.set(b.id, expectedCost(cur, b)), costs.get(b.id)!);
-  const phase2Shaded = bids.map((b) => shade(cur, b, b.calibrated, costOf));
-  const phase2 = phase2Shaded.map((s) => s.bid).sort(better);
-  // Who may not win at all (Dec 2, winBar): a poor record on the tier, or under even odds on the last attempt.
-  const lastAttempt = cur.attempts >= MAX_ATTEMPTS - 1;
-  const barred = new Map<string, Barred>();
-  for (const b of bids) {
-    const why = winBar(cur, b, lastAttempt);
-    if (why) barred.set(b.id, why);
-  }
-  const plain = phase2.find((b) => b.ev > 0 && !barred.has(b.id)) ?? null;
-  // Decision 14: with a trusted appraiser and the school on, each bid's pass probability is the mean of its calibrated confidence and the appraisal.
-  const school = weighed(cur, bids)?.map((w) => shade(cur, w.bid, w.p, costOf)) ?? null;
-  const schoolRanked = school ? [...school].sort(betterWeighed) : null;
-  const schoolBest = schoolRanked ? (schoolRanked.find((w) => w.ev > 0 && !barred.has(w.bid.id))?.bid ?? null) : null;
-  // The counteroffer (Dec 2): no bid worth its price, even shaded, so the city offers the best chances a break-even price, on the same pass probability.
-  // Phase 2's own counteroffer is worked out under the appraiser too, so `moved` compares like with like.
-  const plainCounter = plain ? null : counter(cur, phase2Shaded, costOf, barred);
-  const schoolCounter = schoolRanked && !schoolBest ? counter(cur, schoolRanked, costOf, barred) : null;
-  const countered = schoolRanked ? schoolCounter : plainCounter;
-  const plainChoice = plain ?? plainCounter?.chosen ?? null;
-  const chosen = schoolRanked ? (schoolBest ?? schoolCounter?.chosen ?? null) : plainChoice;
-  // A countered winner is weighed as agreed: it stands in the list at the price it is paid, as a shaded one does.
-  const ranked = (schoolRanked ? schoolRanked.map((w) => w.bid) : phase2).map((b) => (chosen?.countered && b.id === chosen.id ? chosen : b));
-  const moved = school !== null && (chosen?.id ?? null) !== (plainChoice?.id ?? null);
-  const shadeLines = (school ?? phase2Shaded)
-    .filter((s) => s.line !== null)
-    .sort((x, y) => ranked.indexOf(x.bid) - ranked.indexOf(y.bid))
-    .map((s) => s.line as string);
+  const ctx = liveContext(cur);
+  const d = decide(cur, bids, ctx);
+  const { chosen, plainChoice, ranked, countered, barred, moved } = d;
+  const fail = ctx.failure;
+  const failText = `a failed attempt would cost the city ${failureWords(fail)}`;
   // Rounds in a row with no award, this one included, and the wait they earn (economy change A).
   // A round the budget held a firm out of does not count: the same firms might bid once it opens.
   // Its wait still grows with the empty rounds in a row, held ones included, or the firms that can bid
@@ -1047,28 +1184,29 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
   if (chosen?.countered) {
     // The counteroffers first, declined ones included, then the choice at the price agreed.
     parts.push(...(countered?.lines ?? []));
-    const w = schoolRanked?.find((x) => x.bid.id === chosen.id);
-    parts.push(`Chose ${describe(chosen)}: the city's counteroffer${w ? `, at a pass probability of ${w.p} with the appraiser's estimate of ${chosen.appraisal} weighed in` : ''}.`);
+    const w = d.school ? d.weighedRanked.find((x) => x.bid.id === chosen.id) : undefined;
+    parts.push(`Chose ${describe(chosen)}: the city's counteroffer${w ? `, at a pass probability of ${w.p} with the appraiser's estimate of ${chosen.appraisal} weighed in` : ''}; ${failText}.`);
     const others = ranked.filter((b) => b.id !== chosen.id);
     if (others.length) parts.push(`Also considered: ${others.map(describe).join('; ')}.`);
   } else if (chosen) {
-    const w = schoolRanked?.find((x) => x.bid.id === chosen.id);
+    const w = d.school ? d.weighedRanked.find((x) => x.bid.id === chosen.id) : undefined;
     parts.push(
       w
-        ? `Chose ${describe(chosen)}: the highest expected value of ${cur.value} credits with the appraiser's estimate of ${chosen.appraisal} weighed in (pass ${w.p}, EV ${w.ev}).`
-        : `Chose ${describe(chosen)}: the highest expected value of ${cur.value} credits.`,
+        ? `Chose ${describe(chosen)}: the highest expected value of ${cur.value} credits with the appraiser's estimate of ${chosen.appraisal} weighed in (pass ${w.p}, EV ${w.ev}), counting the chance of failing, since ${failText}.`
+        : `Chose ${describe(chosen)}: the highest expected value of ${cur.value} credits, counting the chance of failing, since ${failText}.`,
     );
     const others = ranked.filter((b) => b !== chosen);
     if (others.length) parts.push(`Also considered: ${others.map(describe).join('; ')}.`);
   } else {
     const again = `the job goes back on the board and opens again after ${waitWords(wait)}${emptyRounds > 1 && !budgetHeld ? ` (${emptyRounds} rounds in a row with no award)` : ''}.`;
-    parts.push(bids.length ? `No bid had a positive expected value, so ${again}` : `No bids came in, so ${again}`);
+    parts.push(bids.length ? `No bid had a positive expected value once the chance of failing is counted, so ${again}` : `No bids came in, so ${again}`);
+    if (bids.length) parts.push(`A failed attempt would cost the city ${failureWords(fail)}.`);
     if (budgetHeld) parts.push('The budget held some firms out of this round, so it does not count toward the run of empty rounds, and the job opens again early once the budget lets those firms bid.');
     if (bids.length) parts.push(`Considered: ${ranked.map(describe).join('; ')}.`);
     // Offers the firms declined.
     parts.push(...(countered?.lines ?? []));
   }
-  parts.push(...shadeLines);
+  parts.push(...d.shadeLines);
   if (barredOut.length) parts.push(`Could not win: ${barredOut.map((s) => `${nameOf(s.agentId)} (${s.why})`).join('; ')}.`);
   if (satOut.length) parts.push(`Sat out: ${satOut.map((s) => `${nameOf(s.agentId)} (${s.reason})`).join('; ')}.`);
   if (moved) parts.push(`The appraiser moved the award: without it, ${plainChoice ? describe(plainChoice) : 'no bid'} would have been chosen.`);
@@ -1090,8 +1228,12 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
     noAwardRounds: emptyRounds,
     // The budget held a firm out of this empty round: it is not counted, its wait grows with the empty rounds in a row, and it ends early once the budget opens; replay and coolOff read it back.
     budgetHeld,
+    // Dec 3: what a failure would cost the city, the F every EV here counts, with the job's value and attempts it was worked out at, so a replay reads the same figures.
+    failureCost: fail,
+    value: cur.value,
+    attempts: cur.attempts,
     // Decision 14: the appraisals the award weighed, and whether they changed the choice (its later rows are then partly its own).
-    ...(school ? { appraisals: Object.fromEntries(school.map((w) => [w.bid.id, w.bid.appraisal])) } : {}),
+    ...(d.appraisals ? { appraisals: d.appraisals } : {}),
     ...(moved ? { appraiserMoved: true } : {}),
     // The counteroffer (Dec 2): every offer the city made this round, taken or declined, so replay and the books can follow the agreed price.
     ...(countered && countered.offers.length > 0 ? { counteroffers: countered.offers } : {}),
@@ -1103,7 +1245,10 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
   record('job.awarded', data);
   emit('job.awarded', data);
   // The winner goes on to the job's district, from the exchange or wherever it stands.
+  // One already standing at the site (it won the job again before it went home) has no trip to make: a trip from a point to itself has no route.
   const winner = chosen ? agentById(chosen.agentId) : null;
-  if (winner) startTrip(winner, 'job', cur.id, whereIs(winner), siteOf(cur.repo), now);
+  const from = winner ? whereIs(winner) : null;
+  const to = siteOf(cur.repo);
+  if (winner && from && (from.x !== to.x || from.z !== to.z)) startTrip(winner, 'job', cur.id, from, to, now);
   return chosen;
 }

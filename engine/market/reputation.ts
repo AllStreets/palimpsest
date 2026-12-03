@@ -18,10 +18,11 @@
  * Size comes from the outcome's `size` (or its `floor.size`), else from the
  * awarded job's tier (low small, normal medium, high large), else medium.
  */
-import { agentOverclaimOf, eraForScore, ERA_ORDER, overclaimOf, reputationScore } from '../../shared/market-rules.js';
+import { agentOverclaimOf, eraForScore, ERA_ORDER, NEW_AGENT_OVERCLAIM, overclaimOf, poolOfModel, reputationScore, type WorkPool } from '../../shared/market-rules.js';
 import type { Agent, Bid, Era, FloorSize, Reputation, ReputationPoint, Tier } from '../../shared/types.js';
+import { openDb } from '../db.js';
 import { query, type LedgerEntry, type LedgerKind } from '../ledger.js';
-import { listAgents } from './firms.js';
+import { isGraduateAgent, listAgents } from './firms.js';
 
 /** The kinds reputation reads; it asks the ledger's kind index for these alone. */
 export const REPUTATION_KINDS: readonly LedgerKind[] = ['job.awarded', 'merge.detected', 'floor.scarred', 'inspection.done', 'run.ended', 'merge.reverted', 'deploy.failed'];
@@ -190,15 +191,117 @@ export function reputation(firmId: string, log: LedgerEntry[] = reputationLog(),
 }
 
 /**
+ * Whose record a new agent starts from (Dec 3, spec 3.2), so it is not judged
+ * by its stated chance alone (Juno Pike, qwen3 1.7B at 0 of 1, won a low job
+ * at 1 credit at 23:50 on Dec 2):
+ * - a graduate of the Institute: its parent, the agents on its base model
+ *   (the graduate row's `base`, matched by modelFamily);
+ * - an agent bred from agents (`lineage.parents` that are agents): those;
+ * - any other agent: every agent on its model, itself included; and, for a
+ *   model with no record yet, every agent of its kind (`wider`: the city's
+ *   local, Claude or API models, market-rules poolOfModel), so a model the
+ *   city has never seen work does not start on its stated chance alone.
+ * Null when the agent is unknown or a graduate's base has no agent.
+ */
+export interface StartingPool {
+  agentIds: string[];
+  from: 'model' | 'parent';
+  /** The model, base or parents it is, for the award's words. */
+  label: string;
+  /** The agents of the same kind, read when `agentIds` have no record. */
+  wider?: { agentIds: string[]; label: string };
+}
+
+const KIND_WORDS: Record<WorkPool, string> = { local: 'local', claude: 'Claude', api: 'API' };
+
+/** A model's family, for matching a graduate's base to the agents that run it: provider, org, quantisation and "instruct" left out. */
+export function modelFamily(model: string): string {
+  const bare = model
+    .toLowerCase()
+    .replace(/^(ollama|mlx|claude|anthropic):/, '')
+    .replace(/^[^/]*[/]/, '')
+    .replace(/:/g, '-');
+  const drop = new Set(['instruct', '4bit', '8bit', 'mlx', 'latest', 'gguf', 'q4_k_m', 'q4_0', 'q5_k_m', 'q8_0', 'fp16']);
+  return bare
+    .split('-')
+    .filter((t) => t && !drop.has(t))
+    .join('-');
+}
+
+function graduateBase(a: Agent): string | null {
+  try {
+    const row = openDb()
+      .prepare("SELECT json_extract(json, '$.base') AS base FROM graduates WHERE json_extract(json, '$.agentId') = ? OR json_extract(json, '$.model') = ? LIMIT 1")
+      .get(a.id, a.model) as { base: string | null } | undefined;
+    return row?.base ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function startingPool(agentId: string, agents: readonly Agent[] = listAgents()): StartingPool | null {
+  const a = agents.find((x) => x.id === agentId);
+  if (!a) return null;
+  if (isGraduateAgent(a)) {
+    const base = graduateBase(a);
+    const fam = base ? modelFamily(base) : null;
+    const ids = fam ? agents.filter((x) => !isGraduateAgent(x) && modelFamily(x.model) === fam).map((x) => x.id) : [];
+    return ids.length && base ? { agentIds: ids, from: 'parent', label: base } : null;
+  }
+  const parents = a.lineage.parents.filter((p) => p !== a.id && agents.some((x) => x.id === p));
+  if (parents.length) return { agentIds: parents, from: 'parent', label: parents.join(', ') };
+  const kind = poolOfModel(a.model);
+  return {
+    agentIds: agents.filter((x) => x.model === a.model).map((x) => x.id),
+    from: 'model',
+    label: a.model,
+    wider: { agentIds: agents.filter((x) => poolOfModel(x.model) === kind).map((x) => x.id), label: `the city's ${KIND_WORDS[kind]} models` },
+  };
+}
+
+/**
+ * The overclaim a new agent starts from (Dec 3, spec 3.2): the overclaim of
+ * the other agents in its starting pool over their last OVERCLAIM_WINDOW
+ * resolved bids (startingPool); with none there, the other agents of its kind
+ * (`wider`); NEW_AGENT_OVERCLAIM when they have none either.
+ */
+export function startingOverclaim(agentId: string, resolved: Resolved[], agents?: readonly Agent[]): { overclaim: number; from: StartingPool['from'] | 'kind' | null; samples: number } {
+  const pool = startingPool(agentId, agents);
+  if (!pool) return { overclaim: NEW_AGENT_OVERCLAIM, from: null, samples: 0 };
+  // Its own bids are weighed apart (agentOverclaimOf), so the start is the others' record alone.
+  const others = (ids: readonly string[]) => {
+    const set = new Set(ids);
+    return resolved.filter((r) => r.agentId !== null && r.agentId !== agentId && set.has(r.agentId));
+  };
+  const theirs = others(pool.agentIds);
+  const wider = theirs.length === 0 && pool.wider ? others(pool.wider.agentIds) : [];
+  const used = theirs.length ? theirs : wider;
+  if (used.length === 0) return { overclaim: NEW_AGENT_OVERCLAIM, from: null, samples: 0 };
+  return { overclaim: overclaimOf(used.map((r) => ({ confidence: r.confidence, passed: r.passed }))), from: theirs.length ? pool.from : 'kind', samples: used.length };
+}
+
+/**
  * The overclaim the award trims `agentId`'s bids by: the mean of (confidence
  * - outcome) over its own last OVERCLAIM_WINDOW resolved bids, weighed
- * with NEW_AGENT_OVERCLAIM as OWN_RECORD_WEIGHT more bids until it has a
- * full window (agentOverclaimOf). A new agent is not charged its firm's
- * record, good or bad. `resolved` as for reputation().
+ * with its starting overclaim as OWN_RECORD_WEIGHT more bids until it has a
+ * full window (agentOverclaimOf). The start is its model's record, or its
+ * parent's for a graduate, or for a model with none its kind's
+ * (startingOverclaim, Dec 3), and the generic NEW_AGENT_OVERCLAIM only when
+ * none has one. A new agent is still not
+ * charged its firm's record. `resolved` as for reputation().
  */
-export function agentCalibration(agentId: string, log: LedgerEntry[] = reputationLog(), resolved: Resolved[] = resolvedBids(log)): { agentId: string; overclaim: number; samples: number } {
+export function agentCalibration(
+  agentId: string,
+  log: LedgerEntry[] = reputationLog(),
+  resolved: Resolved[] = resolvedBids(log),
+  agents?: readonly Agent[],
+): { agentId: string; overclaim: number; samples: number; start?: { overclaim: number; from: StartingPool['from'] | 'kind'; samples: number } } {
   const mine = resolved.filter((r) => r.agentId === agentId);
-  return { agentId, overclaim: agentOverclaimOf(mine), samples: mine.length };
+  const start = startingOverclaim(agentId, resolved, agents);
+  const overclaim = agentOverclaimOf(mine, start.overclaim);
+  return start.from
+    ? { agentId, overclaim, samples: mine.length, start: { overclaim: start.overclaim, from: start.from, samples: start.samples } }
+    : { agentId, overclaim, samples: mine.length };
 }
 
 /** The era an agent builds in now: its firm's score, capped by what its model can reach. */

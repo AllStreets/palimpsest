@@ -47,7 +47,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { CREDIT_PCT, localCredits } from '../../shared/credits.js';
-import { calibrated as calibrate, creditsText, expectedValue, proposalKey, roundOpen, TIER_VALUE } from '../../shared/market-rules.js';
+import { calibrated as calibrate, COUNTER_MIN_P, creditsText, expectedValue, MAX_ATTEMPTS, proposalKey, roundOpen, TIER_VALUE } from '../../shared/market-rules.js';
 import { silhouetteFor } from '../../shared/silhouette.js';
 import type {
   Agent,
@@ -102,7 +102,7 @@ import { districtOrigin, quarterOrigin } from '../layout.js';
 import { query, record } from '../ledger.js';
 import { analysesSettled, earnedFloors, getRepo, holdAuditTrigger, listRepos, nextSlot, updateEarnedFloor, updateRepoMarket } from '../repos.js';
 import { assertSampleHome, SAMPLE, SAMPLE_INSTALLED, SAMPLE_ISSUES, sampleCodexHome, sampleGeminiHome, sampleGh, samplePRs, sampleProjectsDir, sampleReading, SAMPLE_TREES, useSampleFolders } from '../sample.js';
-import { award, bidList, coolOff, eligibleAgents, NO_SLOT, openBidding } from './bids.js';
+import { award, bidList, cityFailureCost, coolOff, eligibleAgents, NO_SLOT, openBidding } from './bids.js';
 import { getSettings } from '../settings.js';
 import { storedCalibration } from '../usage.js';
 import { charge, unattended } from './budget.js';
@@ -600,7 +600,8 @@ class Pipeline {
       calibrated: cal,
       appraisal: rep.passRate[TIER_SIZE[j.tier]] ?? null,
       appraisalSource: 'firm',
-      ev: expectedValue(cal, j.value, price),
+      // Dec 3: the EV the award ranks by counts what a failure would cost the city.
+      ev: expectedValue(cal, j.value, price, cityFailureCost(j).credits),
       cost: charged,
       at: iso(),
     };
@@ -632,14 +633,20 @@ class Pipeline {
     // The ledger, read and resolved once for the round: no bid of it resolves before the award.
     const book = ledgerBook();
     const w = this.quote(winner, j);
-    const wCal = calibrate(w.confidence, agentCalibration(winner.id, book.log, book.resolved).overclaim);
-    if (wCal * j.value - w.price < 0.12 * j.value) w.price = round2(Math.max(1, wCal * j.value - 0.12 * j.value));
-    const wEv = expectedValue(wCal, j.value, w.price);
+    const wOver = agentCalibration(winner.id, book.log, book.resolved).overclaim;
+    // On a job's last attempt the award takes only an even chance or better (winBar): the story's winner states one its record allows.
+    if (j.attempts >= MAX_ATTEMPTS - 1 && calibrate(w.confidence, wOver) < COUNTER_MIN_P) w.confidence = round2(Math.min(0.99, (COUNTER_MIN_P + 0.05) / Math.max(0.01, 1 - wOver)));
+    const wCal = calibrate(w.confidence, wOver);
+    // What a failure would cost the city (Dec 3): the award's EV counts (1 - p) of it, so the story's prices do too.
+    const F = cityFailureCost(j).credits;
+    const lost = (p: number) => (1 - p) * F;
+    if (wCal * j.value - lost(wCal) - w.price < 0.12 * j.value) w.price = round2(Math.max(1, wCal * j.value - lost(wCal) - 0.12 * j.value));
+    const wEv = expectedValue(wCal, j.value, w.price, F);
     const quotes = rivals.map((a) => {
       const q = this.quote(a, j);
       const cal = calibrate(q.confidence, agentCalibration(a.id, book.log, book.resolved).overclaim);
-      if (expectedValue(cal, j.value, q.price) >= wEv - 0.5) q.price = round2(Math.min(j.value, cal * j.value - wEv + 1 + this.r() * 3));
-      if (expectedValue(cal, j.value, q.price) >= wEv - 0.5) q.confidence = round2(Math.max(0.3, q.confidence - 0.2));
+      if (expectedValue(cal, j.value, q.price, F) >= wEv - 0.5) q.price = round2(Math.min(j.value, cal * j.value - lost(cal) - wEv + 1 + this.r() * 3));
+      if (expectedValue(cal, j.value, q.price, F) >= wEv - 0.5) q.confidence = round2(Math.max(0.3, q.confidence - 0.2));
       return { a, q };
     });
     let won: Bid | null = null;
@@ -657,7 +664,10 @@ class Pipeline {
   award(j: Job, expected: Bid): Job {
     const close = Date.parse(storedJob(j.id)!.bidsCloseAt!);
     const chosen = award(storedJob(j.id)!, Math.max(Date.now(), close));
-    if (chosen?.id !== expected.id) throw new Error(`sample economy: ${j.title} went to ${chosen?.agentId ?? 'nobody'}, not ${expected.agentId}`);
+    if (chosen?.id !== expected.id) {
+      const why = (query({ kind: 'job.awarded' }).at(-1)?.data as { why?: string } | undefined)?.why ?? '';
+      throw new Error(`sample economy: ${j.title} went to ${chosen?.agentId ?? 'nobody'}, not ${expected.agentId}: ${why}`);
+    }
     return storedJob(j.id)!;
   }
 

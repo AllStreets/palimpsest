@@ -7,7 +7,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
 import { entries, record } from '../engine/ledger.js';
-import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolOff, coolingOffUntil, eligibleAgents, firmExamples, graduateLaneRefusal, heldByBudget, openBidding, tierRecord } from '../engine/market/bids.js';
+import { award, better, BID_COOL_OFF_MS, NO_SLOT, bidList, collectBid, collectBids, coolOff, coolingOffUntil, eligibleAgents, firmExamples, graduateLaneRefusal, guardRecord, heldByBudget, openBidding, tierRecord } from '../engine/market/bids.js';
 import { acquire, LOCAL_PLAN_FLOOR, noteSseClients, PLAN_ESTIMATE, PLAN_FLOOR, planFloor, resetBudget, treasury, type Lease } from '../engine/market/budget.js';
 import { planPrompt } from '../engine/market/claude.js';
 import { fakeDefaults, fakeProvider, type FakeScript } from '../engine/market/fake-provider.js';
@@ -264,7 +264,9 @@ test('a boastful firm loses to a calibrated one at the same price', async () => 
   const chosen = award(job(j.id) as Job, NOW + 1);
   assert.equal(chosen?.agentId, 'steady');
   assert.equal(chosen?.calibrated, 0.7);
-  assert.equal(chosen?.ev, 12);
+  // 0.7 x 60 - 30, less 0.3 of the 19.5 a failure would cost the city (a review of 1.5, 3 to the reviewer, 15 for the attempt): 6.15.
+  assert.equal(chosen?.ev, 6.15);
+  assert.equal(chosen?.failureCost, 19.5);
   const boast = bidList(j.id).bids.find((b) => b.agentId === 'boaster');
   assert.ok(boast && boast.calibrated < 0.2 && boast.ev < 0);
   assert.equal(job(j.id)?.status, 'awarded');
@@ -275,9 +277,11 @@ test('a bid is calibrated by its agent’s own record, not its firm’s: the Spa
   // Sparrow's small local models boasted and failed; Anselm, hired today on Sonnet, has no record of his own.
   history('sparrow', 'wren', 0.9, false, 10);
   history('sparrow', 'juno', 0.7, false, 10);
-  addAgent('wren', 'sparrow', 'ollama:qwen');
-  addAgent('anselm', 'sparrow', 'ollama:qwen');
-  addAgent('oskar', 'kiln', 'ollama:qwen');
+  // Each on a model of its own, Anselm on Sonnet as he was, so none starts from another's record (Dec 3): the firm's record is what is under test.
+  reading();
+  addAgent('wren', 'sparrow', 'ollama:wren-model');
+  addAgent('anselm', 'sparrow', 'claude:sonnet');
+  addAgent('oskar', 'kiln', 'ollama:oskar-model');
   history('kiln', 'oskar', 0.9, false, 1);
   history('kiln', 'oskar', 0.9, true, 2);
   script({ wren: { price: 20, confidence: 0.9 }, anselm: { price: 25, confidence: 0.8 }, oskar: { price: 45, confidence: 0.9 } });
@@ -285,11 +289,12 @@ test('a bid is calibrated by its agent’s own record, not its firm’s: the Spa
   await collectBids(j, NOW);
   const bids = bidList(j.id).bids;
   const of = (id: string) => bids.find((b) => b.agentId === id)!;
-  // Anselm is charged the new agent overclaim of 0.15: 0.8 * 0.85 = 0.68, and 0.68 * 60 - 25 = 15.8.
+  // Anselm is charged the new agent overclaim of 0.15: 0.8 * 0.85 = 0.68, and 0.68 * 60 - 25 - 0.32 * 19.5 = 9.56.
   assert.equal(of('anselm').calibrated, 0.68);
-  assert.equal(of('anselm').ev, 15.8);
-  // Wren is charged his own record of ten failures at 0.9, weighed with three bids' worth of 0.15: 9.45 / 13.
-  assert.equal(of('wren').calibrated, 0.245769231);
+  assert.equal(of('anselm').ev, 9.56);
+  // Wren is charged his own record of ten failures at 0.9, weighed with three bids' worth of his start: alone on his model,
+  // the city's other local model, Oskar's, at 0.2333 (Dec 3): 9.7 / 13, so 0.9 calibrates to 0.2285.
+  assert.equal(of('wren').calibrated, 0.228461539);
   // Oskar's own three average 0.2333; with the prior, 1.15 / 6 = 0.1917, and 0.9 * 0.8083 * 60 - 45 is negative.
   assert.ok(of('oskar').ev < 0);
   const chosen = award(job(j.id) as Job, NOW + 1);
@@ -594,13 +599,14 @@ test('the award reasoning names every bid considered and every agent that sat ou
 test('an EV tie goes to the lower price', async () => {
   addAgent('x', 'alpha', 'ollama:qwen');
   addAgent('y', 'beta', 'ollama:qwen');
-  // New firms: calibrated is confidence * 0.85. x: 0.34 * 60 - 10 = 10.4; y: 0.51 * 60 - 20.2 = 10.4.
-  script({ y: { price: 20.2, confidence: 0.6 }, x: { price: 10, confidence: 0.4 } });
+  // New firms: calibrated is confidence * 0.85, and a failure costs the city 19.5.
+  // x: 0.34 * 60 - 1 - 0.66 * 19.5 = 6.53; y: 0.51 * 60 - 14.515 - 0.49 * 19.5 = 6.53.
+  script({ y: { price: 14.515, confidence: 0.6 }, x: { price: 1, confidence: 0.4 } });
   const j = bidding();
   await collectBids(j, NOW);
   const b = bidList(j.id).bids;
-  assert.equal(b[0].ev, 10.4);
-  assert.equal(b[1].ev, 10.4);
+  assert.equal(b[0].ev, 6.53);
+  assert.equal(b[1].ev, 6.53);
   assert.equal(award(job(j.id) as Job, NOW + 1)?.agentId, 'x');
 });
 
@@ -732,11 +738,11 @@ test('a job that draws no bid cools off before it opens again', async () => {
 // ---------------------------------------------------------------- the appraiser in the award (Phase 4 Task 14, Decision 14)
 
 const LONG_PLAN = Array.from({ length: 30 }, (_, i) => `step${i}`).join(' ');
-/** Phase 2 picks `quick` (EV 12 against 6); an appraiser that trusts long plans would pick `slow`. */
+/** Phase 2 picks `quick` (EV 7.8 against 1.0, a failure costing the city 19.5); an appraiser that trusts long plans would pick `slow`. */
 function appraiserFixture(): void {
   addAgent('quick', 'qfirm', 'ollama:qwen');
   addAgent('slow', 'sfirm', 'ollama:qwen');
-  script({ quick: { plan: 'A plan.', price: 30, confidence: 0.7 }, slow: { plan: LONG_PLAN, price: 30, confidence: 0.6 } });
+  script({ quick: { plan: 'A plan.', price: 20, confidence: 0.7 }, slow: { plan: LONG_PLAN, price: 20, confidence: 0.6 } });
 }
 /** About 0 for a two-word plan, about 1 for a thirty-word one. */
 const longPlans = (version: number) => netOf('appraiser-pass', version, [{ w: { plan_words: 1 }, head: 1 }], -10);
@@ -1088,7 +1094,7 @@ test('an agent bids its kept plan again when the job reopens unchanged: no plan 
   const j = bidding('normal');
   const first = await collectBid(j, eligibleAgents(j)[0], NOW);
   assert.ok(first);
-  assert.equal(first.ev, -9.2, '0.68 x 60 - 50: no award');
+  assert.equal(first.ev, -15.44, '0.68 x 60 - 50 - 0.32 x 19.5: no award');
   assert.equal(first.reusedFrom, undefined);
 
   // Her record changes while the job cools off: two failed bids at 0.8.
@@ -1106,7 +1112,7 @@ test('an agent bids its kept plan again when the job reopens unchanged: no plan 
   const cal = calibrated(0.8, agentCalibration('sabine').overclaim);
   assert.notEqual(cal, first.calibrated);
   assert.equal(again.calibrated, cal);
-  assert.equal(again.ev, expectedValue(cal, 60, 50));
+  assert.equal(again.ev, expectedValue(cal, 60, 50, 19.5));
   assert.deepEqual(creditRows(), [{ firm_id: 'meridian', kind: 'bid', amount: 0.7 }], 'only the first plan call is charged');
   const placed = entries().filter((e) => e.kind === 'bid.placed').at(-1)!.data as { calls: number; charged: unknown; bid: { id: string } };
   assert.equal(placed.bid.id, again.id);
@@ -1162,9 +1168,9 @@ test('his edit of the job, or a change to the agent, buys a new plan', async () 
   const { setTier } = await import('../engine/market/jobs.js');
   reading();
   addAgent('sabine', 'meridian', 'claude:sonnet');
-  // Priced at the job's whole value, and her runs cost too much to shade it, so no round awards it.
-  pastRuns('sabine', 'meridian', 'normal', [45]);
-  pastRuns('sabine', 'meridian', 'high', [110]);
+  // Priced at the job's whole value, and her runs cost too much to shade it or take a counteroffer (the estimate shrinks across tiers, so both are dear), so no round awards it.
+  pastRuns('sabine', 'meridian', 'normal', [100]);
+  pastRuns('sabine', 'meridian', 'high', [130]);
   const seen = script({ sabine: { price: 500, confidence: 0.8, usage: { weightedTokens: 4200, credits: 0.7 } } });
   const j = bidding('normal');
   await collectBid(j, eligibleAgents(j)[0], NOW);
@@ -1307,32 +1313,38 @@ function sabine(over: Partial<Agent> = {}): Agent {
 
 const awardEntry = (jobId: string) => entries().filter((e) => e.kind === 'job.awarded' && (e.data as { jobId: string }).jobId === jobId).at(-1)!.data as { why: string; chosen: Bid | null; considered: Bid[] };
 
-test('the live case of Dec 1: Sabine asks 12 on a low job at EV -0.47 and is shaded to 11, EV 0.53, still above her cost', async () => {
+test('Sabine asks 13 on a low job at EV -0.38 once a failure is counted, and is shaded to 12, EV 0.62, still above her cost', async () => {
   sabine();
   pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
-  script({ sabine: { price: 12, confidence: 0.78 } });
+  script({ sabine: { price: 13, confidence: 0.99 } });
   const j = bidding('low');
   await collectBids(j, NOW);
   const placed = bidList(j.id).bids[0];
-  assert.equal(placed.calibrated, 0.57642);
-  assert.equal(placed.ev, -0.4716);
+  // 0.99 at her overclaim of 0.261 is 0.73161; 0.73161 x 20 - 13 - 0.26839 x 7.5 (a failure's cost to the city) is -0.380725.
+  assert.equal(placed.calibrated, 0.73161);
+  assert.equal(placed.ev, -0.380725);
+  assert.equal(placed.failureCost, 7.5);
+  // The estimate the bid was made against: her three low runs, a median of 5.95.
+  assert.deepEqual(placed.costEstimate, { p50: 5.95, p80: placed.costEstimate?.p80, source: 'estimate' });
+  assert.ok((placed.costEstimate?.p80 ?? 0) >= 5.95);
   const chosen = award(job(j.id) as Job, NOW + 1);
   assert.ok(chosen);
-  assert.equal(chosen.price, 11);
-  assert.equal(chosen.askedPrice, 12);
-  assert.equal(chosen.ev, 0.5284);
-  assert.equal(chosen.shadeCost, 6);
-  assert.equal(chosen.shadeCostSource, 'record');
+  assert.equal(chosen.price, 12);
+  assert.equal(chosen.askedPrice, 13);
+  assert.equal(chosen.ev, 0.619275);
+  assert.equal(chosen.shadeCost, 5.95);
+  assert.equal(chosen.shadeCostSource, 'estimate');
   assert.equal(job(j.id)?.status, 'awarded');
   const d = awardEntry(j.id);
-  assert.equal(d.chosen?.price, 11);
-  assert.equal(d.chosen?.askedPrice, 12);
-  assert.match(d.why, /Sabine Okoro asked 12 and was shaded to 11, still above the expected cost of 6 \(the mean of the agent's last 3 low runs\)\./);
+  assert.equal(d.chosen?.price, 12);
+  assert.equal(d.chosen?.askedPrice, 13);
+  assert.match(d.why, /Sabine Okoro asked 13 and was shaded to 12, still above the expected cost of 5\.95 \(the city's estimate from the agent's 3 runs on low jobs on acme\/widgets\)\./);
+  assert.match(d.why, /a failed attempt would cost the city 7\.50 \(a review of 1\.50, the reviewer's pay of 1 and 5 for the attempt it uses\)/);
   assert.doesNotMatch(d.why, /—|--|\p{Extended_Pictographic}/u);
   // The firm is paid the shaded price: the stored bid the treasury reads carries it, and the advance is half of it.
   const { winningBid, advanceMicro } = await import('../engine/market/treasury.js');
-  assert.equal(winningBid(job(j.id) as Job)?.price, 11);
-  assert.equal(advanceMicro(11), 5_500_000);
+  assert.equal(winningBid(job(j.id) as Job)?.price, 12);
+  assert.equal(advanceMicro(12), 6_000_000);
   // Replay rebuilds the shaded bid as the store keeps it.
   const { verifyReplay } = await import('../engine/market/replay.js');
   assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
@@ -1340,65 +1352,65 @@ test('the live case of Dec 1: Sabine asks 12 on a low job at EV -0.47 and is sha
 
 test('a bid that would have to go below its firm’s expected cost is not shaded, and loses', async () => {
   sabine();
-  pastRuns('sabine', 'meridian', 'low', [11.5, 12, 12.5]);
-  script({ sabine: { price: 12, confidence: 0.78 } });
+  pastRuns('sabine', 'meridian', 'low', [12.5, 13, 13.5]);
+  script({ sabine: { price: 13, confidence: 0.99 } });
   const j = bidding('low');
   await collectBids(j, NOW);
   assert.equal(award(job(j.id) as Job, NOW + 1), null);
   assert.equal(job(j.id)?.status, 'open');
   const d = awardEntry(j.id);
-  assert.equal(d.considered[0].price, 12);
+  assert.equal(d.considered[0].price, 13);
   assert.equal(d.considered[0].askedPrice, undefined);
-  assert.match(d.why, /Sabine Okoro could not be shaded: 11 would be below the expected cost of 12 \(the mean of the agent's last 3 low runs\)\./);
+  assert.match(d.why, /Sabine Okoro could not be shaded: 12 would be below the expected cost of 12\.99 \(the city's estimate from the agent's 3 runs on low jobs on acme\/widgets\)\./);
 });
 
 test('a bid with a positive expected value at its asked price is not shaded', async () => {
   sabine();
   pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
-  script({ sabine: { price: 10, confidence: 0.78 } });
+  script({ sabine: { price: 12, confidence: 0.99 } });
   const j = bidding('low');
   await collectBids(j, NOW);
   const chosen = award(job(j.id) as Job, NOW + 1);
-  assert.equal(chosen?.price, 10);
-  assert.equal(chosen?.ev, 1.5284);
+  assert.equal(chosen?.price, 12);
+  assert.equal(chosen?.ev, 0.619275);
   assert.equal(chosen?.askedPrice, undefined);
   assert.doesNotMatch(awardEntry(j.id).why, /shaded/);
 });
 
-test('a kept plan is shaded too, and an agent with no runs on the tier is floored at the tier default', async () => {
+test('a kept plan is shaded too, at the cost estimate as it is now', async () => {
   sabine();
-  // Her low runs have cost 12 a time: the first round cannot shade her.
-  pastRuns('sabine', 'meridian', 'low', [12, 12, 12]);
-  const seen = script({ sabine: { price: 12, confidence: 0.78 } });
+  // Her low runs have cost 13 a time: the first round cannot shade her to 12, nor can the counteroffer buy her there.
+  pastRuns('sabine', 'meridian', 'low', [13, 13, 13]);
+  const seen = script({ sabine: { price: 13, confidence: 0.99 } });
   const j = bidding('low');
   const first = await collectBid(j, eligibleAgents(j)[0], NOW);
   assert.ok(first);
   const t = reopen(j, NOW + 1);
-  // Cheaper runs since: her last ten now average (3 x 12 + 7 x 2) / 10 = 5.
+  // Cheaper runs since: the estimate of her ten, in log1p credits, is now (3 ln 14 + 7 ln 3) / 10, a median of 3.76.
   pastRuns('sabine', 'meridian', 'low', [2, 2, 2, 2, 2, 2, 2], NOW - HOUR);
   const again = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
   assert.equal(again?.reusedFrom, first.id);
-  assert.equal(again?.price, 12);
+  assert.equal(again?.price, 13);
   assert.equal(seen.length, 1);
   const chosen = award(job(j.id) as Job, t + 1);
   assert.equal(chosen?.id, again?.id);
-  assert.equal(chosen?.price, 11);
-  assert.equal(chosen?.askedPrice, 12);
-  assert.equal(chosen?.shadeCost, 5);
+  assert.equal(chosen?.price, 12);
+  assert.equal(chosen?.askedPrice, 13);
+  assert.equal(chosen?.shadeCost, 3.76);
+});
 
-  // A new hire with no runs: the floor is half a low job's value, 10.
-  sabine({ retired: true, retiredReason: 'out of the way' });
+test('with no finished run anywhere in the city, a new hire is floored at the tier default', async () => {
   addAgent('nova', 'kiln', 'ollama:qwen', { name: 'Nova Reyes' });
-  script({ nova: { price: 12, confidence: 0.7 } });
+  script({ nova: { price: 16, confidence: 0.99 } });
   const k = bidding('low');
   await collectBids(k, NOW);
-  // The new agent overclaim: 0.7 x 0.85 = 0.595, so 11.9 - 12 is below zero and 11 leaves 0.9.
+  // The new agent overclaim: 0.99 x 0.85 = 0.8415; 16.83 - 16 - 0.1585 x 7.5 is below zero, and 15 leaves 0.64125.
   const nova = award(job(k.id) as Job, NOW + 2);
-  assert.equal(nova?.price, 11);
-  assert.equal(nova?.ev, 0.9);
+  assert.equal(nova?.price, 15);
+  assert.equal(nova?.ev, 0.64125);
   assert.equal(nova?.shadeCost, 10);
   assert.equal(nova?.shadeCostSource, 'default');
-  assert.match(awardEntry(k.id).why, /Nova Reyes asked 12 and was shaded to 11, still above the expected cost of 10 \(the default for a low job\)\./);
+  assert.match(awardEntry(k.id).why, /Nova Reyes asked 16 and was shaded to 15, still above the expected cost of 10 \(the default for a low job\)\./);
 });
 
 test('with a trusted appraiser the shading reads the school-weighed pass probability, and its cost estimate is the floor', async () => {
@@ -1409,36 +1421,36 @@ test('with a trusted appraiser the shading reads the school-weighed pass probabi
   pastRuns('sabine', 'meridian', 'low', [12, 12, 12]);
   installNet(netOf('appraiser-pass', 1, [], Math.log(0.6 / 0.4)));
   installNet(netOf('appraiser-cost', 1, [], Math.log1p(3)));
-  script({ sabine: { price: 12, confidence: 0.78 } });
+  script({ sabine: { price: 11, confidence: 0.99 } });
   const j = bidding('low');
   await collectBids(j, NOW);
-  // Weighed: (0.57642 + 0.6) / 2 = 0.58821, so 11.76 breaks even and 11 leaves 0.76.
+  // Weighed: (0.73161 + 0.6) / 2 = 0.665805, so 13.3161 - 0.334195 x 7.5 = 10.81 breaks even and 10 leaves 0.81.
   const chosen = award(job(j.id) as Job, NOW + 1);
-  assert.equal(chosen?.price, 11);
-  assert.equal(chosen?.askedPrice, 12);
+  assert.equal(chosen?.price, 10);
+  assert.equal(chosen?.askedPrice, 11);
   assert.equal(chosen?.shadeCost, 3);
   assert.equal(chosen?.shadeCostSource, 'appraiser');
-  assert.match(awardEntry(j.id).why, /Sabine Okoro asked 12 and was shaded to 11, still above the expected cost of 3 \(the appraiser's estimate\)\./);
+  assert.match(awardEntry(j.id).why, /Sabine Okoro asked 11 and was shaded to 10, still above the expected cost of 3 \(the appraiser's estimate\)\./);
   const { verifyReplay } = await import('../engine/market/replay.js');
   assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
 });
 
 test('only a near-miss is shaded: not a bid more likely to fail than pass, and not a cut of more than a tenth', async () => {
   sabine();
-  // Her low runs cost 12, so the city's counteroffer of 11 (Dec 2) is below her cost and Meridian declines it.
+  // Her low runs cost 12, so the city's counteroffer of 7 (Dec 2, at her chance after a failure's cost) is below her cost and Meridian declines it.
   pastRuns('sabine', 'meridian', 'low', [12, 12, 12]);
-  // Wren of Dec 1: ten failures of his own put 0.8 at about 0.25, so 15 would need shading to 4.
-  history('sparrow', 'wren', 0.9, false, 10);
-  addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
+  // Wren: two failures of his own at 0.9 put his overclaim at 0.45, so 0.8 is 0.44, under even odds. On a model of his own, so his free runs are not in her estimate.
+  history('sparrow', 'wren', 0.9, false, 2);
+  addAgent('wren', 'sparrow', 'ollama:wren', { name: 'Wren Sparrow' });
   pastRuns('wren', 'sparrow', 'low', [0, 0, 0]);
-  // Sabine asks 14: 11 would be a cut of 3, more than a tenth.
+  // Sabine asks 14: at 0.57642 and a failure costing 7.5, 7 would be a cut of 7, more than a tenth.
   script({ sabine: { price: 14, confidence: 0.78 }, wren: { price: 15, confidence: 0.8 } });
   const j = bidding('low');
   await collectBids(j, NOW);
   assert.equal(award(job(j.id) as Job, NOW + 1), null);
   const d = awardEntry(j.id);
   assert.ok(d.considered.every((b) => b.askedPrice === undefined));
-  assert.match(d.why, /Sabine Okoro asked 14 and was not shaded: 11 would cut more than a tenth off the price\./);
+  assert.match(d.why, /Sabine Okoro asked 14 and was not shaded: 7 would cut more than a tenth off the price\./);
   assert.match(d.why, /Wren Sparrow asked 15 and was not shaded: at a \d+% chance of passing, the work is more likely to fail than pass\./);
   assert.doesNotMatch(d.why, /—|--|\p{Extended_Pictographic}/u);
 });
@@ -1452,22 +1464,23 @@ test('only a near-miss is shaded: not a bid more likely to fail than pass, and n
  * Kiln 1.35, 1.5 and 3.03 credits (mean 1.96).
  */
 function bed23020(oskarCosts = [1.35, 1.5, 3.03]): Job {
+  // Each on a model of its own (Dec 3), so each firm's cost estimate is its own runs and no agent starts from another's record.
   // Overclaim 0.24: 0.85 calibrates to 0.646.
   history('kiln', 'oskar', 0.84, true, 12);
   history('kiln', 'oskar', 0.84, false, 8);
-  addAgent('oskar', 'kiln', 'ollama:qwen', { name: 'Oskar Kiln' });
+  addAgent('oskar', 'kiln', 'ollama:oskar', { name: 'Oskar Kiln' });
   // Overclaim 0.2: 0.475 calibrates to 0.38.
   history('sparrow', 'anselm', 0.8, true, 12);
   history('sparrow', 'anselm', 0.8, false, 8);
-  addAgent('anselm', 'sparrow', 'ollama:qwen', { name: 'Anselm Rook' });
+  addAgent('anselm', 'sparrow', 'ollama:anselm', { name: 'Anselm Rook' });
   // Overclaim 0.5: 0.86 calibrates to 0.43.
   history('kiln', 'bruno', 0.9, true, 8);
   history('kiln', 'bruno', 0.9, false, 12);
-  addAgent('bruno', 'kiln', 'ollama:qwen', { name: 'Bruno Kiln' });
+  addAgent('bruno', 'kiln', 'ollama:bruno', { name: 'Bruno Kiln' });
   // Overclaim 0.05: 0.4 calibrates to 0.38.
   history('meridian', 'sabine', 0.65, true, 12);
   history('meridian', 'sabine', 0.65, false, 8);
-  addAgent('sabine', 'meridian', 'ollama:qwen', { name: 'Sabine Okoro' });
+  addAgent('sabine', 'meridian', 'ollama:sabine', { name: 'Sabine Okoro' });
   pastRuns('oskar', 'kiln', 'normal', oskarCosts);
   pastRuns('anselm', 'sparrow', 'normal', [5, 6, 6.3]);
   pastRuns('bruno', 'kiln', 'normal', [0.2, 0.2, 0.2]);
@@ -1484,14 +1497,15 @@ function bed23020(oskarCosts = [1.35, 1.5, 3.03]): Job {
 type Offer = { bidId: string; agentId: string; firmId: string; askedPrice: number; offered: number; p: number; cost: number; costSource: string; accepted: boolean };
 const offersOf = (jobId: string) => (awardEntry(jobId) as unknown as { counteroffers?: Offer[] }).counteroffers;
 
-test('job-bed23020ef82: no bid is worth its price and none can be shaded, so the city offers Oskar Kiln 38, the break-even at his chance, and Kiln takes it', async () => {
+test('job-bed23020ef82: no bid is worth its price and none can be shaded, so the city offers Oskar Kiln 31, the break-even at his chance after a failure’s cost, and Kiln takes it', async () => {
   const j = bed23020();
   await collectBids(j, NOW);
   const placed = Object.fromEntries(bidList(j.id).bids.map((b) => [b.agentId, b]));
   assert.equal(placed.oskar.calibrated, 0.646);
-  assert.equal(placed.oskar.ev, -6.24);
+  // A failure on this normal job costs the city 19.5: 0.646 x 60 - 45 - 0.354 x 19.5.
+  assert.equal(placed.oskar.ev, -13.143);
   assert.equal(placed.anselm.calibrated, 0.38);
-  assert.equal(placed.anselm.ev, -12.2);
+  assert.equal(placed.anselm.ev, -24.29);
   assert.equal(placed.bruno.calibrated, 0.43);
   assert.equal(placed.sabine.calibrated, 0.38);
   assert.ok(Object.values(placed).every((b) => b.ev < 0));
@@ -1499,34 +1513,35 @@ test('job-bed23020ef82: no bid is worth its price and none can be shaded, so the
   const chosen = award(job(j.id) as Job, NOW + 1);
   assert.ok(chosen);
   assert.equal(chosen.agentId, 'oskar');
-  assert.equal(chosen.price, 38);
+  // 0.646 x 60 - 0.354 x 19.5 - 0.5 is 31.357, so the city offers 31.
+  assert.equal(chosen.price, 31);
   assert.equal(chosen.askedPrice, 45);
   assert.equal(chosen.countered, true);
-  // The city's EV at the agreed price is above zero, and the firm is paid above its cost.
-  assert.equal(chosen.ev, 0.76);
-  assert.equal(chosen.shadeCost, 1.96);
-  assert.equal(chosen.shadeCostSource, 'record');
+  // The city's EV at the agreed price, a failure counted, is above zero, and the firm is paid above its cost.
+  assert.equal(chosen.ev, 0.857);
+  assert.equal(chosen.shadeCost, 1.87);
+  assert.equal(chosen.shadeCostSource, 'estimate');
   assert.equal(job(j.id)?.status, 'awarded');
 
   const d = awardEntry(j.id);
-  assert.equal(d.chosen?.price, 38);
-  assert.deepEqual(offersOf(j.id), [{ bidId: placed.oskar.id, agentId: 'oskar', firmId: 'kiln', askedPrice: 45, offered: 38, p: 0.646, cost: 1.96, costSource: 'record', accepted: true }]);
+  assert.equal(d.chosen?.price, 31);
+  assert.deepEqual(offersOf(j.id), [{ bidId: placed.oskar.id, agentId: 'oskar', firmId: 'kiln', askedPrice: 45, offered: 31, p: 0.646, cost: 1.87, costSource: 'estimate', accepted: true }]);
   // Shading still refused each one; the offer is a separate step, and the why says both.
-  assert.match(d.why, /Oskar Kiln asked 45 and was not shaded: 38 would cut more than a tenth off the price\./);
+  assert.match(d.why, /Oskar Kiln asked 45 and was not shaded: 31 would cut more than a tenth off the price\./);
   assert.match(d.why, /Bruno Kiln asked 40 and was not shaded: at a 43% chance of passing, the work is more likely to fail than pass\./);
-  assert.match(d.why, /No bid had a positive expected value at its price, so the city offered Oskar Kiln 38 credits, the most at which a 65% chance of passing is still worth awarding\. Kiln took it: 38 covers its expected cost of 1\.96 \(the mean of the agent's last 3 normal runs\)\./);
+  assert.match(d.why, /No bid had a positive expected value at its price, so the city offered Oskar Kiln 31 credits, the most at which a 65% chance of passing is still worth awarding once a failure's cost to the city of 19\.50 is counted\. Kiln took it: 31 covers its expected cost of 1\.87 \(the city's estimate from the agent's 3 runs on normal jobs on acme\/widgets\)\./);
   assert.doesNotMatch(d.why, /—|--|\p{Extended_Pictographic}/u);
 
   // The treasury pays the agreed price, its advance half of it, and replay rebuilds the stored bid.
   const { winningBid, advanceMicro } = await import('../engine/market/treasury.js');
-  assert.equal(winningBid(job(j.id) as Job)?.price, 38);
-  assert.equal(advanceMicro(38), 19_000_000);
+  assert.equal(winningBid(job(j.id) as Job)?.price, 31);
+  assert.equal(advanceMicro(31), 15_500_000);
   const { verifyReplay } = await import('../engine/market/replay.js');
   assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
 });
 
 test('a firm whose expected cost is above the offer declines it, and a bidder under even odds is offered nothing', async () => {
-  // Oskar's runs cost 40 a time: 38 is below that, so Kiln declines. The other three are under one half.
+  // Oskar's runs cost 40 a time (an estimate of 39.97, pulled a little toward the city's cheaper runs): 31 is below that, so Kiln declines. The other three are under one half.
   const j = bed23020([40, 40, 40]);
   await collectBids(j, NOW);
   assert.equal(award(job(j.id) as Job, NOW + 1), null);
@@ -1535,14 +1550,14 @@ test('a firm whose expected cost is above the offer declines it, and a bidder un
   assert.equal(d.chosen, null);
   assert.deepEqual(
     offersOf(j.id)?.map((o) => [o.agentId, o.offered, o.cost, o.accepted]),
-    [['oskar', 38, 40, false]],
+    [['oskar', 31, 39.97, false]],
   );
   assert.ok(d.considered.every((b) => b.askedPrice === undefined && b.countered === undefined));
-  assert.match(d.why, /The city offered Oskar Kiln 38 credits; Kiln declined: below its expected cost of 40 \(the mean of the agent's last 3 normal runs\)\./);
+  assert.match(d.why, /The city offered Oskar Kiln 31 credits; Kiln declined: below its expected cost of 39\.97 \(the city's estimate from the agent's 3 runs on normal jobs on acme\/widgets\)\./);
 });
 
 test('when the best bidder declines, the city offers the next at even odds or better, in order of its chance', async () => {
-  // Oskar declines at cost 40; Sabine at 0.6 (overclaim 0.05 on 0.632) is offered 35 and takes it.
+  // Oskar declines at cost 40; Sabine at 0.6 (overclaim 0.05 on 0.632) is offered 27 (36.02 - 0.4 x 19.5 - 0.5) and takes it.
   const j = bed23020([40, 40, 40]);
   script({
     oskar: { price: 45, confidence: 0.85 },
@@ -1553,13 +1568,13 @@ test('when the best bidder declines, the city offers the next at even odds or be
   await collectBids(j, NOW);
   const chosen = award(job(j.id) as Job, NOW + 1);
   assert.equal(chosen?.agentId, 'sabine');
-  assert.equal(chosen?.price, 35);
+  assert.equal(chosen?.price, 27);
   assert.equal(chosen?.askedPrice, 45);
   assert.deepEqual(
     offersOf(j.id)?.map((o) => [o.agentId, o.offered, o.accepted]),
     [
-      ['oskar', 38, false],
-      ['sabine', 35, true],
+      ['oskar', 31, false],
+      ['sabine', 27, true],
     ],
   );
 });
@@ -1567,19 +1582,22 @@ test('when the best bidder declines, the city offers the next at even odds or be
 test('an agent whose own record on the tier is poor is offered nothing, the next at even odds is, and the ledger says why', async () => {
   sabine();
   pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
-  // Wren of Dec 2: a calibrated 0.9 on a low job, but 0 merged of 3 finished low runs, a smoothed 0.2.
+  // Wren of Dec 2: a calibrated 0.9 on a low job, but 0 merged of 3 finished low runs. On a model of his own,
+  // his model's record is his own: 0 of 3 added to 3 runs at 0, (0 + 1) / (3 + 3 + 2) = 0.125.
   history('sparrow', 'wren', 0.6, true, 12);
   history('sparrow', 'wren', 0.6, false, 8);
-  addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
+  addAgent('wren', 'sparrow', 'ollama:wren', { name: 'Wren Sparrow' });
   pastRuns('wren', 'sparrow', 'low', [0, 0, 0]);
   openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'wren'").run();
+  // Her runs merged: her model has a record of its own, so she does not start from the local models' (Wren's).
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'merged') WHERE json_extract(json, '$.agentId') = 'sabine'").run();
   script({ sabine: { price: 20, confidence: 0.9 }, wren: { price: 20, confidence: 0.9 } });
   const j = bidding('low');
   await collectBids(j, NOW);
   const chosen = award(job(j.id) as Job, NOW + 1);
-  // Sabine, 0.9 trimmed to 0.66522, is offered 12 and Meridian takes it over her cost of 6.
+  // Sabine, 0.9 trimmed to 0.66522, is offered 10 (13.3 - 0.33 x 7.5 - 0.5) and Meridian takes it over her cost of about 6.
   assert.equal(chosen?.agentId, 'sabine');
-  assert.equal(chosen?.price, 12);
+  assert.equal(chosen?.price, 10);
   assert.equal(chosen?.countered, true);
   const offers = offersOf(j.id);
   assert.deepEqual(offers?.[0], {
@@ -1587,27 +1605,62 @@ test('an agent whose own record on the tier is poor is offered nothing, the next
     agentId: 'wren',
     firmId: 'sparrow',
     askedPrice: 20,
-    offered: 17,
+    offered: 16,
     p: 0.9,
     accepted: false,
-    excluded: { reason: 'record', runs: 3, merges: 0, rate: 0.2 },
+    excluded: { reason: 'record', runs: 3, merges: 0, rate: 0.125, prior: { runs: 3, merges: 0 } },
   });
-  assert.deepEqual([offers?.[1].agentId, offers?.[1].offered, offers?.[1].accepted], ['sabine', 12, true]);
-  assert.match(awardEntry(j.id).why, /The city made Wren Sparrow no offer: 0 of 3 low runs merged, a smoothed pass rate of 0\.2, under 0\.4\./);
+  assert.deepEqual([offers?.[1].agentId, offers?.[1].offered, offers?.[1].accepted], ['sabine', 10, true]);
+  assert.match(awardEntry(j.id).why, /The city made Wren Sparrow no offer: 0 of 3 low runs merged, with its model ollama:wren's 0 of 3 as its starting record, a pass rate of 0\.125, under 0\.4\./);
 });
 
-test('an agent with fewer than 3 finished runs on the tier is not judged by its record', async () => {
-  history('sparrow', 'wren', 0.6, true, 12);
-  history('sparrow', 'wren', 0.6, false, 8);
-  addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
-  pastRuns('wren', 'sparrow', 'low', [0, 0]);
-  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'wren'").run();
-  script({ wren: { price: 20, confidence: 0.9 } });
+test('Juno of Dec 2: a 1.7B at 0 of 1 no longer wins a low job at 1 credit; the failure cost alone puts Sabine ahead, and his model’s record bars him', async () => {
+  reading();
+  sabine({ model: 'claude:sonnet' });
+  pastRuns('sabine', 'meridian', 'low', [5, 6, 7]);
+  addAgent('juno', 'sparrow', 'ollama:qwen3:1.7b', { name: 'Juno Pike' });
+  pastRuns('juno', 'sparrow', 'low', [0.04], NOW - 10 * HOUR, 'ollama:qwen3:1.7b');
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'juno'").run();
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'merged') WHERE json_extract(json, '$.agentId') = 'sabine'").run();
+  script({ sabine: { price: 6.5, confidence: 0.99 }, juno: { price: 1, confidence: 0.6 } });
   const j = bidding('low');
   await collectBids(j, NOW);
+  const of = (id: string) => bidList(j.id).bids.find((b) => b.agentId === id)!;
+  // Without the failure cost Juno's 0.51 x 20 - 1 = 9.2 beat Sabine's 0.73161 x 20 - 6.5 = 8.13.
+  assert.equal(of('juno').calibrated, 0.51);
+  assert.ok(expectedValue(0.51, 20, 1) > expectedValue(0.73161, 20, 6.5));
+  // With it (7.5 on a first attempt at a low job): Juno 9.2 - 0.49 x 7.5 = 5.525, Sabine 8.1322 - 0.26839 x 7.5 = 6.119.
+  assert.equal(of('juno').ev, 5.525);
+  assert.equal(of('sabine').ev, 6.119275);
   const chosen = award(job(j.id) as Job, NOW + 1);
-  assert.equal(chosen?.agentId, 'wren');
-  assert.equal(chosen?.price, 17);
+  assert.equal(chosen?.agentId, 'sabine');
+  assert.equal(chosen?.price, 6.5);
+  // And the guard: his own 0 of 1 added to his model's 0 of 1 as a starting record worth 3 runs, (0 + 1) / (1 + 3 + 2).
+  const d = awardEntry(j.id) as unknown as { satOut: Array<{ agentId: string; reason: string }> };
+  assert.deepEqual(d.satOut, [{ agentId: 'juno', reason: "could not win: 0 of 1 low runs merged, with its model ollama:qwen3:1.7b's 0 of 1 as its starting record, a pass rate of 0.166666667, under 0.4" }]);
+});
+
+test('a new agent whose model has merged work on the tier starts from that record and may win at once', async () => {
+  addAgent('old', 'alpha', 'ollama:good', { retired: true, retiredReason: 'moved on' });
+  pastRuns('old', 'alpha', 'low', [1, 1, 1], NOW - 10 * HOUR, 'ollama:good');
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'merged') WHERE json_extract(json, '$.agentId') = 'old'").run();
+  addAgent('fresh', 'beta', 'ollama:good', { name: 'Fresh Hand' });
+  // And one whose model has only failed there sits out, though it has no run of its own.
+  addAgent('bad1', 'gamma', 'ollama:bad', { retired: true, retiredReason: 'moved on' });
+  pastRuns('bad1', 'gamma', 'low', [1, 1, 1], NOW - 10 * HOUR, 'ollama:bad');
+  openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'bad1'").run();
+  addAgent('bad2', 'delta', 'ollama:bad', { name: 'Bad Two' });
+  const g = guardRecord('fresh', 'low');
+  assert.deepEqual([g.own, g.prior, g.priorFrom, g.rate, g.ok], [{ runs: 0, merges: 0 }, { runs: 3, merges: 3 }, 'its model ollama:good', 0.8, true]);
+  assert.equal(guardRecord('bad2', 'low').ok, false);
+  // A model the city has never seen work starts from its kind's record: the local models' 3 of 6, (0 + 1.5 + 1) / 5.
+  addAgent('unseen', 'epsilon', 'ollama:unseen', { name: 'Unseen' });
+  const u = guardRecord('unseen', 'low');
+  assert.deepEqual([u.prior, u.priorFrom, u.rate, u.ok], [{ runs: 6, merges: 3 }, "the city's local models", 0.5, true]);
+  script({ fresh: { price: 2, confidence: 0.9 }, bad2: { price: 1, confidence: 0.95 } });
+  const j = bidding('low');
+  await collectBids(j, NOW);
+  assert.equal(award(job(j.id) as Job, NOW + 1)?.agentId, 'fresh');
 });
 
 // ---------------------------------------------------------------- the price the plan call is told (Dec 2)
@@ -1620,29 +1673,33 @@ test('the plan call is told its firm’s expected cost on the tier and how the c
   const j = bidding('low');
   await collectBid(j, eligibleAgents(j)[0], NOW);
   assert.equal(seen.length, 1);
-  // The same expectedCost the counteroffer and shading read: the mean of her last 3 low runs.
-  assert.deepEqual(seen[0].cost, { credits: 6, words: "the mean of the agent's last 3 low runs" });
+  // The same expectedCost the counteroffer and shading read: the estimate from her 3 low runs, and what a failure costs the city.
+  assert.deepEqual(seen[0].cost, {
+    credits: 5.95,
+    words: "the city's estimate from the agent's 3 runs on low jobs on acme/widgets",
+    failure: { credits: 7.5, words: "a review of 1.50, the reviewer's pay of 1 and 5 for the attempt it uses" },
+  });
   const prompt = planPrompt(seen[0]);
-  assert.match(prompt, /The city awards the bid with the highest expected value, p x value - price; a price near your real cost of about 6 credits wins more often\./);
-  assert.match(prompt, /Your firm's real cost for this work is about 6 credits \(the mean of the agent's last 3 low runs\)\./);
+  assert.match(prompt, /The city awards the bid with the highest expected value, p x value - price - \(1 - p\) x F, where F is what a failed attempt costs the city, about 7\.50 credits here \(a review of 1\.50, the reviewer's pay of 1 and 5 for the attempt it uses\); a price near your real cost of about 5\.95 credits wins more often, and a price below it does not make up for a low chance of passing\./);
+  assert.match(prompt, /Your firm's real cost for this work is about 5\.95 credits \(the city's estimate from the agent's 3 runs on low jobs on acme\/widgets\)\./);
   assert.match(prompt, /Keep your price at or below the job's value of 20 credits\./);
   assert.match(prompt, /A price in your instructions' example is only an example\./);
   assert.doesNotMatch(prompt, /—|--|\p{Extended_Pictographic}/u);
 });
 
-test('an agent with no runs on the tier is told the tier default as its cost', async () => {
+test('in a city with no finished run, an agent is told the tier default as its cost', async () => {
   reading();
   addAgent('anselm', 'sparrow', 'claude:sonnet');
   const seen = script({ anselm: { price: 25, confidence: 0.7 } });
   const j = bidding('normal');
   await collectBid(j, eligibleAgents(j)[0], NOW);
-  assert.deepEqual(seen[0].cost, { credits: 30, words: 'the default for a normal job' });
+  assert.deepEqual(seen[0].cost, { credits: 30, words: 'the default for a normal job', failure: { credits: 19.5, words: "a review of 1.50, the reviewer's pay of 3 and 15 for the attempt it uses" } });
   assert.match(planPrompt(seen[0]), /a price near your real cost of about 30 credits wins more often/);
 });
 
 // ---------------------------------------------------------------- a new Claude hire's cost (Dec 2)
 
-test('a new Claude hire with no runs of its own is told what its model’s runs on the tier cost, not the tier default', async () => {
+test('a new Claude hire with no runs of its own is told what its model’s runs on the repo and tier cost, not the tier default', async () => {
   reading();
   // Sabine's low runs on claude:sonnet cost 6, 7 and 8; a local agent's cost nothing and are not counted.
   addAgent('sabine', 'meridian', 'claude:sonnet', { bidsOn: ['high'] });
@@ -1656,11 +1713,13 @@ test('a new Claude hire with no runs of its own is told what its model’s runs 
   const seen = script({ tamsin: { price: 8, confidence: 0.7 } });
   const j = bidding('low');
   await collectBid(j, eligibleAgents(j)[0], NOW);
-  assert.deepEqual(seen[0].cost, { credits: 7, words: 'the mean of the last 3 low runs on claude:sonnet, as the agent has none of its own' });
-  assert.match(planPrompt(seen[0]), /a price near your real cost of about 7 credits wins more often/);
+  // Sonnet's 3 low runs here, pulled a little toward Sonnet's other runs and the city's.
+  assert.equal(seen[0].cost?.credits, 7.01);
+  assert.equal(seen[0].cost?.words, 'the city\'s estimate from 3 runs on claude:sonnet on low jobs on acme/widgets');
+  assert.match(planPrompt(seen[0]), /a price near your real cost of about 7\.01 credits wins more often/);
 });
 
-test('an agent’s own runs on the tier still come before its model’s', async () => {
+test('an agent’s own runs on the repo and tier pull its estimate away from its model’s', async () => {
   reading();
   addAgent('sabine', 'meridian', 'claude:sonnet', { bidsOn: ['high'] });
   pastRuns('sabine', 'meridian', 'low', [6, 7, 8], NOW - 10 * HOUR, 'claude:sonnet');
@@ -1669,17 +1728,20 @@ test('an agent’s own runs on the tier still come before its model’s', async 
   const seen = script({ tamsin: { price: 8, confidence: 0.7 } });
   const j = bidding('low');
   await collectBid(j, eligibleAgents(j)[0], NOW);
-  assert.deepEqual(seen[0].cost, { credits: 3, words: "the agent's one low run" });
+  // Her one run at 3, shrunk toward Sonnet's 6, 7 and 8 there (6.96 on their own).
+  assert.equal(seen[0].cost?.credits, 3.75);
+  assert.equal(seen[0].cost?.words, "the city's estimate from the agent's 1 run on low jobs on acme/widgets");
 });
 
-test('a new local agent keeps the tier default though its model has cheap runs: a local run costs next to nothing, and the record guard has nothing to read yet', async () => {
+test('a new local agent is estimated from its model’s cheap runs (Dec 3): the failure cost and its model’s record now guard the award, not a high cost', async () => {
   addAgent('oskar', 'kiln', 'ollama:qwen', { bidsOn: ['high'] });
   pastRuns('oskar', 'kiln', 'low', [0.2, 0.2, 0.2], NOW - 10 * HOUR, 'ollama:qwen');
   addAgent('nova', 'kiln', 'ollama:qwen', { name: 'Nova Reyes' });
   const seen = script({ nova: { price: 8, confidence: 0.7 } });
   const j = bidding('low');
   await collectBid(j, eligibleAgents(j)[0], NOW);
-  assert.deepEqual(seen[0].cost, { credits: 10, words: 'the default for a low job' });
+  assert.equal(seen[0].cost?.credits, 0.2);
+  assert.equal(seen[0].cost?.words, "the city's estimate from 3 runs on ollama:qwen on low jobs on acme/widgets");
 });
 
 test('a new Claude hire with no record takes a counteroffer its model’s runs cover, where the tier default would have declined it', async () => {
@@ -1687,19 +1749,21 @@ test('a new Claude hire with no record takes a counteroffer its model’s runs c
   addAgent('sabine', 'meridian', 'claude:sonnet', { bidsOn: ['high'] });
   pastRuns('sabine', 'meridian', 'low', [6, 7, 8], NOW - 10 * HOUR, 'claude:sonnet');
   addAgent('tamsin', 'kiln', 'claude:sonnet', { name: 'Tamsin Hale' });
-  // A new agent's overclaim is 0.15: 0.6 calibrates to 0.51, and 14 is worth nothing to the city at that chance.
-  script({ tamsin: { price: 14, confidence: 0.6 } });
+  // A new agent's overclaim is 0.15 (Sabine has no resolved bid on Sonnet to start her from): 0.8 calibrates to 0.68, and 14 is worth nothing to the city at that chance.
+  script({ tamsin: { price: 14, confidence: 0.8 } });
   const j = bidding('low');
   await collectBids(j, NOW);
-  assert.equal(tierRecord('tamsin', 'low').runs, 0, 'no record of her own, so the guard leaves her alone');
+  assert.equal(tierRecord('tamsin', 'low').runs, 0, 'no record of her own, and her model has no finished outcome there, so the guard leaves her alone');
   const chosen = award(job(j.id) as Job, NOW + 1);
   assert.equal(chosen?.agentId, 'tamsin');
-  assert.equal(chosen?.calibrated, 0.51);
-  assert.equal(chosen?.price, 9);
+  assert.equal(chosen?.calibrated, 0.68);
+  // 13.6 - 0.32 x 7.5 - 0.5 = 10.7, so 10; EV 1.2.
+  assert.equal(chosen?.price, 10);
+  assert.equal(chosen?.ev, 1.2);
   assert.equal(chosen?.countered, true);
-  assert.equal(chosen?.shadeCost, 7);
-  assert.equal(chosen?.shadeCostSource, 'model');
-  assert.match(awardEntry(j.id).why, /Kiln took it: 9 covers its expected cost of 7 \(the mean of the last 3 low runs on claude:sonnet, as the agent has none of its own\)\./);
+  assert.equal(chosen?.shadeCost, 6.96);
+  assert.equal(chosen?.shadeCostSource, 'estimate');
+  assert.match(awardEntry(j.id).why, /Kiln took it: 10 covers its expected cost of 6\.96 \(the city's estimate from 3 runs on claude:sonnet on low jobs on acme\/widgets\)\./);
   const { verifyReplay } = await import('../engine/market/replay.js');
   assert.deepEqual(verifyReplay().diffs.filter((x) => x.startsWith('bid')), []);
 });
@@ -1740,7 +1804,7 @@ test('a kept plan that went unawarded twice is priced again at its firm’s cost
   const { a, seen, j } = anselmNormal(2);
   const first = await collectBid(j, a, NOW);
   assert.equal(first?.price, 35);
-  assert.equal(first?.ev, -12.2);
+  assert.equal(first?.ev, -24.29);
   const t2 = reopen(j, NOW + 1);
   const second = await collectBid(job(j.id) as Job, a, t2);
   assert.equal(second?.reusedFrom, first?.id);
@@ -1752,17 +1816,17 @@ test('a kept plan that went unawarded twice is priced again at its firm’s cost
   assert.equal(third?.reusedFrom, first?.id);
   assert.equal(third?.plan, first?.plan);
   assert.equal(third?.cost, 0);
-  // The mean of 5, 6 and 6.3 is 5.77; the price is the whole credit that covers it.
+  // The estimate from 5, 6 and 6.3 (in log1p credits) is 5.74; the price is the whole credit that covers it.
   assert.equal(third?.price, 6);
-  assert.deepEqual(third?.repriced, { from: 35, cost: 5.77, costSource: 'record' });
-  assert.equal(third?.ev, expectedValue(0.38, 60, 6));
+  assert.deepEqual(third?.repriced, { from: 35, cost: 5.74, costSource: 'estimate' });
+  assert.equal(third?.ev, expectedValue(0.38, 60, 6, 19.5));
   const chosen = award(job(j.id) as Job, t3 + 1);
   assert.equal(chosen?.id, third?.id);
   assert.equal(chosen?.price, 6);
   assert.equal(job(j.id)?.status, 'awarded');
   const placed = entries().filter((e) => e.kind === 'bid.placed').at(-1)!.data as { bid: Bid };
   assert.equal(placed.bid.price, 6);
-  assert.match(awardEntry(j.id).why, /Anselm Rook \(sparrow\) at 6 credits \(priced again from 35 at its cost of 5\.77\)/);
+  assert.match(awardEntry(j.id).why, /Anselm Rook \(sparrow\) at 6 credits \(priced again from 35 at its cost of 5\.74\)/);
 });
 
 test('a kept plan is priced again only for an agent with merged work on the tier: Wren and Juno of Dec 2 keep their prices', async () => {
@@ -1791,11 +1855,11 @@ test('a kept plan is priced again only for an agent with merged work on the tier
 
 // ---------------------------------------------------------------- who may win the award (Dec 2)
 
-/** Wren of Dec 2: no overclaim on her own record, and 0 merged of 3 finished low runs (a smoothed 0.2). */
+/** Wren of Dec 2: no overclaim on her own record, and 0 merged of 3 finished low runs, alone on her model: 0 of 3 with her model's 0 of 3 as a start, (0 + 1) / 8. */
 function poorWren(): Agent {
   history('sparrow', 'wren-sparrow', 0.6, true, 12);
   history('sparrow', 'wren-sparrow', 0.6, false, 8);
-  const w = addAgent('wren-sparrow', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow', bidsOn: ['low'] });
+  const w = addAgent('wren-sparrow', 'sparrow', 'ollama:wren', { name: 'Wren Sparrow', bidsOn: ['low'] });
   pastRuns('wren-sparrow', 'sparrow', 'low', [0, 0, 0]);
   openDb().prepare("UPDATE runs SET json = json_set(json, '$.outcome', 'failed') WHERE json_extract(json, '$.agentId') = 'wren-sparrow'").run();
   return w;
@@ -1812,11 +1876,11 @@ test('an agent whose record on the tier is poor cannot win even at a positive ex
   const j = bidding('low');
   await collectBids(j, NOW);
   const placed = Object.fromEntries(bidList(j.id).bids.map((b) => [b.agentId, b]));
-  assert.equal(placed['wren-sparrow'].ev, 17, 'the best EV in the round');
+  assert.equal(placed['wren-sparrow'].ev, 16.25, 'the best EV in the round: 18 - 1 - 0.1 x 7.5');
   const chosen = award(job(j.id) as Job, NOW + 1);
   assert.equal(chosen?.agentId, 'sabine');
-  assert.deepEqual(awardSatOut(j.id), [{ agentId: 'wren-sparrow', reason: 'could not win: 0 of 3 low runs merged, a smoothed pass rate of 0.2, under 0.4' }]);
-  assert.match(awardEntry(j.id).why, /Could not win: Wren Sparrow \(0 of 3 low runs merged, a smoothed pass rate of 0\.2, under 0\.4\)\./);
+  assert.deepEqual(awardSatOut(j.id), [{ agentId: 'wren-sparrow', reason: "could not win: 0 of 3 low runs merged, with its model ollama:wren's 0 of 3 as its starting record, a pass rate of 0.125, under 0.4" }]);
+  assert.match(awardEntry(j.id).why, /Could not win: Wren Sparrow \(0 of 3 low runs merged, with its model ollama:wren's 0 of 3 as its starting record, a pass rate of 0\.125, under 0\.4\)\./);
 });
 
 test('alone, an agent with a poor record leaves the job unawarded, and the round still counts as empty', async () => {
@@ -1826,7 +1890,7 @@ test('alone, an agent with a poor record leaves the job unawarded, and the round
   await collectBids(j, NOW);
   assert.equal(award(job(j.id) as Job, NOW + 1), null);
   assert.equal(job(j.id)?.status, 'open');
-  assert.equal(awardSatOut(j.id)[0].reason, 'could not win: 0 of 3 low runs merged, a smoothed pass rate of 0.2, under 0.4');
+  assert.equal(awardSatOut(j.id)[0].reason, "could not win: 0 of 3 low runs merged, with its model ollama:wren's 0 of 3 as its starting record, a pass rate of 0.125, under 0.4");
   assert.equal(coolOff(j.id).budgetHeld, undefined, 'a barred bidder is not a budget hold');
 });
 
@@ -1871,4 +1935,45 @@ test('an agent with merges on the tier but a smoothed rate there under 0.4 keeps
   }
   assert.equal(last?.price, 35);
   assert.equal(last?.repriced, undefined);
+});
+
+// ---------------------------------------------------------------- the failure cost (Dec 3, spec 3.1)
+
+test('the failure cost reads the review spend from the ledger, burns half the value on the last attempt, and the award records it for replay', async () => {
+  // Two reviewed runs: one review of 1 and a judge of 0.5, one review of 2.5; a mean of 2 a run.
+  const credit = (runId: string, kind: string, amount: number) =>
+    openDb().prepare('INSERT INTO credits (at, firm_id, run_id, kind, amount, usd, json) VALUES (?, ?, ?, ?, ?, ?, ?)').run(new Date(NOW - HOUR).toISOString(), null, runId, kind, amount, 0, '{}');
+  credit('run-r1', 'review', 1);
+  credit('run-r1', 'judge', 0.5);
+  credit('run-r2', 'review', 2.5);
+  addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
+  script({ wren: { price: 5, confidence: 0.99 } });
+  // On its last attempt a low job's failure costs 2 + 1 + 10 = 13.
+  const j = bidding('low', { attempts: 1 });
+  await collectBids(j, NOW);
+  const b = bidList(j.id).bids[0];
+  assert.equal(b.failureCost, 13);
+  // 0.8415 x 20 - 5 - 0.1585 x 13.
+  assert.equal(b.ev, 9.7695);
+  assert.equal(award(job(j.id) as Job, NOW + 1)?.agentId, 'wren');
+  const d = awardEntry(j.id) as unknown as { failureCost: unknown; value: number; attempts: number; why: string };
+  assert.deepEqual(d.failureCost, { credits: 13, review: 2, reviewerPay: 1, attempt: 10, lastAttempt: true });
+  assert.equal(d.value, 20);
+  assert.equal(d.attempts, 1);
+  assert.match(d.why, /a failed attempt would cost the city 13 \(a review of 2, the reviewer's pay of 1 and 10 for the last attempt it uses\)/);
+});
+
+test('every bid records the cost estimate it was made against, kept plans too', async () => {
+  addAgent('wren', 'sparrow', 'ollama:qwen', { name: 'Wren Sparrow' });
+  pastRuns('wren', 'sparrow', 'low', [0.5, 0.5, 0.5]);
+  script({ wren: { price: 50, confidence: 0.2 } });
+  const j = bidding('low');
+  const first = await collectBid(j, eligibleAgents(j)[0], NOW);
+  assert.deepEqual(first?.costEstimate, { p50: 0.5, p80: 0.5, source: 'estimate' });
+  const t = reopen(j, NOW + 1);
+  const again = await collectBid(job(j.id) as Job, eligibleAgents(j)[0], t);
+  assert.equal(again?.reusedFrom, first?.id);
+  assert.deepEqual(again?.costEstimate, { p50: 0.5, p80: 0.5, source: 'estimate' });
+  const placed = entries().filter((e) => e.kind === 'bid.placed').at(-1)!.data as { bid: Bid };
+  assert.deepEqual(placed.bid.costEstimate, again?.costEstimate);
 });

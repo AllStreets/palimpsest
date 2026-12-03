@@ -371,16 +371,37 @@ export interface Bid {
   countered?: true;
   /** The firm's expected cost for the work that floored the shading or the counteroffer. */
   shadeCost?: number;
-  /** Where `shadeCost` came from: the trusted cost appraiser, the agent's own runs on the tier, its Claude model's runs there (a new hire, Dec 2), or the tier's default. */
-  shadeCostSource?: 'appraiser' | 'record' | 'model' | 'default';
+  /**
+   * Where `shadeCost` came from: the trusted cost appraiser, the city's cost
+   * estimator (`estimate`, Dec 3: real run costs by repo, model and tier), or
+   * the tier's default. `record` (the agent's own runs on the tier) and
+   * `model` (its Claude model's runs there) are on bids before Dec 3.
+   */
+  shadeCostSource?: CostSource;
   /**
    * A kept plan priced again (Dec 2): the agent's kept plan went unawarded
    * in two rounds in a row, so the city bid it at the whole credit that
    * covers the firm's expected cost, with no plan call. `from` is the price
    * the plan asked before; `price` is the new one, and later rounds bid it.
    */
-  repriced?: { from: number; cost: number; costSource: 'appraiser' | 'record' | 'model' | 'default' };
+  repriced?: { from: number; cost: number; costSource: CostSource };
+  /**
+   * The cost estimate the bid was made against (Dec 3, spec 3.3): the
+   * firm's expected cost for the work when it bid, its 80th percentile when
+   * the estimator gave one, and where it came from, so pricing can be
+   * measured against it. Absent on bids before Dec 3.
+   */
+  costEstimate?: { p50: number; p80: number | null; source: CostSource };
+  /**
+   * What a failed attempt would cost the city (Dec 3, spec 3.1): the F in
+   * the bid's `ev`, p x value - price - (1 - p) x F. Absent on bids before
+   * Dec 3, whose `ev` is p x value - price.
+   */
+  failureCost?: number;
 }
+
+/** Where a firm's expected cost for a bid came from (Bid `shadeCostSource`). */
+export type CostSource = 'appraiser' | 'estimate' | 'record' | 'model' | 'default';
 
 /**
  * `awaiting-reviewer`: the checks passed and every reviewer who could read the change was busy
@@ -1051,8 +1072,10 @@ export interface AgentDetail {
   reputation: Reputation | null;
   /**
    * Its own calibration, which its bids are trimmed by (Dec 1): its
-   * overclaim over its own last resolved bids, and how many it has had. The
-   * new agent overclaim until it has three of its own.
+   * overclaim over its own last resolved bids, and how many it has had,
+   * weighed with its starting overclaim (its model's, its parent's or its
+   * kind's record since Dec 3; else the new agent overclaim) until it has a
+   * full window of its own.
    */
   calibration?: { overclaim: number; samples: number };
   /** The firm whose root its tower stands in now: its own, or the buyer of its dark tower. */

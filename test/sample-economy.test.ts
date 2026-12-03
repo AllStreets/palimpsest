@@ -158,7 +158,7 @@ const SAMPLE_LAYOUT: Record<string, string> = {
   'agent:teodor-vane': 'lit lit lit lit',
   'agent:wren-sparrow': 'lit lit lit lit lit lit lit lit',
   'ferro/quarry#founding': 'lit lit scar lit lit lit lit lit lit lit lit lit lit',
-  'hoshi/kumo#founding': 'lit lit lit lit lit scar lit lit lit lit lit scar scar lit lit waiting',
+  'hoshi/kumo#founding': 'lit lit lit lit lit scar lit lit lit lit lit scar lit scar lit waiting',
   'kestrel/fieldnotes#founding': 'lit lit scar lit lit lit lit',
   'lantern/assay-kit#founding': 'lit lit lit scar lit lit lit lit lit lit lit lit lit lit lit lit lit',
   'tidewater/harbor-ledger#founding': 'lit lit lit lit lit lit lit scar lit lit lit lit lit lit lit lit lit lit lit lit lit lit lit',

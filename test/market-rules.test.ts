@@ -514,3 +514,67 @@ test('shadedPrice shades a bid just short of break-even to the largest whole pri
   // It never goes under 1.
   assert.equal(shadedPrice(0.05, 20, 5, 0), null);
 });
+
+test('failureCost: a failed attempt costs the city its review, the reviewer’s pay and a share of the job for the attempt it uses (spec 3.1)', async () => {
+  const { failureCost, FAILURE_ATTEMPT_SHARE, REVIEW_COST_DEFAULT } = await import('../shared/market-rules.js');
+  assert.deepEqual(FAILURE_ATTEMPT_SHARE, { first: 0.25, last: 0.5 });
+  assert.equal(REVIEW_COST_DEFAULT, 1.5);
+  // The Juno case of Dec 2: a low job (20) on its first attempt, a review of about 1.5: 1.5 + 1 + 5 = 7.5.
+  assert.deepEqual(failureCost(20, false, 1.5), { credits: 7.5, review: 1.5, reviewerPay: 1, attempt: 5, lastAttempt: false });
+  // On the last attempt a failure ends the job: half its value.
+  assert.deepEqual(failureCost(60, true, 1.2), { credits: 34.2, review: 1.2, reviewerPay: 3, attempt: 30, lastAttempt: true });
+  // A review cost that is not a finite, non-negative number is read as the default.
+  assert.equal(failureCost(20, false, Number.NaN).review, REVIEW_COST_DEFAULT);
+  assert.equal(failureCost(20, false, -3).review, REVIEW_COST_DEFAULT);
+});
+
+test('expectedValue with a failure cost: p x V - price - (1 - p) x F; the Juno round of Dec 2 goes to Sabine', () => {
+  // Without F (the old rule) Juno's 1 credit at 0.5 edged Sabine's 6.5 at 0.77.
+  assert.equal(expectedValue(0.5, 20, 1), 9);
+  assert.equal(expectedValue(0.77, 20, 6.5), 8.9);
+  // With F = 7.5: Juno 9 - 0.5 x 7.5 = 5.25, Sabine 8.9 - 0.23 x 7.5 = 7.175.
+  assert.equal(expectedValue(0.5, 20, 1, 7.5), 5.25);
+  assert.equal(expectedValue(0.77, 20, 6.5, 7.5), 7.175);
+  // F of zero is the old rule.
+  assert.equal(expectedValue(0.72, 60, 30, 0), 13.2);
+});
+
+test('shading and the counteroffer reach a price that keeps the margin after the failure cost', () => {
+  // 0.6 x 20 - 0.4 x 7.5 - 0.5 = 8.5: reach 8, and the EV there is 1, at least the margin.
+  assert.deepEqual(counterOffer(0.6, 20, 12, () => 0, 7.5), { kind: 'accepted', price: 8, cost: 0 });
+  assert.ok(expectedValue(0.6, 20, 8, 7.5) >= SHADE_MARGIN);
+  // A bid already worth its price after F needs no offer.
+  assert.deepEqual(counterOffer(0.9, 20, 10, () => 0, 7.5), { kind: 'positive' });
+  // Shading: 0.9 x 20 - 0.1 x 7.5 - 0.5 = 16.75; from an asked 17.5 (EV -0.25) that is a cut of 1.5, under a tenth.
+  assert.deepEqual(shadeCheck(0.9, 20, 17.5, () => 5, 7.5), { kind: 'shaded', price: 16 });
+  assert.equal(shadedPrice(0.9, 20, 17.5, 5, 7.5), 16);
+  // Below cost it is refused, as before.
+  assert.deepEqual(shadeCheck(0.9, 20, 17.5, () => 16.5, 7.5), { kind: 'cost', reach: 16 });
+});
+
+test('guardRate: the record guard starts from a prior worth 3 runs at the model’s (or parent’s) pass rate on the tier (spec 3.2)', async () => {
+  const { guardRate, RECORD_PRIOR_WEIGHT } = await import('../shared/market-rules.js');
+  assert.equal(RECORD_PRIOR_WEIGHT, 3);
+  // No prior: the old guard, judged only from 3 runs of its own.
+  assert.deepEqual(guardRate(0, 1, null), { rate: smoothedPassRate(0, 1), judged: false, ok: true });
+  assert.deepEqual(guardRate(0, 3, null), { rate: 0.2, judged: true, ok: false });
+  // Juno of Dec 2: 0 of 1 of his own, and qwen3 1.7B's 0 of 2 as the prior: (0 + 0 + 1) / (1 + 3 + 2), judged, under 0.4.
+  assert.deepEqual(guardRate(0, 1, { merges: 0, runs: 2 }), { rate: 0.166666667, judged: true, ok: false });
+  // A new Sonnet hire starts from Sonnet's 29 of 39 low runs: (0 + 3 x 0.744 + 1) / 5.
+  assert.deepEqual(guardRate(0, 0, { merges: 29, runs: 39 }), { rate: 0.646153846, judged: true, ok: true });
+  // A prior with no runs is no prior.
+  assert.deepEqual(guardRate(0, 1, { merges: 0, runs: 0 }), guardRate(0, 1, null));
+  // counterRecordOk reads the prior too.
+  assert.equal(counterRecordOk(0, 1, { merges: 0, runs: 2 }), false);
+  assert.equal(counterRecordOk(0, 0, { merges: 29, runs: 39 }), true);
+});
+
+test('agentOverclaimOf takes a starting overclaim: its model’s record in place of the generic 0.15', () => {
+  const fail = { confidence: 0.6, passed: false };
+  // No record of its own: the prior is the starting overclaim.
+  assert.equal(agentOverclaimOf([], 0.6), 0.6);
+  // One of its own at 0.6 with a prior of 0.3: (0.6 + 3 x 0.3) / 4.
+  assert.equal(agentOverclaimOf([fail], 0.3), 0.375);
+  // The default prior is still NEW_AGENT_OVERCLAIM.
+  assert.equal(agentOverclaimOf([fail]), agentOverclaimOf([fail], NEW_AGENT_OVERCLAIM));
+});

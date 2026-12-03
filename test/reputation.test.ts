@@ -6,7 +6,8 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { record } from '../engine/ledger.js';
 import { agent, seedFirms } from '../engine/market/firms.js';
-import { agentCalibration, eraFor, reputation } from '../engine/market/reputation.js';
+import { agentCalibration, eraFor, modelFamily, reputation } from '../engine/market/reputation.js';
+import { openDb } from '../engine/db.js';
 import type { Bid } from '../shared/types.js';
 
 let tempDir: string;
@@ -112,8 +113,9 @@ test('calibration is each agent’s own: a new agent is not charged its firm’s
     record('run.ended', { run: { jobId, outcome: 'failed' } });
   }
   assert.equal(reputation('sparrow').overclaim, 0.9, 'the firm’s record stands, for its page');
-  // Wren's own four failures at 0.9, weighed with three bids' worth of 0.15: 4.05 / 7.
-  assert.deepEqual(agentCalibration('wren-sparrow'), { agentId: 'wren-sparrow', overclaim: 0.578571429, samples: 4 });
+  // Wren's own four failures at 0.9, weighed with three bids' worth of his start: alone on his model, he starts from
+  // the city's other local models (Dec 3), Juno's four failures at 0.9, so 6.3 / 7.
+  assert.deepEqual(agentCalibration('wren-sparrow'), { agentId: 'wren-sparrow', overclaim: 0.9, samples: 4, start: { overclaim: 0.9, from: 'kind', samples: 4 } });
   // Anselm, hired today, has no record of his own: he is charged the new agent overclaim, not his firm's.
   assert.deepEqual(agentCalibration('anselm-rook'), { agentId: 'anselm-rook', overclaim: 0.15, samples: 0 });
 
@@ -126,4 +128,35 @@ test('calibration is each agent’s own: a new agent is not charged its firm’s
     assert.equal(c.samples, i + 1);
     assert.equal(c.overclaim, [0.1125, 0.09, 0.075][i]);
   }
+});
+
+test('a new agent starts from its model’s record, not the generic overclaim; a graduate from its parent’s (Dec 3, spec 3.2)', () => {
+  // Oskar boasts and fails four times on qwen3-coder; Bruno, on the same model, has no record of his own.
+  for (let i = 0; i < 4; i++) {
+    const jobId = `job-o${i}`;
+    record('job.awarded', { jobId, chosen: bid(jobId, 'kiln', 'oskar-kiln', 0.9), considered: [], satOut: [], why: '' });
+    record('run.ended', { run: { jobId, outcome: 'failed' } });
+  }
+  assert.deepEqual(agentCalibration('bruno-kiln'), { agentId: 'bruno-kiln', overclaim: 0.9, samples: 0, start: { overclaim: 0.9, from: 'model', samples: 4 } });
+  // Oskar's own start is the others' record on his model: Bruno has none, so his is the generic one.
+  assert.equal(agentCalibration('oskar-kiln').overclaim, 0.578571429);
+  assert.equal(agentCalibration('oskar-kiln').start, undefined);
+  // Ines merges at 0.8 on Sonnet: Teodor, also on Sonnet, starts with no trim at all.
+  for (let i = 0; i < 3; i++) {
+    const jobId = `job-i${i}`;
+    record('job.awarded', { jobId, chosen: bid(jobId, 'ashlar-vane', 'ines-ashlar', 0.8), considered: [], satOut: [], why: '' });
+    record('merge.detected', { jobId, runId: `run-i${i}`, size: 'small' });
+  }
+  assert.equal(agentCalibration('teodor-vane').overclaim, 0);
+  // A graduate on Qwen2.5-Coder 7B starts from Wren's record on qwen2.5-coder:7b, its parent.
+  for (let i = 0; i < 2; i++) {
+    const jobId = `job-w${i}`;
+    record('job.awarded', { jobId, chosen: bid(jobId, 'sparrow', 'wren-sparrow', 0.7), considered: [], satOut: [], why: '' });
+    record('run.ended', { run: { jobId, outcome: 'failed' } });
+  }
+  const grad = { ...agent('wren-sparrow')!, id: 'grad-1', name: 'Grad One', model: 'mlx:grad-1', lineage: { origin: 'school', parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' } };
+  openDb().prepare('INSERT INTO agents (id, firm_id, json) VALUES (?, ?, ?)').run(grad.id, grad.firmId, JSON.stringify(grad));
+  openDb().prepare('INSERT INTO graduates (id, json) VALUES (?, ?)').run('g1', JSON.stringify({ id: 'g1', model: 'mlx:grad-1', base: 'mlx-community/Qwen2.5-Coder-7B-Instruct-4bit', agentId: 'grad-1' }));
+  assert.equal(modelFamily('mlx-community/Qwen2.5-Coder-7B-Instruct-4bit'), modelFamily('ollama:qwen2.5-coder:7b'));
+  assert.deepEqual(agentCalibration('grad-1').start, { overclaim: 0.7, from: 'parent', samples: 2 });
 });

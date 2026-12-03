@@ -697,11 +697,15 @@ export function planPrompt(i: PlanInput): string {
  * median of 43.5 on normal jobs whose runs cost 5 to 7) and on the persona's
  * example price, so no bid cleared and the same rounds ran empty.
  */
-function priceSection(value: number, cost: { credits: number; words: string }): string {
+function priceSection(value: number, cost: NonNullable<PlanInput['cost']>): string {
   const n = creditsText(cost.credits);
+  // Dec 3: the award charges a bid (1 - p) of what a failed attempt costs the city, so a low chance is not made up for by a low price.
+  const rule = cost.failure
+    ? `The city awards the bid with the highest expected value, p x value - price - (1 - p) x F, where F is what a failed attempt costs the city, about ${creditsText(cost.failure.credits)} credits here (${cost.failure.words}); a price near your real cost of about ${n} credits wins more often, and a price below it does not make up for a low chance of passing.`
+    : `The city awards the bid with the highest expected value, p x value - price; a price near your real cost of about ${n} credits wins more often.`;
   return [
     `Your price. Your firm's real cost for this work is about ${n} credits (${cost.words}).`,
-    `The city awards the bid with the highest expected value, p x value - price; a price near your real cost of about ${n} credits wins more often.`,
+    rule,
     `Here p is your chance of passing as the city calibrates it from your own record. Keep your price at or below the job's value of ${value} credits. A price in your instructions' example is only an example.`,
   ].join(' ');
 }
