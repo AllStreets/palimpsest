@@ -163,14 +163,22 @@ export async function jobBoardChecks(page: Page, check: Check, shots: string, ab
     const want = proposedRows < proposedJobs ? `${plural(proposedRows, 'row')}, ${plural(proposedJobs, 'job')}` : plural(proposedJobs, 'job');
     const countSaid = (await page.locator('.sec-proposed .jobs-sec-count').getAttribute('aria-label')) ?? '';
     check(countSaid === want, `the Proposed count says the rows it shows (${countSaid}; ${proposedRows} rows of ${proposedJobs} jobs)`);
-    // Where the jobs come from, said once at the board's foot, above the form.
+    // Where the jobs come from, said once at the board's foot, below the board.
     const sources = page.locator('.jobs-sources');
     const placedSources = await sources.evaluate((p) => {
       const form = document.querySelector('.post-job')!;
       const board = document.querySelector('.jobs-board')!;
-      return !!(board.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) && !!(p.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING);
+      return !!(board.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) && !!(form.compareDocumentPosition(board) & Node.DOCUMENT_POSITION_FOLLOWING);
     }).catch(() => false);
-    check(/issues labelled palimpsest/.test((await sources.textContent().catch(() => '')) ?? '') && placedSources, 'the board says where its jobs come from, between the board and Post a job');
+    check(/issues labelled palimpsest/.test((await sources.textContent().catch(() => '')) ?? '') && placedSources, 'the board says where its jobs come from, after the board, with Post a job above it');
+    // Post a job leads the list: under the head, above Proposed, and short enough that the lists show on a 900px window.
+    const formTop = await page.evaluate(() => {
+      const f = document.querySelector('.post-job')!.getBoundingClientRect();
+      const sec = document.querySelector('.sec-proposed')?.getBoundingClientRect();
+      const head = document.querySelector('.jobs-board')!.getBoundingClientRect();
+      return { h: f.height, above: !sec || f.bottom <= sec.top + 1, listTop: sec ? sec.top : head.top };
+    });
+    check(formTop.above && formTop.h < 150 && formTop.listTop < 450, `Post a job sits above Proposed, compact (${Math.round(formTop.h)}px tall, lists start at ${Math.round(formTop.listTop)}px)`);
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(shots, 'jobs.png') });
 

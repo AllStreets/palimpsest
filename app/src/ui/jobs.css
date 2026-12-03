@@ -1008,7 +1008,7 @@ a.audit-line-title:hover {
   font-size: 14px;
 }
 
-/* ---------------------------------------------------------------- the foot: where jobs come from, and Post a job */
+/* ---------------------------------------------------------------- Post a job, at the top; where jobs come from, at the foot */
 
 .jobs-sources {
   max-width: 66ch;
@@ -1017,35 +1017,54 @@ a.audit-line-title:hover {
   line-height: 1.55;
   color: var(--os-dim);
 }
+/* One row: repo, title, details, tier, Post. It wraps to two at narrow widths. */
 .post-job {
-  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 4px 14px;
+  margin: 0 0 6px;
+  padding-bottom: 10px;
+}
+.post-job > :is(.post-hint, .post-said) {
+  flex: 0 0 100%;
 }
 .post-fields {
+  flex: 1 1 520px;
   display: grid;
-  grid-template-columns: minmax(150px, 0.75fr) minmax(0, 1.3fr) minmax(0, 1.1fr);
-  gap: 14px;
-  margin-top: 12px;
+  grid-template-columns: minmax(120px, 0.7fr) minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: 12px;
+  margin: 0;
 }
 .post-field-body .os-field-control {
   min-height: 36px;
   height: 36px;
-  resize: vertical;
+  resize: none;
 }
 .post-foot {
+  flex: 1 1 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: end;
-  justify-content: space-between;
-  gap: 14px 20px;
-  margin-top: 16px;
-  padding-right: 4px;
+  gap: 10px 16px;
+  margin: 0;
+  padding: 0;
+}
+.post-foot > .jobs-sec-head {
+  flex: 1 1 auto;
+  align-self: center;
+  min-width: 110px;
+  padding: 18px 0 0;
+}
+.post-foot > .jobs-sec-head::after {
+  min-width: 12px;
 }
 .post-submit.os-key {
   font-size: 16px;
 }
 .post-hint,
 .post-said {
-  margin: 10px 0 0;
+  margin: 4px 0 0;
   font-size: 11px;
   line-height: 1.5;
   color: var(--os-dim);

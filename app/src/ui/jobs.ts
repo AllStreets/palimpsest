@@ -1236,7 +1236,7 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
     row?.scrollIntoView({ block: 'center' });
   }
 
-  // ---------------------------------------------------------------- post a job, at the foot
+  // ---------------------------------------------------------------- post a job, at the top, under the head
 
   const form = el('form', 'post-job');
   form.noValidate = true;
@@ -1297,11 +1297,13 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
   const postSaid = el('p', 'post-said');
   postSaid.setAttribute('aria-live', 'polite');
   const postFoot = el('div', 'post-foot');
-  postFoot.append(tiers.root, postBtn);
-  form.append(formHead, fields, postFoot, repoNote, postSaid);
-  // Where the jobs come from, once, at the board's foot above the form that posts one.
+  // The name sits with the tier and Post on the second line (or the only one, when the window is wide).
+  postFoot.append(formHead, tiers.root, postBtn);
+  form.append(fields, postFoot, repoNote, postSaid);
+  // The form leads the list, directly under the head; where the jobs come from is said once, at the board's foot.
   const sources = el('p', 'jobs-sources', BOARD_SOURCES);
-  body.append(sources, form);
+  body.prepend(form);
+  body.append(sources);
 
   function renderForm(): void {
     const open = repos.filter((r) => r.connected).sort((a, b) => shortName(a.fullName).localeCompare(shortName(b.fullName)));
