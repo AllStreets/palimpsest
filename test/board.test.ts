@@ -41,7 +41,7 @@ function job(id: string, status: Job['status'], patch: Partial<Job> = {}): Job {
 const repo = (fullName: string, patch: Partial<Repo> = {}): Repo =>
   ({ fullName, connected: true, market: true, halted: null, strikes: 0, ...patch }) as Repo;
 
-test('every job stands in one section, in the order he reads them', () => {
+test('every job stands in one section, in the order he reads them: waiting on you first, then proposed and the rest', () => {
   const today = new Date(NOW - 2 * 3_600_000).toISOString();
   const yesterday = new Date(NOW - 26 * 3_600_000).toISOString();
   const jobs = [
@@ -64,10 +64,10 @@ test('every job stands in one section, in the order he reads them', () => {
   assert.deepEqual(
     s.map((x) => [x.key, x.jobs.map((j) => j.id)]),
     [
+      ['waiting', ['w']],
       ['proposed', ['p']],
       ['bidding', ['b', 'o']],
       ['running', ['r', 'i', 's', 'a']],
-      ['waiting', ['w']],
       ['done', ['m', 'c']],
       ['failed', ['f']],
       ['halted', ['h']],

@@ -162,8 +162,9 @@ export function jobReadouts(j: Job, d: Detail | null, names: Names, now: number)
 const pad2 = (n: number): string => String(Math.max(0, Math.round(n))).padStart(2, '0');
 
 /**
- * The head's figures, in the order the board reads: proposed, bidding,
- * running, waiting on you (lit when anything waits), merged today, failed.
+ * The head's figures, in the order work moves (the rail's, under them):
+ * proposed, bidding, running, waiting on you (lit when anything waits),
+ * merged today, failed.
  * An empty board (nothing on it now) has none.
  */
 export function boardFigures(jobs: Job[], now: number = Date.now()): Array<{ value: string; label: string; tone?: Tone | 'hot' }> {

@@ -44,7 +44,11 @@ export const SECTION_TITLES: Record<SectionKey, string> = {
   halted: 'Halted',
 };
 
-const ORDER: SectionKey[] = ['proposed', 'bidding', 'running', 'waiting', 'done', 'failed', 'halted'];
+/**
+ * The order the sections stand in, under Post a job: what waits on him first, so he never hunts for it, then the
+ * work as it moves. The pipeline rail and the head's figures keep the order work moves in (jobs-words RAIL).
+ */
+const ORDER: SectionKey[] = ['waiting', 'proposed', 'bidding', 'running', 'done', 'failed', 'halted'];
 const DAY_MS = 86_400_000;
 /** How long a failed job stays on the board. */
 export const FAILED_DAYS = 7;

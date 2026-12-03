@@ -9,8 +9,9 @@
  * ladder, the lead lit and a fresh bid sweeping in; a running row's stages
  * as a tick strip.
  *
- * Jobs stand in the sections he reads them in (proposed, bidding, running,
- * waiting on you, done today, failed, halted). Every change arrives from the
+ * Jobs stand in the sections he reads them in, under Post a job: waiting on
+ * you first, so nothing waiting on him is ever below the fold, then
+ * proposed, bidding, running, done today, failed, halted. Every change arrives from the
  * event stream without a reload. Every action is the same call to the engine
  * it always was (tools/fixtures/jobs-act-calls.json holds them), weighed by
  * consequence (Task 5's table), and a refusal says the engine's reason.

@@ -192,7 +192,7 @@ test('the round clock as a figure and its key', () => {
   assert.deepEqual(roundWords(null, NOW), { v: 'next', k: 'round' });
 });
 
-test('the head figures, in the board order; waiting is hot above 0', () => {
+test('the head figures, in the order work moves; waiting is hot above 0', () => {
   assert.deepEqual(boardFigures([], NOW), []);
   // A job that left the board is no figure: an old merge and a withdrawn job are an empty board.
   assert.deepEqual(boardFigures([job('a', 'merged', { closedAt: new Date(NOW - 3 * 86_400_000).toISOString() }), job('b', 'withdrawn')], NOW), []);
@@ -231,7 +231,9 @@ test("a pin's figure is the job's state or its worth, short", () => {
 test('the stream carries the board’s repos and figures, in its order', () => {
   const jobs = [job('w', 'waiting'), job('p', 'proposed', { repo: 'lantern/assay-kit', tier: 'high' })];
   const s = streamWords(jobs, names, NOW);
-  assert.deepEqual(s.slice(0, 4), ['assay-kit', 'high', 'kumo', 'review']);
+  // What waits on him leads the board, so it leads the stream.
+  assert.equal(s[0], 'kumo');
+  assert.ok(s.includes('review') && s.indexOf('review') < s.indexOf('assay-kit'), JSON.stringify(s));
   assert.ok(streamWords(Array.from({ length: 40 }, (_, i) => job(`j${i}`, 'proposed')), names, NOW).length <= 24);
 });
 
