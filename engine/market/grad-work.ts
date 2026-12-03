@@ -39,7 +39,7 @@ import type { Job } from '../../shared/types.js';
 import { firstJsonBlock, isTestFile } from '../audit/schema.js';
 import { paths } from '../home.js';
 import { getRepo } from '../repos.js';
-import { applyScopedEdits, failingTests, newJournal, rollbackEdits, scopeRefusal, testOutputFor } from '../school/arenas.js';
+import { applyScopedEdits, failingTests, newJournal, rollbackEdits, scopeRefusal, SUITE_OUTPUT_BYTES, testOutputFor } from '../school/arenas.js';
 import { editPrompt, editSystem, estimateTokens, readTurns, TRAIN_ASK, type ChatMessage } from '../school/lora.js';
 import { execFileTool, execTool, reapRun } from './broker.js';
 import type { RunLogLine, Usage, WorkInput } from './provider.js';
@@ -49,7 +49,7 @@ import type { WorkResult } from './toolloop.js';
 
 /** The most answers a graduate gives on one pass: its answer, and one more after the tests fail. */
 export const GRAD_ROUNDS = 2;
-/** The characters of test output fed back for the second answer (its tail). */
+/** The characters of test output fed back for the second answer (its failures, else its tail: arenas.ts `failureExcerpt`). */
 export const GRAD_FEEDBACK_CHARS = 8_000;
 /** The most files shown before the answer. */
 export const GRAD_READ_FILES = 8;
@@ -303,7 +303,9 @@ export async function gradWork(i: WorkInput, call: GradCall, o: GradOptions): Pr
           if (round === rounds || !command) break;
           const left = deadline - Date.now();
           if (left <= 0) break;
-          const r = await execTool({ runId: i.runId, runRoot, dir: i.dir, command, timeoutMs: Math.min(CHECK_MS, left), stage: 'checks', signal: ctl.signal, log });
+          // The engine reads the failing names from the whole suite (an arena's outCap, Dec 3): a long suite's failures
+          // come after the tool's 64 KB. The model is shown only failureTurn's GRAD_FEEDBACK_CHARS of it.
+          const r = await execTool({ runId: i.runId, runRoot, dir: i.dir, command, timeoutMs: Math.min(CHECK_MS, left), stage: 'checks', signal: ctl.signal, log, outCap: SUITE_OUTPUT_BYTES });
           progress.testsRun += 1;
           tick();
           // Nothing the suite started may run on while the tree is touched again.

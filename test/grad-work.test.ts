@@ -220,6 +220,28 @@ test('a graduate answers once in the trained form, the tests run, and its second
   assert.equal(readFileSync(join(dir, 'src', 'a.js'), 'utf8'), SRC);
 });
 
+test('a suite whose failure comes after 64 KB of passing tests is still read whole: the failing test is named and shown', async () => {
+  repo('node check.mjs');
+  const dir = run('run-long');
+  // 3000 passing TAP tests (~140 KB) before the one that fails, as his palimpsest suite writes ~460 KB
+  writeFileSync(
+    join(dir, 'check.mjs'),
+    "import { readFileSync } from 'node:fs';\nconst t = readFileSync('test/a.test.js', 'utf8');\nfor (let i = 1; i <= 3000; i++) console.log(`ok ${i} - passing test number ${i} with a long enough name`);\nif (t.includes('good')) { console.log('ok 3001 - a works'); process.exit(0); }\nconsole.log('not ok 3001 - a works');\nconsole.log('  ---');\nconsole.log(\"  error: 'expected good in test/a.test.js'\");\nconsole.log('  ...');\nprocess.exit(1);\n",
+  );
+  m.replies = [
+    { json: answer([{ file: 'test/a.test.js', find: "const want = 'bad';", replace: "const want = 'worse';" }]) },
+    { json: answer([{ file: 'test/a.test.js', find: "const want = 'bad';", replace: "const want = 'good';" }]) },
+  ];
+  const r = await mlxProvider().work(input('run-long', agent(GRAD_1, 'school')));
+  assert.equal(r.ended, 'finished', r.reason ?? '');
+  const second = m.bodies[1].messages as Msg[];
+  const fed = second.at(-1)!;
+  assert.match(fed.content, /"failing":\["a works"\]/, 'the failing test past the 64 KB mark is named');
+  assert.match(fed.content, /not ok 3001 - a works/, 'the shown output is the failure, not the passing head');
+  assert.match(fed.content, /expected good in test\/a\.test\.js/);
+  assert.ok(fed.content.length < 9_000, 'the model is shown no more than the feedback cap');
+});
+
 test('a first answer that passes the tests is the only call', async () => {
   repo('node check.mjs');
   const dir = run('run-pass');
