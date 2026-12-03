@@ -236,9 +236,9 @@ test('the plates use the shared projection', () => {
 
 import { createCampus } from '../app/src/city/campus/index.js';
 import { EMPTY_LIFE, lifeFromSchool } from '../app/src/city/campus/life.js';
-import { CAMPUS_HALF } from '../app/src/city/campus/site.js';
+import { TERRACE } from '../app/src/city/campus/site.js';
 import { campusPlateLine } from '../app/src/ui/school-words.js';
-import { DISTRICT_PITCH, districtOrigin } from '../shared/district-layout.js';
+import { districtOrigin } from '../shared/district-layout.js';
 
 test("the school's plate says its live figures: nets trained, how many trusted, and its graduates", () => {
   assert.equal(campusPlateLine(EMPTY_LIFE), 'No net trained yet');
@@ -252,29 +252,24 @@ test("the school's plate says its live figures: nets trained, how many trusted, 
   for (const s of [campusPlateLine(life), campusPlateLine(EMPTY_LIFE)]) assert.ok(!/—|--/.test(s), 'plain words');
 });
 
-test("the campus's plate is named School and stands on the street before its gate, beside the steps", () => {
+test("the campus's plate stands over the centre of the campus, on its terrace", () => {
   const origin = districtOrigin(5);
   const campus = createCampus({ quality: 'medium', materials: new Proxy({} as never, { get: () => new THREE.MeshStandardMaterial() }), masonry: new THREE.MeshStandardMaterial({ vertexColors: true }) });
   campus.set(origin);
   const anchors = campus.anchors();
   let opened = 0;
-  const plate = labels.campusPlate({ origin, anchors }, '3 nets trained, 1 trusted', () => opened++);
+  const site = { origin, anchors };
+  const plate = labels.campusPlate(site,'3 nets trained, 1 trusted', () => opened++);
   assert.equal(plate.key, 'campus');
   assert.equal(plate.name, 'Institute for Machine Judgment');
   assert.equal(plate.sub, '3 nets trained, 1 trusted');
   plate.onActivate?.();
   assert.equal(opened, 1, 'a click opens the Institute');
-  assert.ok(plate.at, 'the plate stands at its own point, not round the campus centre (which is inside its walls)');
+  assert.ok(plate.at, 'the plate stands at its own point, not swung round toward the eye like a tower plate');
   const foot = plate.at!(new THREE.Vector3());
   const again = plate.at!(new THREE.Vector3(9, 9, 9));
   assert.ok(foot.equals(again), 'the same foot every frame');
-  // Outside the campus's wall on the gate's side, within its own block, at the street.
-  const dx = anchors.gate.x - origin.x;
-  const dz = anchors.gate.z - origin.z;
-  const len = Math.hypot(dx, dz);
-  const along = ((foot.x - origin.x) * dx + (foot.z - origin.z) * dz) / len;
-  const across = Math.abs(((foot.x - origin.x) * dz - (foot.z - origin.z) * dx) / len);
-  assert.ok(along > CAMPUS_HALF && along < DISTRICT_PITCH / 2, `past the wall toward the city, inside the block (${along.toFixed(1)} m out)`);
-  assert.ok(across > 7.5 && across < 20, `beside the stair well, not on its steps (${across.toFixed(1)} m to the side)`);
-  assert.ok(foot.y > 0 && foot.y < 1, 'at the street');
+  // At the middle of the campus's ground, whichever way the gate faces, not at its front edge.
+  assert.ok(Math.abs(foot.x - origin.x) < 1e-9 && Math.abs(foot.z - origin.z) < 1e-9, `over the campus centre (${(foot.x - origin.x).toFixed(1)}, ${(foot.z - origin.z).toFixed(1)} m off)`);
+  assert.ok(foot.y > TERRACE && foot.y < TERRACE + 1, 'on the terrace, not under it at the street');
 });

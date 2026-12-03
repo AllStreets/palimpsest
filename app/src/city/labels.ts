@@ -2,7 +2,7 @@ import * as THREE from 'three';
 
 import type { Floor } from '../../../shared/types.js';
 import { marketKey } from '../ui/inspector.js';
-import { CAMPUS_HALF } from './campus/site.js';
+import { TERRACE } from './campus/site.js';
 
 /** A district's or a firm's quarter's name plate: what it says, where it stands, what clicking it does. */
 export interface Plate {
@@ -132,25 +132,16 @@ export interface Plates {
   dispose(): void;
 }
 
-/** The campus's plate stands on the street this far past its wall, and this far to the side of its stair well's axis, clear of the steps. */
-const CAMPUS_PLATE_OUT = 4;
-const CAMPUS_PLATE_SIDE = 12;
-
 /**
- * The school's plate on its campus (Dec 1): a hairline on the street at the
- * foot of the campus's front, beside the stair well that leads up to the
- * gate, named "School" with the school's own figures under it. Its foot is
- * worked out once here; the plate only copies it each frame.
+ * The school's plate on its campus (Dec 1; over its centre, Dec 3): a
+ * hairline standing on the terrace at the middle of the campus's ground, on
+ * the open axis walk between the two quads, named for the Institute with the
+ * school's own figures under it. Its foot is worked out once here; the plate
+ * only copies it each frame.
  */
-export function campusPlate(campus: { origin: { x: number; z: number }; anchors: { gate: { x: number; z: number } } }, sub: string, onActivate?: () => void): Plate {
+export function campusPlate(campus: { origin: { x: number; z: number } }, sub: string, onActivate?: () => void): Plate {
   const o = campus.origin;
-  let dx = campus.anchors.gate.x - o.x;
-  let dz = campus.anchors.gate.z - o.z;
-  const len = Math.hypot(dx, dz) || 1;
-  dx /= len;
-  dz /= len;
-  const out = CAMPUS_HALF + CAMPUS_PLATE_OUT;
-  const foot = new THREE.Vector3(o.x + dx * out + dz * CAMPUS_PLATE_SIDE, 0.5, o.z + dz * out - dx * CAMPUS_PLATE_SIDE);
+  const foot = new THREE.Vector3(o.x, TERRACE + 0.5, o.z);
   return {
     key: 'campus',
     origin: { x: o.x, z: o.z },
