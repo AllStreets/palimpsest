@@ -1071,6 +1071,17 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase }
   const at = (): number => now + (Date.now() - began);
   try {
     let run = loraRuns().filter((r) => r.status !== 'failed' && onBase(r, baseId)).at(-1) ?? null;
+    // A run kept as trained whose adapter is not finite (from before the finite checks, Dec 3) is a failure, never a
+    // finished LoRA: left as it was, every later night skipped training on it (Dec 4).
+    if (run?.status === 'trained') {
+      const file = join(adapterDir(run.id), ADAPTER_FILE);
+      if (existsSync(file) && !adapterFinite(file)) {
+        run.status = 'failed';
+        run.reason = 'Its adapter is not finite: its weights hold NaN or Inf, so it was never a trained LoRA';
+        writeRun(run);
+        run = null;
+      }
+    }
     if (run?.status === 'trained') return answer('trained', null, run);
     // nothing is built or started for a train the switch or the gate would refuse now
     if (!getSettings().school.enabled) return answer('waiting', 'the Institute is off', run);

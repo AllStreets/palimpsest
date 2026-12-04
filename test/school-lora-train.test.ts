@@ -485,6 +485,25 @@ test('a paused adapter is never evaluated', async () => {
   assert.equal(trainedAdapter(), null);
 });
 
+test('a run marked trained whose adapter is not finite is failed and trained again, never kept as done (Dec 4)', async () => {
+  baseReady();
+  const first = trainLora(NIGHT);
+  await flush();
+  finish(spawned[0], 600, 600);
+  assert.equal((await first).status, 'trained');
+  const run = loraRuns()[0];
+  // a record from before the finite checks: it says trained, but every weight it serves is NaN
+  writeFileSync(join(paths().school, 'lora', 'adapters', run.id, 'adapters.safetensors'), safetensors(16, NaN));
+  const next = trainLora(NIGHT + 86_400_000);
+  await flush();
+  assert.equal(spawned.length, 2, 'a new LoRA trains');
+  const old = loraRuns().find((r) => r.id === run.id);
+  assert.equal(old?.status, 'failed');
+  assert.match(old?.reason ?? '', /not finite/);
+  finish(spawned[1], 600, 600);
+  assert.equal((await next).status, 'trained');
+});
+
 test('after two failed LoRA runs on the same data the next night trains nothing and his Brief says so; new data may try again', async () => {
   baseReady();
   for (let i = 0; i < LORA_FAIL_CAP; i++) {
