@@ -519,7 +519,7 @@ test('the stream carries the school in short words: nets, the master, each voyag
 });
 
 test("the sections' titles are one or two words", () => {
-  assert.deepEqual(Object.keys(voiceOf.SECTION_TITLE), ['nets', 'master', 'arenas', 'voyages', 'graduates', 'training']);
+  assert.deepEqual(Object.keys(voiceOf.SECTION_TITLE), ['now', 'latest', 'family', 'nets', 'master', 'arenas', 'voyages', 'graduates', 'training']);
   for (const t of Object.values(voiceOf.SECTION_TITLE)) assert.ok(t.split(' ').length <= 2, t);
 });
 

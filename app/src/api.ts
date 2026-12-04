@@ -99,7 +99,24 @@ export interface SchoolView {
     download: { running: boolean; status: 'ready' | 'failed' | null; reason: string | null } | null;
     /** A trained adapter the Institute will not race again on its own until he asks, or null. */
     held: { loraId: string; reason: string } | null;
+    /** The newest LoRA on base A: its steps saved of its whole, its best checkpoint, its last sealed race; null before any. */
+    latest: {
+      id: string;
+      status: 'training' | 'paused' | 'trained' | 'failed';
+      reason: string | null;
+      iters: number;
+      saved: number;
+      best: { step: number; valLoss: number } | null;
+      lastLoss: { step: number; loss: number } | null;
+      evaluation: { loraId: string; at: string; status: 'passed' | 'failed' | 'stopped'; reason: string | null; vsBase: { diff: number; lo: number; hi: number } | null; tasks: number; graduate: string | null } | null;
+    } | null;
   };
+  /** The local model server: up (and the adapter it serves) or down. */
+  server: { up: boolean; adapterId: string | null };
+  /** The school's bases, each on disk or not. */
+  bases: Array<{ id: string; label: string; repo: string; licence: string; onDisk: boolean; downloading: boolean }>;
+  /** The family tree: every genome bred on a base, with its generation and status. */
+  family: { genomes: Array<{ id: string; name: string; generation: number; base: string; status: string; loraId: string | null }> };
 }
 
 /** A net's page: its card and every version it has trained, without weights paths. */
@@ -199,6 +216,11 @@ const EVENT_TYPES = [
   'train.started',
   'train.paused',
   'train.ended',
+  // Dec 4: a live train's steps and saves, a sealed race's model calls and a LoRA's checkpoints, for the school's map.
+  'train.progress',
+  'train.saved',
+  'race.call',
+  'lora.checkpoint',
   'net.trained',
   'net.promoted',
   // Phase 4: the voyages and the graduates (the library's reading room lights while a voyage sails, Task 37).

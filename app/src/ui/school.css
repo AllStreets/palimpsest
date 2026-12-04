@@ -286,6 +286,166 @@
   fill: var(--os-dim);
 }
 
+/*
+ * The map at work (Dec 4), moved only by the engine's real signals (school-live.ts): a net or the LoRA is lit and
+ * its ring fills with its steps only while its train runs, its feed to the master flows, and each step, save or
+ * model call answered gives one pulse. With nothing running nothing here moves.
+ */
+.netmap-progress {
+  fill: none;
+  stroke: var(--os-amber-hi);
+  stroke-width: 2.5;
+  opacity: 0;
+  transition: opacity var(--os-fast) var(--os-ease);
+}
+.is-live > .netmap-progress {
+  opacity: 1;
+}
+:is(.netmap-net, .netmap-master, .netmap-lora).is-live .netmap-node {
+  fill: rgba(var(--os-amber-rgb), 0.24);
+  stroke: var(--os-amber-hi);
+  stroke-width: 2;
+}
+.netmap-net.is-live .netmap-state,
+.netmap-lora.is-live .netmap-state {
+  fill: var(--os-amber-hi);
+}
+.netmap-feed.is-live {
+  stroke: var(--os-amber-hi);
+  stroke-width: 1.5;
+  stroke-dasharray: 3 7;
+  animation: netmap-flow 0.9s linear infinite;
+}
+@keyframes netmap-flow {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+.netmap-lora.is-race > .netmap-progress {
+  stroke: var(--os-ok);
+}
+.netmap-lora .netmap-name {
+  fill: var(--os-ink2);
+}
+.netmap-lamp {
+  fill: rgba(var(--os-amber-rgb), 0.12);
+  stroke: rgba(var(--os-amber-rgb), 0.3);
+}
+.netmap-server.is-up .netmap-lamp {
+  fill: var(--os-ok);
+  stroke: var(--os-ok);
+}
+.netmap-server.is-up .netmap-state {
+  fill: var(--os-ok);
+}
+.netmap-now.is-live {
+  fill: var(--os-amber-hi);
+}
+/* One ring per real event, spreading from the node and fading: a step small, a saved checkpoint wide, a model call green. */
+.netmap-pulse {
+  fill: none;
+  stroke: var(--os-amber-hi);
+  stroke-width: 1.5;
+  opacity: 0;
+  pointer-events: none;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+.is-step > .netmap-pulse {
+  animation: netmap-step 520ms var(--os-ease);
+}
+.is-save > .netmap-pulse {
+  stroke-width: 2.5;
+  animation: netmap-save 1100ms var(--os-ease);
+}
+.is-call > .netmap-pulse {
+  stroke: var(--os-ok);
+  animation: netmap-step 520ms var(--os-ease);
+}
+@keyframes netmap-step {
+  from {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.35);
+  }
+}
+@keyframes netmap-save {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.9);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .netmap-feed.is-live,
+  .netmap-pulse,
+  :is(.is-step, .is-save, .is-call) > .netmap-pulse {
+    animation: none !important;
+  }
+  .netmap-progress {
+    transition: none;
+  }
+}
+
+/* His ask, right under the map: a held sealed race, and the key that races it again. */
+.school-ask {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  margin: 10px 0 4px;
+  padding: 14px 16px 14px 18px;
+  background: linear-gradient(to right, rgba(var(--os-amber-rgb), 0.12), rgba(var(--os-amber-rgb), 0.02));
+  box-shadow: inset 2px 0 0 var(--os-amber);
+}
+.school-ask[hidden] {
+  display: none;
+}
+.school-ask-main {
+  flex: 1;
+  min-width: 0;
+}
+.school-ask-head {
+  margin: 0;
+  font-family: var(--os-display);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-amber-hi);
+}
+.school-ask-text {
+  margin: 4px 0 0;
+  max-width: 70ch;
+  font-size: 13px;
+  color: var(--os-ink);
+}
+.school-ask-state {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--os-ink2);
+}
+.school-ask-state:empty {
+  display: none;
+}
+.result-row[data-tone='fail'] .sch-name {
+  color: var(--os-fail);
+}
+.result-row[data-tone='warn'] .sch-name {
+  color: var(--os-warn);
+}
+.result-row[data-tone='ok'] .sch-name {
+  color: var(--os-ok);
+}
+.sch-note:is(.result-line, .lora-aside) {
+  max-width: 76ch;
+  color: var(--os-ink2);
+}
+
 /* ---------------------------------------------------------------- the sections: a name, its count, a rule, then Why */
 
 .school-part {

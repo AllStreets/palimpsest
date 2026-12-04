@@ -18,6 +18,7 @@
 import type { NetName } from '../../../shared/types.js';
 import { placeHref } from '../router.js';
 import { routePath, type Point } from './os/route.js';
+import type { LiveState, Pulse } from './school-live.js';
 import type { netNode } from './school-words.js';
 
 type MapNode = ReturnType<typeof netNode>;
@@ -160,6 +161,8 @@ export function drawNetMap(region: HTMLElement, nodes: MapNode[], master: { agre
       svg('circle', { cx: p.x, cy: p.y, r: r1(p.r + RING) }, 'netmap-track'),
       arc(p.x, p.y, p.r + RING, n.fill),
       svg('circle', { cx: p.x, cy: p.y, r: p.r }, 'netmap-node'),
+      progressRing(p.x, p.y, p.r - 3),
+      svg('circle', { cx: p.x, cy: p.y, r: p.r }, 'netmap-pulse'),
       text('netmap-mark', p.x, p.y + 4, mark(n.label)),
     );
     const tx = left ? p.x - p.r - RING - 10 : p.x + p.r + RING + 10;
@@ -170,6 +173,7 @@ export function drawNetMap(region: HTMLElement, nodes: MapNode[], master: { agre
   // The master at the centre: its own arc, its agreement with him as the figure.
   const m = svg(masterNode ? 'a' : 'g', masterNode ? { href: placeHref('net', 'master') } : {}, `netmap-master${master.trusted ? ' is-trusted' : ''}`);
   m.dataset.tone = masterNode?.tone ?? 'quiet';
+  m.dataset.net = 'master';
   if (masterNode) {
     m.dataset.target = 'net:master';
     m.setAttribute('data-alias', '');
@@ -179,6 +183,8 @@ export function drawNetMap(region: HTMLElement, nodes: MapNode[], master: { agre
     svg('circle', { cx: centre.x, cy: centre.y, r: r1(centre.r + RING) }, 'netmap-track'),
     arc(centre.x, centre.y, centre.r + RING, masterNode?.fill ?? 0),
     svg('circle', { cx: centre.x, cy: centre.y, r: centre.r }, 'netmap-node'),
+    progressRing(centre.x, centre.y, centre.r - 3),
+    svg('circle', { cx: centre.x, cy: centre.y, r: centre.r }, 'netmap-pulse'),
     text('netmap-master-name', centre.x, centre.y - centre.r * 0.42, 'Master'),
     text('netmap-agree', centre.x, centre.y + centre.r * 0.04, master.agreement === null ? 'none' : master.agreement.toFixed(2)),
     text('netmap-agree-k', centre.x, centre.y + centre.r * 0.62, 'agreement'),
@@ -187,5 +193,107 @@ export function drawNetMap(region: HTMLElement, nodes: MapNode[], master: { agre
   const fig = m.querySelector?.('.netmap-agree') as SVGElement | null | undefined;
   fig?.style.setProperty('font-size', `${Math.round(Math.max(12, Math.min(24, centre.r * (master.agreement === null ? 0.3 : 0.42))))}px`);
   root.append(m);
+
+  // The bench under the master: the LoRA (training, or racing its base on the sealed tasks) and the model server.
+  const lr = Math.max(9, Math.min(h * 0.045, 14));
+  const ly = Math.min(h - lr - 8, centre.y + centre.r + RING + (h - (centre.y + centre.r + RING)) / 2);
+  const lora = svg('g', {}, 'netmap-lora');
+  lora.append(
+    svg('circle', { cx: r1(centre.x), cy: r1(ly), r: r1(lr) }, 'netmap-node'),
+    progressRing(centre.x, ly, lr + 3),
+    svg('circle', { cx: r1(centre.x), cy: r1(ly), r: r1(lr) }, 'netmap-pulse'),
+    text('netmap-name', centre.x - lr - 10, ly + 4, 'LoRA', 'end'),
+    text('netmap-state netmap-lora-state', centre.x + lr + 10, ly + 4, 'not training', 'start'),
+  );
+  root.append(lora);
+  const server = svg('g', {}, 'netmap-server');
+  server.append(svg('circle', { cx: r1(w - 16), cy: r1(h - 14), r: 3.5 }, 'netmap-lamp'), text('netmap-state netmap-server-state', w - 26, h - 10, 'model server down', 'end'));
+  root.append(server, text('netmap-state netmap-now', 14, 20, 'nothing running', 'start'));
   region.replaceChildren(root);
+}
+
+/** A ring inside a node, lit along the share of its train's steps done; empty until a train is live. */
+function progressRing(x: number, y: number, radius: number): SVGElement {
+  const c = arc(x, y, Math.max(2, radius), 0);
+  c.setAttribute('class', 'netmap-progress');
+  return c;
+}
+
+function setRing(ring: Element | null, done: number | null, of: number | null): void {
+  if (!ring) return;
+  const radius = Number(ring.getAttribute('r')) || 0;
+  const c = 2 * Math.PI * radius;
+  const share = done !== null && of !== null && of > 0 ? Math.max(0, Math.min(1, done / of)) : 0;
+  ring.setAttribute('stroke-dasharray', `${r1(share * c)} ${r1(c - share * c)}`);
+}
+
+/** What the map's corner says runs now, from the live trains: plain words, nothing when nothing runs. */
+export function nowCaption(s: LiveState, labelOf: (net: string) => string): string {
+  const said = Object.values(s.trains).map((t) => {
+    if (t.target.startsWith('net:')) return `${labelOf(t.target.slice(4))} training`;
+    if (t.target === 'nets') return 'the nets training';
+    if (t.target === 'lora') return 'the LoRA training';
+    if (t.target === 'race') return 'the sealed race running';
+    return t.kind === 'arena' ? 'an arena building' : 'a voyage sailing';
+  });
+  if (!said.length) return 'nothing running';
+  const first = said.join(', ');
+  return first.charAt(0).toUpperCase() + first.slice(1);
+}
+
+/**
+ * Lays the live state on the drawn map: a net or the LoRA is lit, its feed flows and its ring fills with its
+ * steps only while its train runs; the server lamp is lit only while the model server is up. Drawn again after
+ * every redraw of the map, so a fresh map starts from the state as it stands.
+ */
+export function paintLive(region: HTMLElement, s: LiveState): void {
+  const root = region.querySelector('svg.netmap');
+  if (!root) return;
+  const trains = Object.values(s.trains);
+  const byNet = new Map(trains.filter((t) => t.target.startsWith('net:')).map((t) => [t.target.slice(4), t]));
+  for (const g of root.querySelectorAll<SVGElement>('.netmap-net, .netmap-master')) {
+    const t = byNet.get(g.dataset.net ?? '');
+    g.classList.toggle('is-live', !!t);
+    setRing(g.querySelector('.netmap-progress'), t?.done ?? null, t?.of ?? null);
+  }
+  for (const f of root.querySelectorAll<SVGElement>('.netmap-feed')) f.classList.toggle('is-live', byNet.has(f.dataset.net ?? ''));
+  const lt = trains.find((t) => t.target === 'race') ?? trains.find((t) => t.target === 'lora') ?? null;
+  const lora = root.querySelector<SVGElement>('.netmap-lora');
+  lora?.classList.toggle('is-live', !!lt);
+  lora?.classList.toggle('is-race', lt?.target === 'race');
+  setRing(lora?.querySelector('.netmap-progress') ?? null, lt?.done ?? null, lt?.of ?? null);
+  const state = root.querySelector('.netmap-lora-state');
+  if (state) {
+    state.textContent = !lt
+      ? 'not training'
+      : lt.target === 'race'
+        ? lt.done !== null && lt.of !== null ? `sealed race, ${lt.done} of ${lt.of} arenas` : 'sealed race'
+        : lt.done !== null && lt.of !== null ? `step ${lt.done} of ${lt.of}` : 'training';
+  }
+  root.querySelector('.netmap-server')?.classList.toggle('is-up', s.server);
+  const server = root.querySelector('.netmap-server-state');
+  if (server) server.textContent = s.server ? 'model server up' : 'model server down';
+  const now = root.querySelector('.netmap-now');
+  if (now) {
+    const labels = new Map([...root.querySelectorAll<SVGElement>('.netmap-net')].map((g) => [g.dataset.net ?? '', g.querySelector('.netmap-name')?.textContent ?? '']));
+    labels.set('master', 'The master');
+    now.textContent = nowCaption(s, (n) => labels.get(n) || n);
+    now.classList.toggle('is-live', trains.length > 0);
+  }
+  root.classList.toggle('is-working', trains.length > 0);
+}
+
+/** One pulse on the part a real event moved: a step, a saved checkpoint, a model call answered. None under reduced motion. */
+export function pulseMap(region: HTMLElement, p: Pulse): void {
+  if (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  const root = region.querySelector('svg.netmap');
+  if (!root) return;
+  const at =
+    p.target.startsWith('net:') ? root.querySelector<SVGElement>(`[data-net="${CSS.escape(p.target.slice(4))}"]:is(.netmap-net, .netmap-master)`) : p.target === 'lora' || p.target === 'race' ? root.querySelector<SVGElement>('.netmap-lora') : null;
+  if (!at) return;
+  const cls = `is-${p.kind}`;
+  at.classList.remove('is-step', 'is-save', 'is-call');
+  void (at as unknown as { getBBox?: () => unknown }).getBBox?.();
+  at.classList.add(cls);
+  at.addEventListener('animationend', () => at.classList.remove(cls), { once: true });
 }

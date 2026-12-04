@@ -87,7 +87,7 @@ export function currentSection(route: Route): Route {
  * (the observatory's dome opens it at the master's card); `#/school/nets/<net>`,
  * `#/school/voyages/<id>` and `#/school/graduates/<id>` open a net, a voyage or a graduate.
  */
-export const SCHOOL_SECTIONS = ['nets', 'master', 'arenas', 'voyages', 'graduates', 'training'] as const;
+export const SCHOOL_SECTIONS = ['now', 'latest', 'graduates', 'family', 'nets', 'master', 'voyages', 'arenas', 'training'] as const;
 
 /** The school's pages with an id, by their section. */
 const SCHOOL_ONE: Record<string, Route> = { nets: 'net', voyages: 'voyage', graduates: 'graduate' };

@@ -31,7 +31,9 @@ import type { ArenaInfo, FirmView, Graduate, Interval, NetVersion, VoyageView } 
 import { api, type EngineEvent, type NetDetail, type SchoolView } from '../api';
 import { placeHref, routeHref, SCHOOL_SECTIONS, type Route } from '../router';
 import { cleanText } from './board';
-import { ago, el, plural } from './controls';
+import { ago, el, markBusy, plural } from './controls';
+import { applyLive, latestRows, liveFromView, loraNowReadouts, withLive, type LiveState } from './school-live';
+import { paintLive, pulseMap } from './school-map';
 import { svgEl } from './firms';
 import { osKey } from './os/control';
 import { createTrail, setTrail } from './os/page';
@@ -39,7 +41,7 @@ import type { OsCity, PinTarget } from './os/pins';
 import { figure as headFigure, agreementScales, rangefinder, readoutRow, tickStrip, type Readout } from './os/readout';
 import { mountScreen } from './os/screen';
 import type { Tone } from './os/tokens';
-import { coalesce, namesOf } from './pages';
+import { coalesce, namesOf, refusal } from './pages';
 import { drawNetMap, netMapRegion } from './school-map';
 import {
   agreementLine,
@@ -350,13 +352,16 @@ const ARENA_KIND: Record<ArenaInfo['kind'], string> = { planted: 'planted bugs',
 
 /** The section sentence each Why opens, above its rows. */
 const SECTION_KEY: Record<Section, string> = {
+  now: 'What is training or racing this moment, and the gate that decides tonight: training runs only while it is open. The map above moves only with this work: a net or the LoRA lights while its train runs, and pulses with each step it reports and each checkpoint it saves.',
+  latest: 'How the newest LoRA last fared: its sealed race against its base, won, lost or stopped, or its train if that failed.',
+  family: 'The base models the Institute may build on, and the genomes bred on each.',
   nets: SCORE_KEY,
   master:
     'The master predicts what you will decide before you do, and is scored only against what you then did; the city’s own acts never count. Autonomy is offered one kind of work on one repo at a time, after the master has agreed with you on 50 of that kind at 95%, the last ten on that repo too, and the repo has a test command. The city then acts only where the master is at least 90% sure, and the grant is suspended as soon as the agreement falls short, or taken back by your revert.',
   arenas: `An arena is a set of tasks cut from one of your repos: bugs planted in it, or changes it has already seen. Each is checked by running the repo’s own suite in the sandbox. Its sealed tasks are kept for claims alone and may be used ${SEALED_USES} times before they are spent.`,
   voyages: 'A voyage breeds agents on an arena through Beagle: the seeded local agents first, then eight children a generation, each raced on the arena’s tasks. Its champion claims only what it beat on the sealed tasks, and only local models race; Claude agents are never compared.',
   graduates: 'A graduate is a LoRA on the base model, trained from changes that survived in your repos, that beat its base on a sealed race. It joins the roster as an agent on the local backend, and a firm may hire it.',
-  training: 'Training runs in its own sandbox only when the gate holds: on power, idle, inside the window, cool, with disk, and no local job waiting. It yields to real work and resumes from its last checkpoint; a LoRA that pauses loses the steps since, and its optimizer starts afresh.',
+  training: 'The LoRA’s data, then the recent trains. Training runs in its own sandbox only when the gate holds: on power, idle, inside the window, cool, with disk, and no local job waiting. It yields to real work and resumes from its last checkpoint; a LoRA that pauses loses the steps since, and its optimizer starts afresh.',
 };
 
 /**
@@ -388,9 +393,49 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
   trouble.hidden = true;
   // The signature: the region kept for the 3D net view, first in the list, its box fixed (school.css).
   const region = netMapRegion();
+  // His ask, right under the map: a held sealed race waits for him, and nothing else moves it (Settings has the same key).
+  const ask = el('section', 'school-ask');
+  ask.hidden = true;
+  ask.setAttribute('aria-labelledby', 'school-ask-head');
+  const askHead = el('h2', 'school-ask-head', 'Waiting on you');
+  askHead.id = 'school-ask-head';
+  const askText = el('p', 'school-ask-text');
+  const askState = el('p', 'school-ask-state');
+  askState.setAttribute('aria-live', 'polite');
+  const askKey = osKey('Race it again', 'decide', () => void pressRace(), { className: 'school-race' });
+  const askMain = el('div', 'school-ask-main');
+  askMain.append(askHead, askText, askState);
+  ask.append(askMain, askKey);
   const ledger = el('div', 'school-ledger');
   const pageHost = el('div', 'school-page-host');
-  body.append(trouble, region, ledger, pageHost);
+  body.append(trouble, region, ask, ledger, pageHost);
+
+  let racing = false;
+  async function pressRace(): Promise<void> {
+    const waiting = view?.lora.held;
+    if (racing || !waiting) return;
+    racing = true;
+    markBusy(askKey, true);
+    try {
+      await api.raceAgain(waiting.loraId);
+      askState.textContent = 'Asked. It races at the next night window.';
+    } catch (err) {
+      askState.textContent = refusal('The ask', err);
+    } finally {
+      racing = false;
+      markBusy(askKey, false);
+      read();
+    }
+  }
+  function drawAsk(v: SchoolView): void {
+    const held = v.lora.held;
+    ask.hidden = !held;
+    if (!held) {
+      askState.textContent = '';
+      return;
+    }
+    askText.textContent = `${cleanText(held.loraId, 40)} is trained but will not race its base again on its own: ${cleanText(held.reason, 300).replace(/[.]$/, '')}.`;
+  }
 
   /** The sections whose sentences are open behind Why. */
   const open = new Set<Section>();
@@ -458,6 +503,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     try {
       const [v, fs] = await Promise.all([api.school(), api.firms().catch(() => firms)]);
       view = v;
+      live = liveFromView(v, live);
       firms = fs;
       trouble.hidden = true;
       if (wantRoute === 'net' && wantId) {
@@ -480,8 +526,29 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     render();
   });
 
+  /** The work running now, as the map shows it: read from the view, moved by the engine's events (school-live.ts). */
+  let live: LiveState = { trains: {}, server: false, best: null };
+  /** A redraw of the rows after live steps, at most once a second; the map moves at once. */
+  let liveTimer: ReturnType<typeof setTimeout> | null = null;
+
   function onEvent(e: EngineEvent): void {
     if (e.type === 'engine.reconnected') return read();
+    if (/^(train\.|race\.call$|lora\.checkpoint$)/.test(e.type)) {
+      const r = applyLive(live, e);
+      if (r.state !== live) {
+        live = r.state;
+        if (route === 'school' && screen.shown) paintLive(region, live);
+        if (!liveTimer) {
+          liveTimer = setTimeout(() => {
+            liveTimer = null;
+            render();
+          }, 1000);
+        }
+      }
+      if (r.pulse && route === 'school' && screen.shown) pulseMap(region, r.pulse);
+      // a step or a save, or a model call, moves the map only; a start or an end is read whole
+      if (e.type === 'train.progress' || e.type === 'train.saved' || e.type === 'race.call' || e.type === 'lora.checkpoint') return;
+    }
     if (/^(train\.|net\.|voyage\.|graduate\.|arena\.|autonomy\.|settings\.|agent\.|firm\.)/.test(e.type)) read();
   }
 
@@ -495,9 +562,10 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     const a = m?.current?.agreement?.value;
     const master = { agreement: typeof a === 'number' && Number.isFinite(a) ? a : null, trusted: m?.status === 'trusted' };
     const key = JSON.stringify([nodes, master, w, h]);
-    if (key === mapKey) return;
+    if (key === mapKey) return paintLive(region, live);
     mapKey = key;
     drawNetMap(region, nodes, master);
+    paintLive(region, live);
     if (litNet) {
       const k = litNet;
       litNet = null;
@@ -660,16 +728,6 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       });
     }
 
-    const aside = loraSetAside(v.lora);
-    rows.get('graduates')!.push({
-      kind: 'lora',
-      data: {},
-      pin: null,
-      meta: [el('span', 'sch-meta-k', cleanText(v.settings.baseModel, 60))],
-      title: 'The LoRA',
-      reads: loraReadouts(v.lora),
-      why: [p('lora-line', loraLine(v.lora)), ...(aside ? [p('lora-aside', aside)] : []), p('lora-base', downloadLine(v.lora, cleanText(v.settings.baseModel, 60)))],
-    });
     for (const g of v.graduates) {
       const firm = hiredBy(g);
       const agentKey = g.agentId && st.agent(g.agentId) ? `agent:${g.agentId}` : null;
@@ -712,7 +770,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       range.classList.add('is-over');
       reading.append(el('span', 'os-range-over', 'over'));
     }
-    rows.get('training')!.push({
+    rows.get('now')!.push({
       kind: 'gate',
       data: { open: String(v.gate.heavy.ok) },
       pin: pin('training', st.campus ? 'campus:clock' : null, CAMPUS_NAME.clock, schoolPinFigure('clock', v, now), v.settings.enabled && v.gate.heavy.ok ? 'ok' : 'quiet'),
@@ -726,15 +784,77 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       inst: range,
       why: gateWhy,
     });
+    // The trains running now stand under Now, with the LoRA's own progress; the rest are the training's history.
     for (const t of v.trains) {
-      rows.get('training')!.push({
+      const live = t.status === 'running';
+      const steps = t.kind === 'eval' && t.steps ? `${t.steps.done} of ${t.steps.of} arenas raced` : null;
+      rows.get(live ? 'now' : 'training')!.push({
         kind: 'train',
         data: { train: t.id, kind: t.kind, status: t.status },
         pin: null,
         meta: [el('span', 'sch-meta-when', `${shortDate(t.startedAt)} ${clock(t.startedAt)}`)],
         title: TRAIN_KIND[t.kind] ?? cleanText(t.kind, 30),
-        reads: trainReadouts(t),
-        why: [p('train-line', trainLine(t))],
+        reads: t.kind === 'eval' && t.steps ? [{ v: `${t.steps.done}/${t.steps.of}`, k: 'arenas raced', ...(live ? { tone: 'ok' as const } : {}) }, ...trainReadouts({ ...t, steps: null })] : trainReadouts(t),
+        why: [p('train-line', steps ? `${trainLine({ ...t, steps: null })} ${steps}.` : trainLine(t))],
+      });
+    }
+    const latest = v.lora.latest ?? null;
+    if (latest) {
+      const running = v.trains.find((t) => t.status === 'running' && (t.kind === 'lora' || t.kind === 'eval')) ?? null;
+      const why = [p('lora-now-line', latest.status === 'training' || running ? `${cleanText(latest.id, 40)} is ${running?.kind === 'eval' ? 'racing its base on the sealed tasks' : 'training'}.` : `${cleanText(latest.id, 40)} is ${latest.status}${latest.reason ? `: ${cleanText(latest.reason, 300).replace(/[.]$/, '')}` : ''}.`)];
+      if (latest.lastLoss) why.push(p('lora-now-loss', `Last training loss ${fixed(latest.lastLoss.loss)} at step ${latest.lastLoss.step}.`));
+      rows.get('now')!.push({
+        kind: 'lora-now',
+        data: { lora: latest.id, status: running ? 'running' : latest.status },
+        pin: null,
+        meta: [el('span', 'sch-meta-k', running ? (running.kind === 'eval' ? 'racing' : 'training') : latest.status), el('span', 'sch-meta-when', v.server?.up ? 'model server up' : 'model server down')],
+        title: 'The LoRA',
+        reads: loraNowReadouts(latest, running),
+        why,
+        ...(running ? { tone: 'ok' as const } : {}),
+      });
+    }
+    for (const r of latestRows(v)) {
+      rows.get('latest')!.push({
+        kind: 'result',
+        data: { tone: r.tone },
+        pin: null,
+        meta: [el('span', 'sch-meta-k', cleanText(r.lora, 40)), ...(r.at ? [el('span', 'sch-meta-when', `${shortDate(r.at)} ${clock(r.at)}`)] : [])],
+        title: r.title,
+        reads: r.reads,
+        note: p('sch-note result-line', r.line),
+        why: [],
+        tone: r.tone,
+      });
+    }
+    // The LoRA's data: what it would train on, and why the changes set aside were, standing on the row (Dec 4).
+    const aside = loraSetAside(v.lora);
+    rows.get('training')!.unshift({
+      kind: 'lora',
+      data: {},
+      pin: null,
+      meta: [el('span', 'sch-meta-k', cleanText(v.settings.baseModel, 60))],
+      title: 'The LoRA’s data',
+      reads: loraReadouts(v.lora),
+      ...(aside ? { note: p('sch-note lora-aside', aside) } : {}),
+      why: [p('lora-line', loraLine(v.lora)), p('lora-base', downloadLine(v.lora, cleanText(v.settings.baseModel, 60)))],
+    });
+    for (const b of v.bases ?? []) {
+      const bred = (v.family?.genomes ?? []).filter((g) => g.base === b.id);
+      const graduated = bred.filter((g) => g.status === 'graduated').length;
+      rows.get('family')!.push({
+        kind: 'base',
+        data: { base: b.id },
+        pin: null,
+        meta: [el('span', 'sch-meta-k', cleanText(b.licence, 40))],
+        title: cleanText(b.label, 60),
+        reads: [
+          b.onDisk ? { v: 'on disk', k: 'base model', tone: 'ok' } : b.downloading ? { v: 'downloading', k: 'base model' } : { v: 'not downloaded', k: 'base model', tone: 'quiet' },
+          { v: String(bred.length), k: bred.length === 1 ? 'genome bred' : 'genomes bred' },
+          { v: String(graduated), k: 'graduated' },
+          ...(bred.length ? [{ v: String(Math.max(...bred.map((g) => g.generation))), k: 'latest generation' }] : []),
+        ],
+        why: [p('base-line', `${cleanText(b.repo, 80)}, ${cleanText(b.licence, 40)}.`)],
       });
     }
     return { rows, targets };
@@ -768,6 +888,10 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
         return v.graduates.length ? [] : [empty('No LoRA has graduated. One trains once 100 verified changes are in and the base model is downloaded, and graduates only by beating its base on a sealed race.')];
       case 'training':
         return v.trains.length ? [] : [empty(v.settings.enabled ? 'No train has run yet. The nets train on the Institute’s next night that the gate allows, once one has enough labels.' : 'No train has run yet; none will while the Institute is off.')];
+      case 'latest':
+        return latestRows(v).length ? [] : [empty(v.lora.latest ? 'No result yet: the newest LoRA has not raced its base on the sealed tasks.' : 'No result yet: no LoRA has trained.')];
+      case 'family':
+        return (v.bases ?? []).length ? [] : [empty('No base is listed yet.')];
       default:
         return [];
     }
@@ -775,6 +899,18 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
 
   function sectionCount(s: Section, v: SchoolView): string {
     switch (s) {
+      case 'now': {
+        const running = v.trains.filter((t) => t.status === 'running').length;
+        return !v.settings.enabled ? 'the Institute is off' : running ? `${plural(running, 'train')} running` : v.gate.heavy.ok ? 'nothing running, the gate open' : 'nothing running, the gate shut';
+      }
+      case 'latest': {
+        const r = latestRows(v)[0];
+        return r?.at ? shortDate(r.at) : r ? '' : 'none';
+      }
+      case 'family': {
+        const n = (v.bases ?? []).length;
+        return n ? plural(n, 'base') : 'none';
+      }
       case 'nets': {
         const t = v.nets.filter((n) => n.status === 'trusted').length;
         return `${t} of ${v.nets.length} trusted`;
@@ -792,8 +928,8 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       case 'graduates':
         return v.graduates.length ? plural(v.graduates.length, 'graduate') : 'none';
       case 'training': {
-        const running = v.trains.filter((t) => t.status === 'running').length;
-        return running ? `${plural(running, 'train')} running` : v.settings.enabled ? 'nothing running' : 'the Institute is off';
+        const past = v.trains.filter((t) => t.status !== 'running').length;
+        return past ? `${plural(past, 'recent train')}` : 'none yet';
       }
     }
   }
@@ -841,6 +977,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     const now = Date.now();
     const onLedger = route === 'school';
     region.hidden = !onLedger;
+    if (!onLedger) ask.hidden = true;
     ledger.hidden = !onLedger;
     pageHost.hidden = onLedger;
     trail.hidden = onLedger;
@@ -854,7 +991,8 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       figs.title = facts(v);
       draw(figs, JSON.stringify(figures), () => figures.map((x) => headFigure(x.value, x.label, x.tone)));
       drawSlim(figures);
-      renderLedger(v, now);
+      drawAsk(v);
+      renderLedger(withLive(v, live), now);
       if (scrollTo) {
         const want = scrollTo;
         scrollTo = null;
@@ -1318,6 +1456,8 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       unlisten = null;
       if (timer) clearInterval(timer);
       timer = null;
+      if (liveTimer) clearTimeout(liveTimer);
+      liveTimer = null;
     },
   };
 }

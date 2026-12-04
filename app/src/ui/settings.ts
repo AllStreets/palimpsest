@@ -1136,7 +1136,7 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
     if (e.type === 'engine.stopped' || e.type === 'engine.resumed') fillStop(e.type === 'engine.stopped');
     // A grant moved from the brief or a district page, an ask, a suspension or a revert: the pairs read again.
     // ... and the school's own: a train starting or ending moves the gate, a graduate wakes MLX.
-    if (/^(autonomy\.|brief\.action|decision\.resolved|settings\.|engine\.reconnected|train\.|graduate\.)/.test(e.type)) readSchool();
+    if (/^(autonomy\.|brief\.action|decision\.resolved|settings\.|engine\.reconnected|train\.(started|ended|paused)$|graduate\.)/.test(e.type)) readSchool();
     // Today's limit set from the Brief, or the stream back after a drop: the governor reads again.
     if (/^(brief\.action|engine\.reconnected)$/.test(e.type)) readLive();
   }

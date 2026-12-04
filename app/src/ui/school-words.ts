@@ -464,6 +464,9 @@ export function graduatedLine(g: { examples: number; arenas: string[] }, arenas:
 
 /** The school's sections as the screen heads them, one or two words each (moved here from school.ts). */
 export const SECTION_TITLE: Record<(typeof SCHOOL_SECTIONS)[number], string> = {
+  now: 'Now',
+  latest: 'Latest result',
+  family: 'Family tree',
   nets: 'The nets',
   master: 'The master',
   arenas: 'Arenas',
