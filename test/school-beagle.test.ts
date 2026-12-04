@@ -230,16 +230,15 @@ test('a school Claude call while he is active throws LimitError', async () => {
   assert.deepEqual(creditRows(), []);
 });
 
-test('a school call during the hard stop is refused', async () => {
+test('during the hard stop a Claude school call is refused and a local one goes on (it spends no Claude usage)', async () => {
   reading({ five: 95 });
   const claude = backend('claude');
   const local = backend('ollama');
   const api = await beagle();
-  for (const model of ['claude:sonnet', 'ollama:qwen3:30b']) {
-    await assert.rejects(api.models.complete(model, ASK, {}), (e: unknown) => e instanceof api.models.LimitError && /hard stop/.test((e as Error).message), model);
-  }
-  assert.equal(claude.length + local.length, 0);
-  assert.deepEqual(creditRows(), []);
+  await assert.rejects(api.models.complete('claude:sonnet', ASK, {}), (e: unknown) => e instanceof api.models.LimitError && /hard stop/.test((e as Error).message));
+  assert.equal(claude.length, 0);
+  await api.models.complete('ollama:qwen3:30b', ASK, {});
+  assert.equal(local.length, 1);
 });
 
 test('a school call at night is charged unattended and counts in the night cap', async () => {

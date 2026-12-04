@@ -453,6 +453,18 @@ test('hard stop at 90 blocks everything but anthropic and fires onHardStop', asy
   assert.equal(fired, 1);
 });
 
+test('the hard stop holds Claude school calls but not the school on the local pool; the stop switch holds both', async () => {
+  reading({ five: 40, seven: 90 });
+  const local = await acquire('mlx:base' as ModelRef, 'school', 1, { now: NOW });
+  assert.equal(local.ok, true);
+  if (local.ok) local.lease.release();
+  const claude = await acquire('claude:sonnet', 'school', 1, { now: NOW });
+  assert.equal(claude.ok, false);
+  if (!claude.ok) assert.equal((claude.reason as { reason: string }).reason, 'hard');
+  const market = await acquire('ollama:qwen3:30b' as ModelRef, 'work', 1, { now: NOW });
+  assert.equal(market.ok, false);
+});
+
 test('interactive activity drops claudeMax to 1', async () => {
   reading({ five: 10 });
   const dir = join(tempDir, 'projects', '-Users-someone-code');

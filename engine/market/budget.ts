@@ -751,7 +751,11 @@ export function acquire(
   const c = core(now);
   noteHard(c);
   const pool = poolOf(model);
-  const paused = gate(pool, estimate, c, kind === 'plan');
+  // The school's own calls on the local pool (a sealed race, a voyage's local entrants) spend no Claude usage, so the
+  // hard stop, which guards Claude windows, does not hold them; the stop switch still does. A local market run is still
+  // held, since its review and inspection call Claude (Dec 4: the week reached 90% at night and the sealed race waited
+  // on a reset two days away).
+  const paused = kind === 'school' && pool === 'local' ? (c.stopped ? gate(pool, estimate, c) : null) : gate(pool, estimate, c, kind === 'plan');
   if (paused) return Promise.resolve({ ok: false, reason: paused });
 
   if (kind === 'school') return acquireSchool(pool, estimate, now, c, opts.waitUntil);
@@ -859,7 +863,7 @@ function drainSchool(pool: Pool): void {
     const c = core(now);
     noteHard(c);
     if (q[0] !== w) continue;
-    const paused = gate(pool, w.estimate, c);
+    const paused = pool === 'local' && !c.stopped ? null : gate(pool, w.estimate, c);
     const refused = paused ? ({ ok: false, reason: paused } as Refusal) : schoolRefused(pool, w.estimate, c, now);
     if (refused) {
       q.shift();
