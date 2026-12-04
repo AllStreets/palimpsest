@@ -593,6 +593,7 @@ The away week (Dec 10 to 14) gets **no market-rule changes**, only fixes. Breedi
 - Tier-value proposals.
 - Size hints and the underpriced flag.
 - The economy metrics in the Treasury panel.
+- **How firms are paid (Connor asked, Dec 3):** review what a merged job pays against what it cost and what it was worth to him (tier value, durability, clawbacks), and propose a payout rule alongside the pricing rule, with the replay showing each firm's balance under it.
 - **Done when:**
   - the replay of Dec 1 onward shows the city's spend difference and the price IQR;
   - he has chosen;
