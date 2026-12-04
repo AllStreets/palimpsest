@@ -1585,30 +1585,6 @@ function startRefresh(r: Run, j: Job, bid: Bid, a: Agent, repo: Repo, lease: Lea
 }
 
 /**
- * Starts a refresh (the attempt is the city's, never the firm's) of a
- * waiting run when its job, bid and agent are still on record. Exported for
- * tests; the scheduler calls it through `startRefreshes`.
- */
-export async function refreshNow(runId: string, o: { lease?: Lease } = {}): Promise<Run | null> {
-  const r = run(runId);
-  const j = r ? storedJob(r.jobId) : null;
-  const repo = r ? getRepo(r.repo) : null;
-  const bid = r ? bidById(r.bidId) : null;
-  const a = r ? storedAgent(r.agentId) : null;
-  if (!r || !j || !repo || !bid || !a || r.stage !== 'waiting' || r.outcome !== null || !r.prNumber || !r.headSha || live.has(r.id) || repoBusy(r.repo) || j.status !== 'waiting' || !refreshable(j)) {
-    o.lease?.release();
-    return null;
-  }
-  let lease = o.lease;
-  if (!lease) {
-    const got = await acquire(a.model, 'work', Math.round(bid.price * UPDATE_PRICE_SHARE * 100) / 100, { now: config.now() });
-    if (!got.ok) return null;
-    lease = got.lease;
-  }
-  return startRefresh(r, j, bid, a, repo, lease);
-}
-
-/**
  * Starts a refresh run per eligible repo with no live run: the waiting PR
  * there that has waited longest on one (pr-update.ts refreshesDue).
  */
