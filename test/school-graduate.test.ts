@@ -310,6 +310,28 @@ test('one spanning zero does not and the reason names the numbers', async () => 
   assert.deepEqual(schoolDiffs(), []);
 });
 
+test('a sealed race emits its arenas raced as steps and a pulse per model call answered, never into the ledger', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  right = (model) => model === ADAPTER;
+  const seen: Event[] = [];
+  const off = subscribe((e) => {
+    if (e.type === 'train.progress' || e.type === 'race.call') seen.push(e);
+  });
+  try {
+    const ev = await evaluateAdapter(LORA, NOW);
+    assert.equal(ev.status, 'passed');
+  } finally {
+    off();
+  }
+  const progress = seen.filter((e) => e.type === 'train.progress').map((e) => (e.data as { train: { kind: string; steps: { done: number; of: number } } }).train);
+  assert.deepEqual(progress.map((t) => [t.kind, t.steps.done, t.steps.of]), [['eval', 0, 1], ['eval', 1, 1]]);
+  const callsSeen = seen.filter((e) => e.type === 'race.call');
+  assert.equal(callsSeen.length, calls.length, 'one pulse per model call answered');
+  assert.ok(callsSeen.every((e) => (e.data as { lora: { id: string } }).lora.id === LORA));
+  assert.equal(query({}).filter((e) => (e.kind as string) === 'race.call' || (e.kind as string) === 'train.progress').length, 0);
+});
+
 test('only arenas whose sealed tasks its data excluded are used', async () => {
   const a = await fakeArena('arena-a');
   const c = await fakeArena('arena-c');

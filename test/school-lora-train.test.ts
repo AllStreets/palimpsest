@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 
 import { realSpawner, setSpawner, type SpawnDone, type Spawned, type SpawnLine, type SpawnOpts, type Spawner } from '../engine/exec.js';
+import { subscribe } from '../engine/events.js';
 import { paths } from '../engine/home.js';
 import { entries } from '../engine/ledger.js';
 import { hostAllowed, type Egress } from '../engine/market/egress.js';
@@ -716,10 +717,20 @@ test('the adapter served and raced is the checkpoint with the lowest validation 
   const f = spawned[0];
   const run = loraRuns()[0];
   const dir = join(paths().school, 'lora', 'adapters', run.id);
+  const checkpoints: unknown[] = [];
+  const off = subscribe((e) => {
+    if (e.type === 'lora.checkpoint') checkpoints.push(e.data);
+  });
   // mlx-lm's speed and memory ride on the loss lines (the spec's 1.8)
   f.push(JSON.stringify({ id: 1, loss: 1.9, iteration: 10, tokens_per_second: 480.5, trained_tokens: 9000, peak_memory: 21.3 }));
   await save(f, dir, 50, safetensors(16, 1), 2.0);
   await save(f, dir, 100, safetensors(16, 2), 1.5);
+  off();
+  // each checkpoint reaches the school screen with its validation loss and the best so far
+  assert.deepEqual(checkpoints, [
+    { lora: { id: run.id }, step: 50, valLoss: 2.0, best: { step: 50, valLoss: 2.0 }, of: 270 },
+    { lora: { id: run.id }, step: 100, valLoss: 1.5, best: { step: 100, valLoss: 1.5 }, of: 270 },
+  ]);
   // a lower loss on a torn checkpoint is never the best: its weights are not whole
   await save(f, dir, 150, safetensors(16, 3).subarray(0, 100), 0.5);
   // (weights that are not finite stop the train as diverged: that is the diverged tests' case)
@@ -749,6 +760,10 @@ test('the adapter served and raced is the checkpoint with the lowest validation 
   assert.deepEqual(readFileSync(served!.file), safetensors(16, 2), 'what is served and raced is the step-100 checkpoint');
   assert.deepEqual(readFileSync(join(dir, 'adapters.last.safetensors')), safetensors(16, 6), 'the last checkpoint is kept beside it');
   assert.deepEqual(after.perf, [{ train: r.train!.id, tokensPerSecond: 500, trainedTokens: 20000, peakMemoryGB: 21.3 }]);
+  // the school view carries the newest LoRA whole for the screen: its steps, its best, no race yet; the server down
+  const v = await schoolView(NIGHT);
+  assert.deepEqual(v.lora.latest, { id: run.id, status: 'trained', reason: null, iters: 270, saved: 270, best: { step: 100, valLoss: 1.5 }, lastLoss: { step: 260, loss: 1.2 }, evaluation: null });
+  assert.deepEqual(v.server, { up: false, adapterId: null });
 });
 
 test('the best checkpoint and the step cap hold across the 06:00 pause and the next night\'s resume (Dec 3)', async () => {

@@ -1259,6 +1259,8 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase }
           }
         }
         writeRun(current);
+        // the checkpoint as the school screen shows it: its step, the validation loss read on it, the best so far
+        emit('lora.checkpoint', { lora: { id: current.id }, step, valLoss: val, best: current.best ? { ...current.best } : null, of: current.iters });
       }
       if (typeof d.ok === 'boolean') reply = { ok: d.ok, error: typeof d.error === 'string' ? d.error : undefined };
     };
@@ -1699,7 +1701,10 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
       spendUse(a);
     }
     try {
-      return await inner(provider, name, turns, call);
+      const reply = await inner(provider, name, turns, call);
+      // each model call answered in the race, as the school screen's pulse on the adapter (shown, never recorded)
+      emit('race.call', { lora, train: { id: train.id, kind: train.kind } });
+      return reply;
     } catch (err) {
       // a call the machine could not answer (a heavy train took it, the server failed) is never scored as the model's miss
       if (!(err instanceof b.models.LimitError) && !ctl.signal.aborted) ctl.abort(err instanceof Error ? err.message : String(err));
@@ -1738,8 +1743,16 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
   const changed: string[] = [];
   let stop: string | null = null;
   const usesOf = (id: string) => spent.find((x) => x.id === id)?.sealedUses ?? arenaInfo(id)?.sealedUses ?? 0;
+  /** The arenas raced to the end so far, of those it may be scored on: the race's steps, shown live on the school screen. */
+  let racedDone = 0;
+  const raced1 = (by = 1): void => {
+    racedDone += by;
+    train.steps = { done: racedDone, of: raced.length, lost: 0, optimizerReset: false };
+    emit('train.progress', { lora, train: { id: train.id, kind: train.kind, steps: { ...train.steps } } });
+  };
   try {
     putTrain('train.started', train, { lora, arenas: [] });
+    raced1(0);
     for (const a of raced) {
       // read between races too: a stop that comes before an arena's race leaves its uses untouched
       if (checkNow()) {
@@ -1768,6 +1781,7 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
       if (r.hash !== held[a.id] || r.hash !== a.sealedHash) {
         changed.push(a.id);
         arenas.push({ id: a.id, hash: r.hash, uses: usesOf(a.id), tasks: 0 });
+        raced1();
         continue;
       }
       arenas.push({ id: a.id, hash: r.hash, uses: usesOf(a.id), tasks: tasks.length });
@@ -1775,6 +1789,7 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
         mine.push(ours[t]);
         theirs.push(base[t]);
       }
+      raced1();
     }
   } catch (err) {
     stop = ctl.signal.aborted ? reasonOf(ctl.signal) : err instanceof Error ? err.message : String(err);

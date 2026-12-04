@@ -116,7 +116,18 @@ interface Live {
   resumed: boolean;
   poll: ReturnType<typeof setInterval> | null;
   killTimer: ReturnType<typeof setTimeout> | null;
+  /** The caller's extra fields (a LoRA's id, a net's name), carried on the progress events. */
+  extra: object;
+  /** When the last `train.progress` was emitted (ms), so a fast trainer does not flood the app. */
+  lastProgress: number;
 }
+
+/**
+ * How often a live train's progress reaches the app at most: `train.progress` (its steps) is emitted
+ * no faster than this, its last step always; `train.saved` once a checkpoint. Neither is recorded:
+ * they only move the school screen's map while the train runs.
+ */
+export const PROGRESS_EMIT_MS = 250;
 
 const live = new Map<string, Live>();
 
@@ -172,8 +183,16 @@ function noteLine(l: Live, line: SpawnLine): void {
   if (step !== null && of !== null) {
     const prev = l.state.steps;
     l.state.steps = { done: step, of, lost: prev?.lost ?? 0, optimizerReset: prev?.optimizerReset ?? l.resumed };
+    const now = Date.now();
+    if (step >= of || now - l.lastProgress >= PROGRESS_EMIT_MS) {
+      l.lastProgress = now;
+      emit('train.progress', { ...l.extra, train: { id: l.state.id, kind: l.state.kind, steps: { ...l.state.steps } } });
+    }
   }
-  if (saved !== null) l.savedStep = Math.max(l.savedStep, saved);
+  if (saved !== null) {
+    l.savedStep = Math.max(l.savedStep, saved);
+    emit('train.saved', { ...l.extra, train: { id: l.state.id, kind: l.state.kind }, step: saved });
+  }
 }
 
 /** Sends SIGTERM now and SIGKILL `GATE.killGraceMs` later; marks the train paused with `reason`. A second call, or one on a train that has ended, changes nothing. */
@@ -276,8 +295,8 @@ async function run(o: StartTrain, id: string, python: string): Promise<TrainStat
 
   state.status = 'running';
   const resumeFrom = o.resumeFrom !== undefined && Number.isFinite(o.resumeFrom) && o.resumeFrom > 0 ? o.resumeFrom : 0;
-  const l: Live = { state, gate: o.gate, child, savedStep: resumeFrom, resumed: resumeFrom > 0, poll: null, killTimer: null };
   const extra = o.extra ?? {};
+  const l: Live = { state, gate: o.gate, child, savedStep: resumeFrom, resumed: resumeFrom > 0, poll: null, killTimer: null, extra, lastProgress: -Infinity };
   live.set(id, l);
   // the pid is the process group too (the spawner starts children detached): a restart reaps it by this
   putTrainRow(state);

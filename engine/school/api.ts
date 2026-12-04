@@ -258,7 +258,11 @@ export interface SchoolView {
     download: { running: boolean; status: 'ready' | 'failed' | null; reason: string | null } | null;
     /** A trained adapter the Institute will not race again on its own until he asks (its sealed race stopped too often), or null. */
     held: { loraId: string; reason: string } | null;
+    /** The newest LoRA on base A as it stands: its steps saved of its whole, the best checkpoint, and its last sealed race; null before any. */
+    latest: LatestLora | null;
   };
+  /** The local model server: up (and the adapter it serves) or down. */
+  server: { up: boolean; adapterId: string | null };
   /** The school's bases (Stage 3): each pinned repo, revision and licence, on disk or downloading, and his last click on each. */
   bases: Array<ReturnType<typeof basesView>[number] & { last: { status: 'ready' | 'failed'; reason: string | null } | null }>;
   /** The family tree: each base and every genome bred on it, with its parents and recipe. */
@@ -298,10 +302,50 @@ export async function schoolView(now: number = Date.now()): Promise<SchoolView> 
       counts, baseReady: baseReady(),
       download: lastDownload ? { ...lastDownload } : null,
       held: heldLora(),
+      latest: latestLora(),
     },
+    server: await serverNow(),
     bases: basesView().map((b) => ({ ...b, last: lastBaseDownloads.get(b.id) ?? null })),
     family: familyTree(baseReady()),
   };
+}
+
+/** The newest LoRA on base A as the school screen shows it. */
+export interface LatestLora {
+  id: string;
+  status: 'training' | 'paused' | 'trained' | 'failed';
+  reason: string | null;
+  iters: number;
+  saved: number;
+  best: { step: number; valLoss: number } | null;
+  lastLoss: { step: number; loss: number } | null;
+  /** Its last sealed race against its base, or null before any. */
+  evaluation: { at: string; status: 'passed' | 'failed' | 'stopped'; reason: string | null; vsBase: { diff: number; lo: number; hi: number } | null; tasks: number; graduate: string | null } | null;
+}
+
+/** The newest LoRA on base A, its progress and its last race; null before any. */
+export function latestLora(): LatestLora | null {
+  const run = loraRuns().filter((r) => onBase(r, 'a')).at(-1);
+  if (!run) return null;
+  const ev = run.evaluations?.at(-1) ?? null;
+  return {
+    id: run.id,
+    status: run.status,
+    reason: run.reason,
+    iters: run.iters,
+    saved: run.saved,
+    best: run.best ? { ...run.best } : null,
+    lastLoss: run.lastLoss ? { ...run.lastLoss } : null,
+    evaluation: ev
+      ? { at: ev.at, status: ev.status, reason: ev.reason, vsBase: ev.vsBase ? { ...ev.vsBase } : null, tasks: ev.arenas.reduce((n, a) => n + a.tasks, 0), graduate: ev.graduate }
+      : null,
+  };
+}
+
+/** Whether the local model server is up, read without starting it. */
+async function serverNow(): Promise<{ up: boolean; adapterId: string | null }> {
+  const s = (await import('../market/mlx.js')).serverState();
+  return { up: !!s, adapterId: s ? s.adapterId : null };
 }
 
 /** The newest trained adapter on base A whose race waits for his ask, or null. */

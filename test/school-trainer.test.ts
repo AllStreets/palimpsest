@@ -18,7 +18,8 @@ import { entries, record } from '../engine/ledger.js';
 import { verifyReplay } from '../engine/market/replay.js';
 import { trainerProfile } from '../engine/market/sandbox.js';
 import { setVenvRoot, TRAINER_DIR, trainerPython } from '../engine/school/trainer-env.js';
-import { ENGINE_STOPPED_REASON, failInterruptedTrains, liveTrains, pauseAll, setGate, setKill, startTrain, type StartTrain } from '../engine/school/trainer.js';
+import { ENGINE_STOPPED_REASON, failInterruptedTrains, liveTrains, pauseAll, PROGRESS_EMIT_MS, setGate, setKill, startTrain, type StartTrain } from '../engine/school/trainer.js';
+import { subscribe } from '../engine/events.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { localCredits } from '../shared/credits.js';
 import { GATE } from '../shared/school-rules.js';
@@ -504,4 +505,41 @@ test('a train a crash left running replays as paused, a process train and a voya
     { id: 'train-voyage-crash', status: 'paused' },
   ]);
   assert.deepEqual(verifyReplay().diffs.filter((d) => /^train\b/.test(d)), []);
+});
+
+test('a live train emits its steps (no faster than PROGRESS_EMIT_MS, the last always) and each save, never into the ledger', async (t) => {
+  clock(t);
+  const seen: Array<{ type: string; data: { train: { id: string; kind: string; steps?: unknown }; step?: number; net?: string } }> = [];
+  const off = subscribe((e) => {
+    if (e.type === 'train.progress' || e.type === 'train.saved') seen.push(e as (typeof seen)[number]);
+  });
+  try {
+    const p = startTrain(input({ extra: { net: 'merge' } }));
+    await flush();
+    const child = spawned[0];
+    child.push(JSON.stringify({ id: 1, step: 1, of: 4 }));
+    child.push(JSON.stringify({ id: 1, step: 2, of: 4 }));
+    await flush();
+    t.mock.timers.tick(PROGRESS_EMIT_MS);
+    child.push(JSON.stringify({ id: 1, step: 3, of: 4 }));
+    child.push(JSON.stringify({ id: 1, saved: 3 }));
+    child.push(JSON.stringify({ id: 1, step: 4, of: 4 }));
+    await flush();
+    child.end(0);
+    await p;
+    const id = seen[0].data.train.id;
+    assert.deepEqual(
+      seen.map((e) => [e.type, e.type === 'train.saved' ? e.data.step : (e.data.train.steps as { done: number }).done]),
+      [
+        ['train.progress', 1],
+        ['train.progress', 3],
+        ['train.saved', 3],
+        ['train.progress', 4],
+      ],
+    );
+    assert.ok(seen.every((e) => e.data.train.id === id && e.data.train.kind === 'lora' && e.data.net === 'merge'));
+    assert.deepEqual(trainRows().map((r) => r.kind), ['train.started', 'train.ended'], 'progress is shown, never recorded');
+  } finally {
+    off();
+  }
 });

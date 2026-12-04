@@ -414,6 +414,8 @@ export async function trainNet(net: NetName, now: number, deps: DatasetDeps = {}
     gb: NET_GB,
     model: 'mlx:nets',
     now,
+    // the net it trains, on the train's events: the school screen lights that net on its map while it runs
+    extra: { net },
     onLine: (line) => {
       if (line.stream !== 'stdout' || !line.line.startsWith('{')) return;
       try {
