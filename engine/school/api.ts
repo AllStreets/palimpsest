@@ -35,7 +35,7 @@ import { campusView } from './campus.js';
 import { agreement, agreements } from './decisions.js';
 import { gateNow, startTrainNow, stopTrainNow } from './gate.js';
 import { verifiedCounts } from './history.js';
-import { baseReady, downloadBase, graduates, readUsable, type DownloadResult, type LoraSkip } from './lora.js';
+import { askEvaluation, baseReady, downloadBase, graduates, loraRuns, onBase, readUsable, type DownloadResult, type LoraSkip } from './lora.js';
 import { baseDownloading, baseOnDisk, basesView, downloadBaseOf } from './bases.js';
 import { familyTree } from './genomes.js';
 import { netCard, netCards, versions } from './nets.js';
@@ -256,6 +256,8 @@ export interface SchoolView {
     baseReady: boolean;
     /** His last click on "Download the base model": running, or how it ended (null before any click since the engine started). */
     download: { running: boolean; status: 'ready' | 'failed' | null; reason: string | null } | null;
+    /** A trained adapter the Institute will not race again on its own until he asks (its sealed race stopped too often), or null. */
+    held: { loraId: string; reason: string } | null;
   };
   /** The school's bases (Stage 3): each pinned repo, revision and licence, on disk or downloading, and his last click on each. */
   bases: Array<ReturnType<typeof basesView>[number] & { last: { status: 'ready' | 'failed'; reason: string | null } | null }>;
@@ -295,10 +297,17 @@ export async function schoolView(now: number = Date.now()): Promise<SchoolView> 
       stale: built ? built.verified !== live : false,
       counts, baseReady: baseReady(),
       download: lastDownload ? { ...lastDownload } : null,
+      held: heldLora(),
     },
     bases: basesView().map((b) => ({ ...b, last: lastBaseDownloads.get(b.id) ?? null })),
     family: familyTree(baseReady()),
   };
+}
+
+/** The newest trained adapter on base A whose race waits for his ask, or null. */
+function heldLora(): { loraId: string; reason: string } | null {
+  const run = loraRuns().filter((r) => r.status === 'trained' && onBase(r, 'a')).at(-1);
+  return run?.evaluationHeld ? { loraId: run.id, reason: run.evaluationHeld } : null;
 }
 
 function netOf(raw: string): NetName {
@@ -517,6 +526,14 @@ export async function handleSchoolApi(req: IncomingMessage, pathname: string, me
   if (pathname === '/api/school/train-now' && method === 'DELETE') {
     stopTrainNow();
     return out(200, { until: null });
+  }
+  if ((m = pathname.match(/^\/api\/school\/lora\/([^/]+)\/race$/)) && method === 'POST') {
+    // his ask: a held adapter is raced again at the next night window, its stops so far no longer counted
+    const id = decodeURIComponent(m[1]);
+    if (!/^lora-[0-9a-f]{8}$/.test(id)) throw new HttpError(404, { error: 'unknown LoRA' });
+    const run = askEvaluation(id);
+    if (!run) throw new HttpError(404, { error: 'unknown LoRA' });
+    return out(200, { loraId: run.id, askedAt: run.evaluationAskedAt ?? null });
   }
   if (pathname === '/api/school/download-base' && method === 'POST') {
     const r = startDownload();

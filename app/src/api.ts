@@ -97,6 +97,8 @@ export interface SchoolView {
     baseReady: boolean;
     /** His last click on the download: running, or how it ended; null before any since the engine started. */
     download: { running: boolean; status: 'ready' | 'failed' | null; reason: string | null } | null;
+    /** A trained adapter the Institute will not race again on its own until he asks, or null. */
+    held: { loraId: string; reason: string } | null;
   };
 }
 
@@ -329,6 +331,8 @@ export const api = {
   stopTrainNow: () => request<{ until: null }>('DELETE', '/api/school/train-now'),
   /** His click, the only way the base model is downloaded: 202 while it comes down. */
   downloadBase: () => request<{ status: 'ready' | 'downloading' }>('POST', '/api/school/download-base'),
+  /** His ask that a held adapter be raced again at the next night window. */
+  raceAgain: (loraId: string) => request<{ loraId: string; askedAt: string | null }>('POST', `/api/school/lora/${encodeURIComponent(loraId)}/race`),
   /** Builds an arena from a market-on repo with a test command; 409 with the reason otherwise. */
   buildArena: (fullName: string, kind: 'planted' | 'past') => request<{ repo: string; kind: string; status: 'building' }>('POST', `/api/school/arenas/${fullName.split('/').map(enc).join('/')}`, { kind }),
   /** His grant from the open ask, or with `fromSettings` for a pair revoked or suspended; 409 with the reason otherwise. */

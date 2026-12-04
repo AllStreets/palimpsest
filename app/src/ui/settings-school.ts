@@ -355,6 +355,37 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     }
   }
 
+  // A trained adapter whose sealed race stopped too often waits for his ask (Dec 4): the reason, and the key that asks.
+  const raceRow = row('Sealed race');
+  raceRow.row.classList.add('set-school', 'school-race-row');
+  const raceState = el('p', 'set-state school-race-state');
+  raceState.setAttribute('aria-live', 'polite');
+  const raceWhy = whyLine('school-race-why');
+  raceRow.main.append(raceState, raceWhy);
+  const raceKey = osKey('Race it again', SETTINGS_WEIGHT.downloadBase, () => void pressRace(), { className: 'school-race' });
+  raceRow.side.append(raceKey);
+  raceRow.row.hidden = true;
+  let racing = false;
+
+  async function pressRace(): Promise<void> {
+    const waiting = view?.lora.held;
+    if (racing || !waiting) return;
+    racing = true;
+    raceWhy.hidden = true;
+    markBusy(raceKey, true);
+    try {
+      await api.raceAgain(waiting.loraId);
+      raceState.textContent = 'Asked. It races at the next night window.';
+    } catch (err) {
+      raceWhy.textContent = refusal('The ask', err);
+      raceWhy.hidden = false;
+    } finally {
+      racing = false;
+      markBusy(raceKey, false);
+      changed();
+    }
+  }
+
   const trainerRow = row(SCHOOL_LINES.trainer);
   trainerRow.row.classList.add('set-school', 'school-trainer-row');
   const trainerP = el('p', 'set-state school-trainer');
@@ -442,6 +473,9 @@ export function schoolSettings(sec: HTMLElement, aside: HTMLElement, row: (label
     else download.removeAttribute('aria-disabled');
     download.dataset.state = b.state;
     trainerP.textContent = trainerLine(v.trainer);
+    const asked = v.lora.held;
+    raceRow.row.hidden = !asked;
+    if (asked) raceState.textContent = `${cleanText(asked.loraId, 40)}: ${cleanText(asked.reason, 300)}.`;
   }
 
   return {

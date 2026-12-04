@@ -7,7 +7,7 @@
  * and no route reaches the network.
  */
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -282,6 +282,22 @@ test("the view carries each grant's own repo agreement", async () => {
     assert.equal(a.repoRows, 0);
     assert.equal(a.repoAgreed, 0);
   }
+});
+
+test('a held adapter shows in the view, and his ask lifts the hold through its own route (Dec 4)', async () => {
+  const dir = join(paths().school, 'ctl', 'lora');
+  mkdirSync(dir, { recursive: true });
+  const run = { id: 'lora-1234abcd', base: 'b', status: 'trained', reason: null, iters: 10, saved: 10, examples: 100, createdAt: new Date().toISOString(), endedAt: new Date().toISOString(), trains: [], resumes: [], pauses: [], good: 10, torn: [], optimizerReset: false, evaluationHeld: 'Its sealed race stopped 2 times before it finished' };
+  writeFileSync(join(dir, 'lora-1234abcd.json'), JSON.stringify(run));
+  const before = await call('GET', '/api/school');
+  assert.deepEqual(before.json.lora.held, { loraId: 'lora-1234abcd', reason: 'Its sealed race stopped 2 times before it finished' });
+  const asked = await call('POST', '/api/school/lora/lora-1234abcd/race');
+  assert.equal(asked.status, 200);
+  assert.equal(asked.json.loraId, 'lora-1234abcd');
+  assert.ok(asked.json.askedAt);
+  assert.equal((await call('GET', '/api/school')).json.lora.held, null);
+  assert.equal((await call('POST', '/api/school/lora/lora-00000000/race')).status, 404);
+  assert.equal((await call('POST', '/api/school/lora/..%2Fetc/race')).status, 404);
 });
 
 test('train-now on battery is 409', async () => {
