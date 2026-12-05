@@ -82,10 +82,11 @@ export function silhouetteGlyph(s: Silhouette, opts: { dark?: boolean } = {}): S
 /** A firm's balance as the ledger shows it: the number, set in rust below zero, and what being below zero means. */
 export function balanceCell(f: Firm, now = Date.now(), opts: { always?: boolean } = {}): HTMLElement {
   const neg = f.balance < 0;
-  const cell = el('div', `firm-bal${neg ? ' neg' : ''}${f.status === 'bankrupt' ? ' gone' : ''}`);
+  const cell = el('div', `firm-bal${neg ? ' neg' : ''}${f.status !== 'active' ? ' gone' : ''}`);
   cell.append(el('span', 'firm-bal-num', figure(f.balance)));
   let note = opts.always ? 'credits' : '';
   if (f.status === 'bankrupt') note = f.bankruptAt ? `bankrupt ${shortDate(f.bankruptAt)}` : 'bankrupt';
+  else if (f.status === 'dissolved') note = f.dissolvedAt ? `dissolved ${shortDate(f.dissolvedAt)}` : 'dissolved';
   else if (neg) {
     const h = bankruptIn(f.negativeSince, now);
     note = h === null ? 'below zero' : h === 0 ? 'bankrupt within the hour' : `bankrupt in ${h} h`;
@@ -93,7 +94,7 @@ export function balanceCell(f: Firm, now = Date.now(), opts: { always?: boolean 
     if (benched(f)) note = benchNote();
   }
   if (note) cell.append(el('span', 'firm-bal-note', note));
-  if (neg && f.status !== 'bankrupt') cell.title = `Below zero since ${f.negativeSince ? `${shortDate(f.negativeSince)} at ${clock(f.negativeSince)}` : 'now'}. A firm below zero for ${BANKRUPT_HOURS} hours in a row is bankrupt: its towers go dark and are sold.${benched(f) ? ` ${benchWords(f.balance, bankruptIn(f.negativeSince, now, f.benchedSince ?? new Date(now).toISOString()))}` : ''}`;
+  if (neg && f.status === 'active') cell.title = `Below zero since ${f.negativeSince ? `${shortDate(f.negativeSince)} at ${clock(f.negativeSince)}` : 'now'}. A firm below zero for ${BANKRUPT_HOURS} hours in a row is bankrupt: its towers go dark and are sold.${benched(f) ? ` ${benchWords(f.balance, bankruptIn(f.negativeSince, now, f.benchedSince ?? new Date(now).toISOString()))}` : ''}`;
   return cell;
 }
 
@@ -134,7 +135,7 @@ export function towerStands(quarters: Quarter[], firmId: string): boolean {
  * zero to the balance. Bankrupt, it is hatched and dark. role=img, its reading in words.
  */
 export function balanceRange(f: FirmView, best: number): HTMLElement {
-  const m = balanceModel(f.balance, { best, bankrupt: f.status === 'bankrupt' });
+  const m = balanceModel(f.balance, { best, bankrupt: f.status !== 'active' });
   const box = el('div', 'firm-range');
   box.setAttribute('role', 'img');
   box.setAttribute('aria-label', balanceAria(f));
@@ -188,7 +189,7 @@ export function createFirms(parent: HTMLElement, opts: FirmsOptions): FirmsScree
   const openHead = sectionHead('In the market', 'open');
   const roster = el('ol', 'firm-roster');
   roster.setAttribute('aria-labelledby', openHead.el.id);
-  const goneHead = sectionHead('Bankrupt', 'gone');
+  const goneHead = sectionHead('Bankrupt or dissolved', 'gone');
   const goneRoster = el('ol', 'firm-roster firm-gone');
   goneRoster.setAttribute('aria-labelledby', goneHead.el.id);
   body.append(trouble, openHead.el, roster, goneHead.el, goneRoster);
@@ -234,14 +235,16 @@ export function createFirms(parent: HTMLElement, opts: FirmsOptions): FirmsScree
   }
 
   function fill(li: HTMLElement, f: FirmView, n: number | null, stands: boolean, best: number, names: ReturnType<typeof namesOf>, now: number): void {
-    const gone = f.status === 'bankrupt';
+    const gone = f.status !== 'active';
     const onBench = benched(f);
+    const dormant = !gone && Boolean(f.dormantSince);
     const floors = floorsBuilt(quarters, f.id);
     const sold = gone ? soldTowers(quarters, f.id) : [];
     const darkLeft = gone ? (quarters.find((q) => q.firmId === f.id)?.towers.length ?? 0) - sold.length : 0;
     const said = [...benchReadouts(f), ...firmReadouts(f, floors)];
     const hour = Math.floor(now / 3_600_000);
     li.classList.toggle('bankrupt', gone);
+    li.classList.toggle('dormant', dormant);
     li.classList.toggle('benched', onBench);
     li.classList.toggle('below', f.balance < 0);
     li.dataset.tone = balanceModel(f.balance, { bankrupt: gone }).tone;
@@ -253,7 +256,7 @@ export function createFirms(parent: HTMLElement, opts: FirmsOptions): FirmsScree
       const des = el('span', 'firm-des os-figs', n !== null ? String(n).padStart(2, '0') : '');
       if (gone) {
         des.classList.add('firm-dark');
-        des.title = 'Bankrupt: its towers went dark';
+        des.title = f.status === 'dissolved' ? 'Dissolved: it wound itself up and its towers went dark' : 'Bankrupt: its towers went dark';
         des.append(silhouetteGlyph('plain', { dark: true }));
       }
       des.setAttribute('aria-hidden', 'true');
@@ -308,9 +311,9 @@ export function createFirms(parent: HTMLElement, opts: FirmsOptions): FirmsScree
     if (!screen.shown) return;
     const now = Date.now();
     const names = namesOf(firms);
-    // The open firms in the engine's order, then the bankrupt below them.
-    const ordered = [...firms.filter((f) => f.status !== 'bankrupt'), ...firms.filter((f) => f.status === 'bankrupt')];
-    const best = Math.max(0, ...ordered.filter((f) => f.status !== 'bankrupt').map((f) => f.balance).filter(Number.isFinite));
+    // The open firms in the engine's order, then the bankrupt and dissolved below them.
+    const ordered = [...firms.filter((f) => f.status === 'active'), ...firms.filter((f) => f.status !== 'active')];
+    const best = Math.max(0, ...ordered.filter((f) => f.status === 'active').map((f) => f.balance).filter(Number.isFinite));
     const numbers = new Map<string, number>();
     const stands = new Map<string, boolean>();
     for (const f of ordered) {
@@ -331,13 +334,13 @@ export function createFirms(parent: HTMLElement, opts: FirmsOptions): FirmsScree
         }
       });
     };
-    const open = ordered.filter((f) => f.status !== 'bankrupt');
-    const gone = ordered.filter((f) => f.status === 'bankrupt');
+    const open = ordered.filter((f) => f.status === 'active');
+    const gone = ordered.filter((f) => f.status !== 'active');
     place(roster, open);
     place(goneRoster, gone);
     for (const [id, li] of rows) {
       const f = ordered.find((x) => x.id === id);
-      if (f && li.parentElement === (f.status === 'bankrupt' ? goneRoster : roster)) continue;
+      if (f && li.parentElement === (f.status !== 'active' ? goneRoster : roster)) continue;
       if (!f) rows.delete(id);
       li.remove();
     }
@@ -369,8 +372,8 @@ export function createFirms(parent: HTMLElement, opts: FirmsOptions): FirmsScree
         n: numbers.get(f.id)!,
         at: subjectKey({ kind: 'firm', firmId: f.id }),
         name: cleanText(f.name, 40),
-        figure: f.status === 'bankrupt' ? 'bankrupt' : firmPinFigure(f),
-        tone: balanceModel(f.balance, { bankrupt: f.status === 'bankrupt' }).tone,
+        figure: f.status !== 'active' ? f.status : firmPinFigure(f),
+        tone: balanceModel(f.balance, { bankrupt: f.status !== 'active' }).tone,
       }));
     // The lock rests first on a firm in trouble: benched, else below zero.
     const trouble1 = targets.find((t) => ordered.find((f) => f.id === t.id && benched(f))) ?? targets.find((t) => ordered.find((f) => f.id === t.id && f.status === 'active' && f.balance < 0));

@@ -173,3 +173,11 @@ test('the books say what founding money is (Stage 7)', () => {
   assert.match(texts[4], /^Venture fund levy/);
   for (const t of texts) assert.doesNotMatch(t, /—|--/);
 });
+
+test('the books say what a dissolution paid out (spec 2.4)', () => {
+  const names = { agent: (id: string) => id, firm: (id: string) => id, job: () => null };
+  const texts = bookLines([row('wind-up', -104, 0), row('wind-up-in', 104, 400)], names).map((l) => l.text);
+  assert.equal(texts[0], 'Paid out when it dissolved');
+  assert.equal(texts[1], 'Stake repaid by a firm that dissolved');
+  for (const t of texts) assert.doesNotMatch(t, /—|--/);
+});

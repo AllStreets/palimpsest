@@ -64,7 +64,7 @@ const MARKET_EVENTS = [
   'job.posted', 'job.proposed', 'job.changed', 'job.awarded', 'bid.placed', 'bid.satOut',
   'run.started', 'run.stage', 'run.progress', 'run.log', 'run.ended', 'inspection.done', 'site.changed',
   'floor.laid', 'floor.lit', 'floor.removed', 'floor.scarred', 'merge.detected', 'merge.reverted',
-  'repo.halted', 'repo.resumed', 'firm.bankrupt', 'tower.sold', 'agent.hired', 'firm.founded', 'agent.retired',
+  'repo.halted', 'repo.resumed', 'firm.bankrupt', 'tower.sold', 'agent.hired', 'firm.founded', 'firm.dissolved', 'agent.retired',
   'trip.started', 'trip.ended', 'report.written',
 ];
 

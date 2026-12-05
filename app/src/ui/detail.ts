@@ -734,6 +734,8 @@ function sentence(row: LedgerRow, names: Names): string {
       if (d.kind === 'capital') return `${names.firm(String(d.to))} received ${amount} credits of founding capital from ${party(d.from)}.`;
       if (d.kind === 'dividend') return `${names.firm(String(d.from))} paid ${party(d.to)} a ${amount} credit dividend, a fifth of its pay, until its stake is back one and a half times.`;
       if (d.kind === 'dividend-in') return `${names.firm(String(d.to))} was paid a ${amount} credit dividend by ${names.firm(String(d.from))}.`;
+      if (d.kind === 'wind-up') return d.part === 'rest' ? `${names.firm(String(d.from))} dissolved and paid what was left, ${amount} credits, to the city venture fund.` : `${names.firm(String(d.from))} dissolved and repaid ${party(d.to)} ${amount} credits of its stake.`;
+      if (d.kind === 'wind-up-in') return `${names.firm(String(d.to))} got back ${amount} credits of its stake when ${names.firm(String(d.from))} dissolved.`;
       if (d.kind === 'levy') return `${names.firm(String(d.from))} paid the city venture fund a ${amount} credit levy.`;
       if (d.kind === 'refund') return `${names.firm(String(d.to))} got back the ${amount} credits the work cost: the city ended the run, not the firm.`;
       return `${amount} credits moved (${t(d.kind, 40)}).`;

@@ -85,7 +85,10 @@ export interface QuarterClocks {
   sold?: ReadonlyMap<string, number>;
 }
 
-export type TowerPhase = 'lit' | 'darkening' | 'dark' | 'rising' | 'rebuilding' | 'striking' | 'relighting';
+export type TowerPhase = 'lit' | 'dim' | 'darkening' | 'dark' | 'rising' | 'rebuilding' | 'striking' | 'relighting';
+
+/** How lit a dormant firm's own windows and court are (spec 2.4): low, not out, until it bids again. */
+export const DORMANT_LIT = 0.35;
 
 /** One agent tower as the city shows it now. */
 export interface TowerShow {
@@ -124,8 +127,8 @@ const ease = (x: number): number => {
 export function quarterShow(q: Quarter, clocks: QuarterClocks = {}): QuarterShow {
   const b = clocks.bankrupt;
   const fading = q.dark && b !== undefined && b < DARKEN_S;
-  // A bankrupt firm's own lights: going out over DARKEN_S, then out.
-  const own = q.dark ? (b === undefined ? 0 : 1 - ease(b / DARKEN_S)) : 1;
+  // A bankrupt or dissolved firm's own lights: going out over DARKEN_S, then out. A dormant firm's burn low.
+  const own = q.dark ? (b === undefined ? 0 : 1 - ease(b / DARKEN_S)) : q.dormant ? DORMANT_LIT : 1;
   let settled = !fading;
   const towers = q.towers.map((t): TowerShow => {
     const bought = (t.firmId ?? q.firmId) !== q.firmId;
@@ -143,7 +146,7 @@ export function quarterShow(q: Quarter, clocks: QuarterClocks = {}): QuarterShow
       return { spec: buyer, lit: ease((k - RECLAD.strike) / RECLAD.relight), scaffold: 0, phase: 'relighting' };
     }
     const dark = t.dark ?? (q.dark && !bought);
-    if (!dark) return { spec: t, lit: 1, scaffold: 0, phase: 'lit' };
+    if (!dark) return q.dormant && !bought ? { spec: t, lit: DORMANT_LIT, scaffold: 0, phase: 'dim' } : { spec: t, lit: 1, scaffold: 0, phase: 'lit' };
     return { spec: t, lit: own, scaffold: 0, phase: own > 0 ? 'darkening' : 'dark' };
   });
   return { quarter: { ...q, towers: towers.map((t) => t.spec) }, court: own, plate: q.dark ? 'bankrupt' : 'active', towers, settled };
@@ -182,7 +185,7 @@ export function rebuildDebounce<T>(wait = QUARTER_DEBOUNCE_S): { touch(now: numb
  * keeps its batches; a re-clad rebuilds once, when its root and look change.
  */
 export function quarterBuildKey(q: Quarter): string {
-  const { dark: _dark, ...rest } = q;
+  const { dark: _dark, dormant: _dormant, ...rest } = q;
   return JSON.stringify({ ...rest, towers: q.towers.map(({ dark: _d, ...t }) => t) });
 }
 

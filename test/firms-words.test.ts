@@ -194,6 +194,26 @@ test('the head figures: active, benched, bankrupt and the credits the open firms
   assert.deepEqual(firmsFigures([])[3], { value: '0', label: 'credits held' });
 });
 
+test('a dormant firm says so under its balance and in the head; a dissolved one says when (spec 2.4)', async () => {
+  const { balanceNote, balanceAria, firmsFigures, streamWords, firmReadouts } = await import('../app/src/ui/firms-words.js');
+  const dormant = aFirm('quarry', { balance: 120, dormantSince: '2026-11-20T09:00:00Z', dissolvesOn: '2026-12-20T09:00:00Z' });
+  assert.equal(balanceNote(dormant, NOW), 'dormant since 20 Nov');
+  assert.match(balanceAria(dormant), /, dormant$/);
+  const gone = aFirm('lintel', { status: 'dissolved', balance: 0, dissolvedAt: '2026-11-21T09:00:00Z', agents: [agentOf('l', true)] });
+  assert.equal(balanceNote(gone, NOW), 'dissolved 21 Nov');
+  assert.ok(firmReadouts(gone, 0).some((r) => r.k === 'retired'));
+  assert.deepEqual(firmsFigures([aFirm('quickset', { balance: 353 }), dormant, gone]), [
+    { value: '01', label: 'active' },
+    { value: '00', label: 'benched' },
+    { value: '00', label: 'bankrupt' },
+    { value: '01', label: 'dormant', tone: 'quiet' },
+    { value: '01', label: 'dissolved' },
+    { value: '473', label: 'credits held' },
+  ]);
+  assert.deepEqual(streamWords([dormant, gone]), ['Quarry', 'dormant', 'Lintel', 'dissolved']);
+  for (const w of [balanceNote(dormant, NOW), balanceNote(gone, NOW), balanceAria(dormant)]) assert.doesNotMatch(w, /—|--|\p{Extended_Pictographic}/u);
+});
+
 test("a pin's figure is the balance, whole, in credits", async () => {
   const { firmPinFigure } = await import('../app/src/ui/firms-words.js');
   assert.equal(firmPinFigure(aFirm('quickset', { balance: 353 })), '353 cr');

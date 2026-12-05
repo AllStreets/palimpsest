@@ -564,7 +564,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
     const fig = payerRow(period === 'today' ? v.spend.today : v.spend.week, p.key);
     const total = (period === 'today' ? v.spend.today : v.spend.week).total;
     const isOpen = open.has(p.key);
-    const gone = f?.status === 'bankrupt';
+    const gone = f ? f.status !== 'active' : false;
     const bal = f?.balance ?? v.balances[id];
     const tone = kind === 'firm' && typeof bal === 'number' ? balanceModel(bal, { bankrupt: gone }).tone : 'ok';
     li.dataset.tone = tone;

@@ -40,7 +40,7 @@ const count = (n: number, one: string, many: string): Readout => readout(String(
  */
 export function firmReadouts(f: FirmView, floors: number): Readout[] {
   const out: Readout[] = [];
-  const gone = f.status === 'bankrupt';
+  const gone = f.status !== 'active';
   const r = f.reputation;
   const cal = finite(r.brier) ? 1 - r.brier : null;
   const measures: Array<[number | null, string]> = [
@@ -68,19 +68,24 @@ export function benchReadouts(f: FirmView): Readout[] {
 }
 
 /**
- * The words under a balance in the list's column, its clock: bankrupt on its day; benched, the clock held with
- * the hours it has left; below zero, the hours to bankrupt. At or above zero, none.
+ * The words under a balance in the list's column, its clock: bankrupt or dissolved on its day; benched, the clock
+ * held with the hours it has left; below zero, the hours to bankrupt. At or above zero, dormant since its day when
+ * it is (spec 2.4), else none.
  */
-export function balanceNote(f: Pick<FirmView, 'balance' | 'status' | 'negativeSince' | 'benchedSince' | 'bankruptAt'>, now: number = Date.now()): string {
+export function balanceNote(f: Pick<FirmView, 'balance' | 'status' | 'negativeSince' | 'benchedSince' | 'bankruptAt' | 'dissolvedAt' | 'dormantSince'>, now: number = Date.now()): string {
   if (f.status === 'bankrupt') {
     const day = f.bankruptAt ? shortDate(f.bankruptAt) : '';
     return day ? `bankrupt ${day}` : 'bankrupt';
+  }
+  if (f.status === 'dissolved') {
+    const day = f.dissolvedAt ? shortDate(f.dissolvedAt) : '';
+    return day ? `dissolved ${day}` : 'dissolved';
   }
   if (benched(f)) {
     const held = bankruptIn(f.negativeSince, now, f.benchedSince ?? new Date(now).toISOString());
     return held === null ? 'clock held' : `clock held, ${held} h`;
   }
-  if (f.balance >= 0) return '';
+  if (f.balance >= 0) return f.dormantSince ? `dormant since ${shortDate(f.dormantSince)}` : '';
   const left = bankruptIn(f.negativeSince, now);
   if (left === null) return 'below zero';
   return left === 0 ? 'bankrupt within the hour' : `bankrupt in ${left} h`;
@@ -132,27 +137,33 @@ export function balanceModel(balance: number, o: { best?: number; bankrupt?: boo
 }
 
 /** The rangefinder's reading in words, for the reader: "Balance 353 credits, 503 above the bench line at −150". */
-export function balanceAria(f: Pick<FirmView, 'balance' | 'status'>): string {
+export function balanceAria(f: Pick<FirmView, 'balance' | 'status' | 'dormantSince'>): string {
   const b = Number.isFinite(f.balance) ? f.balance : 0;
   const line = `the bench line at ${creditsText(BENCH_AT)}`;
   const from = b - BENCH_AT;
   const where = from > 0 ? `${creditsText(from)} above ${line}` : from === 0 ? `on ${line}` : `${creditsText(-from)} below ${line}`;
-  return `Balance ${creditsText(b)} credits, ${where}${f.status === 'bankrupt' ? ', bankrupt' : ''}`;
+  const state = f.status === 'active' ? (f.dormantSince ? ', dormant' : '') : `, ${f.status}`;
+  return `Balance ${creditsText(b)} credits, ${where}${state}`;
 }
 
 /**
  * The head's figures: the firms trading (active and off the bench), the benched, the bankrupt (each lit in its tone
- * when there are any) and the credits on the books of the firms still open.
+ * when there are any) and the credits on the books of the firms still open. The dormant and the dissolved (spec 2.4)
+ * stand before the credits only when there are any; a dormant firm is not counted active.
  */
-export function firmsFigures(firms: Array<Pick<FirmView, 'status' | 'balance'>>): Array<{ value: string; label: string; tone?: Tone }> {
+export function firmsFigures(firms: Array<Pick<FirmView, 'status' | 'balance'> & { dormantSince?: string | null }>): Array<{ value: string; label: string; tone?: Tone }> {
   const open = firms.filter((f) => f.status === 'active');
   const bench = open.filter((f) => benched(f)).length;
-  const gone = firms.length - open.length;
+  const dormant = open.filter((f) => !benched(f) && f.dormantSince).length;
+  const gone = firms.filter((f) => f.status === 'bankrupt').length;
+  const dissolved = firms.filter((f) => f.status === 'dissolved').length;
   const held = Math.round(open.reduce((s, f) => s + (Number.isFinite(f.balance) ? f.balance : 0), 0) * 100) / 100;
   return [
-    { value: pad2(open.length - bench), label: 'active' },
+    { value: pad2(open.length - bench - dormant), label: 'active' },
     { value: pad2(bench), label: 'benched', ...(bench > 0 ? { tone: 'benched' as const } : {}) },
     { value: pad2(gone), label: 'bankrupt', ...(gone > 0 ? { tone: 'fail' as const } : {}) },
+    ...(dormant > 0 ? [{ value: pad2(dormant), label: 'dormant', tone: 'quiet' as const }] : []),
+    ...(dissolved > 0 ? [{ value: pad2(dissolved), label: 'dissolved' }] : []),
     { value: money(held), label: 'credits held' },
   ];
 }
@@ -168,7 +179,7 @@ const STREAM_MAX = 24;
 /** The stream under the list: each firm's name and its balance, or bankrupt, in the list's order. */
 export function streamWords(firms: FirmView[]): string[] {
   return firms
-    .flatMap((f) => [cleanText(f.name, 40), f.status === 'bankrupt' ? 'bankrupt' : firmPinFigure(f)])
+    .flatMap((f) => [cleanText(f.name, 40), f.status !== 'active' ? f.status : f.dormantSince ? 'dormant' : firmPinFigure(f)])
     .filter((w) => /\w/.test(w))
     .slice(0, STREAM_MAX);
 }

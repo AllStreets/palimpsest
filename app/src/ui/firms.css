@@ -520,6 +520,16 @@
   color: var(--os-fail);
 }
 
+/* ---------------------------------------------------------------- a dormant firm (spec 2.4): its name and run burn low, as its lights do */
+
+.firm-row.dormant .firm-title,
+.firm-row.dormant .firm-bal-note {
+  color: var(--os-ink2);
+}
+.firm-row.dormant :is(.firm-range-run, .firm-range-head) {
+  opacity: 0.6;
+}
+
 /* ---------------------------------------------------------------- a bankrupt firm: dark, hatched, its towers' sale in one line */
 
 .sheet.firms .firm-row.bankrupt {

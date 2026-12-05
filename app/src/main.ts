@@ -340,12 +340,13 @@ const REFRESH_ON = new Set([
   'agent.hired',
   'agent.retired',
   'firm.founded',
+  'firm.dissolved',
 ]);
 /**
  * Events that change the names on the market's floors (who works where, and which runs have reports) and
  * the firms' plates (how many agents, how many credits).
  */
-const NAMES_ON = new Set(['agent.hired', 'agent.retired', 'firm.founded', 'firm.bankrupt', 'tower.sold', 'inspection.done', 'run.ended', 'merge.detected', 'floor.lit', 'report.written']);
+const NAMES_ON = new Set(['agent.hired', 'agent.retired', 'firm.founded', 'firm.dissolved', 'firm.bankrupt', 'tower.sold', 'inspection.done', 'run.ended', 'merge.detected', 'floor.lit', 'report.written']);
 /** Events after which the job sites are read afresh: a run starting or ending, or a floor laid, lit or taken down under one. */
 const LIVE_ON = new Set(['run.started', 'run.ended', 'floor.laid', 'floor.lit', 'floor.removed', 'floor.scarred', 'merge.detected', 'trip.started', 'trip.ended']);
 /** Events that change what the exchange's tote board shows: a job posted or moved on, a bid placed or declined. */
@@ -1442,12 +1443,12 @@ async function main(): Promise<void> {
       const own = f ? f.agents.filter((a) => !a.retired).length : q.towers.filter((t) => (t.firmId ?? q.firmId) === q.firmId && !t.dark).length;
       const bought = occ.quarters.reduce((n, o) => n + (o.firmId === q.firmId ? 0 : o.towers.filter((t) => t.firmId === q.firmId).length), 0);
       // A benched firm (at or below -150) places no bids until it is back above: its plate says so.
-      const books = f ? `, ${Math.round(f.balance)} credits${benched(f) ? ', benched, not bidding' : ''}` : '';
+      const books = f ? `, ${Math.round(f.balance)} credits${benched(f) ? ', benched, not bidding' : f.dormantSince ? ', dormant' : ''}` : '';
       plates.push({
         key: `firm:${q.firmId}`,
         origin: q.origin,
         name: f?.name ?? q.firmId,
-        sub: q.dark || f?.status === 'bankrupt' ? 'bankrupt' : `${plural(own, 'agent')}${bought ? `, ${bought} bought` : ''}${books}`,
+        sub: f && f.status !== 'active' ? f.status : q.dark ? 'bankrupt' : `${plural(own, 'agent')}${bought ? `, ${bought} bought` : ''}${books}`,
         onActivate: () => openFirm(q.firmId),
       });
     }
@@ -1576,7 +1577,7 @@ async function main(): Promise<void> {
       }
     }
     // A bankruptcy puts the firm's lights out over two seconds; a sale starts its buyer's re-clad (Task 28).
-    if (e.type === 'firm.bankrupt') {
+    if (e.type === 'firm.bankrupt' || e.type === 'firm.dissolved') {
       const firmId = (e.data as { firmId?: string } | null)?.firmId;
       if (firmId) city.quarterEvent({ kind: 'bankrupt', firmId });
     }

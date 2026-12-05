@@ -12,7 +12,7 @@ import { occupancy, plazasOf } from '../app/src/city/occupancy.js';
 import { readFileSync } from 'node:fs';
 import { lightsOutAt, quarterZones } from '../app/src/city/lightsout.js';
 import * as lightsoutModule from '../app/src/city/lightsout.js';
-import { agentLook, DARKEN_S, LANTERN_GLASS, LANTERN_TOP, quarterBuildKey, quarterCenterpiece, quarterLooks, quarterShow, QUARTER_OFFSETS, RECLAD } from '../app/src/city/quarters.js';
+import { agentLook, DARKEN_S, DORMANT_LIT, LANTERN_GLASS, LANTERN_TOP, quarterBuildKey, quarterCenterpiece, quarterLooks, quarterShow, QUARTER_OFFSETS, RECLAD } from '../app/src/city/quarters.js';
 import { AGENT_FLOOR_WIDTH } from '../app/src/city/tower/build.js';
 import type { TowerMaterials } from '../app/src/city/tower/kit.js';
 import { type Look, lookKey } from '../app/src/city/tower/variants.js';
@@ -304,6 +304,21 @@ test('a dark quarter has no lit panes', () => {
   // Going dark never rebuilds the quarter: its build is the same lit or dark, and the light is a uniform.
   const lit: Quarter = { ...q, dark: false, towers: q.towers.map((t) => ({ ...t, dark: false })) };
   assert.equal(quarterBuildKey(settled.quarter), quarterBuildKey(quarterShow(lit).quarter));
+});
+
+test("a dormant firm's lights burn low, not out, and dimming never rebuilds the quarter", () => {
+  const q = fullQuarter('beauxarts', 'plain', 9);
+  const lit = quarterShow(q);
+  const dim = quarterShow({ ...q, dormant: true });
+  assert.equal(dim.plate, 'active');
+  assert.equal(dim.court, DORMANT_LIT);
+  assert.ok(dim.towers.every((t) => t.lit === DORMANT_LIT && t.phase === 'dim'), 'every own tower is dim');
+  assert.ok(DORMANT_LIT > 0 && DORMANT_LIT < 1);
+  assert.ok(lit.towers.every((t) => t.lit === 1));
+  assert.equal(quarterBuildKey(dim.quarter), quarterBuildKey(lit.quarter));
+  // a tower another firm bought keeps its buyer's lights
+  const bought = { ...q, dormant: true, towers: q.towers.map((t, i) => (i === 0 ? { ...t, firmId: 'buyer' } : t)) };
+  assert.equal(quarterShow(bought).towers[0].lit, 1);
 });
 
 test('a dark tower shows no lit window', () => {

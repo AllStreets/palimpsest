@@ -162,7 +162,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
         key: `firm:${f.id}`,
         kind: 'firm',
         name: f.name,
-        state: f.status === 'bankrupt' ? 'Bankrupt' : `${credits(f.balance)}, ${plural(f.agents.filter((a) => !a.retired).length, 'agent')}`,
+        state: f.status === 'bankrupt' ? 'Bankrupt' : f.status === 'dissolved' ? 'Dissolved' : f.dormantSince ? `Dormant, ${credits(f.balance)}` : `${credits(f.balance)}, ${plural(f.agents.filter((a) => !a.retired).length, 'agent')}`,
         keys: f.motto ? [f.motto] : [],
         at: subjectKey({ kind: 'firm', firmId: f.id }),
         go: () => {

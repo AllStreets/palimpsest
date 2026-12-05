@@ -204,6 +204,8 @@ const EVENT_TYPES = [
   'agent.hired',
   // Stage 7: a firm founded from within; its quarter stands on the next plot.
   'firm.founded',
+  // Spec 2.4: a firm dormant 30 days dissolved itself; its quarter goes dark.
+  'firm.dissolved',
   'agent.retired',
   'trip.started',
   'trip.ended',

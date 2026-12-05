@@ -62,6 +62,7 @@ import { apiKeyStored, setApiKey, removeApiKey } from './anthropic-api.js';
 import { bidList, coolOff } from './bids.js';
 import { MAX_RESUME_MS, SPEND_KINDS, treasury, type SpendKind } from './budget.js';
 import { agent, firm, listAgents, listFirms, quarters, toGenome } from './firms.js';
+import { dormancy, type Dormancy } from './founding.js';
 import { job, listJobs, postManualJob, redact, repost, setScope, setTier, transition, withdrawable } from './jobs.js';
 import { listMilestones, weekTour } from './milestones.js';
 import { latestReport } from './report.js';
@@ -427,8 +428,25 @@ function liveFirm<T extends Firm>(f: T, b: Record<string, number> = balances()):
   return { ...f, balance, negativeSince };
 }
 
-function firmView(f: ReturnType<typeof listFirms>[number], log = reputationLog(), b: Record<string, number> = balances()): FirmView {
-  return { ...liveFirm(f, b), reputation: reputation(f.id, log), agents: listAgents(f.id) };
+/** Each firm's dormancy now (spec 2.4), by id; empty when it cannot be read, so no screen fails on it. */
+function dormantNow(): Map<string, Dormancy> {
+  try {
+    return new Map(dormancy().firms.map((d) => [d.firmId, d]));
+  } catch (err) {
+    console.error('palimpsest: dormancy could not be read:', err);
+    return new Map();
+  }
+}
+
+function firmView(f: ReturnType<typeof listFirms>[number], log = reputationLog(), b: Record<string, number> = balances(), dorm: Map<string, Dormancy> = dormantNow()): FirmView {
+  const d = dorm.get(f.id);
+  return { ...liveFirm(f, b), reputation: reputation(f.id, log), agents: listAgents(f.id), dormantSince: d?.dormantSince ?? null, dissolvesOn: d?.dissolvesOn ?? null };
+}
+
+/** The quarters, a dormant firm's marked so its lights burn low (2.4). */
+function quartersView(): ReturnType<typeof quarters> {
+  const dorm = dormantNow();
+  return quarters().map((q) => (dorm.get(q.firmId)?.dormantSince ? { ...q, dormant: true } : q));
 }
 
 
@@ -735,7 +753,8 @@ export async function handleMarketApi(
   if (pathname === '/api/firms' && method === 'GET') {
     const log = reputationLog();
     const b = balances();
-    return send(200, listFirms().map((f) => firmView(f, log, b)));
+    const dorm = dormantNow();
+    return send(200, listFirms().map((f) => firmView(f, log, b, dorm)));
   }
   if ((m = pathname.match(/^\/api\/firms\/([^/]+)$/)) && method === 'GET') {
     const f = firm(idOf(m[1], 'firm'));
@@ -844,7 +863,7 @@ export async function handleMarketApi(
   }
 
   // the city
-  if (pathname === '/api/quarters' && method === 'GET') return send(200, quarters());
+  if (pathname === '/api/quarters' && method === 'GET') return send(200, quartersView());
   // The trips under way now; one whose time is up ends as arrived on this look.
   if (pathname === '/api/live' && method === 'GET') return send(200, { sites: [...sites(), ...(extras.sites?.() ?? [])], trips: activeTrips() } satisfies LiveView);
   // Phase 4: the school (Task 28), its campus, nets, voyages, graduates, trains and his autonomy grants.

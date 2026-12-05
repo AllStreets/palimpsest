@@ -110,6 +110,10 @@ function bookText(r: BookRow, count: number, names: StoryNames): string {
       return 'Dividend from a firm it invested in';
     case 'levy':
       return title ? `Venture fund levy on ${title}` : 'Venture fund levy';
+    case 'wind-up':
+      return 'Paid out when it dissolved';
+    case 'wind-up-in':
+      return 'Stake repaid by a firm that dissolved';
     default:
       return r.kind;
   }

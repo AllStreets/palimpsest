@@ -326,7 +326,7 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
     if (e.type === 'engine.reconnected') return read();
     const d = (e.data ?? {}) as Record<string, any>;
     const firmId = d.firmId ?? d.bid?.firmId ?? d.run?.firmId ?? d.agent?.firmId ?? d.chosen?.firmId ?? null;
-    if (firmId === id || e.type === 'tower.sold' || e.type === 'job.awarded' || e.type === 'firm.bankrupt' || e.type === 'merge.detected' || e.type === 'merge.reverted') read();
+    if (firmId === id || e.type === 'tower.sold' || e.type === 'job.awarded' || e.type === 'firm.bankrupt' || e.type === 'firm.dissolved' || e.type === 'merge.detected' || e.type === 'merge.reverted') read();
   }
 
   /** The firm in a sentence: its root and temper, its founding, and where it stands. The title's hover, and Standing's Why. */
@@ -334,10 +334,13 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
     const temperament = d.agents.find((a) => a.lineage.origin === 'seeded')?.temperament ?? d.agents[0]?.temperament ?? '';
     const parts = [`${ROOT_NAMES[d.root]} root${temperament ? `, ${cleanText(temperament, 60)}` : ''}.`, `Founded ${longDate(d.createdAt)}.`];
     if (d.status === 'bankrupt') parts.push(`Bankrupt since ${d.bankruptAt ? longDate(d.bankruptAt) : 'it ran out'}: its agents retired and its towers went dark.`);
+    else if (d.status === 'dissolved') parts.push(`Dissolved${d.dissolvedAt ? ` ${longDate(d.dissolvedAt)}` : ''} after 30 days dormant: it paid back its investors, its school agents went back to the Institute's roster, and its towers went dark.`);
     else if (benched(d)) parts.push(benchWords(d.balance, bankruptIn(d.negativeSince, Date.now(), d.benchedSince ?? new Date().toISOString())));
     else if (d.balance < 0) {
       const h = bankruptIn(d.negativeSince, Date.now());
       parts.push(`Below zero${h !== null ? `: bankrupt in ${h} h unless it earns its way back` : ''}.`);
+    } else if (d.dormantSince) {
+      parts.push(`Dormant since ${longDate(d.dormantSince)}: no award in 21 days and no bid in 14. Its lights burn low until it bids again${d.dissolvesOn ? `, and it dissolves on ${longDate(d.dissolvesOn)} if it does not` : ''}.`);
     } else parts.push(`Builds in the ${ERA_NAMES[d.reputation.era]} era.`);
     return parts.join(' ');
   }
