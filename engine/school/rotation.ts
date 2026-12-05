@@ -65,6 +65,8 @@ export interface HeavyDeps {
   unload: (model: string) => Promise<void>;
   /** Free memory in GB, or null when it cannot be read. */
   freeMemoryGB: () => Promise<number | null>;
+  /** Stops the graduates' mlx server (a sealed race's base and adapter) so its memory is free. */
+  stopGraduates: () => Promise<void>;
 }
 
 /** `vm_stat`'s free, inactive, speculative and purgeable pages, in GB: what a train can have without swapping. */
@@ -91,6 +93,9 @@ const realHeavy: HeavyDeps = {
     const r = await getRunner()('vm_stat', [], { timeoutMs: 5_000 });
     return r.code === 0 ? parseVmStat(r.stdout) : null;
   },
+  async stopGraduates() {
+    await (await import('../market/mlx.js')).stopServer({ drain: true });
+  },
 };
 
 let heavyDeps: HeavyDeps = realHeavy;
@@ -111,6 +116,12 @@ export async function prepareHeavy(): Promise<string | null> {
     for (const m of await heavyDeps.loaded()) await heavyDeps.unload(m);
   } catch (err) {
     console.error('palimpsest: Ollama\'s models could not be unloaded before a heavy train:', err);
+  }
+  // A sealed race just before (Dec 5) leaves the graduates' server holding the 7B base for its idle minutes.
+  try {
+    await heavyDeps.stopGraduates();
+  } catch (err) {
+    console.error('palimpsest: the graduates\' server could not be stopped before a heavy train:', err);
   }
   const free = await heavyDeps.freeMemoryGB();
   if (free === null) return 'could not read the free memory';

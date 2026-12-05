@@ -114,6 +114,13 @@ test('a heavy base never unloads Ollama while a local run is live, and waits for
   assert.equal(await prepareHeavy(), 'could not read the free memory');
 });
 
+test('before a heavy base trains, the graduates\' server a race left up is stopped, then the memory is read (Dec 5)', async () => {
+  const seen: string[] = [];
+  setHeavyDeps({ localLive: () => 0, loaded: async () => [], unload: async () => {}, stopGraduates: async () => void seen.push('stop'), freeMemoryGB: async () => (seen.push('read'), 40) });
+  assert.equal(await prepareHeavy(), null);
+  assert.deepEqual(seen, ['stop', 'read']);
+});
+
 test('D is not heavy: it trains without touching Ollama', async () => {
   await onDisk('d');
   await trainNight(NEXT);
