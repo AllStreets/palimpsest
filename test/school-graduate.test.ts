@@ -34,7 +34,7 @@ import type { BeagleArena } from '../engine/school/beagle-api.js';
 import { closeBeagle, loadBeagle } from '../engine/school/beagle.js';
 import { campusOrigin, ensureCampus } from '../engine/school/campus.js';
 import { resetGateCache } from '../engine/school/gate.js';
-import { askEvaluation, concurrencyMarker, evaluateAdapter, graduate, graduateDue, graduates, loraBaseDir, loraRuns, oneRunAtATime, restoreBeagleConcurrency, type LoraRun } from '../engine/school/lora.js';
+import { askEvaluation, concurrencyMarker, evaluateAdapter, graduate, graduateDue, graduates, GRADUATE_INSTRUCTIONS, loraBaseDir, loraRuns, oneRunAtATime, restoreBeagleConcurrency, type LoraRun } from '../engine/school/lora.js';
 import { buildPlanted } from '../engine/school/arenas.js';
 import { installRoster } from '../engine/school/roster.js';
 import { pairedCi } from '../engine/school/stats.js';
@@ -60,6 +60,8 @@ let right: (model: string, q: string) => boolean = () => false;
 /** Runs before an answer; may throw to stand for a call the machine refused. */
 let before: (i: CompleteInput, n: number) => Promise<void> = async () => {};
 let calls: Array<{ model: string; q: string; runId: string | null }> = [];
+/** The system turn of each call, as the model was given it. */
+let systems: string[] = [];
 let inFlight = 0;
 let maxInFlight = 0;
 
@@ -77,6 +79,7 @@ function mlxBackend(): void {
       complete: async (i: CompleteInput): Promise<CompleteResult> => {
         const q = /Task (\S+)/.exec(i.turns.map((t) => t.content).join('\n'))?.[1] ?? '?';
         calls.push({ model: i.model, q, runId: i.runId });
+        systems.push(i.system);
         inFlight++;
         maxInFlight = Math.max(maxInFlight, inFlight);
         try {
@@ -194,6 +197,7 @@ beforeEach(() => {
   NOW = Date.now();
   registered = [];
   calls = [];
+  systems = [];
   inFlight = 0;
   maxInFlight = 0;
   right = () => false;
@@ -285,6 +289,19 @@ test('an adapter whose paired interval is above zero graduates as mlx:grad-qwen2
   const g2 = await graduate(LORA_2, NOW + 2000);
   assert.equal(g2?.model, 'mlx:grad-qwen25c7-2');
   assert.deepEqual(schoolDiffs(), []);
+});
+
+test("the sealed race asks both genomes with the training's system turn: no instructions between the task paragraph and the reply shape (Dec 5)", async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  right = (model) => model === ADAPTER;
+  await evaluateAdapter(LORA, NOW);
+  assert.ok(systems.length >= 6, `${systems.length} calls`);
+  for (const sys of systems) {
+    // Beagle writes describe, '', instructions, '', then the reply shape: empty instructions leave three blank lines, as editSystem does
+    assert.ok(sys.startsWith('Fix the bug.\n\n\n\nReply with JSON only.'), JSON.stringify(sys.slice(0, 120)));
+    assert.equal(sys.includes(GRADUATE_INSTRUCTIONS.trim()), false, "the graduate's persona is not in the race's prompt");
+  }
 });
 
 test('one spanning zero does not and the reason names the numbers', async () => {

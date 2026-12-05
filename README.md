@@ -271,7 +271,7 @@ An arena is a set of coding tasks cut from one of my repos and graded by that re
 
 There are two kinds:
 
-- **Planted bugs**: up to 120 one-line mutants on the repo's source (a comparison flipped, an off by one, `&&` and `||` swapped, a `!` dropped), each kept only if the suite passes without it and fails with it. At most 60 are kept.
+- **Planted bugs**: up to 120 one-line mutants on the repo's source (a comparison flipped, an off by one, `&&` and `||` swapped, a `!` dropped), each kept only if the suite passes without it and fails with it, the same tests twice in a row, so a flaky test is never a task's target. At most 60 are kept. When the repo's whole suite passes in under two minutes, up to 400 are tried and 150 kept, so a small repo gives enough tasks to tell a model from its base. Half the tasks name the file the broken line is in and half do not, so the arena has an easier and a harder level.
 - **Past changes**: verified changes from the repo's history (what counts is below) that touched code and tests, set up at their parent with the change's tests applied, and kept only if those tests fail there and pass at the change. At most 40.
 
 Each arena is split into breeding, race and sealed tasks, 60, 25 and 15 in a hundred. An answer is graded in a fresh clone under the same sandbox as a job, with no network: 1 when the target tests pass and nothing that passed before fails, half when the targets pass but something else breaks, and 0 otherwise. The sealed tasks are kept out of everything that learns. A sealed set can be raced on ten times, and after that the arena has to be rebuilt before it can back another claim.
@@ -452,7 +452,7 @@ What works now:
 - The sample city in one command, and the four diagrams and the film in this README, each made by a script in `tools/`.
 
 <!-- Each count is from a full run of its suite: npm test (2 of the Node tests skip unless PALIMPSEST_REAL_SECURITY_TEST=1, since they run the real security tool), npm run test:trainer on the trainer's venv, and cargo test in src-tauri. Recount all three if a suite changes. -->
-There are 3,318 tests: 3,269 in Node for the engine, the market, the Institute and the city (`npm test`), 34 in Python for the trainer (`npm run test:trainer`), and 15 for the app shell (`cargo test` in `src-tauri/`). An end to end UI test (`npm run ui-test`) also drives the built city in Chromium against the sample city, the sample market and the sample Institute, through every screen.
+There are 3,331 tests: 3,282 in Node for the engine, the market, the Institute and the city (`npm test`), 34 in Python for the trainer (`npm run test:trainer`), and 15 for the app shell (`cargo test` in `src-tauri/`). An end to end UI test (`npm run ui-test`) also drives the built city in Chromium against the sample city, the sample market and the sample Institute, through every screen.
 
 The sample runs through the market's and the Institute's own code, with stand-ins for GitHub, the models and the trainer. Every score in the Institute pictures, such as the appraiser's Brier of 0.14 or the graduate beating its base by 0.14, is the sample's, made up to show what the screens do with real numbers.
 

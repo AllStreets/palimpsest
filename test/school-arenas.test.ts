@@ -24,7 +24,8 @@ import { paths } from '../engine/home.js';
 import { query, record } from '../engine/ledger.js';
 import { unattended } from '../engine/market/budget.js';
 import { getRepo } from '../engine/repos.js';
-import { arenaInfo as arenaInfoOf, arenaTasks, buildPast, buildPlanted, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, pastCandidatesOf, pauseStrandedBuilds, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, type Candidate, type PastInput, type PastTruth, type PlantedTruth } from '../engine/school/arenas.js';
+import { arenaInfo as arenaInfoOf, arenaTasks, buildPast, buildPlanted, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
+import { ARENA } from '../shared/school-rules.js';
 import { verifyReplay } from '../engine/market/replay.js';
 import { sailVoyage } from '../engine/school/voyages.js';
 import type { BeagleArena } from '../engine/school/beagle-api.js';
@@ -220,7 +221,7 @@ test('grading runs carry no proxy', async () => {
 
   // Every grading run (the head's suite, then each mutant's) points at a closed port, with no proxy live.
   const grading = gradingSpawns(info.id);
-  assert.equal(grading.length, info.candidates + 1, 'the head once, then each candidate once');
+  assert.equal(grading.length, info.candidates + info.kept + 1, 'the head once, then each candidate once, and each kept one again (Dec 5)');
   for (const s of grading) {
     for (const k of ['HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy']) {
       assert.match(s.env[k] ?? '', /@127\.0\.0\.1:9$/, `${k} of a grading run is the closed port`);
@@ -253,7 +254,8 @@ test('a gate loss pauses and resumes the rest', async () => {
   assert.equal(done.id, paused.id, 'the next night resumes the paused arena');
   assert.equal(done.status, 'ready', done.reason ?? '');
   const second = spawns.slice(before);
-  assert.equal(second.filter((s) => gradingRootOf(s) === `arena-${done.id}-grade`).length, paused.candidates - triedFirst, 'only the untried candidates run');
+  const keptLater = candidatesOf(done.id).filter((c) => c.state === 'kept' && first.find((f) => f.key === c.key)?.state === 'untried').length;
+  assert.equal(second.filter((s) => gradingRootOf(s) === `arena-${done.id}-grade`).length, paused.candidates - triedFirst + keptLater, 'only the untried candidates run (a kept one twice)');
   assert.equal(installSpawns().length, 1, 'the install is not run again');
   const states = candidatesOf(done.id);
   for (const c of first.filter((x) => x.state !== 'untried')) {
@@ -830,7 +832,9 @@ test('the arena row keeps up with the grading: its kept count matches the build 
   const keptSeen = withCandidates.map((r) => r.kept);
   assert.deepEqual(keptSeen, [...keptSeen].sort((a, b) => a - b), 'kept only climbs');
   for (const r of withCandidates) assert.equal(r.graded + r.untried, r.candidates, 'graded and untried add up to the candidates');
-  withCandidates.forEach((r, i) => assert.equal(r.graded, i, 'the row counted every grade before this one'));
+  // a kept candidate is graded twice (Dec 5): its second run reads the row its first did
+  const expected = states.flatMap((c, i) => (c.state === 'kept' ? [i, i] : [i]));
+  assert.deepEqual(withCandidates.map((r) => r.graded), expected, 'the row counted every candidate graded before this one');
   assert.equal(info.kept, states.filter((c) => c.state === 'kept').length);
   assert.equal(info.graded, states.length);
   assert.equal(info.untried, 0);
@@ -838,6 +842,63 @@ test('the arena row keeps up with the grading: its kept count matches the build 
   // the progress rows are not ledger events: the ledger still holds the whole arena at each step
   assert.deepEqual(query({ kind: 'arena.built' }).map((e) => (e.data as { arena: ArenaInfo }).arena.status), ['building', 'ready']);
   assert.deepEqual(verifyReplay().diffs.filter((d) => /^arena/.test(d)), []);
+});
+
+// ---------------------------------------------------------------- arenas with power (Stage 4, Dec 5)
+
+/** A build's state file, as the build left it. */
+function stateOf(id: string): { version?: number; mutants?: number; keep?: number; headMs?: number } {
+  return JSON.parse(readFileSync(join(paths().school, 'arenas', id, 'state.json'), 'utf8'));
+}
+
+test('a build since Dec 5 names the bug\'s file on half its tasks (by namesFile), never the line, and says how many tests ran', async () => {
+  const repo = tinyRepo();
+  const info = await buildPlanted(repo, NOW);
+  assert.equal(info.status, 'ready', info.reason ?? '');
+  const tasks = arenaTasks(info.id);
+  assert.ok(tasks.length > 2, `${tasks.length} tasks`);
+  for (const t of tasks) {
+    const input = t.input as PlantedInput;
+    const truth = t.truth as PlantedTruth;
+    if (namesFile(t.id)) assert.deepEqual(input.files, [truth.file], 'an easier task names the file');
+    else assert.equal('files' in input, false, 'a harder task names nothing');
+    assert.equal(JSON.stringify(input).includes(truth.mutated), false, 'never the planted line');
+    assert.equal(truth.ran, 2, 'both tests ran with the bug planted');
+  }
+  // its show says so in words, and the grade scores the right fix 1 on it
+  const named = tasks.find((t) => namesFile(t.id));
+  if (named) assert.match(showTask(named.input), /The broken line is in src\/math\.js\./);
+});
+
+test('a bug caught only by a flaky test is never kept: each kept bug fails the same tests twice', async () => {
+  const counter = join(tempDir, 'flaky-runs');
+  makeRepo(checks({ test: 'node --test test/math.test.js' }), {
+    'package.json': JSON.stringify({ name: 'widgets', type: 'module' }),
+    'src/math.js': MATH,
+    // fails on the second run of the suite only (the first candidate's first grade): a test that flakes
+    'test/math.test.js': `${SUITE}import { existsSync, readFileSync, writeFileSync } from 'node:fs';\ntest('flaky', () => { const n = existsSync(${JSON.stringify(counter)}) ? Number(readFileSync(${JSON.stringify(counter)}, 'utf8')) : 0; writeFileSync(${JSON.stringify(counter)}, String(n + 1)); assert.notEqual(n, 1); });\n`,
+  });
+  const info = await buildPlanted(getRepo(FULL)!, NOW);
+  assert.equal(info.status, 'ready', info.reason ?? '');
+  assert.ok(Number(readFileSync(counter, 'utf8')) >= 3, 'the suite ran for the head and more than one grade');
+  const states = candidatesOf(info.id);
+  const firstGraded = states.find((c) => c.state !== 'untried' && c.state !== 'skipped');
+  assert.ok(firstGraded);
+  assert.equal(firstGraded.state, 'dropped', 'the grade the flake failed is not confirmed by the second run');
+  for (const t of arenaTasks(info.id)) assert.equal(t.truth.failing.includes('flaky'), false, 'no task targets the flaky test');
+  assert.ok(info.kept > 0, 'the bugs the real tests catch are still kept');
+});
+
+test('a fast head suite widens the caps to ARENA.fastMutants and ARENA.fastKeep; a slow one keeps the old caps', async () => {
+  const repo = tinyRepo();
+  const info = await buildPlanted(repo, NOW);
+  assert.equal(info.status, 'ready', info.reason ?? '');
+  const s = stateOf(info.id);
+  assert.equal(s.version, 2);
+  assert.ok((s.headMs ?? Infinity) <= ARENA.fastHeadMs);
+  assert.equal(s.mutants, ARENA.fastMutants);
+  assert.equal(s.keep, ARENA.fastKeep);
+  assert.ok(ARENA.fastKeep >= 150 && ARENA.fastMutants > ARENA.fastKeep, 'enough to reach the Stage 4 counts on a few repos');
 });
 
 // ---------------------------------------------------------------- failingTests

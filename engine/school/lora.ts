@@ -1579,8 +1579,17 @@ export async function restoreBeagleConcurrency(): Promise<boolean> {
   return true;
 }
 
+/**
+ * The instructions of both genomes in a sealed race: none, so Beagle's
+ * system turn is the training's (`editSystem`, which leaves the instructions
+ * empty) and a graduate's market turn (grad-work.ts) word for word. Until
+ * Dec 5 they were GRADUATE_INSTRUCTIONS, whose "Say plainly what you changed"
+ * the adapter never saw in training and which pulls against "Reply with JSON only."
+ */
+export const RACE_INSTRUCTIONS = '';
+
 function genomeOf(id: string, model: string, tools: string[]): BeagleGenome {
-  return { id, name: id === BASE_GENOME ? 'The base model' : `Adapter ${id}`, model, instructions: GRADUATE_INSTRUCTIONS, tools: [...tools], workflow: { shape: 'single' }, memory: { examples: 0 } };
+  return { id, name: id === BASE_GENOME ? 'The base model' : `Adapter ${id}`, model, instructions: RACE_INSTRUCTIONS, tools: [...tools], workflow: { shape: 'single' }, memory: { examples: 0 } };
 }
 
 function trainCredits(loraId: string): number {

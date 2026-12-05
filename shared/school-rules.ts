@@ -75,8 +75,13 @@ export const GATE = { pollMs: 30_000, minFreeGB: 20, trainNowHours: 3, killGrace
  * batches, and the adapter served and raced is the checkpoint with the lowest validation loss.
  */
 export const LORA = { min: 100, iters: 600, epochs: 3, saveEvery: 50, valBatches: 25, layers: 16, batch: 1, lr: 1e-5, maxSeq: 8192, maxFileBytes: 24_000, gb: 4.3 } as const;
-/** Arenas (rulings 20 and 21). */
-export const ARENA = { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24 } as const;
+/**
+ * Arenas (rulings 20 and 21). Since Dec 5 (the breeding spec's Stage 4, arenas with power) a planted
+ * build whose head suite passes within `fastHeadMs` tries up to `fastMutants` bugs and keeps up to
+ * `fastKeep`, so a small repo with a quick suite gives enough race and sealed tasks to tell a model
+ * from its base (Beagle splits 25 in 100 to race, 15 to sealed).
+ */
+export const ARENA = { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24, fastHeadMs: 120_000, fastMutants: 400, fastKeep: 150 } as const;
 /** The repo the engine imports as a library: never asked about, granted or acted on (ruling 1). */
 export const BEAGLE_REPO = 'AllStreets/beagle';
 /** Whether `name` is Beagle by any spelling: GitHub names ignore case, so the pin must too. */

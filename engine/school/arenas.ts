@@ -41,6 +41,15 @@
  * the change's test diff and the failure, never the fix; `arena_tasks.ref`
  * is the PR number or the sha.
  *
+ * Since Dec 5 (the breeding spec's Stage 4, arenas with power; `BuildState.version`
+ * 2) a planted bug is kept only when a second grade fails the very same
+ * tests, half the planted tasks name the bug's file (`namesFile`), every
+ * task records how many tests ran so Vitest and pytest grades can see a
+ * target pass (`scoreOf`), and a head suite within `ARENA.fastHeadMs`
+ * widens the caps to `ARENA.fastMutants` tried and `ARENA.fastKeep` kept.
+ * The one arena before it (Palimpsest's own, ~3,000 tests) scored the base
+ * and a trained adapter 0 of 12 each, so it told them apart not at all.
+ *
  * Every command runs through `execTool()` under the tool profile. A build
  * holds a train of kind `arena` (`holdTrain`) and is refused while any other
  * train runs, so the school runs one train at a time. It is recorded
@@ -97,12 +106,25 @@ export interface PlantedInput {
   test: string;
   failing: string[];
   output: string;
+  /**
+   * The file the broken line is in, on the easier half of a build's tasks
+   * since Dec 5 (`namesFile`): the task names the file, never the line.
+   * Absent on the other half and on every task built before.
+   */
+  files?: string[];
 }
 
 /** What a planted task's grade knows: the bug, and the tests it broke. */
 export interface PlantedTruth extends Mutant {
   kind: 'planted';
   failing: string[];
+  /**
+   * How many tests ran (passed or failed) with the bug planted, by the
+   * runner's own summary (`suiteCounts`); since Dec 5. A grade whose suite
+   * runs at least as many and fails none of the targets sees the targets
+   * pass, for runners that name no passing test (Vitest, pytest): `scoreOf`.
+   */
+  ran?: number;
 }
 
 /** What a past task shows the agent: the change's test diff and how it fails at the parent, never the fix. */
@@ -129,6 +151,8 @@ export interface PastTruth {
   fix: string;
   /** Every commit the change brought in (`git rev-list parent..sha`): a merge's inner commits with it. */
   commits: string[];
+  /** How many tests ran at the parent with the change's tests (`PlantedTruth.ran`); since Dec 5. */
+  ran?: number;
 }
 
 export interface ArenaTask {
@@ -151,6 +175,8 @@ export interface Candidate {
   state: CandidateState;
   failing: string[];
   output: string;
+  /** How many tests ran with the bug planted (`suiteCounts`), on a kept candidate of a build since Dec 5. */
+  ran?: number;
 }
 
 /** A verified change tried as a past task. */
@@ -169,6 +195,8 @@ export interface PastCandidate {
   reason?: string | null;
   failing: string[];
   output: string;
+  /** How many tests ran at the parent with its tests (`suiteCounts`), on a kept candidate of a build since Dec 5. */
+  ran?: number;
 }
 
 interface BuildState {
@@ -188,6 +216,20 @@ interface BuildState {
   candidates: Candidate[] | null;
   past?: PastCandidate[] | null;
   startedAt: string;
+  /**
+   * 2 for a build started since Dec 5 (Stage 4, arenas with power): its
+   * kept planted bugs are each graded twice and kept only when both runs
+   * fail the same tests (a flaky test is never a task's target); half its
+   * planted tasks name the bug's file (`namesFile`); each task carries how
+   * many tests ran (`ran`); and a planted build on a fast head suite
+   * (`ARENA.fastHeadMs`) widens its caps to `ARENA.fastMutants` and
+   * `ARENA.fastKeep`. Absent on a build from before, which resumes as it began.
+   */
+  version?: 2;
+  /** The most bugs a planted build of version 2 plants, set when the head passes. */
+  mutants?: number;
+  /** The most bugs a planted build of version 2 keeps, set when the head passes. */
+  keep?: number;
 }
 
 /** The model a build's wall time is charged under: local, sized 0 GB (no model runs). */
@@ -405,8 +447,14 @@ export function failingTests(output: string): string[] {
   const out = new Set(parseNodeFailingTests(text));
   const summary = lines.some((l) => /^✖ failing tests:\s*$/.test(l));
   const suites = new Set(lines.map((l) => /^\s*▶ (.+?)\s*$/.exec(l)?.[1]).filter((s) => s !== undefined));
+  // Vitest names each failure in full once, with its file (` FAIL  file > suite > test`, or
+  // ` FAIL  file [ file ]` for a file that failed as a whole); its `×` lines leave out the file
+  // (and from Vitest 4, the suites), so where the FAIL lines are, they are the names.
+  const vitest = lines.map(vitestFailure).filter((n): n is string => n !== null);
+  for (const n of vitest) out.add(n);
   for (const line of lines) {
     const mark = /^\s*([✖✕×])\s+(.+?)\s*$/.exec(line);
+    if (mark && vitest.length) continue;
     if (mark) {
       if (mark[1] === '✖' && summary) continue;
       if (/\s#\s*(?:TODO|SKIP)\b/i.test(mark[2])) continue;
@@ -420,6 +468,44 @@ export function failingTests(output: string): string[] {
     if (m) out.add(m[1]);
   }
   return [...out].slice(0, 50);
+}
+
+/** A Vitest failure line's full name (`file > suite > test`, or the file for a file that failed as a whole), or null. */
+function vitestFailure(line: string): string | null {
+  const t = /^\s*FAIL\s+(\S+)\s+>\s+(.+?)\s*$/.exec(line);
+  if (t) return `${t[1]} > ${t[2]}`;
+  const f = /^\s*FAIL\s+(\S+)\s+\[\s*(\S+)\s*\]\s*$/.exec(line);
+  return f ? f[1] : null;
+}
+
+/**
+ * How many tests passed and failed, by the runner's own last summary: node's
+ * `# pass` / `# fail` (or `ℹ pass` / `ℹ fail`), Vitest's `Tests  1 failed |
+ * 9 passed (10)`, Jest's `Tests: 1 failed, 9 passed, 10 total` and pytest's
+ * `=== 1 failed, 9 passed in 0.1s ===`. Null when it printed none. Skipped
+ * and todo tests are not counted.
+ */
+export function suiteCounts(output: string): { passed: number; failed: number } | null {
+  const text = output.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '');
+  let last: { passed: number; failed: number } | null = null;
+  let node: { passed: number | null; failed: number | null } = { passed: null, failed: null };
+  const num = (s: string, word: string) => Number(new RegExp(`(\\d+) ${word}`).exec(s)?.[1] ?? 0);
+  for (const line of text.split('\n')) {
+    const n = /^\s*(?:#|ℹ)\s+(pass|fail)\s+(\d+)\s*$/.exec(line);
+    if (n) {
+      node = { ...node, [n[1] === 'pass' ? 'passed' : 'failed']: Number(n[2]) };
+      if (node.passed !== null && node.failed !== null) {
+        last = { passed: node.passed, failed: node.failed };
+        node = { passed: null, failed: null };
+      }
+      continue;
+    }
+    if (/^\s*Tests\s+.*\(\d+\)\s*$/.test(line) || /^\s*Tests:\s+.*\d+ total\s*$/.test(line) || /^=+ .*\b\d+ (passed|failed)\b.* in [\d.]+s.*=+\s*$/.test(line)) {
+      // pytest counts a test that errored apart from the failed ones: both are failures here
+      last = { passed: num(line, 'passed'), failed: num(line, 'failed') + (line.startsWith('=') ? num(line, 'error') : 0) };
+    }
+  }
+  return last;
 }
 
 interface Graded {
@@ -616,8 +702,8 @@ async function prepareBase(id: string, repo: Repo, sha: string, signal: AbortSig
   }
 }
 
-/** Every planted-bug candidate at the base, at most ARENA.mutants, in an order seeded by the head. */
-async function plant(id: string, sha: string, command: string): Promise<Candidate[]> {
+/** Every planted-bug candidate at the base, at most `max` (ARENA.mutants), in an order seeded by the head. */
+async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants): Promise<Candidate[]> {
   const base = arenaBase(id);
   const ls = await engineGit(base, ['ls-files', '-z']);
   if (ls.code !== 0) throw new Error(`could not list the files at ${sha.slice(0, 7)}: ${ls.stderr.trim()}`);
@@ -637,10 +723,10 @@ async function plant(id: string, sha: string, command: string): Promise<Candidat
       continue;
     }
     if (text.includes('\0')) continue;
-    all.push(...mutate(file, text, ARENA.mutants, seed));
+    all.push(...mutate(file, text, max, seed));
   }
   return shuffled(all, seed)
-    .slice(0, ARENA.mutants)
+    .slice(0, max)
     .map((mutant) => ({
       key: createHash('sha1').update(`${mutant.file}\n${mutant.line}\n${mutant.mutated}`).digest('hex').slice(0, 12),
       mutant,
@@ -826,9 +912,11 @@ function sealedHashOf(b: BeagleApi, info: Pick<ArenaInfo, 'id' | 'repo' | 'kind'
 }
 
 /** Writes the kept bugs as tasks, to `arena_tasks` and to Beagle's store; returns the counts by split and Beagle's sealed hash. */
-async function writeTasks(id: string, repo: Repo, kept: Candidate[], past: PastCandidate[]): Promise<{ counts: ArenaInfo['tasks']; sealedHash: string }> {
+async function writeTasks(id: string, repo: Repo, kept: Candidate[], past: PastCandidate[], v2 = false): Promise<{ counts: ArenaInfo['tasks']; sealedHash: string }> {
   const b = await loadBeagle();
   const test = repo.checks?.test ?? '';
+  // a build since Dec 5 names the bug's file on half its tasks and says how many tests ran; one from before is written as it was
+  const ran = (n: number | undefined) => (v2 && typeof n === 'number' && n > 0 ? { ran: n } : {});
   const planted: ArenaTask[] = kept.map((c) => {
     const taskId = `${id}:${c.key}`;
     return {
@@ -836,8 +924,8 @@ async function writeTasks(id: string, repo: Repo, kept: Candidate[], past: PastC
       arena: id,
       split: b.arenas.splitOf(taskId),
       ref: null,
-      input: { kind: 'planted', repo: repo.fullName, test, failing: c.failing, output: c.output },
-      truth: { kind: 'planted', ...c.mutant, failing: c.failing },
+      input: { kind: 'planted', repo: repo.fullName, test, failing: c.failing, output: c.output, ...(v2 && namesFile(taskId) ? { files: [c.mutant.file] } : {}) },
+      truth: { kind: 'planted', ...c.mutant, failing: c.failing, ...ran(c.ran) },
     };
   });
   const fromPast: ArenaTask[] = past.map((c) => {
@@ -848,7 +936,7 @@ async function writeTasks(id: string, repo: Repo, kept: Candidate[], past: PastC
       split: b.arenas.splitOf(taskId),
       ref: refOf(c.change),
       input: { kind: 'past', repo: repo.fullName, test, tests: c.tests, failing: c.failing, output: c.output },
-      truth: { kind: 'past', ref: c.change.ref, sha: c.change.sha, parent: c.change.parent, testFiles: c.testFiles, sourceFiles: c.sourceFiles, failing: c.failing, fix: c.fix, commits: c.commits ?? [c.change.sha] },
+      truth: { kind: 'past', ref: c.change.ref, sha: c.change.sha, parent: c.change.parent, testFiles: c.testFiles, sourceFiles: c.sourceFiles, failing: c.failing, fix: c.fix, commits: c.commits ?? [c.change.sha], ...ran(c.ran) },
     };
   });
   const tasks = [...planted, ...fromPast];
@@ -878,6 +966,17 @@ function newId(repo: Repo, kind: ArenaInfo['kind']): string {
 }
 
 const kindOf = (s: BuildState): ArenaInfo['kind'] => s.kind ?? 'planted';
+
+/** How many tests a grade's run passed and failed, by the runner's summary, or undefined when it printed none. */
+function testsRun(raw: string | undefined): number | undefined {
+  const c = raw === undefined ? null : suiteCounts(raw);
+  return c ? c.passed + c.failed : undefined;
+}
+
+/** Whether two runs named the same failing tests, in any order. */
+function sameNames(a: string[], b: string[]): boolean {
+  return a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
+}
 
 function infoOf(s: BuildState, status: ArenaInfo['status'], reason: string | null, at: number, extra: Partial<ArenaInfo> = {}): ArenaInfo {
   const c: Array<{ state: CandidateState }> = kindOf(s) === 'past' ? (s.past ?? []) : (s.candidates ?? []);
@@ -950,6 +1049,7 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
     candidates: null,
     past: null,
     startedAt: new Date(now).toISOString(),
+    version: 2,
   };
   live = { id: state.id, repo: repo.fullName };
   const started = Date.now();
@@ -1033,13 +1133,14 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
       c.state = after.skipped ? 'skipped' : after.passed ? 'kept' : 'dropped';
       c.failing = c.state === 'kept' ? failingTests(before.raw ?? before.output) : [];
       c.output = c.state === 'kept' ? before.output : '';
+      if (c.state === 'kept' && state.version === 2) c.ran = testsRun(before.raw);
       writeState(state);
       putProgress(infoOf(state, 'building', null, now));
     }
     await clearRoot(gradeRunId(state.id));
     const kept = state.past.filter((x) => x.state === 'kept');
     if (kept.length === 0) return await fail('None of his verified changes has a test that fails before it and passes after');
-    const { counts, sealedHash } = await writeTasks(state.id, repo, [], kept);
+    const { counts, sealedHash } = await writeTasks(state.id, repo, [], kept, state.version === 2);
     writeState(state);
     return putInfo(infoOf(state, 'ready', null, at(), { tasks: counts, sealedHash }));
   };
@@ -1074,23 +1175,39 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
       state.headMs = g.ms;
       writeState(state);
     }
+    // a version 2 build on a fast head suite tries and keeps more: a small repo's arena gets the tasks to tell models apart
+    if (state.version === 2 && state.mutants === undefined) {
+      const fast = (state.headMs ?? Infinity) <= ARENA.fastHeadMs;
+      state.mutants = fast ? ARENA.fastMutants : ARENA.mutants;
+      state.keep = fast ? ARENA.fastKeep : ARENA.keepPlanted;
+      writeState(state);
+    }
+    const keepCap = state.keep ?? ARENA.keepPlanted;
     if (!state.candidates) {
-      state.candidates = await plant(state.id, state.sha, repo.checks?.test ?? '');
+      state.candidates = await plant(state.id, state.sha, repo.checks?.test ?? '', state.mutants ?? ARENA.mutants);
       writeState(state);
       putProgress(infoOf(state, 'building', null, now));
     }
 
     for (const c of state.candidates) {
       if (c.state !== 'untried') continue;
-      if (state.candidates.filter((x) => x.state === 'kept').length >= ARENA.keepPlanted) break;
+      if (state.candidates.filter((x) => x.state === 'kept').length >= keepCap) break;
       if (signal.aborted) return await pause(stopReason());
       const g0 = await readGate('heavy', at());
       if (!g0.ok) return await pause(g0.reason ?? 'the gate closed');
       const g = await grade(state.id, repo, plantIn(c.mutant), mutantCapMs(state.headMs), signal, log);
       if (g.aborted) return await pause(stopReason());
-      c.state = g.skipped ? 'skipped' : g.failed ? 'kept' : 'dropped';
-      c.failing = g.failed ? failingTests(g.raw ?? g.output) : [];
-      c.output = g.failed ? g.output : '';
+      let caught = g.failed;
+      if (caught && state.version === 2) {
+        // graded again: a bug is kept only when a second run fails the very same tests, so a flaky test is never a target
+        const again = await grade(state.id, repo, plantIn(c.mutant), mutantCapMs(state.headMs), signal, log);
+        if (again.aborted) return await pause(stopReason());
+        caught = again.failed && sameNames(failingTests(again.raw ?? again.output), failingTests(g.raw ?? g.output));
+      }
+      c.state = g.skipped ? 'skipped' : caught ? 'kept' : 'dropped';
+      c.failing = caught ? failingTests(g.raw ?? g.output) : [];
+      c.output = caught ? g.output : '';
+      if (caught && state.version === 2) c.ran = testsRun(g.raw);
       writeState(state);
       putProgress(infoOf(state, 'building', null, now));
     }
@@ -1098,7 +1215,7 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
     await clearRoot(gradeRunId(state.id));
     const kept = state.candidates.filter((x) => x.state === 'kept');
     if (kept.length === 0) return await fail('None of the planted bugs made the tests fail');
-    const { counts, sealedHash } = await writeTasks(state.id, repo, kept, []);
+    const { counts, sealedHash } = await writeTasks(state.id, repo, kept, [], state.version === 2);
     writeState(state);
     return putInfo(infoOf(state, 'ready', null, at(), { tasks: counts, sealedHash }));
   } catch (err) {
@@ -1172,7 +1289,7 @@ export async function rewritePlantedTasks(id: string, repo: Repo, fill: Readonly
     c.output = f.output;
   }
   writeState(state);
-  return writeTasks(id, repo, state.candidates.filter((c) => c.state === 'kept'), []);
+  return writeTasks(id, repo, state.candidates.filter((c) => c.state === 'kept'), [], state.version === 2);
 }
 
 /**
@@ -1705,14 +1822,24 @@ async function runSuite(s: Scratch, command: string, timeoutMs: number, signal: 
  * Fallback, when no failing test names were parsed at the build (a runner
  * that prints none of the forms `failingTests` reads): grading falls back
  * to "the suite passes". Such a task scores 1 on exit 0 and 0 otherwise.
+ *
+ * Counted (Dec 5), for a task that knows how many tests ran when it was
+ * built (`ran`): Vitest and pytest name every failure but no passing
+ * test, so a target is also seen passing when the runner's own summary
+ * (`suiteCounts`) says at least `ran` tests ran, every failure among
+ * them is named, and no target is. A source file that exits 0 before the
+ * tests run prints no summary, or a smaller one, and still scores 0.
  */
-export function scoreOf(r: Pick<SuiteRun, 'code' | 'refused' | 'timedOut' | 'aborted' | 'raw' | 'tampered'>, targets: string[]): number {
+export function scoreOf(r: Pick<SuiteRun, 'code' | 'refused' | 'timedOut' | 'aborted' | 'raw' | 'tampered'>, targets: string[], ran?: number): number {
   if (r.refused !== null || r.timedOut || r.aborted || r.code === null || r.tampered.length) return 0;
   // The fallback: with no parsed targets, only a passing suite counts.
   if (targets.length === 0) return r.code === 0 ? 1 : 0;
   const failed = new Set(failingTests(r.raw));
   const passed = new Set(passingTests(r.raw));
-  const targetsPass = targets.every((t) => passed.has(t)) && !targets.some((t) => failed.has(t));
+  const named = targets.every((t) => passed.has(t)) && !targets.some((t) => failed.has(t));
+  const counts = typeof ran === 'number' && ran > 0 ? suiteCounts(r.raw) : null;
+  const counted = counts !== null && counts.passed + counts.failed >= (ran ?? 0) && failed.size >= counts.failed && !targets.some((t) => failed.has(t));
+  const targetsPass = named || counted;
   if (r.code === 0) {
     if (targetsPass) return 1;
     return failed.size === 0 && passed.size === 0 ? 0.5 : 0;
@@ -1740,7 +1867,7 @@ async function gradeAnswer(info: Pick<ArenaInfo, 'id' | 'repo'>, answer: unknown
     if (applyEdits(s.dir, edits, command)) return 0;
     const r = await runSuite(s, command, CHECK_MS - GRADE_MARGIN_MS, ctl.signal);
     // Where no failing test names were parsed, this falls back to "the suite passes" (see scoreOf).
-    return scoreOf(r, Array.isArray(truth.failing) ? truth.failing : []);
+    return scoreOf(r, Array.isArray(truth.failing) ? truth.failing : [], typeof truth.ran === 'number' ? truth.ran : undefined);
   } catch {
     return 0;
   } finally {
@@ -1956,15 +2083,41 @@ export const ARENA_DESCRIBE =
   'To create a new source file, give an empty find and the whole file as the replace. ' +
   'Your fix scores 1 when the whole suite passes, 0.5 when the failing tests pass but another test now fails, and 0 otherwise.';
 
-/** What a task shows a racer: the failing tests and how they fail (and for a past change, the tests it added), never the fix or a path of this Mac. */
+/**
+ * How a task's user turn ends: the last line of every LoRA example's user
+ * turn (lora.ts `TRAIN_ASK`), so a racer is asked as its training asked it.
+ */
+export const TASK_ASK = 'Make the change to the source.';
+
+/**
+ * Whether a planted task of a build since Dec 5 names the file its bug is
+ * in (`PlantedInput.files`): half of them, by a hash of the task id, so the
+ * same id always lands the same way and the arena has two levels, one a
+ * 7B model can find and one where it must look.
+ */
+export function namesFile(taskId: string): boolean {
+  return createHash('sha1').update(`${taskId}:names-file`).digest()[0] % 2 === 0;
+}
+
+/**
+ * What a task shows a racer: the failing tests and how they fail (and for a
+ * past change, the tests it added; for an easier planted bug, its file),
+ * never the fix or a path of this Mac. Since Dec 5 a planted task says the
+ * tests are right (a racer may not change them), and every task ends with
+ * TASK_ASK, as the training examples do.
+ */
 export function showTask(input: unknown): string {
   const i = (input ?? {}) as Partial<PlantedInput> & Partial<PastInput>;
   const failing = Array.isArray(i.failing) && i.failing.length ? i.failing.map((n) => `- ${n}`).join('\n') : '(the test runner named none: the suite as a whole fails)';
+  const files = Array.isArray(i.files) ? i.files.filter((f): f is string => typeof f === 'string' && f !== '') : [];
   const parts =
     i.kind === 'past'
       ? [`A change to ${i.repo} added or changed these tests, and they fail on the code before it. Change the source so they pass.`, '', 'The tests it added or changed:', String(i.tests ?? '')]
-      : [`The test suite of ${i.repo} has started to fail: one line of its source has been broken.`];
-  parts.push('', `The test command: ${i.test ?? ''}`, '', 'These tests fail:', failing, '', 'The output:', String(i.output ?? ''));
+      : [
+          `The test suite of ${i.repo} has started to fail: one line of its source has been broken. The tests are right; the broken line is in a source file, not in a test.`,
+          ...(files.length ? ['', `The broken line is in ${files.join(', ')}.`] : []),
+        ];
+  parts.push('', `The test command: ${i.test ?? ''}`, '', 'These tests fail:', failing, '', 'The output:', String(i.output ?? ''), '', TASK_ASK);
   return noLocalPaths(parts.join('\n'));
 }
 

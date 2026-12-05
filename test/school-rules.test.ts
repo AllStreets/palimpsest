@@ -62,7 +62,7 @@ test('the rules hold the values the plan fixes', () => {
   assert.deepEqual(DISTIL, { weight: 0.3, under: 100 });
   assert.deepEqual(GATE, { pollMs: 30_000, minFreeGB: 20, trainNowHours: 3, killGraceMs: 10_000 });
   assert.deepEqual(LORA, { min: 100, iters: 600, epochs: 3, saveEvery: 50, valBatches: 25, layers: 16, batch: 1, lr: 1e-5, maxSeq: 8192, maxFileBytes: 24_000, gb: 4.3 });
-  assert.deepEqual(ARENA, { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24 });
+  assert.deepEqual(ARENA, { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24, fastHeadMs: 120_000, fastMutants: 400, fastKeep: 150 });
   assert.deepEqual(VOYAGE, { population: 8, generations: 4, concurrency: 1 });
   assert.equal(SEALED_USES, 10);
   assert.deepEqual(COMMISSION, { fee: 120, minBalance: 400, firstRefusalDays: 7 });
