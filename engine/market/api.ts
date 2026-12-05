@@ -62,7 +62,7 @@ import { apiKeyStored, setApiKey, removeApiKey } from './anthropic-api.js';
 import { bidList, coolOff } from './bids.js';
 import { MAX_RESUME_MS, SPEND_KINDS, treasury, type SpendKind } from './budget.js';
 import { agent, firm, listAgents, listFirms, quarters, toGenome } from './firms.js';
-import { dormancy, type Dormancy } from './founding.js';
+import { dormancyNow, type Dormancy } from './founding.js';
 import { job, listJobs, postManualJob, redact, repost, setScope, setTier, transition, withdrawable } from './jobs.js';
 import { listMilestones, weekTour } from './milestones.js';
 import { latestReport } from './report.js';
@@ -424,14 +424,15 @@ async function briefAction(req: IncomingMessage, itemRaw: string, actionRaw: str
 function liveFirm<T extends Firm>(f: T, b: Record<string, number> = balances()): T {
   const balance = b[f.id] ?? f.balance;
   // Below zero with nothing stored yet (a charge not yet settled took it there): since that charge, the same on every read.
-  const negativeSince = balance < 0 ? (f.negativeSince ?? negativeSinceOf(f.id) ?? f.createdAt) : f.status === 'bankrupt' ? f.negativeSince : null;
+  // A dissolved firm (spec 2.4) has no clock: a clawback after it wound up takes it below zero, but it is dissolved, never bankrupt.
+  const negativeSince = f.status === 'dissolved' ? null : balance < 0 ? (f.negativeSince ?? negativeSinceOf(f.id) ?? f.createdAt) : f.status === 'bankrupt' ? f.negativeSince : null;
   return { ...f, balance, negativeSince };
 }
 
 /** Each firm's dormancy now (spec 2.4), by id; empty when it cannot be read, so no screen fails on it. */
 function dormantNow(): Map<string, Dormancy> {
   try {
-    return new Map(dormancy().firms.map((d) => [d.firmId, d]));
+    return new Map(dormancyNow().firms.map((d) => [d.firmId, d]));
   } catch (err) {
     console.error('palimpsest: dormancy could not be read:', err);
     return new Map();

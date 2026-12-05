@@ -15,10 +15,13 @@ import { openDb } from '../engine/db.js';
 import { emit } from '../engine/events.js';
 import { entries, record } from '../engine/ledger.js';
 import { agent, darkTowers, firm, hireable, hireSeed, listAgents, quarters, retireFirm, ROSTER, seedFirms, type RosterSeed } from '../engine/market/firms.js';
-import { dissolveDue, dormancy, foundDue } from '../engine/market/founding.js';
+import { dissolveDue, dormancy, dormancyNow, foundDue } from '../engine/market/founding.js';
 import { replay } from '../engine/market/replay.js';
 import { balances, dailyTick, fundBalance, installTreasury, replayBalances, sellDarkTowers, stakesOf } from '../engine/market/treasury.js';
 import { installRoster, schoolRoster } from '../engine/school/roster.js';
+import { award } from '../engine/market/bids.js';
+import { homeOf, liveTrips, startTrip } from '../engine/market/trips.js';
+import { localDay } from '../shared/day.js';
 import type { Bid, GenomeV2, Graduate, Job, ModelRef, Tier } from '../shared/types.js';
 import { HOUR, setUp, tearDown } from './guild-fixtures.js';
 import { readyArena } from './roster-fixtures.js';
@@ -188,7 +191,7 @@ test('a new firm is not dormant; with no award in 21 days and no bid in 14 it is
   assert.equal(d.dormantSince, new Date(T0 + 21 * DAY).toISOString());
   assert.equal(d.dissolvesOn, new Date(T0 + 51 * DAY).toISOString());
   assert.equal(d.due, false);
-  assert.match(d.line, /Dormant since 2026-12-26: no award in 21 days and no bid in 14\. It dissolves on 2027-01-25 unless it bids\./);
+  assert.ok(d.line.includes(`Dormant since ${localDay(T0 + 21 * DAY)}: no award in 21 days and no bid in 14. It dissolves on ${localDay(T0 + 51 * DAY)} unless it bids.`), d.line);
   // it bids: awake, no switch thrown
   bidAt(id, T0 + 22 * DAY, 'grad-a-1');
   assert.equal(of(id, T0 + 22 * DAY + HOUR).dormantSince, null);
@@ -338,4 +341,59 @@ test('the daily tick dissolves through the treasury, and the Brief says so plain
   assert.equal(item.title, 'Quarry & Plumb dissolved');
   assert.match(item.text, /^Quarry & Plumb dissolved itself after 30 days dormant: no award in 21 days and no bid in 14\. Its 230 credits went 104 to Sparrow & Co for its stake, 26 to the city venture fund for its stake and 100 to the city venture fund\. Ada Quarry went back to the Institute's roster\. Its towers went dark\.$/);
   assert.doesNotMatch(item.text, /—|--/);
+});
+
+test('a firm with a job still at work (its PR waiting) does not dissolve until the job ends', () => {
+  marketOpen();
+  const id = founded();
+  // won before it went quiet, its PR still open: a waiting job, its bid the winning one
+  const bid = { id: 'bid-wait', jobId: 'job-wait', firmId: id, agentId: 'grad-a-1', plan: 'p', price: 10, confidence: 0.8, calibrated: 0.7, appraisal: null, ev: 5, cost: 1, at: new Date(T0).toISOString() };
+  openDb().prepare('INSERT INTO bids (id, job_id, json) VALUES (?, ?, ?)').run(bid.id, bid.jobId, JSON.stringify({ round: 'r', bid }));
+  job('low', { id: 'job-wait', status: 'waiting', awardedBid: bid.id, runId: 'run-wait' });
+  const d = of(id, T0 + 52 * DAY);
+  assert.ok(d.dormantSince);
+  assert.equal(d.due, false);
+  assert.match(d.line, /It holds work, so it waits for that to end\./);
+  assert.deepEqual(dissolveDue(T0 + 52 * DAY), []);
+  assert.equal(firm(id)?.status, 'active');
+  // the PR closes: it dissolves on the next tick
+  job('low', { id: 'job-wait', status: 'closed', awardedBid: bid.id, runId: 'run-wait' });
+  assert.deepEqual(dissolveDue(T0 + 53 * DAY).map((f) => f.id), [id]);
+});
+
+test("its people's trips end as it dissolves, so no agent back on the roster is still travelling", () => {
+  marketOpen();
+  const id = founded();
+  const a = agent('grad-a-1')!;
+  startTrip(a, 'bid', null, homeOf(a), { x: homeOf(a).x + 500, z: homeOf(a).z }, T0 + 51 * DAY);
+  assert.ok(liveTrips().some((t) => t.agentId === 'grad-a-1'));
+  dissolveDue(T0 + 52 * DAY);
+  assert.equal(firm(id)?.status, 'dissolved');
+  assert.ok(!liveTrips().some((t) => t.firmId === id));
+  const ended = entries().filter((e) => e.kind === 'trip.ended' && (e.data as { agentId?: string }).agentId === 'grad-a-1');
+  assert.equal(ended.length, 1);
+});
+
+test("a dissolved firm's late bid is never awarded", () => {
+  marketOpen();
+  const id = founded();
+  dissolveDue(T0 + 52 * DAY);
+  assert.equal(firm(id)?.status, 'dissolved');
+  const close = new Date(T0 + 52 * DAY).toISOString();
+  const j = job('low', { id: 'job-late', status: 'bidding', bidsCloseAt: close });
+  const bid = { id: 'bid-late', jobId: j.id, firmId: id, agentId: 'grad-a-1', plan: 'p', price: 2, confidence: 0.9, calibrated: 0.9, appraisal: null, ev: 15, cost: 0.25, at: close };
+  openDb().prepare('INSERT INTO bids (id, job_id, json) VALUES (?, ?, ?)').run(bid.id, j.id, JSON.stringify({ round: close, bid }));
+  assert.equal(award(j, T0 + 52 * DAY + HOUR), null);
+  const awarded = entries().filter((e) => e.kind === 'job.awarded' && (e.data as { jobId?: string }).jobId === j.id);
+  assert.ok(awarded.every((e) => (e.data as { chosen?: unknown }).chosen === null));
+});
+
+test("the screens' dormancy is read once a minute, and afresh on a bid or an award", () => {
+  const first = dormancyNow();
+  assert.equal(dormancyNow(), first, 'kept');
+  emit('bid.placed', { bid: { id: 'b' } });
+  const second = dormancyNow();
+  assert.notEqual(second, first, 'a bid reads it afresh');
+  emit('job.awarded', { jobId: 'j' });
+  assert.notEqual(dormancyNow(), second, 'so does an award');
 });

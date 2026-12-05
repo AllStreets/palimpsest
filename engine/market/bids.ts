@@ -692,6 +692,8 @@ function place(cur: Job, round: string, a: Agent, answer: { plan: string; price:
   // Nor is an answer that lands after the round closed, though no tick has awarded the job yet:
   // the round is open only before its close (roundOpen), here as in the sample.
   if (!roundOpen(still, clock())) return sitOut(cur, round, a, 'the plan answered after bidding closed', clock());
+  // Nor is a bid of a firm that went bankrupt or dissolved (spec 2.4) while its plan was thought out, or of an agent retired since.
+  if (firm(a.firmId)?.status !== 'active' || agentById(a.id)?.retired) return null;
 
   // The ledger is read and resolved once for both: the agent's own record calibrates its bid; the firm's pass rate is still the fallback estimate.
   const log = reputationLog();
@@ -1274,8 +1276,10 @@ function ruleLine(rule: LiveAwardRule, d: Decision): string | null {
 export function award(j: Job, now: number = Date.now()): Bid | null {
   const cur = storedJob(j.id);
   if (!cur || cur.status !== 'bidding' || !cur.bidsCloseAt) return null;
-  const { bids, satOut } = bidList(cur.id);
-  const answered = new Set([...bids.map((b) => b.agentId), ...satOut.map((s) => s.agentId)]);
+  const { bids: entered, satOut } = bidList(cur.id);
+  const answered = new Set([...entered.map((b) => b.agentId), ...satOut.map((s) => s.agentId)]);
+  // A bid of a firm that went bankrupt or dissolved (spec 2.4) since it bid is never awarded.
+  const bids = entered.filter((b) => firm(b.firmId)?.status === 'active');
   const everyone = eligibleAgents(cur).every((a) => answered.has(a.id));
   if (now < Date.parse(cur.bidsCloseAt) && !everyone) return null;
 

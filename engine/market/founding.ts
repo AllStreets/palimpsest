@@ -48,15 +48,18 @@ import {
   type JobKind,
   type MarketClock,
 } from '../../shared/founding.js';
+import { localDay } from '../../shared/day.js';
 import { smoothedPassRate } from '../../shared/market-rules.js';
-import type { Agent, Firm, GenomeV2, Graduate, Tier } from '../../shared/types.js';
+import type { Agent, Firm, GenomeV2, Graduate, JobStatus, Tier } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { query, record } from '../ledger.js';
 import { schoolSeeds } from '../school/hooks.js';
 import { bidById, tierRecord } from './bids.js';
-import { agent as storedAgent, dissolveFirm, firm, hireable, hireSeed, idleAgents, listAgents, listFirms, moveAgentTo, saveFoundedFirm, type RosterSeed } from './firms.js';
+import { agent as storedAgent, DISSOLVED_REASON, dissolveFirm, firm, hireable, hireSeed, idleAgents, listAgents, listFirms, moveAgentTo, saveFoundedFirm, type RosterSeed } from './firms.js';
 import { listJobs } from './jobs.js';
-import { balances, bookCapital, bookDissolution, fundBalance, liveFirmIds, stakesOf, treasuryAnnounce, treasuryWrite } from './treasury.js';
+import { balances, bookCapital, bookDissolution, fundBalance, liveFirmIds, stakesOf, treasuryAnnounce, treasuryWrite, winningBid } from './treasury.js';
+import { endTripsOf } from './trips.js';
+import { subscribe } from '../events.js';
 
 const DAY_MS = 24 * 3600_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -484,13 +487,18 @@ function bidTimes(): Array<{ firm: string; at: string }> {
   return openDb().prepare("SELECT json_extract(json, '$.bid.firmId') AS firm, json_extract(json, '$.bid.at') AS at FROM bids").all() as Array<{ firm: string; at: string }>;
 }
 
-/** Whether a firm holds an awarded job not yet finished, or has a run live: it is never dissolved mid-work. */
+/** A job's statuses while the firm that won it still has work on it: awarded, running, inspected, shipping, or its PR waiting. */
+const AT_WORK: JobStatus[] = ['awarded', 'running', 'inspecting', 'shipping', 'waiting'];
+
+/** Whether a firm has a run live or holds a job it won that is not finished (its PR still open, say): it is never dissolved mid-work. */
 function atWork(firmId: string, live: ReadonlySet<string>): boolean {
   if (live.has(firmId)) return true;
-  return listJobs({ status: 'awarded' }).some((j) => (j.awardedBid ? bidById(j.awardedBid)?.firmId === firmId : false));
+  return AT_WORK.some((status) => listJobs({ status }).some((j) => winningBid(j)?.firmId === firmId));
 }
 
 const live = (id: string) => firm(id)?.status === 'active';
+/** The local day of a moment, as the screens and the report reckon days. */
+const day = (at: string) => localDay(Date.parse(at));
 
 /** Every firm's dormancy now (2.4): derived from its awards and bids, no switch. */
 export function dormancy(now: number = Date.now()): { market: MarketClock; firms: Dormancy[] } {
@@ -514,14 +522,14 @@ export function dormancy(now: number = Date.now()): { market: MarketClock; firms
     const due = ripe && balance > 0 && !busy;
     let line: string;
     if (f.status === 'bankrupt') line = `${f.name}: bankrupt, so never dormant.`;
-    else if (f.status === 'dissolved') line = `${f.name}: dissolved${f.dissolvedAt ? ` on ${f.dissolvedAt.slice(0, 10)}` : ''}.`;
+    else if (f.status === 'dissolved') line = `${f.name}: dissolved${f.dissolvedAt ? ` on ${day(f.dissolvedAt)}` : ''}.`;
     else if (!since) {
-      const seen = [lastAward ? `last award ${lastAward.slice(0, 10)}` : 'no award yet', lastBidAt ? `last bid ${lastBidAt.slice(0, 10)}` : 'no bid yet'].join(', ');
+      const seen = [lastAward ? `last award ${day(lastAward)}` : 'no award yet', lastBidAt ? `last bid ${day(lastBidAt)}` : 'no bid yet'].join(', ');
       line = market.quiet ? `${f.name}: active (${seen}); the market is quiet, so no firm is judged.` : `${f.name}: active (${seen}).`;
     } else {
       const where = split.length ? ` Its ${balance} credits would go ${split.map((p) => `${p.amount} to ${p.to === 'fund' ? 'the city venture fund' : (firm(p.to)?.name ?? p.to)}${p.part === 'stake' ? ' for its stake' : ''}`).join(', ')}.` : ` Its balance is ${balance}, so it would stay dormant and not dissolve.`;
       const wait = busy ? ' It holds work, so it waits for that to end.' : '';
-      line = `${f.name}: ${dormantWords(since, now)}${due ? ' It would dissolve now.' : ` It would dissolve on ${on!.slice(0, 10)}.`}${where}${wait}`;
+      line = `${f.name}: ${dormantWords(since, now)}${due ? ' It would dissolve now.' : ` It would dissolve on ${day(on!)}.`}${where}${wait}`;
     }
     out.push({ firmId: f.id, name: f.name, status: f.status, lastAwardAt: lastAward, lastBidAt, dormantSince: since, dissolvesOn: on, balance, due, split, line });
   }
@@ -548,6 +556,8 @@ export function dissolveDue(now: number = Date.now()): Firm[] {
       const split = dissolutionSplit(balance, stakesOf(d.firmId), live);
       const gone = dissolveFirm(d.firmId, new Date(now));
       if (!gone) return null;
+      // Its people's trips end, as a bankruptcy's do: no agent back on the roster is still on its way somewhere.
+      endTripsOf({ firmId: gone.id }, DISSOLVED_REASON, now, treasuryAnnounce);
       const returned = agents.filter((a) => a.lineage.origin === 'school');
       const left = agents.filter((a) => a.lineage.origin !== 'school');
       const sentence = dissolvedSentence({ name: gone.name, dormantSince: d.dormantSince!, balance, split, returned: returned.map((a) => a.name), left: left.map((a) => a.name) }, (x) => firm(x)?.name ?? x);
@@ -560,4 +570,29 @@ export function dissolveDue(now: number = Date.now()): Firm[] {
     if (f) done.push(f);
   }
   return done;
+}
+
+const DORMANCY_TTL_MS = 60_000;
+let cached: { db: object; at: number; view: ReturnType<typeof dormancy> } | null = null;
+let watching = false;
+
+/**
+ * `dormancy(Date.now())` for the screens' routes, kept for up to a minute
+ * (it reads every award and every bid). A bid, an award, a founding or a
+ * dissolution reads it afresh; so does another database (a test's home).
+ */
+export function dormancyNow(): ReturnType<typeof dormancy> {
+  if (!watching) {
+    watching = true;
+    const fresh = new Set(['bid.placed', 'job.awarded', 'firm.founded', 'firm.dissolved']);
+    subscribe((e) => {
+      if (fresh.has(e.type)) cached = null;
+    });
+  }
+  const db = openDb();
+  const now = Date.now();
+  if (cached && cached.db === db && now - cached.at < DORMANCY_TTL_MS) return cached.view;
+  const view = dormancy(now);
+  cached = { db, at: now, view };
+  return view;
 }
