@@ -178,3 +178,11 @@ export function inWindow(window: { from: string; to: string }, now: number): boo
   const t = d.getHours() * 60 + d.getMinutes();
   return from < to ? t >= from && t < to : t >= from || t < to;
 }
+
+/**
+ * What a sealed race was run against (Stage 5): the base for generation 0 and the first line, or a
+ * bred child's parent adapter. Every screen that says "beat its base" says this word instead.
+ */
+export function rivalWord(x: { against?: string | null } | null | undefined): 'base' | 'parent' {
+  return x?.against && x.against !== 'base' ? 'parent' : 'base';
+}

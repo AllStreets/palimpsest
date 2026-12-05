@@ -5,7 +5,7 @@
  * them (a thin net's cause, a gate's reason, a grant's sentence).
  */
 import { pctFor } from '../../../shared/credits.js';
-import { AGREE, LORA, NET_MIN, SEALED_USES, SURVIVE_DAYS } from '../../../shared/school-rules.js';
+import { AGREE, LORA, NET_MIN, rivalWord, SEALED_USES, SURVIVE_DAYS } from '../../../shared/school-rules.js';
 import type { Agreement, ArenaInfo, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, NetVersion, Prediction, SchoolSettings, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
 import type { SchoolView } from '../api.js';
 import type { SCHOOL_SECTIONS } from '../router.js';
@@ -582,7 +582,7 @@ export function voyageReadouts(v: VoyageView, now: number, gateOpen: boolean): R
 export function graduateReadouts(g: Graduate): Readout[] {
   return [
     { v: fixed(g.sealed.value), k: 'sealed' },
-    { v: diffText(g.vsBase), k: 'against its base', ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) },
+    { v: diffText(g.vsBase), k: `against its ${rivalWord(g)}`, ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) },
   ];
 }
 
@@ -807,7 +807,7 @@ export function graduatePageFigures(g: Graduate): HeadFigure[] {
   return [
     { value: fixed(g.sealed.value), label: 'sealed' },
     { value: fixed(g.baseSealed.value), label: 'its base' },
-    { value: signed(g.vsBase.diff), label: 'against its base', ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) },
+    { value: signed(g.vsBase.diff), label: `against its ${rivalWord(g)}`, ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) },
     { value: String(finiteOr0(g.examples)), label: 'verified changes' },
   ];
 }

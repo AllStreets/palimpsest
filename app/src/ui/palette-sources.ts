@@ -5,6 +5,7 @@
  * stale. A repo connected, a firm founded, a job posted or a graduate made
  * appears with no change here; a new kind is one more adapter in SOURCES.
  */
+import { rivalWord } from '../../../shared/school-rules.js';
 import type { District, FirmView, Grant, Job, JobStatus, NetCard, Repo, VoyageView, Graduate, Brief } from '../../../shared/types.js';
 import type { api as client, SchoolView } from '../api.js';
 import type { Route } from '../router.js';
@@ -286,7 +287,7 @@ export function paletteSources(api: PaletteApi, ways: PaletteWays): PaletteSourc
         key: `graduate:${g.id}`,
         kind: 'graduate',
         name: `Graduate ${shortModel(g.model)}`,
-        state: `Beat its base by ${signed(g.vsBase.diff)}, ${plural(g.examples, 'verified change')}`,
+        state: `Beat its ${rivalWord(g)} by ${signed(g.vsBase.diff)}, ${plural(g.examples, 'verified change')}`,
         keys: ['school', g.base],
         go: () => ways.navigate('graduate', g.id),
       }));

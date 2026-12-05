@@ -323,7 +323,7 @@ export interface LatestLora {
   best: { step: number; valLoss: number } | null;
   lastLoss: { step: number; loss: number } | null;
   /** Its last sealed race against its base, or null before any. */
-  evaluation: { loraId: string; at: string; status: 'passed' | 'failed' | 'stopped'; reason: string | null; vsBase: { diff: number; lo: number; hi: number } | null; tasks: number; graduate: string | null } | null;
+  evaluation: { loraId: string; at: string; status: 'passed' | 'failed' | 'stopped'; reason: string | null; vsBase: { diff: number; lo: number; hi: number } | null; tasks: number; graduate: string | null; against?: string } | null;
 }
 
 /** The newest LoRA on base A, its progress and its last race; null before any. */
@@ -346,7 +346,7 @@ export function latestLora(): LatestLora | null {
     best: run.best ? { ...run.best } : null,
     lastLoss: run.lastLoss ? { ...run.lastLoss } : null,
     evaluation: ev
-      ? { loraId: ev.loraId, at: ev.at, status: ev.status, reason: ev.reason, vsBase: ev.vsBase ? { ...ev.vsBase } : null, tasks: ev.arenas.reduce((n, a) => n + a.tasks, 0), graduate: ev.graduate }
+      ? { loraId: ev.loraId, at: ev.at, status: ev.status, reason: ev.reason, vsBase: ev.vsBase ? { ...ev.vsBase } : null, tasks: ev.arenas.reduce((n, a) => n + a.tasks, 0), graduate: ev.graduate, ...(ev.against ? { against: ev.against } : {}) }
       : null,
   };
 }

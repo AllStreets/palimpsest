@@ -326,7 +326,7 @@ export function planNight(i: PlanInput): NightPlan {
   };
   const base = BREEDABLE.find((b) => alive.some((g) => g.base.id === b && !lineFrozen(rootOf(g, all), i.genomes)));
   if (!base) {
-    plan.why = alive.length ? 'Every breedable line is frozen' : 'No trained adapter on a base the graduates\' server can serve';
+    plan.why = alive.some((g) => BREEDABLE.includes(g.base.id)) ? 'Every breedable line is frozen' : "No trained adapter on a base the graduates' server can serve";
     return plan;
   }
   plan.base = base;

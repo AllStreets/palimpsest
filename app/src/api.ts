@@ -111,7 +111,7 @@ export interface SchoolView {
       saved: number;
       best: { step: number; valLoss: number } | null;
       lastLoss: { step: number; loss: number } | null;
-      evaluation: { loraId: string; at: string; status: 'passed' | 'failed' | 'stopped'; reason: string | null; vsBase: { diff: number; lo: number; hi: number } | null; tasks: number; graduate: string | null } | null;
+      evaluation: { loraId: string; at: string; status: 'passed' | 'failed' | 'stopped'; reason: string | null; vsBase: { diff: number; lo: number; hi: number } | null; tasks: number; graduate: string | null; against?: string } | null;
     } | null;
   };
   /** The local model server: up (and the adapter it serves) or down. */

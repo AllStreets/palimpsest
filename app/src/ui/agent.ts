@@ -1,4 +1,5 @@
 import type { Agent, AgentDetail, FirmView, Job, RunView } from '../../../shared/types';
+import { rivalWord } from '../../../shared/school-rules.js';
 import { api, type EngineEvent } from '../api';
 import { placeHref } from '../router';
 import { cleanText } from './board';
@@ -393,11 +394,11 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
         reads: [
           { v: fixed(g.sealed.value), k: 'sealed' },
           { v: fixed(g.baseSealed.value), k: 'its base' },
-          { v: diffText(g.vsBase), k: 'against its base', tone: 'ok' },
+          { v: diffText(g.vsBase), k: `against its ${rivalWord(g)}`, tone: 'ok' },
           { v: String(g.examples), k: g.examples === 1 ? 'example' : 'examples' },
         ],
         why: [
-          para('agent-school-diff', `Beat its base by ${diffText(g.vsBase)} on the sealed race, so it graduated. ${intervalText(g.sealed, 'sealed')}, against its base’s ${intervalText(g.baseSealed, 'sealed')}.`),
+          para('agent-school-diff', `Beat its ${rivalWord(g)} by ${diffText(g.vsBase)} on the sealed race, so it graduated. ${intervalText(g.sealed, 'sealed')}, against its ${rivalWord(g)}’s ${intervalText(g.baseSealed, 'sealed')}.`),
           para('agent-school-adapter', `Its LoRA ${cleanText(g.loraId, 40)}, trained on ${cleanText(g.base, 80)} on this Mac. ${graduatedLine(g, arenas)} Served as ${cleanText(g.model, 60)}, graduated ${longDate(g.at)}.`),
         ],
       };

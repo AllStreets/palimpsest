@@ -2484,7 +2484,7 @@ export async function graduate(loraId: string, now: number = Date.now(), o: { ag
     base: run.base,
     loraId,
     ...(run.bred ? { genomeId: run.bred.genome } : {}),
-    against: o.against ?? 'base',
+    ...(o.against ? { against: o.against } : {}),
     sealed: ev.sealed,
     baseSealed: ev.baseSealed,
     vsBase: ev.vsBase,

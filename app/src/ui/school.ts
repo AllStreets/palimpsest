@@ -26,6 +26,7 @@
  * a graduate its agent's tower, else the library. School only reads: every
  * key on it is a look. Updates from the event stream.
  */
+import { rivalWord } from '../../../shared/school-rules.js';
 import { SEALED_USES } from '../../../shared/school-rules';
 import type { ArenaInfo, FirmView, Graduate, Interval, NetVersion, VoyageView } from '../../../shared/types';
 import { api, type EngineEvent, type NetDetail, type SchoolView } from '../api';
@@ -740,7 +741,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
         title: graduateName(g),
         href: placeHref('graduate', g.id),
         reads: graduateReadouts(g),
-        why: [p('graduate-diff', `Beat its base by ${diffText(g.vsBase)} on the sealed race.`), p('graduate-sealed-line', `${intervalText(g.sealed, 'sealed')}, against the base’s ${fixed(g.baseSealed.value)}; from ${plural(g.examples, 'verified example')}.`)],
+        why: [p('graduate-diff', `Beat its ${rivalWord(g)} by ${diffText(g.vsBase)} on the sealed race.`), p('graduate-sealed-line', `${intervalText(g.sealed, 'sealed')}, against the ${rivalWord(g)}’s ${fixed(g.baseSealed.value)}; from ${plural(g.examples, 'verified example')}.`)],
       });
     }
 
@@ -1367,7 +1368,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     const sailing = v.voyages.some((x) => x.status === 'sailing' && !x.queued);
     // The graduate stands as its agent's tower once it has one, else in the library.
     const subjectPin = g.agentId && st.agent(g.agentId) ? pin(subject, `agent:${g.agentId}`, graduateName(g), `${fixed(g.sealed.value)} sealed`, 'ok') : pin(subject, st.campus ? 'campus:library' : null, CAMPUS_NAME.library, schoolPinFigure('library', v, now), sailing || v.graduates.length ? 'ok' : 'quiet');
-    const sentence = `A graduate of the Institute: a LoRA on ${cleanText(g.base, 60)} that beat its base by ${signed(g.vsBase.diff)} on the sealed race${firm ? `, hired by ${firm}` : ''}.`;
+    const sentence = `A graduate of the Institute: a LoRA on ${cleanText(g.base, 60)} that beat its ${rivalWord(g)} by ${signed(g.vsBase.diff)} on the sealed race${firm ? `, hired by ${firm}` : ''}.`;
     const scale = { min: 0, max: 1 };
     const race: RowSpec[] = [
       {
@@ -1376,9 +1377,9 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
         pin: subjectPin,
         meta: [el('span', 'sch-meta-k', 'the graduate')],
         title: graduateName(g),
-        reads: [...sealedReadouts(g.sealed), { v: signed(g.vsBase.diff), k: 'against its base', ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) }],
+        reads: [...sealedReadouts(g.sealed), { v: signed(g.vsBase.diff), k: `against its ${rivalWord(g)}`, ...(g.vsBase.lo > 0 ? { tone: 'ok' as const } : {}) }],
         inst: ciplate(g.sealed, g.baseSealed, scale, { label: `${intervalText(g.sealed, 'sealed')}; its base ${fixed(g.baseSealed.value)}`, width: 260 }),
-        why: [p('graduate-diff', `Beat its base by ${diffText(g.vsBase)} on the sealed race, so it graduated.`)],
+        why: [p('graduate-diff', `Beat its ${rivalWord(g)} by ${diffText(g.vsBase)} on the sealed race, so it graduated.`)],
       },
       {
         kind: 'sealed',

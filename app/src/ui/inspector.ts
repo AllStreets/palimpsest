@@ -1,4 +1,5 @@
 import type { LifeGraduate, LifeNet, LifeVoyage } from '../city/campus/life.js';
+import { rivalWord } from '../../../shared/school-rules.js';
 import type { District, Era, Floor, FloorSize, Milestone, RootStyle, TowerSpec } from '../../../shared/types.js';
 import { milestoneNote } from '../city/milestones.js';
 import type { Sheet } from './controls.js';
@@ -231,7 +232,7 @@ export function campusSections(v: CampusInspectorView, names: MarketNames): Camp
   const graduates: CampusRow[] = v.graduates.map((g) => ({
     title: g.agentId ? (names.agents.get(g.agentId) ?? g.agentId) : g.model,
     meta: `${g.model} on ${g.base}, ${plural(g.examples, 'example')}`,
-    state: `Beat its base by ${signed(g.vsBase.diff)} [${signed(g.vsBase.lo)}, ${signed(g.vsBase.hi)}] on the sealed race.`,
+    state: `Beat its ${rivalWord(g)} by ${signed(g.vsBase.diff)} [${signed(g.vsBase.lo)}, ${signed(g.vsBase.hi)}] on the sealed race.`,
     href: g.agentId ? `#/agents/${encodeURIComponent(g.agentId)}` : null,
   }));
   return [

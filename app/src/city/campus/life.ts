@@ -73,6 +73,8 @@ export interface LifeGraduate {
   agentId: string | null;
   at: string;
   vsBase: { diff: number; lo: number; hi: number };
+  /** What its sealed race was against (Stage 5): the base, or a bred child's parent. */
+  against?: string;
   examples: number;
 }
 
@@ -173,7 +175,7 @@ export function foldLifeEvent(s: LifeState, e: { type: string; data: unknown }):
     case 'graduate.made': {
       const g = d.graduate as Graduate | undefined;
       if (!g || typeof g !== 'object' || typeof g.id !== 'string') return s;
-      const row: LifeGraduate = { id: g.id, model: String(g.model), base: g.base, agentId: g.agentId ?? null, at: g.at, vsBase: g.vsBase, examples: g.examples };
+      const row: LifeGraduate = { id: g.id, model: String(g.model), base: g.base, agentId: g.agentId ?? null, at: g.at, vsBase: g.vsBase, examples: g.examples, ...(g.against ? { against: g.against } : {}) };
       const i = s.graduates.findIndex((x) => x.id === g.id);
       return { ...s, graduates: i < 0 ? [...s.graduates, row] : s.graduates.map((x, j) => (j === i ? row : x)) };
     }
@@ -201,7 +203,7 @@ export function lifeFromSchool(s: LifeState, view: LifeSeed): LifeState {
     const v = n.history.at(-1);
     if (v) nets.push({ net: n.net, version: v.version, trusted: v.trusted === true, at: typeof v.at === 'string' ? v.at : null });
   }
-  const graduates: LifeGraduate[] = view.graduates.map((g) => ({ id: g.id, model: String(g.model), base: g.base, agentId: g.agentId ?? null, at: g.at, vsBase: g.vsBase, examples: g.examples }));
+  const graduates: LifeGraduate[] = view.graduates.map((g) => ({ id: g.id, model: String(g.model), base: g.base, agentId: g.agentId ?? null, at: g.at, vsBase: g.vsBase, examples: g.examples, ...(g.against ? { against: g.against } : {}) }));
   return { ...s, nets, graduates };
 }
 

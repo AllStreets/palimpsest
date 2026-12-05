@@ -10,6 +10,7 @@
  * train.ended, train.paused, race.call, lora.checkpoint). Each event gives at most one pulse: a step, a save, a
  * model call answered. Nothing here invents motion: with no train running the state is empty and the map still.
  */
+import { rivalWord } from '../../../shared/school-rules.js';
 import type { TrainKind, TrainState } from '../../../shared/types.js';
 import type { SchoolView } from '../api.js';
 import { SCHOOL_SECTIONS } from '../router.js';
@@ -155,9 +156,9 @@ export function latestRows(v: SchoolView): ResultRow[] {
   if (ev) {
     const tone: Tone = ev.status === 'passed' ? 'ok' : ev.status === 'failed' ? 'fail' : 'warn';
     const reads: Readout[] = [];
-    if (ev.vsBase) reads.push({ v: two(ev.vsBase.diff), k: `against its base, ${two(ev.vsBase.lo)} to ${two(ev.vsBase.hi)}`, tone: ev.status === 'passed' ? 'ok' : 'fail' });
+    if (ev.vsBase) reads.push({ v: two(ev.vsBase.diff), k: `against its ${rivalWord(ev)}, ${two(ev.vsBase.lo)} to ${two(ev.vsBase.hi)}`, tone: ev.status === 'passed' ? 'ok' : 'fail' });
     if (ev.tasks > 0) reads.push({ v: String(ev.tasks), k: 'sealed tasks scored' });
-    const line = ev.reason ? sentence(ev.reason) : `${ev.loraId} beat its base on the sealed race${ev.graduate ? ' and graduated' : ''}.`;
+    const line = ev.reason ? sentence(ev.reason) : `${ev.loraId} beat its ${rivalWord(ev)} on the sealed race${ev.graduate ? ' and graduated' : ''}.`;
     return [{ title: RACE_TITLE[ev.status], tone, at: ev.at, lora: ev.loraId, reads, line }];
   }
   if (l.status === 'failed') return [{ title: 'LoRA train failed', tone: 'fail', at: null, lora: l.id, reads: [{ v: `${l.saved}/${l.iters}`, k: 'steps saved' }], line: sentence(l.reason ?? 'The train failed') }];
