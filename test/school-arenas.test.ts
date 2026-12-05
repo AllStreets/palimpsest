@@ -24,7 +24,7 @@ import { paths } from '../engine/home.js';
 import { query, record } from '../engine/ledger.js';
 import { unattended } from '../engine/market/budget.js';
 import { getRepo } from '../engine/repos.js';
-import { arenaInfo as arenaInfoOf, arenaTasks, buildPast, buildPlanted, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
+import { arenaInfo as arenaInfoOf, arenaTasks, buildPast, buildPlanted, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, racedRefs, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
 import { ARENA } from '../shared/school-rules.js';
 import { verifyReplay } from '../engine/market/replay.js';
 import { sailVoyage } from '../engine/school/voyages.js';
@@ -713,6 +713,16 @@ test('sealedRefs names the sealed tasks', async () => {
   }
   for (const t of open) assert.ok(!refs.has((t.truth as PastTruth).sha), `${t.ref} is not sealed`);
   assert.deepEqual([...refs].sort(), [...want].sort(), 'nothing else is named');
+});
+
+test('racedRefs names the race and sealed tasks, sealedRefs only the sealed ones, neither a breeding task (Dec 5)', async () => {
+  pastSetUp();
+  const put = openDb().prepare('INSERT INTO arena_tasks (id, arena, split, ref, json) VALUES (?, ?, ?, ?, ?)');
+  for (const [split, ref, sha] of [['sealed', '21', 'a'.repeat(40)], ['race', '22', 'b'.repeat(40)], ['breeding', '23', 'c'.repeat(40)]] as const) {
+    put.run(`other:pr${ref}`, 'other', split, ref, JSON.stringify({ id: `other:pr${ref}`, arena: 'other', split, ref, input: {}, truth: { kind: 'past', ref: `pr:${ref}`, sha, commits: [sha] } }));
+  }
+  assert.deepEqual([...sealedRefs()].sort(), ['21', 'a'.repeat(40), 'pr:21'].sort());
+  assert.deepEqual([...racedRefs()].sort(), ['21', '22', 'a'.repeat(40), 'b'.repeat(40), 'pr:21', 'pr:22'].sort());
 });
 
 test("a sealed merge-commit PR seals its inner commits and history's ref", async () => {

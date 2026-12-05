@@ -125,11 +125,11 @@ function backends(o: { claudeUsage?: Usage; hold?: (i: CompleteInput) => Promise
 const show = (input: unknown) => `Task ${(input as { q: string }).q}`;
 
 /** A ready arena of ten tasks written into the school's tables and Beagle's store, raced through a fake BeagleArena. */
-async function fakeArena(o: { sealedUses?: number; status?: ArenaInfo['status']; breedingRef?: string | null; sealedRef?: string | null } = {}): Promise<ArenaInfo> {
+async function fakeArena(o: { sealedUses?: number; status?: ArenaInfo['status']; breedingRef?: string | null; sealedRef?: string | null; raceRef?: string | null } = {}): Promise<ArenaInfo> {
   const b = await loadBeagle();
-  const rows = (Object.entries(TASKS) as Array<[keyof typeof TASKS, readonly string[]]>).flatMap(([split, ids]) =>
-    ids.map((q) => ({ id: `${ARENA}:${q}`, split, q, ref: split === 'breeding' && q === 'b1' ? (o.breedingRef ?? null) : split === 'sealed' && q === 's1' ? (o.sealedRef ?? null) : null })),
-  );
+  const refOf = (split: string, q: string): string | null =>
+    split === 'breeding' && q === 'b1' ? (o.breedingRef ?? null) : split === 'sealed' && q === 's1' ? (o.sealedRef ?? null) : split === 'race' && q === TASKS.race[0] ? (o.raceRef ?? null) : null;
+  const rows = (Object.entries(TASKS) as Array<[keyof typeof TASKS, readonly string[]]>).flatMap(([split, ids]) => ids.map((q) => ({ id: `${ARENA}:${q}`, split, q, ref: refOf(split, q) })));
   const put = openDb().prepare('INSERT OR REPLACE INTO arena_tasks (id, arena, split, ref, json) VALUES (?, ?, ?, ?, ?)');
   for (const r of rows) {
     const truth = r.ref ? { kind: 'past', ref: r.ref, sha: r.ref, commits: [r.ref] } : { kind: 'planted', fix: 'right' };
@@ -367,6 +367,14 @@ test('a breeding task that shares a change with the sealed split stops the voyag
   assert.equal(calls.length, 0, 'nothing raced and nothing was bred');
   assert.deepEqual(voyages(), []);
   assert.equal(liveTrains().length, 0);
+});
+
+test("a breeding task that shares a change with a race task still sails: only the sealed split is a voyage's overlap (Dec 5)", async () => {
+  seedLocals();
+  backends();
+  await fakeArena({ breedingRef: 'd'.repeat(40), raceRef: 'd'.repeat(40) });
+  const view = await sailVoyage(ARENA, NOW);
+  assert.equal(view.status, 'done', view.reason ?? '');
 });
 
 // ---------------------------------------------------------------- nights

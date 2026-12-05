@@ -16,9 +16,10 @@ import { realRunner, setRunner, type Runner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { getRepo } from '../engine/repos.js';
+import { verifiedChanges } from '../engine/school/history.js';
 import { applyEdits, applyScopedEdits, newJournal } from '../engine/school/arenas.js';
 import { marketPrompt } from '../engine/market/grad-work.js';
-import { buildLoraData, editPrompt, editSystem, estimateTokens, hunksToEdits, partRequest, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
+import { buildLoraData, editPrompt, loraExamplesOf, editSystem, estimateTokens, hunksToEdits, partRequest, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { LORA } from '../shared/school-rules.js';
@@ -134,11 +135,11 @@ function world(extra?: (work: string) => void): World {
   return { repo: getRepo(FULL)!, util, big, long, prMerge, prSide, sealedCommit, link, small };
 }
 
-/** A sealed past task, as Task 20 writes it. */
-function sealTask(id: string, ref: string, truth: { ref: string; sha: string; commits: string[] }): void {
+/** A sealed past task, as Task 20 writes it (or a task of another split, the same way). */
+function sealTask(id: string, ref: string, truth: { ref: string; sha: string; commits: string[] }, split: 'sealed' | 'race' | 'breeding' = 'sealed'): void {
   openDb()
     .prepare('INSERT INTO arena_tasks (id, arena, split, ref, json) VALUES (?, ?, ?, ?, ?)')
-    .run(id, 'arena-x', 'sealed', ref, JSON.stringify({ id, arena: 'arena-x', split: 'sealed', ref, input: {}, truth: { kind: 'past', parent: '', testFiles: [], sourceFiles: [], failing: [], fix: '', ...truth } }));
+    .run(id, 'arena-x', split, ref, JSON.stringify({ id, arena: 'arena-x', split, ref, input: {}, truth: { kind: 'past', parent: '', testFiles: [], sourceFiles: [], failing: [], fix: '', ...truth } }));
 }
 
 /** Applies edits the way the arena does: each find exactly once, replaced whole. */
@@ -194,6 +195,23 @@ test('hunksToEdits widens a repeated line until unique and reproduces the after 
   // Nothing to anchor on: a file created from nothing, or a patch that does not fit the before text.
   assert.equal(hunksToEdits('', '@@ -0,0 +1 @@\n+x\n'), null);
   assert.equal(hunksToEdits(UTIL, '@@ -5 +5 @@\n-  return 9;\n+  return 2;\n'), null);
+});
+
+test("a race task's change is never in the data either (Dec 5), and a breeding task's still is", async () => {
+  const w = world();
+  // the sealed commit stands here as a race task, and util as a breeding one
+  sealTask('arena-x:3', w.sealedCommit, { ref: `commit:${w.sealedCommit}`, sha: w.sealedCommit, commits: [w.sealedCommit] }, 'race');
+  sealTask('arena-x:4', w.util, { ref: `commit:${w.util}`, sha: w.util, commits: [w.util] }, 'breeding');
+  const got = await buildLoraData(NOW);
+  const shas = got.examples.map(shaOf);
+  assert.ok(!shas.includes(w.sealedCommit), 'the race task is not an example');
+  assert.ok(shas.includes(w.util), 'a breeding task may be trained on');
+  assert.equal(got.skipped.sealed, 1);
+  // the dry count reads the same refs as the build
+  const change = (await verifiedChanges(w.repo, NOW)).find((c) => c.sha === w.sealedCommit);
+  assert.ok(change, 'the race task is a verified change');
+  const dry = await loraExamplesOf(w.repo, change);
+  assert.ok(!('error' in dry) && dry.skip === 'sealed', JSON.stringify(dry));
 });
 
 test('each verified change is an example and a sealed one is skipped as sealed', async () => {

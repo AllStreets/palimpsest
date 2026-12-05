@@ -331,8 +331,25 @@ export function pastCandidatesOf(id: string): PastCandidate[] {
  * commit it brought in (a merge's inner commits too).
  */
 export function sealedRefs(): Set<string> {
+  return refsOfSplits(['sealed']);
+}
+
+/**
+ * Every ref and sha in any race or sealed split (Dec 5): what no adapter's
+ * data may hold, since a LoRA trained on a race task's change would be
+ * screened and raced on an answer it saw. Used only by the LoRA's data
+ * (`buildLoraData`); a voyage's overlap check stays on `sealedRefs`, since
+ * its own races are the race split.
+ */
+export function racedRefs(): Set<string> {
+  return refsOfSplits(['race', 'sealed']);
+}
+
+function refsOfSplits(splits: string[]): Set<string> {
   const out = new Set<string>();
-  const rows = openDb().prepare("SELECT ref, json FROM arena_tasks WHERE split = 'sealed'").all() as Array<{ ref: string | null; json: string }>;
+  const rows = openDb()
+    .prepare(`SELECT ref, json FROM arena_tasks WHERE split IN (${splits.map(() => '?').join(', ')})`)
+    .all(...splits) as Array<{ ref: string | null; json: string }>;
   const add = (v: unknown) => {
     if (typeof v === 'string' && v) out.add(v);
   };

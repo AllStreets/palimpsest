@@ -44,7 +44,8 @@
  *
  * A change set aside (no example of either kind), by reason:
  * - `sealed`: its ref, its sha or any commit it brought in
- *   (`git rev-list parent..sha`) is in `sealedRefs()` (Task 20, ruling 25);
+ *   (`git rev-list parent..sha`) is in `racedRefs()`: a task of any race or
+ *   sealed split (Task 20, ruling 25; the race split since Dec 5);
  * - `too-large`: every file it would answer for is over LORA.maxFileBytes;
  * - `too-long`: each file is over LORA.maxSeq tokens even alone, or it
  *   would take more than SPLIT_MAX_PARTS parts or SPLIT_MAX_FILES files;
@@ -92,7 +93,7 @@ import { SECRET_PATHS, wrap } from '../market/sandbox.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { ENGINE_GIT_FLAGS } from '../market/worktree.js';
 import { listRepos } from '../repos.js';
-import { arenaInfo, creationRefused, listArenas, protectedReason, registerArenas, scopeRefusal, sealedRefs, toBeagleArena, type ArenaEdit } from './arenas.js';
+import { arenaInfo, creationRefused, listArenas, protectedReason, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { checksNeverFinish, isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
@@ -785,7 +786,7 @@ async function examplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sy
 }
 
 /** One verified change's examples, or why it gives none (a dry count of what a build would find, read only). */
-export function loraExamplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string> = sealedRefs()): Promise<Built> {
+export function loraExamplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string> = racedRefs()): Promise<Built> {
   return examplesOf(repo, c, sealed, editSystem(repo.fullName));
 }
 
@@ -880,7 +881,8 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   let verified = 0;
   const failed: Record<string, string> = {};
   let examples: LoraExample[] = [];
-  const sealed = sealedRefs();
+  // no race or sealed task's change is in any adapter's data (Dec 5): a voyage's overlap check keeps to the sealed split
+  const sealed = racedRefs();
   // One clock for the whole build (Dec 3): every repo's checks read the gate at the time it is, and share one
   // CHECK_BUDGET_MS. A clock begun again per repo let a hung suite's checks hold the LoRA behind them all night.
   const began = Date.now();
