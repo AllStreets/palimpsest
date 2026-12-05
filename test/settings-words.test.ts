@@ -289,11 +289,12 @@ const TABLE: Record<SettingsControl, Weight> = {
   revoke: 'decide',
   quality: 'decide',
   kill: 'decide',
+  pricingHints: 'decide',
 };
 
 test("Settings' weights are the table's, row by row, and every control has one", () => {
   assert.deepEqual(Object.keys(SETTINGS_WEIGHT).sort(), Object.keys(TABLE).sort());
-  assert.equal(Object.keys(SETTINGS_WEIGHT).length, 27);
+  assert.equal(Object.keys(SETTINGS_WEIGHT).length, 28);
   for (const [control, weight] of Object.entries(TABLE)) assert.equal(SETTINGS_WEIGHT[control as SettingsControl], weight, control);
   for (const weight of Object.values(SETTINGS_WEIGHT)) assert.ok((WEIGHTS as readonly string[]).includes(weight), weight);
   assert.ok(Object.isFrozen(SETTINGS_WEIGHT), 'the table is not changed at run time');

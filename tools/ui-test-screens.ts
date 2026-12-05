@@ -298,7 +298,7 @@ export function holdSettingsContract(key: SettingsContractKey, made: SettingsCal
 }
 
 /** The controls Settings always draws, shown or held; the four moves on a pair stand only while a pair offers them. */
-const SETTINGS_ALWAYS = ['apiEnabled', 'apiDaily', 'keyStore', 'keyRemove', 'hook', 'keepAwake', 'dayCapPct', 'nightCapPct', 'hardStopPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'auditOnConnect', 'auditModel', 'auditMaxCredits', 'schoolEnabled', 'schoolOther', 'schoolCredits', 'trainNow', 'stopTraining', 'downloadBase', 'quality', 'kill'];
+const SETTINGS_ALWAYS = ['apiEnabled', 'apiDaily', 'keyStore', 'keyRemove', 'hook', 'keepAwake', 'dayCapPct', 'nightCapPct', 'hardStopPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'auditOnConnect', 'pricingHints', 'auditModel', 'auditMaxCredits', 'schoolEnabled', 'schoolOther', 'schoolCredits', 'trainNow', 'stopTraining', 'downloadBase', 'quality', 'kill'];
 
 /**
  * Each Settings control's data-weight against Task 10's table (settings-words SETTINGS_WEIGHT): every element marked

@@ -162,6 +162,25 @@ export interface Settings {
   todayCapPct: { day: string; pct: number } | null;
   /** The school (Phase 4): off until he turns it on. */
   school: SchoolSettings;
+  /**
+   * Stage 8 (spec 2026-12-03, 3.4): show the tier-value proposals in the
+   * Treasury and each job's size within its tier and underpriced flag. Off
+   * until he turns it on; it changes no value, price or award.
+   */
+  pricingHints: boolean;
+}
+
+/** A job's size within its tier and whether it is likely to clear (Stage 8, spec 3.4), with `pricingHints` on. */
+export interface PricingHint {
+  size: 'small' | 'medium' | 'large';
+  /** The likeliest winner's cost estimate, median and 80th percentile. */
+  p50: number;
+  p80: number;
+  /** The likeliest winner: the eligible agent with the best record on the tier, and its pass rate there. */
+  agentId: string;
+  p: number;
+  underpriced: boolean;
+  why: string;
 }
 
 /**
@@ -988,6 +1007,8 @@ export interface JobDetail {
    * down before he decided.
    */
   school: JobSchool;
+  /** The job's size within its tier and the underpriced flag (Stage 8), present only with `pricingHints` on and an open job. */
+  pricing?: PricingHint | null;
 }
 
 /** The nets on one job (Phase 4 Task 14). */

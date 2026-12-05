@@ -788,6 +788,19 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
   auditRow.side.append(auditOn.el);
   auditOn.el.hidden = true;
 
+  // Stage 8: the pricing hints, off until he turns them on; they show, they never change a value or a price.
+  const pricingRow = row(analysis.sec, 'Pricing hints', 'pricing-hints-row');
+  const pricingOn = toggle('pricing-hints', SETTINGS_LINES.pricing, 'pricingHints', (on) => pricingSync.set(on));
+  const pricingSync = latestWins<boolean>(
+    async (on) => {
+      pricingOn.set((await api.patchSettings({ pricingHints: on })).pricingHints);
+    },
+    (busy) => markBusy(pricingOn.el, busy),
+  );
+  pricingRow.main.append(whyText(SETTINGS_LINES.pricing, 'pricing-hints-text'), whyText(SETTINGS_LINES.pricingNote));
+  pricingRow.side.append(pricingOn.el);
+  pricingOn.el.hidden = true;
+
   const modelRow = row(analysis.sec, 'Audit with', 'audit-model-row');
   const modelInput = textInput('audit-model', 'Model for audits: auto, or ollama:name or claude:name', 130, false);
   const modelField = field(modelInput, 'model', 'auditModel');
@@ -1062,6 +1075,8 @@ export function createSettings(parent: HTMLElement, opts: SettingsOptions): Sett
     awake.el.hidden = false;
     auditOn.set(auditSync.want ?? s.auditOnConnect);
     auditOn.el.hidden = false;
+    pricingOn.set(pricingSync.want ?? s.pricingHints === true);
+    pricingOn.el.hidden = false;
     savedModel = s.auditModel;
     if (document.activeElement !== modelInput && !modelSync.busy) modelInput.value = savedModel;
     modelField.hidden = false;

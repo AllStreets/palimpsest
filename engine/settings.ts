@@ -48,6 +48,8 @@ const DEFAULTS: Settings = {
     baseModel: 'mlx-community/Qwen2.5-Coder-7B-Instruct-4bit',
     baseModelReady: false,
   },
+  // Stage 8: the tier proposals, size hints and the underpriced flag are shown only once he turns them on.
+  pricingHints: false,
 };
 
 const isObject = (x: unknown): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x);

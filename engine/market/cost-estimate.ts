@@ -12,9 +12,17 @@
  * percentile (`p80`) adds the 0.8 quantile of the leave-one-out residuals;
  * the mean (`mean`, the cost the market floors prices at) adds the lognormal
  * correction, expm1(mu + sigma^2 / 2), sigma^2 the residuals' variance.
- * `k` is the shrinkage chosen from SHRINK_GRID by leave-one-out error over
- * the same runs, every time the estimator is fitted. A model with no runs
- * at all is estimated from the city's.
+ * Each level has its own shrinkage weight (`ks`), chosen from SHRINK_GRID by
+ * leave-one-out error over the same runs every time the estimator is fitted,
+ * one level at a time, three passes (Dec 5). One weight shared by every level
+ * (`k` before Dec 5) let a single dear run in a deep cell set the price: on
+ * Dec 3 Sabine's one ember low run at 12.36 credits put her next ember low
+ * jobs at 13.3 (mean) with k 0.5, and they cost 4 to 5. Per level, the model
+ * keeps its own figure (weight 0) and the deep cells lean on it (weight 20),
+ * so that cluster is estimated at 7.4. On every run since Dec 1, each
+ * estimated from the runs that ended before it, the error fell from 0.415 to
+ * 0.387 in log1p credits and the mean's bias from +0.22 to 0.00 credits a
+ * run. A model with no runs at all is estimated from the city's.
  *
  * The rows are the firm's finished runs (stage `waiting` or `done`), what
  * their model calls cost the firm (the SPEND_KINDS rows with the run's firm),
@@ -57,7 +65,10 @@ export interface CostQuery {
 }
 
 export interface Estimator {
+  /** The deepest level's shrinkage weight (agent x repo x tier): what one figure of k used to say. */
   k: number;
+  /** Each level's shrinkage weight toward its parent, in runs' worth of the parent cell (the city has none). */
+  ks: Record<Exclude<CostLevel, 'city'>, number>;
   /** Runs it was fitted on. */
   n: number;
   /** The 0.8 quantile of the leave-one-out residuals, in log1p credits. */
@@ -88,8 +99,8 @@ function cents(x: number): number {
   return Math.round(x * 100) / 100;
 }
 
-/** The shrunk mean of log1p credits for a query, and the deepest level with runs; `drop` takes one run's value out of every cell it is in (leave-one-out). */
-function predict(sums: Sums, q: CostQuery, k: number, drop: number | null): { mu: number; level: CostLevel; n: number } | null {
+/** The shrunk mean of log1p credits for a query, and the deepest level with runs; `drop` takes one run's value out of every cell it is in (leave-one-out). `k[i]` is level i's weight toward level i - 1. */
+function predict(sums: Sums, q: CostQuery, k: readonly number[], drop: number | null): { mu: number; level: CostLevel; n: number } | null {
   const ks = keys(q);
   let mu = 0;
   let level: CostLevel = 'city';
@@ -105,7 +116,7 @@ function predict(sums: Sums, q: CostQuery, k: number, drop: number | null): { mu
       continue;
     }
     if (n <= 0) continue;
-    mu = (s + k * mu) / (n + k);
+    mu = (s + k[i] * mu) / (n + k[i]);
     level = LEVELS[i];
     depth = n;
   }
@@ -121,8 +132,13 @@ function quantile(xs: number[], q: number): number {
   return s[lo] + (s[hi] - s[lo]) * (pos - lo);
 }
 
+/** How the weights are chosen: per level (since Dec 5), or `shared`, one weight for every level as before Dec 5 (the replay's comparison). */
+export interface FitOptions {
+  shared?: boolean;
+}
+
 /** Fits the estimator on `runs`; null when there are none. */
-export function fitEstimator(runs: readonly RunCost[]): Estimator | null {
+export function fitEstimator(runs: readonly RunCost[], opts: FitOptions = {}): Estimator | null {
   if (runs.length === 0) return null;
   const sums: Sums = new Map();
   for (const r of runs) {
@@ -133,34 +149,54 @@ export function fitEstimator(runs: readonly RunCost[]): Estimator | null {
       sums.set(key, c);
     }
   }
-  let k: number = DEFAULT_K;
-  let residuals: number[] = [];
-  if (runs.length >= 2) {
+  const loo = (ks: readonly number[]): { mae: number; res: number[] } => {
+    const res: number[] = [];
+    for (const r of runs) {
+      const p = predict(sums, r, ks, y(r));
+      if (p) res.push(y(r) - p.mu);
+    }
+    return { mae: res.reduce((a, b) => a + Math.abs(b), 0) / Math.max(1, res.length), res };
+  };
+  const ks: number[] = LEVELS.map(() => DEFAULT_K);
+  if (runs.length >= 2 && opts.shared) {
     let best = Infinity;
     for (const cand of SHRINK_GRID) {
-      const res: number[] = [];
-      for (const r of runs) {
-        const p = predict(sums, r, cand, y(r));
-        if (p) res.push(y(r) - p.mu);
-      }
-      const mae = res.reduce((a, b) => a + Math.abs(b), 0) / Math.max(1, res.length);
-      // Ties go to the larger weight: the steadier estimate.
+      const mae = loo(LEVELS.map(() => cand)).mae;
       if (mae <= best + 1e-12) {
         best = mae;
-        k = cand;
-        residuals = res;
+        ks.fill(cand);
+      }
+    }
+  } else if (runs.length >= 2) {
+    // Coordinate descent, one level at a time from the shallowest, three passes; ties go to the larger weight, the steadier estimate.
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 1; i < LEVELS.length; i++) {
+        let best = Infinity;
+        let pick = ks[i];
+        for (const cand of SHRINK_GRID) {
+          const trial = [...ks];
+          trial[i] = cand;
+          const mae = loo(trial).mae;
+          if (mae <= best + 1e-12) {
+            best = mae;
+            pick = cand;
+          }
+        }
+        ks[i] = pick;
       }
     }
   }
+  const residuals = runs.length >= 2 ? loo(ks).res : [];
   const q80 = Math.max(0, quantile(residuals, 0.8));
   const sigma2 = residuals.length > 1 ? residuals.reduce((s, r) => s + r * r, 0) / residuals.length - (residuals.reduce((s, r) => s + r, 0) / residuals.length) ** 2 : 0;
   return {
-    k,
+    k: ks[LEVELS.length - 1],
+    ks: { model: ks[1], 'model-tier': ks[2], 'model-repo': ks[3], 'agent-repo': ks[4] },
     n: runs.length,
     q80,
     sigma2,
     estimate(q) {
-      const p = predict(sums, q, k, null);
+      const p = predict(sums, q, ks, null);
       if (!p) return null;
       const p50 = cents(Math.expm1(p.mu));
       return { p50, p80: Math.max(p50, cents(Math.expm1(p.mu + q80))), mean: Math.max(p50, cents(Math.expm1(p.mu + sigma2 / 2))), level: p.level, n: p.n };
@@ -192,6 +228,44 @@ export function backtest(runs: readonly RunCost[], last = 30): { n: number; mae:
     n++;
   }
   return { n, mae: n ? Math.round((err / n) * 1e4) / 1e4 : 0, baselineMae: n ? Math.round((base / n) * 1e4) / 1e4 : 0 };
+}
+
+/** How the estimate did on runs it had not seen: each run from `from` on estimated from the runs that ended before it. */
+export interface HeldOut {
+  n: number;
+  /** Mean absolute error of the median, in log1p credits. */
+  mae: number;
+  /** Mean of (estimated mean - actual), in credits: above zero, the estimate runs dear. */
+  meanBias: number;
+  /** Mean absolute error of the mean, in credits. */
+  meanAbs: number;
+  /** Share of runs at or under the 80th percentile (the target is 0.75 to 0.85). */
+  coverage: number;
+}
+
+/** The estimator held out by time (Stage 8): every run that ended at or after `from`, estimated from the runs that ended before it. */
+export function heldOut(runs: readonly RunCost[], from: string, opts: FitOptions = {}): HeldOut {
+  const sorted = [...runs].sort((a, b) => a.endedAt.localeCompare(b.endedAt));
+  let n = 0;
+  let mae = 0;
+  let bias = 0;
+  let abs = 0;
+  let cover = 0;
+  let memo: { n: number; est: Estimator | null } | null = null;
+  for (const r of sorted) {
+    if (r.endedAt < from) continue;
+    const train = sorted.filter((x) => x.endedAt < r.endedAt);
+    if (!memo || memo.n !== train.length) memo = { n: train.length, est: fitEstimator(train, opts) };
+    const e = memo.est?.estimate(r);
+    if (!e) continue;
+    n++;
+    mae += Math.abs(y(r) - Math.log1p(e.p50));
+    bias += e.mean - r.credits;
+    abs += Math.abs(e.mean - r.credits);
+    cover += r.credits <= e.p80 ? 1 : 0;
+  }
+  const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
+  return n ? { n, mae: r4(mae / n), meanBias: r4(bias / n), meanAbs: r4(abs / n), coverage: r4(cover / n) } : { n: 0, mae: 0, meanBias: 0, meanAbs: 0, coverage: 0 };
 }
 
 /** Where an estimate came from, in plain words: "the city's estimate from 12 low runs on claude:sonnet on a/b". */

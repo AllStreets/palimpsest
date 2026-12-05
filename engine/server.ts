@@ -144,7 +144,7 @@ function validateSettingsPatch(body: unknown, current: Settings): Partial<Settin
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
   const patch: Partial<Settings> = {};
-  const allowed = new Set(['quality', 'dayCapPct', 'nightCapPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'hardStopPct', 'keepAwake', 'ollamaHost', 'anthropicApi', 'auditOnConnect', 'auditModel', 'auditMaxCredits', 'todayCapPct', 'school']);
+  const allowed = new Set(['quality', 'dayCapPct', 'nightCapPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'hardStopPct', 'keepAwake', 'ollamaHost', 'anthropicApi', 'auditOnConnect', 'auditModel', 'auditMaxCredits', 'todayCapPct', 'school', 'pricingHints']);
   if (Object.keys(b).some((k) => !allowed.has(k))) return null;
 
   if ('quality' in b) {
@@ -187,6 +187,10 @@ function validateSettingsPatch(body: unknown, current: Settings): Partial<Settin
   if ('auditOnConnect' in b) {
     if (typeof b.auditOnConnect !== 'boolean') return null;
     patch.auditOnConnect = b.auditOnConnect;
+  }
+  if ('pricingHints' in b) {
+    if (typeof b.pricingHints !== 'boolean') return null;
+    patch.pricingHints = b.pricingHints;
   }
   if ('auditModel' in b) {
     // By shape only: a route never runs `ollama list` (the audit picks and checks the model when it starts).

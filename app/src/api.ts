@@ -43,6 +43,7 @@ import type {
   WorkKind,
 } from '../../shared/types.js';
 import { weekOf } from '../../shared/tour.js';
+import type { EconomyOptionsView } from '../../shared/economy.js';
 
 /** What `GET /api/school/campus` answers (engine/school/campus.ts): where the campus stands, once the engine has taken its plot. */
 export interface CampusView {
@@ -243,7 +244,7 @@ const EVENT_TYPES = [
 
 /** What the settings page may change (the engine checks every value again). */
 export type SettingsPatch = Partial<
-  Pick<Settings, 'quality' | 'dayCapPct' | 'nightCapPct' | 'claudeConcurrency' | 'localConcurrency' | 'bidWindowSec' | 'hardStopPct' | 'keepAwake' | 'ollamaHost' | 'auditOnConnect' | 'auditModel' | 'auditMaxCredits'>
+  Pick<Settings, 'quality' | 'dayCapPct' | 'nightCapPct' | 'claudeConcurrency' | 'localConcurrency' | 'bidWindowSec' | 'hardStopPct' | 'keepAwake' | 'ollamaHost' | 'auditOnConnect' | 'auditModel' | 'auditMaxCredits' | 'pricingHints'>
 > & { todayCapPct?: null } & { anthropicApi?: Partial<Settings['anthropicApi']> } & {
   /** The school's settings he may change (Phase 4); `trainNowUntil` and the base model's are the engine's own. */
   school?: Partial<Pick<SchoolSettings, 'enabled' | 'window' | 'idleMinutes' | 'allowLowPower' | 'claudeCreditsPerDay' | 'designer' | 'understudy' | 'commitsAsWork'>>;
@@ -380,6 +381,8 @@ export const api = {
   resumeStale: () => request<TreasuryView>('POST', '/api/treasury/resume-stale'),
   /** The two-week test's scorecard, a row a week, oldest first (engine/market/scorecard.ts, the same reader as npm run scorecard). */
   scorecard: () => request<ScorecardView>('GET', '/api/scorecard'),
+  /** Stage 8: every award rule against every pay rule replayed since Dec 1, and the tier proposals with pricing hints on (engine/market/economy-options.ts). */
+  economy: () => request<EconomyOptionsView>('GET', '/api/economy'),
   /** The credits entries behind a row of the treasury's spend tables: a firm's (or 'city') or a model's, today or this week. */
   credits: (q: { period: 'today' | 'week'; firm?: string; model?: string; kind?: string }) => request<CreditEntries>('GET', `/api/treasury/credits${queryOf(q)}`),
   /** A day's report, or the newest with `'latest'`. */

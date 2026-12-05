@@ -990,3 +990,142 @@
     transition: none;
   }
 }
+
+/* ---------------------------------------------------------------- pricing and pay (Stage 8): the replay, still */
+
+.treasury-economy .econ-note {
+  margin: 2px 0 10px;
+  font-size: 13px;
+  color: var(--os-ink2);
+}
+.econ-pick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 22px;
+  margin-bottom: 10px;
+}
+.treasury-economy .econ-reads {
+  column-gap: 22px;
+  margin: 6px 0 12px;
+}
+.treasury-economy .econ-reads .os-readout-v {
+  font-size: 20px;
+}
+.econ-firms {
+  list-style: none;
+  margin: 0 0 14px;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.econ-firm {
+  display: grid;
+  grid-template-columns: minmax(7em, 10em) 5em minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  column-gap: 10px;
+  row-gap: 2px;
+  align-items: center;
+}
+.econ-firm-name {
+  font-family: var(--os-display);
+  font-size: 14px;
+  color: var(--os-ink);
+}
+.econ-firm-n {
+  text-align: right;
+  font-size: 15px;
+  color: var(--os-amber-hi);
+}
+.econ-firm[data-tone='warn'] .econ-firm-n {
+  color: var(--os-warn, var(--os-amber));
+}
+.econ-firm[data-tone='fail'] .econ-firm-n {
+  color: var(--os-fail);
+}
+.econ-gauge {
+  position: relative;
+  display: block;
+  height: 6px;
+  background: rgba(var(--os-amber-rgb), 0.08);
+}
+.econ-fill {
+  display: block;
+  height: 100%;
+  background: rgba(var(--os-amber-rgb), 0.55);
+}
+.econ-mark {
+  position: absolute;
+  top: -3px;
+  width: 0;
+  height: 12px;
+  border-left: 1.5px solid var(--os-ice);
+}
+.econ-firm-words {
+  grid-column: 2 / span 2;
+  font-size: 12px;
+  color: var(--os-dim);
+  overflow-wrap: anywhere;
+}
+.econ-grid-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+  margin-bottom: 10px;
+}
+.econ-grid {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.econ-grid th {
+  padding: 3px 8px;
+  font-family: var(--os-display);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--os-ink2);
+  text-align: left;
+  white-space: nowrap;
+}
+.econ-grid td {
+  padding: 2px;
+}
+.econ-cell {
+  display: grid;
+  gap: 1px;
+  min-width: 5.5em;
+  padding: 4px 8px;
+  border: 1px solid rgba(var(--os-amber-rgb), 0.18);
+  background: transparent;
+  color: var(--os-ink);
+  font: inherit;
+  text-align: right;
+  cursor: pointer;
+}
+.econ-cell.is-on {
+  border-color: var(--os-amber);
+  background: rgba(var(--os-amber-rgb), 0.12);
+}
+.econ-spend {
+  color: var(--os-amber-hi);
+}
+.econ-kept {
+  color: var(--os-ice);
+  font-size: 11px;
+}
+.econ-est {
+  margin: 4px 0 12px;
+  font-size: 12px;
+  color: var(--os-dim);
+}
+.econ-tier {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  margin-bottom: 6px;
+}
+.econ-tier-name {
+  min-width: 4.5em;
+  font-family: var(--os-display);
+  font-size: 14px;
+  text-transform: capitalize;
+  color: var(--os-ink);
+}

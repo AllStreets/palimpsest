@@ -74,6 +74,9 @@ import { isStale, latestReading, storedCalibration } from '../usage.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { CITY_KEY, creditEntries, periodBounds, spendBetween } from './spend.js';
 import { SCORECARD_TTL_MS, scorecard } from './scorecard.js';
+import { ECONOMY_TTL_MS, economyOptions } from './economy-options.js';
+import { pricingHint, pricingHintsOn } from './pricing-hints.js';
+import type { EconomyOptionsView } from '../../shared/economy.js';
 import { subscribe } from '../events.js';
 
 /**
@@ -270,6 +273,8 @@ function jobDetail(j: Job): JobDetail {
     ledger,
     nextBids: nextBidsOf(j),
     school: jobSchool(j),
+    // Stage 8: the size hint and the underpriced flag, only with his setting on and while the job can still be priced.
+    ...(pricingHintsOn() && ['proposed', 'open', 'bidding'].includes(j.status) ? { pricing: pricingHint(j) } : {}),
   };
 }
 
@@ -602,6 +607,26 @@ function scorecardView(now = Date.now()): ScorecardView {
   return view;
 }
 
+// ------------------------------------------------------------------ the pricing and pay options (Stage 8)
+
+/** The options last counted, for which home, when, and whether the proposals were in it. */
+let economyCache: { home: string; at: number; hints: boolean; view: EconomyOptionsView } | null = null;
+
+/**
+ * The replay of every award rule against every pay rule since Dec 1
+ * (economy-options.ts), counted at most once per ECONOMY_TTL_MS: it reads
+ * every round since Dec 1, a few seconds of work. The tier proposals ride
+ * along only with `pricingHints` on. Read-only.
+ */
+function economyView(now = Date.now()): EconomyOptionsView {
+  const home = dataHome();
+  const hints = pricingHintsOn();
+  if (economyCache && economyCache.home === home && economyCache.hints === hints && now - economyCache.at < ECONOMY_TTL_MS && now >= economyCache.at) return economyCache.view;
+  const view = economyOptions(undefined, { proposals: hints, now });
+  economyCache = { home, at: now, hints, view };
+  return view;
+}
+
 // ------------------------------------------------------------------ the router
 
 /**
@@ -771,6 +796,7 @@ export async function handleMarketApi(
   // treasury, reports, providers
   if (pathname === '/api/treasury' && method === 'GET') return send(200, treasuryView());
   if (pathname === '/api/scorecard' && method === 'GET') return send(200, scorecardView());
+  if (pathname === '/api/economy' && method === 'GET') return send(200, economyView());
   if (pathname === '/api/treasury/credits' && method === 'GET') return send(200, creditsFor(search));
   if (pathname === '/api/treasury/resume-stale' && method === 'POST') {
     // Only a stale or unreadable reading can be resumed past: a resume taken now must not carry the city past a later one.

@@ -127,6 +127,8 @@ export const SETTINGS_LINES = {
   autonomyFoot: 'The Institute asks for one kind of work on one repo at a time, once the master has agreed with you on 50 of that kind at 95%, its last ten there too; beside each pair stands the agreement on that kind across all repos, with its count. A grant lets the city act only where the master is at least 90% sure; it is suspended when the agreement falls short and revoked by your revert. Taking one back keeps it quiet for 30 days; you can grant it again here.',
   autonomyNone: 'No autonomy has been asked for yet. The Institute asks only once the master is trusted and has agreed with you on 50 decisions of a kind at 95%.',
   autonomyOff: 'No autonomy has been asked for. The Institute is off, so it asks for none.',
+  pricing: 'Show pricing hints',
+  pricingNote: "Each open job's size within its tier and a flag when it is unlikely to clear at its value, and suggested tier values in the Treasury. Shown only: no value, price or pay changes.",
   killNote: 'Stops new runs at once, and running ones within five seconds; nothing starts again until you turn it off. It writes a stop file in the data folder, and off removes it.',
 } as const;
 
@@ -161,7 +163,7 @@ export const SCHOOL_LINES = {
 export type SettingsControl = 'apiEnabled' | 'apiDaily' | 'keyStore' | 'keyRemove' | 'hook' | 'keepAwake' | 'dayCapPct' | 'nightCapPct'
   | 'hardStopPct' | 'claudeConcurrency' | 'localConcurrency' | 'bidWindowSec' | 'auditOnConnect' | 'auditModel' | 'auditMaxCredits'
   | 'schoolEnabled' | 'schoolOther' | 'schoolCredits' | 'trainNow' | 'stopTraining' | 'downloadBase' | 'grant' | 'regrant'
-  | 'decline' | 'revoke' | 'quality' | 'kill';
+  | 'decline' | 'revoke' | 'quality' | 'kill' | 'pricingHints';
 
 /**
  * Each Settings control's weight, from the plan's Task 10 table. Task 11
@@ -200,6 +202,7 @@ export const SETTINGS_WEIGHT: Readonly<Record<SettingsControl, Weight>> = Object
   revoke: 'decide',
   quality: 'decide',
   kill: 'decide',
+  pricingHints: 'decide',
 });
 
 /** The numbers Caps sets. */

@@ -29,7 +29,7 @@ const TABLE: Array<[string, () => boolean]> = [
   ['keyStore', () => all.some((c) => c.method === 'POST' && c.path === '/api/providers/anthropic/key')],
   ['keyRemove', () => all.some((c) => c.method === 'DELETE' && c.path === '/api/providers/anthropic/key')],
   ['hook', () => all.some((c) => c.path === '/api/usage/hook/install') && all.some((c) => c.path === '/api/usage/hook/uninstall')],
-  ...(['keepAwake', 'dayCapPct', 'nightCapPct', 'hardStopPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'auditOnConnect', 'auditModel', 'auditMaxCredits', 'quality'] as const).map(
+  ...(['keepAwake', 'dayCapPct', 'nightCapPct', 'hardStopPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'auditOnConnect', 'auditModel', 'auditMaxCredits', 'quality', 'pricingHints'] as const).map(
     (k): [string, () => boolean] => [k, () => patches.some((b) => k in b)],
   ),
   ['schoolEnabled', () => patches.some((b) => 'enabled' in ((b.school as object | undefined) ?? {}))],
@@ -109,6 +109,7 @@ const CLAIMS: Record<string, keyof typeof SETTINGS_WEIGHT> = {
   'PATCH /api/settings localConcurrency': 'localConcurrency',
   'PATCH /api/settings bidWindowSec': 'bidWindowSec',
   'PATCH /api/settings auditOnConnect': 'auditOnConnect',
+  'PATCH /api/settings pricingHints': 'pricingHints',
   'PATCH /api/settings auditModel': 'auditModel',
   'PATCH /api/settings auditMaxCredits': 'auditMaxCredits',
   'PATCH /api/settings school.enabled': 'schoolEnabled',

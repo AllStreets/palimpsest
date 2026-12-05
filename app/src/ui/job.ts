@@ -722,6 +722,8 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
       blocks.push(box);
     }
     const after: Array<Node | null> = [];
+    // Stage 8, with pricing hints on: the job's size within its tier, or that it is unlikely to clear at its value.
+    if (d.pricing) after.push(para(`job-pricing${d.pricing.underpriced ? ' is-under' : ''}`, d.pricing.why));
     if (!live && j.status === 'open' && d.nextBids && Date.parse(d.nextBids.at) > Date.now()) after.push(para('job-award-after fp-empty', nextBidsWords(d.nextBids.rounds, d.nextBids.at, Date.now(), d.nextBids.budgetHeld)));
     if (!rounds.length && !live) after.push(empty(j.status === 'proposed' ? PAGE_WORDS.noRoundProposed : PAGE_WORDS.noRound));
     return pageSection(
@@ -929,7 +931,7 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
     drawIn(parts.issue, JSON.stringify([j.title, j.body, j.url, j.issue, j.source]), () => [issueSection(j)]);
     drawIn(parts.terms, JSON.stringify([j.id, j.status === 'proposed' || j.status === 'open', j.scope, j.acceptance, j.status === 'proposed' || j.status === 'open' ? '' : j.body]), () => [termsSection(j)]);
     const second = j.status === 'bidding' ? closesIn(j.bidsCloseAt, now) : '';
-    drawIn(parts.bids, JSON.stringify([j.status, j.bidsCloseAt, d.bids, d.satOut, d.ledger.filter((r) => r.kind === 'job.awarded' || r.kind === 'bid.placed').length, d.runs.map((r) => r.outcome), firms.length, d.nextBids, second]), () => [bidsSection(j, d)]);
+    drawIn(parts.bids, JSON.stringify([j.status, j.bidsCloseAt, d.bids, d.satOut, d.ledger.filter((r) => r.kind === 'job.awarded' || r.kind === 'bid.placed').length, d.runs.map((r) => r.outcome), firms.length, d.nextBids, second, d.pricing ?? null]), () => [bidsSection(j, d)]);
     drawIn(parts.runs, JSON.stringify([d.runs, d.inspections.map((i) => [i.id, i.checks.map((c) => c.status)]), firms.length, Math.floor(now / 60_000)]), () => [runsSection(j, d)]);
     drawIn(parts.school, JSON.stringify([d.school, firms.length]), () => [schoolSection(d)]);
     const floors = floorsOf(d.ledger);

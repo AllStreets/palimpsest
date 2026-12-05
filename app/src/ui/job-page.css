@@ -628,3 +628,14 @@
     transition: none;
   }
 }
+
+/* Stage 8, with pricing hints on: the job's size within its tier, or that it is unlikely to clear. */
+.sheet.jp .job-pricing {
+  max-width: 76ch;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--os-ink2);
+}
+.sheet.jp .job-pricing.is-under {
+  color: var(--os-warn);
+}

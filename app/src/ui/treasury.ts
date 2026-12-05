@@ -14,6 +14,8 @@ import { coalesce, namesOf, outLink, refusal } from './pages';
 import { figure } from './story';
 import { beamPayers, calibrationLine, entriesToRead, KIND_WORDS, latestReportDay, NO_FAILURES, noBeamWords, nowReadouts, pauseReadout, pauseWords, reasonWords, reportBlocks, reportDays, resetWords, SCORE_READING, SCORE_TITLE, SCORE_UNREAD, scoreReadouts, scoreThisWeek, scoreTrend, spendBeam, treasuryFigures, treasuryPinFigure, trendLabel, weekLabel, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
 import { scoreWeek } from '../../../shared/scorecard';
+import { AWARD_RULES, PAY_RULES, type AwardRuleId, type EconomyOptionsView, type PayRuleId } from '../../../shared/economy';
+import { AWARD_SHORT, AWARD_SUMS, ECONOMY_NOTE, ECONOMY_READING, ECONOMY_TITLE, ECONOMY_UNREAD, economyGrid, economyReadouts, estimatorLine, firmBars, PAY_SHORT, PAY_SUMS, proposalReadouts } from './economy-words';
 import { clock } from './time-words';
 import './market.css';
 import './firms.css';
@@ -151,6 +153,24 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   scoreSec.setAttribute('aria-labelledby', scoreHead.el.id);
   const scoreBody = el('div', 'score-body');
   scoreSec.append(scoreHead.el, scoreBody);
+  // Stage 8: every award rule against every pay rule since Dec 1 (GET /api/economy), so he can choose; nothing here changes a price.
+  const econHead = sectionHead(ECONOMY_TITLE, 'economy');
+  const econSec = el('section', 'treasury-economy');
+  econSec.setAttribute('aria-labelledby', econHead.el.id);
+  let econAward: AwardRuleId = 'ledger';
+  let econPay: PayRuleId = 'today';
+  const awardRadios = osRadios<AwardRuleId>('Award', AWARD_RULES.map((a) => ({ value: a, text: AWARD_SHORT[a], sum: AWARD_SUMS[a] })), econAward, (v) => {
+    econAward = v;
+    render();
+  }, 'econ-award');
+  const payRadios = osRadios<PayRuleId>('Pay', PAY_RULES.map((x) => ({ value: x, text: PAY_SHORT[x], sum: PAY_SUMS[x] })), econPay, (v) => {
+    econPay = v;
+    render();
+  }, 'econ-pay');
+  const econPick = el('div', 'econ-pick');
+  econPick.append(awardRadios.root, payRadios.root);
+  const econBody = el('div', 'econ-body');
+  econSec.append(econHead.el, el('p', 'econ-note', ECONOMY_NOTE), econPick, econBody);
   const reportHead = sectionHead('Daily report', 'report');
   const reportSec = el('section', 'treasury-report');
   reportSec.setAttribute('aria-labelledby', reportHead.el.id);
@@ -163,7 +183,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   toBrief.append(briefLink, el('span', 'treasury-to-brief-k', 'holds what waits on you'));
   const reportBody = el('article', 'report');
   reportSec.append(reportHead.el, toBrief, reportBody);
-  body.append(trouble, spendHead.el, beamHost, roster, nowHost, scoreSec, reportSec);
+  body.append(trouble, spendHead.el, beamHost, roster, nowHost, scoreSec, econSec, reportSec);
 
   // A row aimed at lights its own segment of the beam, as a segment aimed at lights its row (through the shell).
   let litKey: string | null = null;
@@ -217,10 +237,25 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       },
     );
 
+  let econ: EconomyOptionsView | null = null;
+  let econFailed = false;
+  /** The replay, read with the rest; the engine counts it at most every half hour. A refusal keeps what was shown. */
+  const readEcon = (): Promise<EconomyOptionsView | null> =>
+    api.economy().then(
+      (v) => {
+        econFailed = false;
+        return v;
+      },
+      () => {
+        econFailed = true;
+        return econ;
+      },
+    );
+
   let reportStale = true;
   const read = coalesce(async () => {
     try {
-      [t, firms, quarters, score] = await Promise.all([api.treasury(), api.firms().catch(() => firms), api.quarters().catch(() => quarters), readScore()]);
+      [t, firms, quarters, score, econ] = await Promise.all([api.treasury(), api.firms().catch(() => firms), api.quarters().catch(() => quarters), readScore(), readEcon()]);
       trouble.hidden = true;
       // The open rows' entries are read again with the rest; the closed ones when next opened.
       for (const key of [...entryCache.keys()]) if (!open.has(key.slice(key.indexOf('|') + 1))) entryCache.delete(key);
@@ -785,6 +820,91 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
     return out;
   }
 
+  // ---------------------------------------------------------------- pricing and pay (Stage 8)
+
+  function econNodes(): Node[] {
+    if (!econ) return [el('p', 'entries-note', econFailed ? ECONOMY_UNREAD : ECONOMY_READING)];
+    const v = econ;
+    const out: Node[] = [];
+    const reads = readoutRow(economyReadouts(v, econAward, econPay));
+    if (reads) {
+      reads.classList.add('econ-reads');
+      out.push(reads);
+    }
+    // Each firm's balance at the end under the pair, against what happened.
+    const bars = firmBars(v, econAward, econPay);
+    if (bars.length) {
+      const top = Math.max(1, ...bars.flatMap((b) => [Math.abs(b.end), Math.abs(b.real), Math.abs(b.low)]));
+      const list = el('ol', 'econ-firms');
+      for (const b of bars) {
+        const li = el('li', 'econ-firm');
+        li.dataset.tone = b.end < 0 ? 'fail' : b.hours > 0 ? 'warn' : 'ok';
+        const gauge = el('span', 'econ-gauge');
+        gauge.setAttribute('aria-hidden', 'true');
+        const fill = el('span', 'econ-fill');
+        fill.style.width = `${Math.round((Math.max(0, b.end) / top) * 100)}%`;
+        const mark = el('span', 'econ-mark');
+        mark.style.left = `${Math.round((Math.max(0, b.real) / top) * 100)}%`;
+        gauge.append(fill, mark);
+        li.append(el('span', 'econ-firm-name', b.name), el('span', 'econ-firm-n os-figs', figure(b.end)), gauge, el('span', 'econ-firm-words', b.words));
+        list.append(li);
+      }
+      out.push(list);
+    }
+    // The grid of every pair: spend on work over the value the city kept; the chosen pair lit.
+    const table = el('table', 'econ-grid');
+    const head = el('tr', '');
+    head.append(el('th', 'econ-corner', 'paid / kept'));
+    for (const p of PAY_RULES) head.append(el('th', '', PAY_SHORT[p]));
+    const thead = el('thead', '');
+    thead.append(head);
+    const tbody = el('tbody', '');
+    for (const row of economyGrid(v)) {
+      const tr = el('tr', '');
+      tr.append(el('th', '', row.label));
+      for (const c of row.cells) {
+        const td = el('td', 'os-figs');
+        const b = el('button', 'econ-cell os-focus');
+        (b as HTMLButtonElement).type = 'button';
+        b.title = c.title;
+        b.dataset.focus = `econ:${row.award}/${c.pay}`;
+        b.setAttribute('aria-label', c.title);
+        b.classList.toggle('is-on', row.award === econAward && c.pay === econPay);
+        b.append(el('span', 'econ-spend', c.spend), el('span', 'econ-kept', c.kept));
+        b.addEventListener('click', () => {
+          econAward = row.award;
+          econPay = c.pay;
+          awardRadios.set(row.award);
+          payRadios.set(c.pay);
+          render();
+        });
+        td.append(b);
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
+    table.append(thead, tbody);
+    const wrap = el('div', 'econ-grid-wrap');
+    wrap.append(table);
+    out.push(wrap);
+    const est = estimatorLine(v);
+    if (est) out.push(el('p', 'econ-est', est));
+    if (v.proposals) {
+      const box = el('div', 'econ-proposals');
+      box.append(el('h3', 'score-sub', 'Tier values, suggested'));
+      for (const p of v.proposals) {
+        const line = el('div', 'econ-tier');
+        line.title = p.why;
+        line.append(el('span', 'econ-tier-name', p.tier));
+        const r = readoutRow(proposalReadouts(p));
+        if (r) line.append(r);
+        box.append(line);
+      }
+      out.push(box);
+    }
+    return out;
+  }
+
   // ---------------------------------------------------------------- render
 
   function render(): void {
@@ -858,6 +978,9 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
     scoreWhen.textContent = `week of ${weekLabel(thisWeek)}`;
     draw(scoreBody, JSON.stringify([score?.weeks ?? null, scoreFailed, thisWeek]), () => scoreNodes(now));
 
+    // Pricing and pay.
+    draw(econBody, JSON.stringify([econ?.at ?? null, econ?.end ?? null, econFailed, econAward, econPay, !!econ?.proposals]), () => econNodes());
+
     // The report.
     dayPicker(v);
     draw(reportBody, JSON.stringify([v.reports, day, report?.day, report?.markdown.length]), () => reportNodes(v));
@@ -907,6 +1030,8 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       t = null;
       score = null;
       scoreFailed = false;
+      econ = null;
+      econFailed = false;
     },
   };
 }

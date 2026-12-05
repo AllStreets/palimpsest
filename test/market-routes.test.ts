@@ -1340,3 +1340,28 @@ test('a job cooling off after a round with no award says when its next bids open
   const d = await call('GET', `/api/jobs/${posted.id}`);
   assert.deepEqual(d.json.nextBids, { at: until, rounds: 2 });
 });
+
+test('Stage 8: pricing hints are off until he turns them on; the job page then carries a size hint; the economy replay answers read-only', async () => {
+  repoOf();
+  addFirm('meridian');
+  addAgent('sabine', 'meridian', 'claude:sonnet', { bidsOn: ['low', 'normal', 'high'] });
+  const j = postManualJob({ repo: FULL, title: 'Change it', body: 'b' });
+  assert.equal(getSettings().pricingHints, false);
+  const off = await call('GET', `/api/jobs/${j.id}`);
+  assert.equal(off.status, 200);
+  assert.equal('pricing' in off.json, false, 'no hint while the setting is off');
+  const patch = (b: unknown) => call('PATCH', '/api/settings', b);
+  assert.equal((await patch({ pricingHints: 'yes' })).status, 400);
+  assert.equal((await patch({ pricingHints: true })).json.pricingHints, true);
+  const on = await call('GET', `/api/jobs/${j.id}`);
+  assert.equal('pricing' in on.json, true, 'the hint is read with the setting on');
+  // No finished run yet, so nothing to estimate from: the hint is null, never invented.
+  assert.equal(on.json.pricing, null);
+  const ledgerBefore = entries().length;
+  const econ = await call('GET', '/api/economy');
+  assert.equal(econ.status, 200);
+  assert.equal(econ.json.results.length, 36);
+  assert.equal(econ.json.proposals.length, 3, 'the tier proposals ride along with the setting on');
+  assert.equal(entries().length, ledgerBefore, 'the replay writes nothing');
+  assert.equal(job(j.id)!.value, j.value, 'no value changed');
+});

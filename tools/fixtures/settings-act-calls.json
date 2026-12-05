@@ -396,6 +396,20 @@
       "method": "PATCH",
       "path": "/api/settings",
       "body": {
+        "pricingHints": true
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
+        "pricingHints": false
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/settings",
+      "body": {
         "auditModel": "ollama:qwen2.5-coder:7b"
       }
     },
