@@ -91,6 +91,8 @@ export interface SchoolView {
     needs: number;
     verified: number | null;
     skipped: Record<'sealed' | 'secret' | 'too-large' | 'too-long' | 'not-unique' | 'no-edit', number>;
+    /** What the examples are (Dec 5): by kind, the changes split into parts and those parts, and the copies dropped; null or absent before a build that counted them. */
+    mix?: { source: number; tests: number; splitChanges: number; parts: number; duplicates: number } | null;
     readAt: string | null;
     stale: boolean;
     counts: Record<string, { city: number; pr: number; commit: number }>;

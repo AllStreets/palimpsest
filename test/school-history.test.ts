@@ -207,6 +207,21 @@ test('a 40-day-old commit touching source with passing tests is verified', async
   assert.ok(!list.some((x) => x.sha === w.first));
 });
 
+test('a commit that only writes test code is verified as one touching source is; one that only touches test data is not (Dec 5)', async () => {
+  const w = world();
+  const tests = commit(w.work, 38, { 'test/b.test.ts': "import { test } from 'node:test';\ntest('b', () => {});\n" }, 'Cover b');
+  const data = commit(w.work, 37, { 'test/fixtures/b.json': '{"b": 1}\n' }, 'Add b data');
+  gitAt(w.work, ago(0), 'push', '-q', w.remote, 'main');
+  const list = await verifiedChanges(w.repo, NOW, { check: true });
+  const c = list.find((x) => x.sha === tests);
+  assert.ok(c, 'the test-only commit is verified');
+  assert.equal(c.kind, 'commit');
+  assert.equal(c.touchesTests, true);
+  assert.ok(checked.includes(tests), 'its tests were checked, as any commit is');
+  assert.ok(!list.some((x) => x.sha === data), 'test data alone is no work to learn from');
+  assert.ok(!checked.includes(data), 'and is never checked');
+});
+
 test('a 20-day-old commit is not', async () => {
   const w = world();
   const list = await verifiedChanges(w.repo, NOW, { check: true });

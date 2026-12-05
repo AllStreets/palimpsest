@@ -16,9 +16,9 @@ import { realRunner, setRunner, type Runner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { getRepo } from '../engine/repos.js';
-import { applyEdits } from '../engine/school/arenas.js';
+import { applyEdits, applyScopedEdits, newJournal } from '../engine/school/arenas.js';
 import { marketPrompt } from '../engine/market/grad-work.js';
-import { buildLoraData, editPrompt, editSystem, estimateTokens, hunksToEdits, secretPath, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
+import { buildLoraData, editPrompt, editSystem, estimateTokens, hunksToEdits, partRequest, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { LORA } from '../shared/school-rules.js';
@@ -206,9 +206,10 @@ test('each verified change is an example and a sealed one is skipped as sealed',
   assert.ok(!shas.includes(w.prMerge), "the PR whose inner commit is sealed is not an example");
   assert.ok(!shas.includes(w.sealedCommit), 'the sealed commit is not an example');
   assert.equal(got.skipped.sealed, 2);
-  assert.deepEqual(shas, [w.util, w.link, ...w.small], 'every other verified change is an example, oldest first');
+  assert.deepEqual(shas, [w.util, w.util, w.link, ...w.small], 'every other verified change is an example, oldest first; util added a test, so it is a test example too');
+  assert.deepEqual(got.examples.filter((e) => e.sha === w.util).map((e) => e.kind), ['source', 'tests'], "a change's source example comes before its test example");
 
-  const util = got.examples.find((e) => e.sha === w.util)!;
+  const util = got.examples.find((e) => e.sha === w.util && e.kind === 'source')!;
   assert.equal(util.ref, `commit:${w.util}`);
   assert.equal(util.repo, FULL);
   const [sys, user, ...rest] = util.messages;
@@ -240,7 +241,7 @@ test('each verified change is an example and a sealed one is skipped as sealed',
 test("an example's prompt is editPrompt's, the builder a graduate's market work is asked with", async () => {
   const w = world();
   const got = await buildLoraData(NOW);
-  const util = got.examples.find((e) => e.sha === w.util)!;
+  const util = got.examples.find((e) => e.sha === w.util && e.kind === 'source')!;
   const user = util.messages[1].content;
   const tests = user.slice(user.indexOf('The tests it added or changed:\n') + 'The tests it added or changed:\n'.length, user.lastIndexOf(`\n\n${TRAIN_ASK}`));
   assert.match(tests, /^--- \/dev\/null\n\+\+\+ b\/test\/util\.test\.ts/);
@@ -272,14 +273,14 @@ test('an example over LORA.maxSeq tokens is skipped', async () => {
 test('the latest 10% go to valid.jsonl', async () => {
   const w = world();
   const got = await buildLoraData(NOW);
-  assert.equal(got.examples.length, 14);
+  assert.equal(got.examples.length, 15, "13 changes' source examples and util's test example");
   const train = readJsonl(got.path);
   const valid = readJsonl(got.validPath);
-  assert.equal(valid.length, 1, 'one in ten, rounded, is held for validation');
+  assert.equal(valid.length, 2, 'one in ten, rounded, is held for validation');
   assert.equal(train.length, 13);
   const last = got.examples.at(-1)!;
   assert.equal(last.sha, w.small[9], 'the newest change');
-  assert.deepEqual(valid[0], { messages: last.messages });
+  assert.deepEqual(valid[1], { messages: last.messages });
   assert.deepEqual(train, got.examples.slice(0, 13).map((e) => ({ messages: e.messages })));
 });
 
@@ -386,4 +387,147 @@ test('a merged PR that edits no source (a data refresh of many files) is skipped
   assert.equal(got.skipped['no-edit'], 1);
   const sizes = gitCalls.filter((a) => a.includes('cat-file') && a.includes('-s')).length;
   assert.ok(sizes < 100, `${sizes} blob size reads: a change with no source to edit is never sized file by file`);
+});
+
+// ---------------------------------------------------------------- Dec 5: test examples, and big changes split
+
+type Edit = { file: string; find: string; replace: string };
+const answerOf = (e: LoraExample) => (JSON.parse(e.messages.at(-1)!.content) as { answer: { edits: Edit[] } }).answer.edits;
+const readsOf = (e: LoraExample) => e.messages.filter((m) => m.role === 'assistant' && m.content.includes('"read_file"')).map((m) => (JSON.parse(m.content) as { args: { file: string } }).args.file);
+const UTIL_TEST = "test('b is 2', () => {});\n";
+
+/** 9 KB: one fits an example with room to spare, three do not. */
+const med = (tag: string) => Array.from({ length: 200 }, (_, i) => `export const ${tag}${String(i).padStart(3, '0')} = 'abcdefghijklmnopqrstu';\n`).join('');
+
+test('a change that only writes tests is a test example, asked exactly as a graduate is asked for a test-only job', async () => {
+  const ADDED = "test('n0 is 1', () => {});\n";
+  const CHANGED = UTIL_TEST.replace('});\n', "});\ntest('a is 1', () => {});\n");
+  let only = '';
+  world((work) => {
+    only = commit(work, 70, { 'test/n0.test.ts': ADDED, 'test/util.test.ts': CHANGED }, 'Cover n0 and a');
+  });
+  const got = await buildLoraData(NOW);
+  const mine = got.examples.filter((e) => e.sha === only);
+  assert.deepEqual(mine.map((e) => e.kind), ['tests'], 'a test-only change is one test example, no longer no-edit');
+  assert.equal(got.skipped['no-edit'], 0);
+  const ex = mine[0];
+  assert.equal(ex.part, undefined, 'it fits whole');
+  const reads = [{ file: 'test/util.test.ts', text: UTIL_TEST }];
+  assert.deepEqual(ex.messages.slice(0, -1), testsPrompt({ repo: FULL, request: 'Cover n0 and a', scope: ['test/n0.test.ts', 'test/util.test.ts'], reads }), 'the prompt is the shared test builder');
+  // The market's test-only prompt for a job titled as the change, with the same scope and files, is the same prompt.
+  const market = marketPrompt({ repo: FULL, title: 'Cover n0 and a', body: '', acceptance: [], scope: ['test/n0.test.ts', 'test/util.test.ts'] }, reads);
+  assert.deepEqual(market, ex.messages.slice(0, -1), 'trained and asked word for word alike');
+
+  // The market's applier, with the scope the example names, turns the tests before into the tests after.
+  const dir = join(tempDir, 'apply-tests');
+  mkdirSync(join(dir, 'test'), { recursive: true });
+  writeFileSync(join(dir, 'test/util.test.ts'), UTIL_TEST);
+  assert.equal(applyScopedEdits(dir, answerOf(ex), ['test/n0.test.ts', 'test/util.test.ts'], newJournal()), null);
+  assert.equal(readFileSync(join(dir, 'test/n0.test.ts'), 'utf8'), ADDED);
+  assert.equal(readFileSync(join(dir, 'test/util.test.ts'), 'utf8'), CHANGED);
+});
+
+test('a change with source and tests is a source example and a test example; the test example shows the source as it became', async () => {
+  const w = world();
+  const got = await buildLoraData(NOW);
+  const tests = got.examples.find((e) => e.sha === w.util && e.kind === 'tests')!;
+  assert.deepEqual(readsOf(tests), ['src/util.ts'], 'the new test file is not read; the source it tests is');
+  assert.match(tests.messages[3].content, /5:   return 2;/, 'the source is shown after the change');
+  assert.deepEqual(answerOf(tests), [{ file: 'test/util.test.ts', find: '', replace: UTIL_TEST }]);
+  assert.match(tests.messages[0].content, /add or extend tests/i);
+  assert.ok(answerOf(got.examples.find((e) => e.sha === w.util && e.kind === 'source')!).every((e) => e.file === 'src/util.ts'), 'the source example still never writes a test');
+  assert.deepEqual(got.kinds, { source: 14, tests: 1 });
+});
+
+test('a test a graduate could never write (a hidden path, a name no new file takes) gives no test example', async () => {
+  let hidden = '';
+  let shadow = '';
+  world((work) => {
+    hidden = commit(work, 72, { '.ci/test/x.test.ts': "test('x', () => {});\n" }, 'Hidden test');
+    shadow = commit(work, 71, { 'test/test-helper.js': 'export const h = 1;\n' }, 'Shadow');
+  });
+  const got = await buildLoraData(NOW);
+  assert.ok(!got.examples.some((e) => e.sha === hidden || e.sha === shadow));
+  assert.equal(got.skipped['not-unique'], 2);
+});
+
+test('a token in a test-only change keeps it out as secret', async () => {
+  const token = `ghp_${'aB3'.repeat(12)}`;
+  let leak = '';
+  world((work) => {
+    leak = commit(work, 66, { 'test/leak.test.ts': `const t = '${token}';\n` }, 'Leak');
+  });
+  const got = await buildLoraData(NOW);
+  assert.ok(!got.examples.some((e) => e.sha === leak));
+  assert.equal(got.skipped.secret, 1);
+  assert.ok(!readFileSync(got.path, 'utf8').includes(token) && !readFileSync(got.validPath, 'utf8').includes(token));
+});
+
+test('a change too long whole is split into parts, each naming its files and fitting, which together are the change', async () => {
+  const A = med('a');
+  const B = med('b');
+  const C = med('c');
+  let three = '';
+  let adds = '';
+  world((work) => {
+    adds = commit(work, 69,{ 'src/ma.ts': A, 'src/mb.ts': B, 'src/mc.ts': C }, 'Add the medium files');
+    three = commit(work, 68, { 'src/ma.ts': A.replace('a005', 'a005x'), 'src/mb.ts': B.replace('b006', 'b006x'), 'src/mc.ts': C.replace('c007', 'c007x') }, 'Rename one constant in each');
+  });
+  const got = await buildLoraData(NOW);
+  const parts = got.examples.filter((e) => e.sha === three);
+  assert.ok(parts.length >= 2, `split into ${parts.length} parts`);
+  assert.ok(parts.every((e) => e.kind === 'source' && e.part && e.tokens <= LORA.maxSeq && e.tokens === estimateTokens(e.messages)));
+  assert.deepEqual(parts.flatMap((e) => e.part!), ['src/ma.ts', 'src/mb.ts', 'src/mc.ts'], 'every file is in exactly one part, in order');
+  for (const e of parts) {
+    assert.ok(e.messages[1].content.includes(partRequest('Rename one constant in each', e.part!)), 'the request is the change, naming the part');
+    assert.ok(!e.messages[1].content.includes('The tests it added'), 'a part carries no tests diff');
+    assert.deepEqual(readsOf(e), e.part);
+    assert.deepEqual([...new Set(answerOf(e).map((x) => x.file))], e.part);
+  }
+  const files: Record<string, string> = { 'src/ma.ts': A, 'src/mb.ts': B, 'src/mc.ts': C };
+  for (const x of parts.flatMap(answerOf)) files[x.file] = applyAll(files[x.file], [x]);
+  assert.deepEqual(files, { 'src/ma.ts': A.replace('a005', 'a005x'), 'src/mb.ts': B.replace('b006', 'b006x'), 'src/mc.ts': C.replace('c007', 'c007x') });
+  // The commit that made the three files is split too: three whole files as created are over LORA.maxSeq at once.
+  const made = got.examples.filter((e) => e.sha === adds);
+  assert.deepEqual(made.flatMap((e) => e.part!), ['src/ma.ts', 'src/mb.ts', 'src/mc.ts']);
+  assert.ok(made.every((e) => readsOf(e).length === 0 && answerOf(e).every((x) => x.find === '')), 'a created file is never read, its edit an empty find');
+  assert.deepEqual(got.split, { changes: 2, parts: parts.length + made.length });
+  assert.equal(got.skipped['too-long'], 1, 'the change of two files each too long alone still stays out');
+});
+
+test('a big file beside the change is left out: data never shown no longer drops it, and a big source file leaves the rest as a part', async () => {
+  let withData = '';
+  let withBig = '';
+  world((work) => {
+    withData = commit(work, 67, { 'data/catalog.json': `${BIG}x\n`, 'src/q.ts': 'export const q = 3;\n' }, 'Refresh the catalog and q');
+    withBig = commit(work, 65, { 'src/big.ts': BIG.replace('big0002', 'big0002b'), 'src/p.ts': 'export const p = 5;\n' }, 'Rename a big one and p');
+  });
+  const got = await buildLoraData(NOW);
+  const data = got.examples.filter((e) => e.sha === withData);
+  assert.equal(data.length, 1);
+  assert.equal(data[0].part, undefined, 'the change is whole: the catalog is not source and is never shown');
+  const big = got.examples.filter((e) => e.sha === withBig);
+  assert.equal(big.length, 1);
+  assert.deepEqual(big[0].part, ['src/p.ts'], 'the big file is left out and the part names what it holds');
+  assert.ok(!big[0].messages.some((m) => m.content.includes('big0002')), 'nothing of the big file is shown');
+  assert.equal(got.skipped['too-large'], 1, 'a change whose only source is too big still stays out');
+});
+
+test('the same change in a fork trains once, and the build is the same bytes each time', async () => {
+  world();
+  const fork = { ...getRepo(FULL)!, fullName: 'acme/gadgets', slot: 1 };
+  openDb().prepare('INSERT OR REPLACE INTO repos (full_name, json) VALUES (?, ?)').run(fork.fullName, JSON.stringify(fork));
+  gitAt(tempDir, ago(0), 'clone', '-q', '--bare', join(tempDir, 'github', 'acme__widgets.git'), mirrorDir(fork.fullName));
+  const got = await buildLoraData(NOW);
+  assert.equal(got.examples.length, 15, 'one copy of each');
+  assert.equal(got.duplicates, 15, "the fork's copies are dropped");
+  const first = [readFileSync(got.path, 'utf8'), readFileSync(got.validPath, 'utf8')];
+  const again = await buildLoraData(NOW);
+  assert.deepEqual([readFileSync(again.path, 'utf8'), readFileSync(again.validPath, 'utf8')], first, 'the same inputs write the same data');
+
+  const rec = recordUsable(got, NOW);
+  assert.deepEqual(readUsable(), rec);
+  assert.equal(rec.verified, 32, "both repos' 16 verified changes were looked at");
+  assert.deepEqual(rec.skipped, { sealed: 0, secret: 0, 'too-large': 2, 'too-long': 2, 'not-unique': 0, 'no-edit': 0 }, 'set aside counts changes that gave no example; a copy dropped is not one');
+  assert.deepEqual({ usable: rec.usable, kinds: rec.kinds, split: rec.split, duplicates: rec.duplicates }, { usable: 15, kinds: { source: 14, tests: 1 }, split: { changes: 0, parts: 0 }, duplicates: 15 });
 });

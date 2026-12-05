@@ -257,13 +257,26 @@ const ASIDE: Array<[string, (n: number) => string]> = [
  */
 export function loraSetAside(l: { examples: number; verified: number | null; skipped: Record<string, number>; readAt: string | null; stale: boolean }): string | null {
   if (l.verified === null) return null;
-  const aside = l.verified - l.examples;
+  // The changes that gave no example (Dec 5: one change may give several examples, so never verified less examples).
+  const aside = Object.values(l.skipped).reduce((n, v) => n + (Number.isFinite(v) ? v : 0), 0);
   let text = `${plural(l.verified, 'verified change')}, `;
   if (aside <= 0) return null; // nothing set aside: the count above already says it
   const why = ASIDE.filter(([k]) => (l.skipped[k] ?? 0) > 0).map(([k, f]) => f(l.skipped[k]));
   text += `${aside} set aside${why.length ? `: ${why.join(', ')}` : ''}`;
   if (l.stale && l.readAt) text += `. Counted ${shortDate(l.readAt)}, before the latest read.`;
   return text;
+}
+
+/**
+ * What the examples are (Dec 5): "212 source fixes and 30 test writing; 14 big changes split into 41 parts; 3 copies
+ * dropped". Null before a build that counted them, and when there are none.
+ */
+export function loraMix(m: { source: number; tests: number; splitChanges: number; parts: number; duplicates: number } | null | undefined): string | null {
+  if (!m || m.source + m.tests <= 0) return null;
+  const parts = [`${m.source === 1 ? '1 source fix' : `${m.source} source fixes`} and ${m.tests} test writing`];
+  if (m.splitChanges > 0) parts.push(`${plural(m.splitChanges, 'big change')} split into ${plural(m.parts, 'part')}`);
+  if (m.duplicates > 0) parts.push(`${m.duplicates} ${m.duplicates === 1 ? 'copy' : 'copies'} dropped`);
+  return parts.join('; ');
 }
 
 /** "47 of 120 graded, 18 kept"; an older row without the counts says how many candidates were kept. */

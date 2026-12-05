@@ -143,6 +143,7 @@ async function fakeData(now: number, o: { check?: boolean } = {}): Promise<LoraD
     ref: `commit:${String(i).padStart(40, '0')}`,
     sha: String(i).padStart(40, '0'),
     at: new Date(NIGHT - (examples - i) * 3_600_000).toISOString(),
+    kind: 'source',
     tokens: 40,
     messages: [
       { role: 'system', content: 'Reply with JSON only.' },
@@ -156,7 +157,9 @@ async function fakeData(now: number, o: { check?: boolean } = {}): Promise<LoraD
   const line = (e: LoraExample) => `${JSON.stringify({ messages: e.messages })}\n`;
   writeFileSync(join(dir, 'train.jsonl'), all.slice(0, all.length - nValid).map(line).join(''));
   writeFileSync(join(dir, 'valid.jsonl'), all.slice(all.length - nValid).map(line).join(''));
-  return { examples: all, skipped: { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0, ...skips }, path: join(dir, 'train.jsonl'), validPath: join(dir, 'valid.jsonl'), failed: {} };
+  const skipped = { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0, ...skips };
+  const verified = all.length + Object.values(skipped).reduce((a, b) => a + b, 0);
+  return { examples: all, skipped, verified, kinds: { source: all.length, tests: 0 }, split: { changes: 0, parts: 0 }, duplicates: 0, path: join(dir, 'train.jsonl'), validPath: join(dir, 'valid.jsonl'), failed: {} };
 }
 
 function fakeEgress(): Egress {
@@ -977,6 +980,7 @@ test('the school view counts the examples trainLora would use, from the same bui
   assert.equal(l.verified, 97);
   assert.equal(l.skipped['no-edit'], 50);
   assert.equal(l.skipped['not-unique'], 22);
+  assert.deepEqual(l.mix, { source: 25, tests: 0, splitChanges: 0, parts: 0, duplicates: 0 }, 'what the examples are, from the same build');
   assert.equal(l.readAt, new Date(now).toISOString());
   assert.equal(l.stale, true, 'no connected repo has 97 verified changes now, so the stored count is older than the history');
 });
@@ -986,4 +990,5 @@ test('before any build the view has no read time and counts no examples', async 
   assert.equal(l.examples, 0);
   assert.equal(l.readAt, null);
   assert.equal(l.verified, null);
+  assert.equal(l.mix, null);
 });

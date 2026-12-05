@@ -300,7 +300,7 @@ The Institute also fine-tunes a small local coder, Qwen2.5 Coder 7B, with a LoRA
 - my own merged pull requests that were never reverted;
 - and, while Count my own commits as verified work is on in Settings, my own commits on a default branch that touch code, are at least 30 days old, were never reverted or followed by a fix within two weeks, and pass their tests at that commit when the Institute checks.
 
-That last rule is mine. My repos have very few merged pull requests, so without my own commits there wouldn't be enough to learn from. Anything in a sealed set, any file over 24 KB, and any change that looks like it carries a secret is left out. Training needs 100 examples.
+That last rule is mine. My repos have very few merged pull requests, so without my own commits there wouldn't be enough to learn from. A commit that only writes tests counts as code too. Each change teaches its source fix, and its tests are a second example asked the way a graduate's test-only job is asked. A change too long for one example is split into parts by file, each part's request naming its files. Anything in a sealed set, any file over 24 KB, a copy of an example already kept, and any change that looks like it carries a secret is left out. Training needs 100 examples.
 
 A trained coder graduates only if it beats its own base model on a sealed race, by a difference whose 95% interval stays above zero. A graduate is served by `mlx_lm.server` on loopback as an `mlx:` model, joins the roster, and a firm can hire it like anyone else.
 
@@ -452,7 +452,7 @@ What works now:
 - The sample city in one command, and the four diagrams and the film in this README, each made by a script in `tools/`.
 
 <!-- Each count is from a full run of its suite: npm test (2 of the Node tests skip unless PALIMPSEST_REAL_SECURITY_TEST=1, since they run the real security tool), npm run test:trainer on the trainer's venv, and cargo test in src-tauri. Recount all three if a suite changes. -->
-There are 3,331 tests: 3,282 in Node for the engine, the market, the Institute and the city (`npm test`), 34 in Python for the trainer (`npm run test:trainer`), and 15 for the app shell (`cargo test` in `src-tauri/`). An end to end UI test (`npm run ui-test`) also drives the built city in Chromium against the sample city, the sample market and the sample Institute, through every screen.
+There are 3,340 tests: 3,291 in Node for the engine, the market, the Institute and the city (`npm test`), 34 in Python for the trainer (`npm run test:trainer`), and 15 for the app shell (`cargo test` in `src-tauri/`). An end to end UI test (`npm run ui-test`) also drives the built city in Chromium against the sample city, the sample market and the sample Institute, through every screen.
 
 The sample runs through the market's and the Institute's own code, with stand-ins for GitHub, the models and the trainer. Every score in the Institute pictures, such as the appraiser's Brier of 0.14 or the graduate beating its base by 0.14, is the sample's, made up to show what the screens do with real numbers.
 

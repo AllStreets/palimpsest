@@ -392,12 +392,22 @@ const SOURCE_EXT = new Set([
   'sh', 'bash', 'zsh', 'sql', 'css', 'scss', 'sass', 'less', 'html',
 ]);
 
-/** A source file that is not a test. */
-export function isSourceFile(path: string): boolean {
+/** A file of code by its extension (SOURCE_EXT), a test or not: never prose, data or a lockfile. */
+export function isCodeFile(path: string): boolean {
   const name = path.split('/').pop() ?? path;
   const dot = name.lastIndexOf('.');
   if (dot <= 0) return false;
-  return SOURCE_EXT.has(name.slice(dot + 1).toLowerCase()) && !isTestFile(path);
+  return SOURCE_EXT.has(name.slice(dot + 1).toLowerCase());
+}
+
+/** A source file that is not a test. */
+export function isSourceFile(path: string): boolean {
+  return isCodeFile(path) && !isTestFile(path);
+}
+
+/** A test written as code (Dec 5): a test file by name or folder whose extension is code, never its data or snapshots. */
+export function isTestCode(path: string): boolean {
+  return isCodeFile(path) && isTestFile(path);
 }
 
 /** The modes a cited file may have at the base commit: a regular blob, plain or executable (ruling 3). */

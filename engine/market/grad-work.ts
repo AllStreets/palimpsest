@@ -40,7 +40,7 @@ import { firstJsonBlock, isTestFile } from '../audit/schema.js';
 import { paths } from '../home.js';
 import { getRepo } from '../repos.js';
 import { applyScopedEdits, failingTests, newJournal, rollbackEdits, scopeRefusal, SUITE_OUTPUT_BYTES, testOutputFor } from '../school/arenas.js';
-import { editPrompt, editSystem, estimateTokens, readTurns, TRAIN_ASK, type ChatMessage } from '../school/lora.js';
+import { editPrompt, editSystem, estimateTokens, readTurns, testsPrompt, TRAIN_ASK, type ChatMessage } from '../school/lora.js';
 import { execFileTool, execTool, reapRun } from './broker.js';
 import type { RunLogLine, Usage, WorkInput } from './provider.js';
 import { spentOn } from './provider.js';
@@ -54,17 +54,10 @@ export const GRAD_FEEDBACK_CHARS = 8_000;
 /** The most files shown before the answer. */
 export const GRAD_READ_FILES = 8;
 /**
- * The task paragraph of a test-only job's system turn, in place of the
- * arena's (ARENA_DESCRIBE, which says the tests may not be changed); the
- * rest of the turn is the training one, word for word.
+ * A test-only job's task paragraph and ask (lora.ts, Dec 5): the LoRA's
+ * test examples are built with the same words (`testsPrompt`).
  */
-export const TESTS_DESCRIBE =
-  "A repository needs its tests extended. Your job is to add or extend tests as the change asks, with as small a change as you can. " +
-  'You may change only the test files inside the scope, never the source. Answer with find-and-replace edits to those files: each find must be text that appears exactly once in its file, and is replaced whole. ' +
-  'To create a new test file, give an empty find and the whole file as the replace. ' +
-  "Your change is checked by running the repository's test suite.";
-/** How a test-only job's user turn ends (a source fix ends with the training's TRAIN_ASK). */
-export const TESTS_ASK = 'Add or extend the tests, inside the scope.';
+export { TESTS_ASK, TESTS_DESCRIBE } from '../school/lora.js';
 /** How often a call in flight is checked against the credit cap. */
 const CAP_CHECK_MS = 500;
 const LOG_CHARS = 2000;
@@ -89,8 +82,8 @@ export function testsJob(job: Pick<Job, 'scope'>): boolean {
  * but TESTS_DESCRIBE as its task paragraph, and TESTS_ASK.
  */
 export function marketPrompt(job: Pick<Job, 'repo' | 'title' | 'body' | 'acceptance' | 'scope'>, reads: Array<{ file: string; text: string }>): ChatMessage[] {
-  const tests = testsJob(job);
-  return editPrompt({ system: tests ? editSystem(job.repo, TESTS_DESCRIBE) : editSystem(job.repo), repo: job.repo, request: marketRequest(job), scope: job.scope, ask: tests ? TESTS_ASK : TRAIN_ASK, reads });
+  if (testsJob(job)) return testsPrompt({ repo: job.repo, request: marketRequest(job), scope: job.scope, reads });
+  return editPrompt({ system: editSystem(job.repo), repo: job.repo, request: marketRequest(job), scope: job.scope, ask: TRAIN_ASK, reads });
 }
 
 /** The edits a reply answers with (`{"action":"answer","answer":{"edits":[...]}}`, or `{"edits":[...]}` alone), or why there are none. */

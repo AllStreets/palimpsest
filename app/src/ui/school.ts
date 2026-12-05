@@ -68,6 +68,7 @@ import {
   kindReadouts,
   loraLine,
   loraReadouts,
+  loraMix,
   loraSetAside,
   NET_BIAS,
   NET_LABEL,
@@ -829,6 +830,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     }
     // The LoRA's data: what it would train on, and why the changes set aside were, standing on the row (Dec 4).
     const aside = loraSetAside(v.lora);
+    const mix = loraMix(v.lora.mix);
     rows.get('training')!.unshift({
       kind: 'lora',
       data: {},
@@ -837,7 +839,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       title: 'The LoRA’s data',
       reads: loraReadouts(v.lora),
       ...(aside ? { note: p('sch-note lora-aside', aside) } : {}),
-      why: [p('lora-line', loraLine(v.lora)), p('lora-base', downloadLine(v.lora, cleanText(v.settings.baseModel, 60)))],
+      why: [p('lora-line', loraLine(v.lora)), ...(mix ? [p('lora-mix', mix)] : []), p('lora-base', downloadLine(v.lora, cleanText(v.settings.baseModel, 60)))],
     });
     for (const b of v.bases ?? []) {
       const bred = (v.family?.genomes ?? []).filter((g) => g.base === b.id);

@@ -28,6 +28,7 @@ import {
   intervalText,
   kindLabel,
   loraLine,
+  loraMix,
   loraSetAside,
   lowPowerNote,
   masterGuessLine,
@@ -129,6 +130,17 @@ test('the LoRA line says what was set aside and why, with real counts', () => {
   assert.match(stale ?? '', /^97 verified changes, 72 set aside: 71 change no code, 1 held back for testing\. Counted 17 Nov, before the latest read\.$/);
   assert.equal(loraSetAside({ ...base, examples: 0, verified: null, readAt: null, skipped: { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0 } }), null);
   for (const t of [stale]) assert.ok(!/—|--/.test(t ?? ''));
+});
+
+test('the LoRA says what its examples are: source fixes and test writing, the big changes split, the copies dropped (Dec 5)', () => {
+  assert.equal(loraMix({ source: 368, tests: 134, splitChanges: 78, parts: 165, duplicates: 4 }), '368 source fixes and 134 test writing; 78 big changes split into 165 parts; 4 copies dropped');
+  assert.equal(loraMix({ source: 1, tests: 0, splitChanges: 1, parts: 2, duplicates: 1 }), '1 source fix and 0 test writing; 1 big change split into 2 parts; 1 copy dropped');
+  assert.equal(loraMix({ source: 20, tests: 3, splitChanges: 0, parts: 0, duplicates: 0 }), '20 source fixes and 3 test writing');
+  assert.equal(loraMix(null), null, 'a build before the count says nothing');
+  assert.equal(loraMix(undefined), null);
+  assert.equal(loraMix({ source: 0, tests: 0, splitChanges: 0, parts: 0, duplicates: 0 }), null);
+  // One change may give several examples: what is set aside is the changes that gave none.
+  assert.equal(loraSetAside({ examples: 120, verified: 100, readAt: '2026-11-17T12:00:00.000Z', stale: false, skipped: { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 30 } }), '100 verified changes, 30 set aside: 30 change no code');
 });
 
 test('the LoRA counts its verified changes against what it needs', () => {

@@ -248,6 +248,8 @@ export interface SchoolView {
     verified: number | null;
     /** Why the verified changes it set aside were, by count. */
     skipped: Record<LoraSkip, number>;
+    /** What the examples are (Dec 5): by kind, the changes split into parts and those parts, and the copies dropped; null before a build that counted them. */
+    mix: { source: number; tests: number; splitChanges: number; parts: number; duplicates: number } | null;
     /** When that build was read, or null before any. */
     readAt: string | null;
     /** True when the history now holds a different number of verified changes than that build saw. */
@@ -297,6 +299,7 @@ export async function schoolView(now: number = Date.now()): Promise<SchoolView> 
       needs: LORA.min,
       verified: built?.verified ?? null,
       skipped: built?.skipped ?? none,
+      mix: built?.kinds ? { source: built.kinds.source, tests: built.kinds.tests, splitChanges: built.split?.changes ?? 0, parts: built.split?.parts ?? 0, duplicates: built.duplicates ?? 0 } : null,
       readAt: built?.at ?? null,
       stale: built ? built.verified !== live : false,
       counts, baseReady: baseReady(),

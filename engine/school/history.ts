@@ -6,7 +6,8 @@
  *   SURVIVE_DAYS ago, never reverted and never followed by a fix of his.
  * - `pr`: his merged PRs (never a city branch's) that were never reverted.
  * - `commit` (only with `commitsAsWork`): his direct commits on the
- *   default branch's first-parent line that touch source, are SURVIVE_DAYS
+ *   default branch's first-parent line that touch source or test code
+ *   (Dec 5: a commit that only writes tests is his work too), are SURVIVE_DAYS
  *   old, were never reverted nor followed by a fix within FOLLOWUP_DAYS,
  *   and, where the repo declares a test check, whose tests passed at the
  *   commit when the school checked them.
@@ -23,7 +24,7 @@ import { join } from 'node:path';
 
 import type { Repo } from '../../shared/types.js';
 import { SURVIVE_DAYS } from '../../shared/school-rules.js';
-import { isSourceFile, isTestFile } from '../audit/schema.js';
+import { isSourceFile, isTestCode, isTestFile } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { getRunner } from '../exec.js';
 import { mergedPRs } from '../github.js';
@@ -332,7 +333,7 @@ export async function verifiedChanges(repo: Repo, now: number, o: { check?: bool
     for (const c of [...line].reverse()) {
       if (c.parents.length !== 1 || cityShas.has(c.sha) || prShas.has(c.sha)) continue;
       if (JOB_TRAILER.test(c.body) || CITY_MERGE_SUBJECT.test(c.subject) || isRevert(c)) continue;
-      if (!c.files.some(isSourceFile) || !ageOk(c.at, now)) continue;
+      if (!c.files.some((f) => isSourceFile(f) || isTestCode(f)) || !ageOk(c.at, now)) continue;
       if (revertedIn(all, c.sha, [c.subject])) continue;
       const after = line.slice(0, onLine.get(c.sha));
       if (await followupOf(after, filesOf, c.sha, c.files, c.at, now)) continue;

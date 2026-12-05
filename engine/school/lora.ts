@@ -3,8 +3,8 @@
  * fine-tuning examples, in the arena's chat shape.
  *
  * Each verified change (`verifiedChanges`, Task 18) of every connected repo
- * becomes one chat, exactly as Beagle's runner would hold it for a racer on
- * a past-change arena (`toBeagleArena`, Task 21):
+ * becomes a `source` example, a chat exactly as Beagle's runner would hold
+ * it for a racer on a past-change arena (`toBeagleArena`, Task 21):
  *
  * - system: the arena's description, the genome instructions (none here),
  *   "Reply with JSON only." and the tool and answer shapes, as Beagle's
@@ -26,20 +26,36 @@
  * are left out. A file that is a link or a submodule on either side is
  * skipped and never read (git reads blobs by id, never a path in a tree).
  *
- * Skipped, by reason:
+ * A change that writes test code (Dec 5) is also a `tests` example: asked
+ * as a graduate's test-only market job is (`testsPrompt`: TESTS_DESCRIBE,
+ * the test paths as the scope, TESTS_ASK), the source it changed shown as
+ * it became, then each test file it changed as it was, and answered with
+ * the test edits, applicable by the market's `applyScopedEdits`.
+ *
+ * Big changes are split, not dropped (Dec 5). Only the files an example
+ * shows are sized: a file over LORA.maxFileBytes is left out of it, and a
+ * data file or lockfile never shown is no reason at all. A kind of example
+ * that does not fit whole (LORA.maxSeq tokens, MAX_EDITS edits), or lost a
+ * file to its size, is packed into parts in file order, each as many files
+ * as fit, its request the change's own naming them (`partRequest`); a file
+ * too long even alone is left out. A source part carries no tests' diff, as
+ * a market source fix has none. Two examples with the same answer (a
+ * fork's copy, a cherry-pick) train once.
+ *
+ * A change set aside (no example of either kind), by reason:
  * - `sealed`: its ref, its sha or any commit it brought in
  *   (`git rev-list parent..sha`) is in `sealedRefs()` (Task 20, ruling 25);
- * - `too-large`: a regular file of the change is over LORA.maxFileBytes on
- *   either side;
- * - `too-long`: the example is over LORA.maxSeq tokens by `estimateTokens`,
- *   or needs more edits than an answer may hold;
+ * - `too-large`: every file it would answer for is over LORA.maxFileBytes;
+ * - `too-long`: each file is over LORA.maxSeq tokens even alone, or it
+ *   would take more than SPLIT_MAX_PARTS parts or SPLIT_MAX_FILES files;
  * - `not-unique`: its hunks cannot be written as find-and-replace edits
- *   (a source file removed, or a find that stays repeated);
- * - `no-edit`: it changed no source file a racer may edit;
+ *   (a file removed, a find that stays repeated, or a file the arena's or
+ *   the market's applier would refuse to make);
+ * - `no-edit`: it changed no source file a racer may edit and no test code;
  * - `secret`: it touches a file that holds credentials by its name
  *   (`secretPath`), or anything in the example is something `redact()`
- *   would change (a token, a key, a path of this Mac). The whole example
- *   is dropped rather than redacted, so its edits stay exact.
+ *   would change (a token, a key, a path of this Mac). Every example of
+ *   the change is dropped rather than redacted, so its edits stay exact.
  *
  * Every git read is on the bare mirror through getRunner() with
  * ENGINE_GIT_FLAGS, argv only, and every sha and blob id is checked as 40
@@ -60,6 +76,7 @@ import { join } from 'node:path';
 
 import { GATE, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
 import type { ArenaInfo, Graduate, Interval, Repo, TrainState } from '../../shared/types.js';
+import { isTestCode } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
 import { getRunner, getSpawner, type SpawnLine } from '../exec.js';
@@ -75,7 +92,7 @@ import { SECRET_PATHS, wrap } from '../market/sandbox.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { ENGINE_GIT_FLAGS } from '../market/worktree.js';
 import { listRepos } from '../repos.js';
-import { arenaInfo, creationRefused, listArenas, protectedReason, registerArenas, sealedRefs, toBeagleArena, type ArenaEdit } from './arenas.js';
+import { arenaInfo, creationRefused, listArenas, protectedReason, registerArenas, scopeRefusal, sealedRefs, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { checksNeverFinish, isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
@@ -91,12 +108,18 @@ export interface ChatMessage {
   content: string;
 }
 
+/** What an example's answer writes (Dec 5): the change's source, or its tests (a graduate's test-only lane). */
+export type LoraKind = 'source' | 'tests';
+
 export interface LoraExample {
   repo: string;
   /** History's ref: `pr:<n>`, `commit:<sha>` or `city:<jobId>`. */
   ref: string;
   sha: string;
   at: string;
+  kind: LoraKind;
+  /** The files this example answers for, when it is one part of a change split because it was too long whole. */
+  part?: string[];
   tokens: number;
   messages: ChatMessage[];
 }
@@ -104,7 +127,16 @@ export interface LoraExample {
 export interface LoraData {
   /** Every example, oldest first (train then valid). */
   examples: LoraExample[];
+  /** The verified changes that gave no example, by why. */
   skipped: Record<LoraSkip, number>;
+  /** Every verified change the build looked at, whether it gave examples or not. */
+  verified: number;
+  /** The examples by kind. */
+  kinds: Record<LoraKind, number>;
+  /** The changes split into parts, and the examples those parts are. */
+  split: { changes: number; parts: number };
+  /** Examples dropped because an earlier one already answers with the very same edits (a fork's or a cherry-pick's copy). */
+  duplicates: number;
   /** `train.jsonl`. */
   path: string;
   /** `valid.jsonl`. */
@@ -391,9 +423,7 @@ async function requestOf(repo: Repo, c: VerifiedChange): Promise<string> {
   return text || 'A change to the source.';
 }
 
-// ---------------------------------------------------------------- one example
-
-type Built = { example: LoraExample } | { skip: LoraSkip } | { error: string };
+// ---------------------------------------------------------------- one change's examples
 
 /** The read_file call and result turns for one file, as the arena's read_file answers. */
 export function readTurns(file: string, text: string): ChatMessage[] {
@@ -412,8 +442,8 @@ export function readTurns(file: string, text: string): ChatMessage[] {
 /**
  * The system turn as Beagle's runner writes it, for a genome with every
  * arena tool and no instructions. `describe` replaces the arena's task
- * paragraph (ARENA_DESCRIBE) and nothing else: a graduate's test-only market
- * job (grad-work.ts TESTS_DESCRIBE); a training example never passes it.
+ * paragraph (ARENA_DESCRIBE) and nothing else: TESTS_DESCRIBE, for a test
+ * example and a graduate's test-only market job alike (`testsPrompt`).
  */
 export function editSystem(repo: string, describe?: string): string {
   const arena = toBeagleArena({ id: 'lora', repo, kind: 'past' });
@@ -464,90 +494,299 @@ export function editPrompt(o: EditPromptInput): ChatMessage[] {
   return [{ role: 'system', content: o.system }, { role: 'user', content: parts.join('\n') }, ...o.reads.flatMap((r) => readTurns(r.file, r.text))];
 }
 
-async function exampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, system: string): Promise<Built> {
+/**
+ * The task paragraph of a test example's system turn and of a graduate's
+ * test-only market job (Dec 5), in place of the arena's (ARENA_DESCRIBE,
+ * which says the tests may not be changed); the rest of the turn is the
+ * training one, word for word.
+ */
+export const TESTS_DESCRIBE =
+  "A repository needs its tests extended. Your job is to add or extend tests as the change asks, with as small a change as you can. " +
+  'You may change only the test files inside the scope, never the source. Answer with find-and-replace edits to those files: each find must be text that appears exactly once in its file, and is replaced whole. ' +
+  'To create a new test file, give an empty find and the whole file as the replace. ' +
+  "Your change is checked by running the repository's test suite.";
+/** How a test example's, and a test-only job's, user turn ends (a source fix ends with TRAIN_ASK). */
+export const TESTS_ASK = 'Add or extend the tests, inside the scope.';
+
+/**
+ * The prompt a test answer follows (Dec 5): `editPrompt` with TESTS_DESCRIBE
+ * as the system turn's task paragraph, the test paths as the scope, no
+ * tests' diff and TESTS_ASK. A test example is this with its answer after
+ * it, and a graduate's test-only market job (grad-work.ts `marketPrompt`) is
+ * asked with it, so the two cannot drift apart.
+ */
+export function testsPrompt(o: { repo: string; request: string; scope: readonly string[]; reads: Array<{ file: string; text: string }> }): ChatMessage[] {
+  return editPrompt({ system: editSystem(o.repo, TESTS_DESCRIBE), repo: o.repo, request: o.request, scope: o.scope, ask: TESTS_ASK, reads: o.reads });
+}
+
+/** The most source, or test, files a change's answer may span; a sweep over more is too long, and none is read. */
+const SPLIT_MAX_FILES = 40;
+/** The most parts one change is split into (Dec 5); a change that needs more is too long. */
+const SPLIT_MAX_PARTS = 6;
+
+/** One file's share of an answer: what is shown before it (a file that was there, as it was) and its edits. */
+interface Unit {
+  file: string;
+  read: { file: string; text: string } | null;
+  edits: ArenaEdit[];
+  /** The file's text after the change. */
+  after: string;
+}
+
+/** One file of the change as a unit of an answer, or why it cannot be one (`not-unique`), or why it could not be read. */
+async function unitOf(repo: Repo, c: VerifiedChange, f: RawEntry, text: (blob: string) => Promise<string | null>): Promise<Unit | { skip: 'not-unique' } | { error: string }> {
+  // A file the change created is answered as the arena creates one: an empty find, its whole text the replace.
+  if (f.status === 'A' && f.oldMode === '000000' && f.oldBlob === ZERO && f.newBlob !== ZERO) {
+    // a name the arena never creates (a runner's shadow, a test by another convention) cannot be answered
+    if (creationRefused(f.path)) return { skip: 'not-unique' };
+    const after = await text(f.newBlob);
+    if (after === null) return { error: `a file of ${c.ref} is not text or could not be read` };
+    return { file: f.path, read: null, edits: [{ file: f.path, find: '', replace: after }], after };
+  }
+  if (f.status !== 'M' || f.oldBlob === ZERO || f.newBlob === ZERO) return { skip: 'not-unique' };
+  const before = await text(f.oldBlob);
+  const after = await text(f.newBlob);
+  const patch = await blobDiff(repo, f.oldBlob, f.newBlob);
+  if (before === null || after === null || patch === null) return { error: `a file of ${c.ref} is not text or could not be read` };
+  const got = hunksToEdits(before, patch);
+  if (!got) return { skip: 'not-unique' };
+  let check = before;
+  for (const e of got) check = check.replace(e.find, () => e.replace);
+  if (check !== after) return { skip: 'not-unique' };
+  return { file: f.path, read: { file: f.path, text: before }, edits: got.map((e) => ({ file: f.path, find: e.find, replace: e.replace })), after };
+}
+
+/** Every file's unit, in the diff's (path) order, or the first file's reason it cannot be one. */
+async function unitsOf(repo: Repo, c: VerifiedChange, files: RawEntry[], text: (blob: string) => Promise<string | null>): Promise<Unit[] | { skip: 'not-unique' } | { error: string }> {
+  const out: Unit[] = [];
+  for (const f of files) {
+    const u = await unitOf(repo, c, f, text);
+    if ('skip' in u || 'error' in u) return u;
+    out.push(u);
+  }
+  return out;
+}
+
+const answerTurn = (units: Unit[]): ChatMessage => ({ role: 'assistant', content: JSON.stringify({ action: 'answer', answer: { edits: units.flatMap((u) => u.edits) } }) });
+const editCount = (units: Unit[]) => units.reduce((n, u) => n + u.edits.length, 0);
+const fits = (messages: ChatMessage[], units: Unit[]) => editCount(units) <= MAX_EDITS && estimateTokens(messages) <= LORA.maxSeq;
+
+/** A part's request (Dec 5): the change's own, and which of its files this part answers for. */
+export function partRequest(request: string, files: string[]): string {
+  return `${request}\n\nThis is one part of that change: its edits to ${files.join(', ')}.`;
+}
+
+/**
+ * A change's units as examples (Dec 5): whole when nothing was left out
+ * and it fits (LORA.maxSeq tokens, MAX_EDITS edits), else split into parts
+ * in file order, each part as many files as still fit, its request naming
+ * them (`partRequest`). A file too long even alone is left out. `make`
+ * builds an example's messages; `part` says the request names the files.
+ * Null when it would take more than SPLIT_MAX_PARTS parts.
+ */
+function pack(units: Unit[], complete: boolean, make: (units: Unit[], part: boolean) => ChatMessage[]): Array<{ messages: ChatMessage[]; files: string[] | null }> | null {
+  if (!units.length) return [];
+  if (complete) {
+    const m = make(units, false);
+    if (fits(m, units)) return [{ messages: m, files: null }];
+  }
+  const out: Array<{ messages: ChatMessage[]; files: string[] | null }> = [];
+  let cur: Unit[] = [];
+  let curM: ChatMessage[] = [];
+  const close = () => {
+    if (cur.length) out.push({ messages: curM, files: cur.map((u) => u.file) });
+  };
+  for (const u of units) {
+    const next = [...cur, u];
+    const m = make(next, true);
+    if (fits(m, next)) {
+      cur = next;
+      curM = m;
+      continue;
+    }
+    close();
+    const alone = make([u], true);
+    [cur, curM] = fits(alone, [u]) ? [[u], alone] : [[], []];
+    if (out.length > SPLIT_MAX_PARTS) return null;
+  }
+  close();
+  return out.length > SPLIT_MAX_PARTS ? null : out;
+}
+
+/** What one verified change gives: its examples, why it gave none, and how many of them are parts of a split. */
+export interface ChangeExamples {
+  examples: LoraExample[];
+  /** Why the change gave no example; null when it gave one or more. */
+  skip: LoraSkip | null;
+  /** The examples that are parts of the change split, of either kind (0 when none is). */
+  parts: number;
+}
+
+type Built = ChangeExamples | { error: string };
+
+const none = (skip: LoraSkip): ChangeExamples => ({ examples: [], skip, parts: 0 });
+
+/**
+ * One verified change as examples (Dec 5): a `source` example (the change's
+ * source edits, asked with its request and the tests' diff) and a `tests`
+ * example (its test edits, asked as a graduate's test-only job is,
+ * `testsPrompt`, the source it changed shown as it became), each whole when
+ * it fits and else split into parts. Sealed, secret and unreadable changes
+ * give none, and a secret anywhere in any example keeps all of them out.
+ */
+async function examplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, system: string): Promise<Built> {
   if (!SHA.test(c.sha) || !SHA.test(c.parent)) return { error: `${c.ref} has no readable parent` };
-  if (sealed.has(c.ref) || sealed.has(c.sha)) return { skip: 'sealed' };
+  if (sealed.has(c.ref) || sealed.has(c.sha)) return none('sealed');
   const commits = await commitsOf(repo, c);
   if (!commits) return { error: `the commits of ${c.ref} could not be read` };
-  if (commits.some((x) => sealed.has(x))) return { skip: 'sealed' };
+  if (commits.some((x) => sealed.has(x))) return none('sealed');
   // A change that touches a credentials file is never read.
-  if (c.files.some(secretPath)) return { skip: 'secret' };
+  if (c.files.some(secretPath)) return none('secret');
 
   const raw = await rawDiff(repo, c.parent, c.sha);
   if (!raw) return { error: `the diff of ${c.ref} could not be read` };
-  if (raw.some((f) => secretPath(f.path))) return { skip: 'secret' };
+  if (raw.some((f) => secretPath(f.path))) return none('secret');
   // Links and submodules on either side are skipped, never read.
   const files = raw.filter((f) => (f.oldMode === '000000' || REGULAR.has(f.oldMode)) && (f.newMode === '000000' || REGULAR.has(f.newMode)));
   const command = repo.checks?.test ?? '';
   const tests = files.filter((f) => protectedReason(f.path, command) === 'the tests may not be changed');
   const sources = files.filter((f) => isSourceFile(f.path) && !protectedReason(f.path, command));
-  // A change with no source to edit is never an example: it is skipped before any file is sized, since a
-  // data refresh of thousands of files would otherwise cost two git reads per file and outlast the night.
-  if (!sources.length) return { skip: 'no-edit' };
-  for (const f of files) {
+  // The tests a test example may write: test code by name or folder, as a graduate's test-only scope names it (never its data).
+  const testWork = tests.filter((f) => isTestCode(f.path));
+  // A change with nothing to edit is never an example: it is skipped before any file is sized, since a data
+  // refresh of thousands of files would otherwise cost two git reads per file and outlast the night.
+  if (!sources.length && !testWork.length) return none('no-edit');
+  const srcOk = sources.length > 0 && sources.length <= SPLIT_MAX_FILES;
+  const testOk = testWork.length > 0 && testWork.length <= SPLIT_MAX_FILES;
+  if (!srcOk && !testOk) return none('too-long');
+
+  // Only the files an example shows are sized (Dec 5): a big lockfile beside the change is left out, not a reason.
+  const big = new Set<string>();
+  const sizes = new Map<string, number>();
+  const shown = srcOk ? [...sources, ...tests] : testWork;
+  for (const f of shown) {
     for (const blob of [f.oldBlob, f.newBlob]) {
       const n = await blobSize(repo, blob);
       if (n === null) return { error: `a file of ${c.ref} could not be read` };
-      if (n > LORA.maxFileBytes) return { skip: 'too-large' };
+      if (n > LORA.maxFileBytes) big.add(f.path);
+      if (blob === f.newBlob) sizes.set(f.path, n);
     }
   }
+  const texts = new Map<string, string | null>();
+  const text = async (blob: string): Promise<string | null> => {
+    if (!texts.has(blob)) texts.set(blob, await blobText(repo, blob));
+    return texts.get(blob)!;
+  };
 
-  const reads: Array<{ file: string; text: string }> = [];
-  const edits: ArenaEdit[] = [];
-  for (const f of sources) {
-    // A source file the change created is answered as the arena creates one: an empty find, its whole text the replace.
-    if (f.status === 'A' && f.oldMode === '000000' && f.oldBlob === ZERO && f.newBlob !== ZERO) {
-      // a name the arena never creates (a runner's shadow, a test by another convention) cannot be answered
-      if (creationRefused(f.path)) return { skip: 'not-unique' };
-      const after = await blobText(repo, f.newBlob);
-      if (after === null) return { error: `a file of ${c.ref} is not text or could not be read` };
-      edits.push({ file: f.path, find: '', replace: after });
-      continue;
-    }
-    if (f.status !== 'M' || f.oldBlob === ZERO || f.newBlob === ZERO) return { skip: 'not-unique' };
-    const before = await blobText(repo, f.oldBlob);
-    const after = await blobText(repo, f.newBlob);
-    const patch = await blobDiff(repo, f.oldBlob, f.newBlob);
-    if (before === null || after === null || patch === null) return { error: `a file of ${c.ref} is not text or could not be read` };
-    const got = hunksToEdits(before, patch);
-    if (!got) return { skip: 'not-unique' };
-    let check = before;
-    for (const e of got) check = check.replace(e.find, () => e.replace);
-    if (check !== after) return { skip: 'not-unique' };
-    reads.push({ file: f.path, text: before });
-    edits.push(...got.map((e) => ({ file: f.path, find: e.find, replace: e.replace })));
+  // The source example's units, or why there is none.
+  let srcUnits: Unit[] = [];
+  let srcSkip: LoraSkip | null = null;
+  const srcFiles = sources.filter((f) => !big.has(f.path));
+  if (!sources.length) srcSkip = 'no-edit';
+  else if (sources.length > SPLIT_MAX_FILES) srcSkip = 'too-long';
+  else if (!srcFiles.length) srcSkip = 'too-large';
+  else {
+    const got = await unitsOf(repo, c, srcFiles, text);
+    if ('error' in got) return got;
+    if ('skip' in got) srcSkip = got.skip;
+    else srcUnits = got;
   }
-  if (edits.length > MAX_EDITS) return { skip: 'too-long' };
+  // The test example's units, or why there is none.
+  let testUnits: Unit[] = [];
+  let testSkip: LoraSkip | null = null;
+  const testFiles = testWork.filter((f) => !big.has(f.path));
+  if (!testWork.length) testSkip = 'no-edit';
+  else if (testWork.length > SPLIT_MAX_FILES) testSkip = 'too-long';
+  else if (!testFiles.length) testSkip = 'too-large';
+  // a test the market's applier would refuse (hidden, never in any scope, or a name it never creates) cannot be answered
+  else if (testFiles.some((f) => scopeRefusal(f.path, [f.path]))) testSkip = 'not-unique';
+  else {
+    const got = await unitsOf(repo, c, testFiles, text);
+    if ('error' in got) return got;
+    if ('skip' in got) testSkip = got.skip;
+    else testUnits = got;
+  }
+  if (!srcUnits.length && !testUnits.length) return none(srcSkip !== 'no-edit' && srcSkip ? srcSkip : (testSkip ?? 'no-edit'));
 
   const request = await requestOf(repo, c);
-  let testsDiff: string | undefined;
-  if (tests.length) {
-    let diff = '';
-    for (const f of tests) {
-      const a = f.oldBlob === ZERO ? null : f.oldBlob;
-      const b = f.newBlob === ZERO ? null : f.newBlob;
-      const before = a ? await blobText(repo, a) : '';
-      const after = b ? await blobText(repo, b) : '';
-      if (before === null || after === null) return { error: `a test file of ${c.ref} is not text or could not be read` };
-      diff += testDiff(f.path, before, after, a && b ? await blobDiff(repo, a, b) : null);
+  const examples: Array<{ kind: LoraKind; messages: ChatMessage[]; files: string[] | null }> = [];
+
+  if (srcUnits.length) {
+    let testsDiff: string | undefined;
+    const shownTests = tests.filter((f) => !big.has(f.path));
+    if (shownTests.length) {
+      let diff = '';
+      for (const f of shownTests) {
+        const a = f.oldBlob === ZERO ? null : f.oldBlob;
+        const b = f.newBlob === ZERO ? null : f.newBlob;
+        const before = a ? await text(a) : '';
+        const after = b ? await text(b) : '';
+        if (before === null || after === null) return { error: `a test file of ${c.ref} is not text or could not be read` };
+        diff += testDiff(f.path, before, after, a && b ? await blobDiff(repo, a, b) : null);
+      }
+      testsDiff = diff;
     }
-    testsDiff = diff;
+    // A part is asked as a market source fix is: its request and its files, without the tests' diff.
+    const make = (us: Unit[], part: boolean): ChatMessage[] => [
+      ...editPrompt({
+        system,
+        repo: repo.fullName,
+        request: part ? partRequest(request, us.map((u) => u.file)) : request,
+        ...(!part && testsDiff !== undefined ? { tests: testsDiff } : {}),
+        reads: us.flatMap((u) => (u.read ? [u.read] : [])),
+      }),
+      answerTurn(us),
+    ];
+    const packed = pack(srcUnits, srcFiles.length === sources.length, make);
+    for (const p of packed ?? []) examples.push({ kind: 'source', ...p });
   }
 
-  const messages: ChatMessage[] = [
-    ...editPrompt({ system, repo: repo.fullName, request, ...(testsDiff !== undefined ? { tests: testsDiff } : {}), reads }),
-    { role: 'assistant', content: JSON.stringify({ action: 'answer', answer: { edits } }) },
-  ];
-  // Anything redact() would touch keeps the whole example out; redacting it would break the edits.
-  if (messages.some((m) => redact(m.content) !== m.content)) return { skip: 'secret' };
-  const tokens = estimateTokens(messages);
-  if (tokens > LORA.maxSeq) return { skip: 'too-long' };
-  return { example: { repo: repo.fullName, ref: c.ref, sha: c.sha, at: c.at, tokens, messages } };
+  if (testUnits.length) {
+    // The source the change made, shown first as a market job shows the files it names; only while the whole fits.
+    const srcBytes = srcUnits.reduce((n, u) => n + (sizes.get(u.file) ?? 0), 0);
+    const context = srcBytes / BYTES_PER_TOKEN <= LORA.maxSeq ? srcUnits.map((u) => ({ file: u.file, text: u.after })) : [];
+    const make = (ctx: boolean) => (us: Unit[], part: boolean): ChatMessage[] => [
+      ...testsPrompt({
+        repo: repo.fullName,
+        request: part ? partRequest(request, us.map((u) => u.file)) : request,
+        scope: us.map((u) => u.file),
+        reads: [...(ctx ? context : []), ...us.flatMap((u) => (u.read ? [u.read] : []))],
+      }),
+      answerTurn(us),
+    ];
+    const complete = testFiles.length === testWork.length;
+    const whole = complete && context.length ? make(true)(testUnits, false) : null;
+    const packed = whole && fits(whole, testUnits) ? [{ messages: whole, files: null }] : pack(testUnits, complete, make(false));
+    for (const p of packed ?? []) examples.push({ kind: 'tests', ...p });
+  }
+
+  if (!examples.length) {
+    // Nothing fit: the source's reason when it had source to edit, else the tests'.
+    const tooBig = (all: number, kept: number) => (kept < all ? 'too-large' : 'too-long');
+    if (srcUnits.length) return none(tooBig(sources.length, srcFiles.length));
+    return none(srcSkip && srcSkip !== 'no-edit' ? srcSkip : tooBig(testWork.length, testFiles.length));
+  }
+  // Anything redact() would touch keeps every example of the change out; redacting it would break the edits.
+  if (examples.some((e) => e.messages.some((m) => redact(m.content) !== m.content))) return none('secret');
+  return {
+    examples: examples.map((e) => ({
+      repo: repo.fullName,
+      ref: c.ref,
+      sha: c.sha,
+      at: c.at,
+      kind: e.kind,
+      ...(e.files ? { part: e.files } : {}),
+      tokens: estimateTokens(e.messages),
+      messages: e.messages,
+    })),
+    skip: null,
+    parts: examples.filter((e) => e.files).length,
+  };
 }
 
-/** One verified change as an example, or why it is skipped (a dry count of what a build would find, read only). */
-export function loraExampleOf(repo: Repo, c: VerifiedChange, sealed: Set<string> = sealedRefs()): Promise<Built> {
-  return exampleOf(repo, c, sealed, editSystem(repo.fullName));
+/** One verified change's examples, or why it gives none (a dry count of what a build would find, read only). */
+export function loraExamplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string> = sealedRefs()): Promise<Built> {
+  return examplesOf(repo, c, sealed, editSystem(repo.fullName));
 }
 
 /** A test file's diff with its own name in the headers (blob diffs name the blobs). */
@@ -574,9 +813,16 @@ export function loraDataDir(): string {
 export interface LoraUsable {
   /** The examples that would train: the number `trainLora` checks against `LORA.min`. */
   usable: number;
-  /** Every verified change the build looked at: the usable ones and the ones set aside. */
+  /** Every verified change the build looked at: the ones that gave examples and the ones set aside. */
   verified: number;
+  /** The changes set aside (that gave no example), by why. */
   skipped: Record<LoraSkip, number>;
+  /** The examples by kind (Dec 5; absent from a build before it). */
+  kinds?: Record<LoraKind, number>;
+  /** The changes split into parts and the examples those parts are (Dec 5; absent before it). */
+  split?: { changes: number; parts: number };
+  /** Examples dropped as copies of an earlier one (Dec 5; absent before it). */
+  duplicates?: number;
   /** When the build was read. */
   at: string;
 }
@@ -587,9 +833,15 @@ function usablePath(): string {
 
 /** Stores what a build found, so the school's screen reads the same count the trainer checked. */
 export function recordUsable(data: LoraData, now: number): LoraUsable {
-  const skipped = { ...data.skipped };
-  const usable = data.examples.length;
-  const rec: LoraUsable = { usable, verified: usable + Object.values(skipped).reduce((a, b) => a + b, 0), skipped, at: new Date(now).toISOString() };
+  const rec: LoraUsable = {
+    usable: data.examples.length,
+    verified: data.verified,
+    skipped: { ...data.skipped },
+    kinds: { ...data.kinds },
+    split: { ...data.split },
+    duplicates: data.duplicates,
+    at: new Date(now).toISOString(),
+  };
   mkdirSync(join(paths().school, 'lora'), { recursive: true });
   writeAtomic(usablePath(), JSON.stringify(rec));
   return rec;
@@ -614,16 +866,20 @@ function writeAtomic(path: string, text: string): void {
 
 /**
  * Builds the LoRA dataset from every connected repo's verified changes
- * (ruling 23): one example per change in the arena's chat shape, never one
- * from a sealed set, and writes `train.jsonl` and `valid.jsonl` (the newest
+ * (ruling 23): each change's examples in the arena's chat shape
+ * (`examplesOf`: its source edits, its test edits, whole or in parts),
+ * never one from a sealed set, an example whose edits an earlier one
+ * already answers with dropped as a copy, and writes `train.jsonl` and `valid.jsonl` (the newest
  * 10%) under `paths().school/lora/data`. With `check`, history may run its
  * gated test checks first. A repo whose history cannot be read is named in
  * `failed` and adds nothing.
  */
 export async function buildLoraData(now: number, o: { check?: boolean; signal?: AbortSignal } = {}): Promise<LoraData> {
   const skipped: Record<LoraSkip, number> = { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0 };
+  const split = { changes: 0, parts: 0 };
+  let verified = 0;
   const failed: Record<string, string> = {};
-  const examples: LoraExample[] = [];
+  let examples: LoraExample[] = [];
   const sealed = sealedRefs();
   // One clock for the whole build (Dec 3): every repo's checks read the gate at the time it is, and share one
   // CHECK_BUDGET_MS. A clock begun again per repo let a hung suite's checks hold the LoRA behind them all night.
@@ -648,14 +904,35 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
     const system = editSystem(repo.fullName);
     for (const c of changes) {
       if (o.signal?.aborted) break;
-      const got = await exampleOf(repo, c, sealed, system);
-      if ('example' in got) examples.push(got.example);
-      else if ('skip' in got) skipped[got.skip]++;
-      else failed[repo.fullName] = got.error;
+      verified++;
+      const got = await examplesOf(repo, c, sealed, system);
+      if ('error' in got) {
+        failed[repo.fullName] = got.error;
+        continue;
+      }
+      examples.push(...got.examples);
+      if (got.skip) skipped[got.skip]++;
+      if (got.parts) {
+        split.changes++;
+        split.parts += got.parts;
+      }
     }
   }
   if (hung.length) console.error(`palimpsest: the LoRA data build did not check ${hung.join(', ')}: checks never finish here (tried again after a week)`);
-  examples.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.sha.localeCompare(b.sha));
+  // Oldest first; a change's own examples keep their order (source, then tests, each in file order): the sort is stable.
+  examples.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.sha.localeCompare(b.sha) || a.repo.localeCompare(b.repo));
+  // The same edits twice (a fork's copy of a commit, a cherry-pick) train once: the first in this order is kept.
+  const answers = new Set<string>();
+  const found = examples.length;
+  examples = examples.filter((e) => {
+    const key = createHash('sha256').update(e.messages[e.messages.length - 1].content).digest('hex');
+    if (answers.has(key)) return false;
+    answers.add(key);
+    return true;
+  });
+  const duplicates = found - examples.length;
+  const kinds: Record<LoraKind, number> = { source: 0, tests: 0 };
+  for (const e of examples) kinds[e.kind]++;
 
   const nValid = examples.length ? Math.max(1, Math.round(examples.length * VALID_SHARE)) : 0;
   const train = examples.slice(0, examples.length - nValid);
@@ -667,7 +944,7 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   const jsonl = (list: LoraExample[]) => list.map((e) => `${JSON.stringify({ messages: e.messages })}\n`).join('');
   writeAtomic(path, jsonl(train));
   writeAtomic(validPath, jsonl(valid));
-  return { examples, skipped, path, validPath, failed };
+  return { examples, skipped, verified, kinds, split, duplicates, path, validPath, failed };
 }
 
 // ---------------------------------------------------------------- training (ruling 24)
