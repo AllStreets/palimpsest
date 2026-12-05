@@ -346,6 +346,7 @@ export function foundingView(now: number = Date.now()): FoundingView {
   }
   if (blocked) lines.push(`No founding now: ${blocked}.`);
   else if (due) lines.push(due.kind === 'spinoff' ? `Would found ${due.name}: ${due.candidate.name} spins off from ${firm(due.candidate.firmId)?.name}.` : `Would found ${due.name}: chartered around ${due.founder.seed.name}.`);
+  else if (demand.met.length > 0) lines.push('No founding now: the demand signal holds, but no founder or no capital answers it, and no agent may spin off.');
   else lines.push('No founding now: no rule holds.');
   return { at: iso(now), active, lastFoundedAt: last, fund, spinoff, demand, founders, due, lines };
 }
