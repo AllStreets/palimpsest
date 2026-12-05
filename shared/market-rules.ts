@@ -97,7 +97,7 @@ export const BENCH_AT = -150;
 export const STIPEND = 15;
 
 /** Whether an active firm is benched: at or below BENCH_AT. */
-export function benched(f: { balance: number; status: 'active' | 'bankrupt' }): boolean {
+export function benched(f: { balance: number; status: 'active' | 'bankrupt' | 'dissolved' }): boolean {
   return f.status === 'active' && f.balance <= BENCH_AT;
 }
 
@@ -430,7 +430,7 @@ export function salePrice(floors: number): number {
 }
 
 /** Hiring needs an active firm, a balance above 400, more open jobs than idle agents and fewer than four towers in the quarter. */
-export function canHire(balance: number, openJobs: number, idleAgents: number, towers: number, status: 'active' | 'bankrupt'): boolean {
+export function canHire(balance: number, openJobs: number, idleAgents: number, towers: number, status: 'active' | 'bankrupt' | 'dissolved'): boolean {
   return status === 'active' && balance > 400 && openJobs > idleAgents && towers < 4;
 }
 

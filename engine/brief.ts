@@ -406,6 +406,21 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
       actions: ['dismiss'],
     });
   }
+  // Spec 2.4: a firm that dissolved itself, plainly: why, where its money went and where its people went.
+  for (const e of query({ kind: 'firm.dissolved', from: since })) {
+    const d = e.data as { firmId?: string; firm?: { name?: string }; sentence?: string };
+    if (!d.firmId || typeof d.sentence !== 'string' || !d.sentence) continue;
+    drafts.push({
+      id: `dissolved:${d.firmId}`,
+      kind: 'note',
+      repo: null,
+      title: `${d.firm?.name ?? d.firmId} dissolved`,
+      text: d.sentence,
+      at: e.at,
+      refs: {},
+      actions: ['dismiss'],
+    });
+  }
   const audits = new Map(listAudits().map((a) => [a.id, a]));
   for (const e of query({ kind: 'audit.ended', from: since })) {
     const d = e.data as { auditId: string; repo: string; status: string; audit?: Audit };

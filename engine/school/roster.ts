@@ -45,7 +45,7 @@ import { COMMISSION, VOYAGE } from '../../shared/school-rules.js';
 import type { Agent, ArenaInfo, Graduate, Job, VoyageView } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { record } from '../ledger.js';
-import { agent as storedAgent, agentTowerId, firm, idleAgents, isGraduateAgent, listAgents, listFirms, type RosterSeed } from '../market/firms.js';
+import { agent as storedAgent, agentTowerId, firm, hireable, idleAgents, isGraduateAgent, listAgents, listFirms, type RosterSeed } from '../market/firms.js';
 import { balances, payCommission } from '../market/treasury.js';
 import { lineOfGraduate, spinoffRefusal } from '../market/founding.js';
 import { fromCampus, type TripOptions } from '../market/trips.js';
@@ -221,12 +221,12 @@ export function schoolRoster(): RosterSeed[] {
 
 function refusalOf(m: Made, now: number): string | null {
   // Stage 7: a spin-off holds first refusal on its line's graduates made in the 7 days after its founding.
-  if (m.graduate && !storedAgent(m.seed.id)) {
+  if (m.graduate && hireable(m.seed.id)) {
     const holder = spinoffRefusal(lineOfGraduate(m.graduate), m.graduate.at, now);
     if (holder) return holder;
   }
   const by = m.voyage?.commissionedBy;
-  if (!by || storedAgent(m.seed.id)) return null;
+  if (!by || !hireable(m.seed.id)) return null;
   const ended = Date.parse(m.voyage?.endedAt ?? '');
   if (!Number.isFinite(ended) || now >= ended + COMMISSION.firstRefusalDays * DAY_MS) return null;
   return firm(by)?.status === 'active' ? by : null;
@@ -262,7 +262,8 @@ export function candidates(firmId: string, now: number): RosterSeed[] {
   const mine: RosterSeed[] = [];
   const open: RosterSeed[] = [];
   for (const m of made()) {
-    if (storedAgent(m.seed.id)) continue;
+    // Unhired, or back on the roster from a dissolved firm (2.4).
+    if (!hireable(m.seed.id)) continue;
     const holder = refusalOf(m, now);
     if (holder === firmId) mine.push(m.seed);
     else if (holder === null) open.push(m.seed);

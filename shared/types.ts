@@ -346,7 +346,8 @@ export interface Firm {
   motto: string;
   slot: number;
   balance: number;
-  status: 'active' | 'bankrupt';
+  /** `dissolved` (2.4): dormant 30 days with a positive balance, it paid out and wound itself up; never revived. */
+  status: 'active' | 'bankrupt' | 'dissolved';
   negativeSince: string | null;
   /**
    * Since when it has been benched (at or below BENCH_AT), its 72-hour clock
@@ -355,6 +356,8 @@ export interface Firm {
    */
   benchedSince?: string | null;
   bankruptAt: string | null;
+  /** When it dissolved (2.4); absent on a firm that has not. */
+  dissolvedAt?: string | null;
   createdAt: string;
 }
 
@@ -756,6 +759,8 @@ export interface Quarter {
   origin: { x: number; z: number };
   root: RootStyle;
   dark: boolean;
+  /** A dormant firm's quarter (2.4): its lights burn low until it bids again. */
+  dormant?: boolean;
   towers: TowerSpec[];
 }
 
@@ -1036,7 +1041,12 @@ export interface JobSchool {
   master: Prediction | null;
 }
 
-export type FirmView = Firm & { reputation: Reputation; agents: Agent[] };
+/**
+ * A firm as the screens read it. `dormantSince` (2.4, derived): since when
+ * it has won no award in 21 days and placed no bid in 14, or null while it
+ * is not dormant; `dissolvesOn`, when it would dissolve if it stays so.
+ */
+export type FirmView = Firm & { reputation: Reputation; agents: Agent[]; dormantSince?: string | null; dissolvesOn?: string | null };
 
 export interface CreditRow {
   id: number;

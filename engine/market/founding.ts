@@ -22,16 +22,41 @@
  * city grant (`agent.hired`), then the capital (`invest` and `capital`
  * rows), so replay rebuilds the books exactly. Emitted as `firm.founded`.
  */
-import { FOUNDING, capitalPlan, demandSignals, firmIdFor, firmNameFor, foundedSentence, kindWords, mottoFor, signalWords, surnameOf, type CapitalPart, type DemandRead, type DemandRound, type DemandSignal, type FoundingKind, type JobKind } from '../../shared/founding.js';
+import {
+  FOUNDING,
+  capitalPlan,
+  demandSignals,
+  dissolutionSplit,
+  dissolvedSentence,
+  dissolvesOn,
+  dormantSince,
+  dormantWords,
+  firmIdFor,
+  firmNameFor,
+  foundedSentence,
+  kindWords,
+  marketClock,
+  mottoFor,
+  signalWords,
+  surnameOf,
+  type CapitalPart,
+  type DemandRead,
+  type DemandRound,
+  type DemandSignal,
+  type DissolutionPart,
+  type FoundingKind,
+  type JobKind,
+  type MarketClock,
+} from '../../shared/founding.js';
 import { smoothedPassRate } from '../../shared/market-rules.js';
 import type { Agent, Firm, GenomeV2, Graduate, Tier } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { query, record } from '../ledger.js';
 import { schoolSeeds } from '../school/hooks.js';
 import { bidById, tierRecord } from './bids.js';
-import { agent as storedAgent, firm, hireSeed, idleAgents, listAgents, listFirms, moveAgentTo, saveFoundedFirm, type RosterSeed } from './firms.js';
+import { agent as storedAgent, dissolveFirm, firm, hireable, hireSeed, idleAgents, listAgents, listFirms, moveAgentTo, saveFoundedFirm, type RosterSeed } from './firms.js';
 import { listJobs } from './jobs.js';
-import { balances, bookCapital, fundBalance, treasuryAnnounce, treasuryWrite } from './treasury.js';
+import { balances, bookCapital, bookDissolution, fundBalance, liveFirmIds, stakesOf, treasuryAnnounce, treasuryWrite } from './treasury.js';
 
 const DAY_MS = 24 * 3600_000;
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -295,7 +320,7 @@ export function foundingView(now: number = Date.now()): FoundingView {
   const founders: CharterFounder[] = [];
   for (const g of grads) {
     const seed = seeds.find((s) => s.model === g.model);
-    if (!seed || storedAgent(seed.id) || CLAUDE_OR_API.test(seed.model)) continue;
+    if (!seed || !hireable(seed.id) || CLAUDE_OR_API.test(seed.model)) continue;
     const genome = genomeOf(g, all);
     founders.push({ seed, graduate: g, genomeId: genome?.id ?? null, fitness: genome ? fitnessOf(genome, byId) : 0, repos: arenaRepos(g.arenas) });
   }
@@ -419,4 +444,120 @@ export function foundDue(now: number = Date.now()): Firm | null {
 function specialtyOf(a: Agent): string {
   const m = /^specialist in (.+)$/.exec(a.temperament);
   return m ? m[1] : 'tests';
+}
+
+// ---------------------------------------------------------------- dormancy and dissolution (spec 2.4)
+
+/** One firm's dormancy, as the rules in shared/founding.ts read it now. */
+export interface Dormancy {
+  firmId: string;
+  name: string;
+  status: Firm['status'];
+  lastAwardAt: string | null;
+  lastBidAt: string | null;
+  /** Since when it is dormant, or null while it is not. */
+  dormantSince: string | null;
+  /** When it would dissolve, if it stays dormant; null while it is not dormant. */
+  dissolvesOn: string | null;
+  balance: number;
+  /** True when the daily tick would dissolve it now. */
+  due: boolean;
+  /** Where its balance would go (or went), when it is dormant with a positive balance. */
+  split: DissolutionPart[];
+  /** In words, for the dry run. */
+  line: string;
+}
+
+/** Each firm's last award: the latest `job.awarded` choosing its bid. */
+function lastAwardAt(): Map<string, string> {
+  const rows = openDb()
+    .prepare(
+      `SELECT json_extract(json, '$.chosen.firmId') AS firm, MAX(COALESCE(json_extract(json, '$.at'), at)) AS at
+       FROM ledger WHERE kind = 'job.awarded' AND json_extract(json, '$.chosen.firmId') IS NOT NULL GROUP BY firm`,
+    )
+    .all() as Array<{ firm: string; at: string }>;
+  return new Map(rows.map((r) => [r.firm, r.at]));
+}
+
+/** Every bid's firm and time. */
+function bidTimes(): Array<{ firm: string; at: string }> {
+  return openDb().prepare("SELECT json_extract(json, '$.bid.firmId') AS firm, json_extract(json, '$.bid.at') AS at FROM bids").all() as Array<{ firm: string; at: string }>;
+}
+
+/** Whether a firm holds an awarded job not yet finished, or has a run live: it is never dissolved mid-work. */
+function atWork(firmId: string, live: ReadonlySet<string>): boolean {
+  if (live.has(firmId)) return true;
+  return listJobs({ status: 'awarded' }).some((j) => (j.awardedBid ? bidById(j.awardedBid)?.firmId === firmId : false));
+}
+
+const live = (id: string) => firm(id)?.status === 'active';
+
+/** Every firm's dormancy now (2.4): derived from its awards and bids, no switch. */
+export function dormancy(now: number = Date.now()): { market: MarketClock; firms: Dormancy[] } {
+  const awards = lastAwardAt();
+  const bids = bidTimes();
+  const lastBid = new Map<string, string>();
+  for (const b of bids) if (b.firm && b.at && (lastBid.get(b.firm) ?? '') < b.at) lastBid.set(b.firm, b.at);
+  const market = marketClock(bids.map((b) => Date.parse(b.at)), now);
+  const bal = balances();
+  const working = liveFirmIds();
+  const out: Dormancy[] = [];
+  for (const f of listFirms()) {
+    const lastAward = awards.get(f.id) ?? null;
+    const lastBidAt = lastBid.get(f.id) ?? null;
+    const since = dormantSince({ status: f.status, createdAt: f.createdAt, lastAwardAt: lastAward, lastBidAt }, now, market);
+    const on = since ? dissolvesOn(since) : null;
+    const balance = bal[f.id] ?? f.balance;
+    const split = since && balance > 0 ? dissolutionSplit(balance, stakesOf(f.id), live) : [];
+    const ripe = on !== null && Date.parse(on) <= now;
+    const busy = ripe && atWork(f.id, working);
+    const due = ripe && balance > 0 && !busy;
+    let line: string;
+    if (f.status === 'bankrupt') line = `${f.name}: bankrupt, so never dormant.`;
+    else if (f.status === 'dissolved') line = `${f.name}: dissolved${f.dissolvedAt ? ` on ${f.dissolvedAt.slice(0, 10)}` : ''}.`;
+    else if (!since) {
+      const seen = [lastAward ? `last award ${lastAward.slice(0, 10)}` : 'no award yet', lastBidAt ? `last bid ${lastBidAt.slice(0, 10)}` : 'no bid yet'].join(', ');
+      line = market.quiet ? `${f.name}: active (${seen}); the market is quiet, so no firm is judged.` : `${f.name}: active (${seen}).`;
+    } else {
+      const where = split.length ? ` Its ${balance} credits would go ${split.map((p) => `${p.amount} to ${p.to === 'fund' ? 'the city venture fund' : (firm(p.to)?.name ?? p.to)}${p.part === 'stake' ? ' for its stake' : ''}`).join(', ')}.` : ` Its balance is ${balance}, so it would stay dormant and not dissolve.`;
+      const wait = busy ? ' It holds work, so it waits for that to end.' : '';
+      line = `${f.name}: ${dormantWords(since, now)}${due ? ' It would dissolve now.' : ` It would dissolve on ${on!.slice(0, 10)}.`}${where}${wait}`;
+    }
+    out.push({ firmId: f.id, name: f.name, status: f.status, lastAwardAt: lastAward, lastBidAt, dormantSince: since, dissolvesOn: on, balance, due, split, line });
+  }
+  return { market, firms: out };
+}
+
+/**
+ * The daily tick's dissolutions (2.4): each firm dormant 30 days with a
+ * positive balance, in one treasury write each: the firm `dissolved`, its
+ * agents retired (a school agent back on the Institute's roster, its tower
+ * held dark; any other leaves with the firm, its tower dark and for sale),
+ * `firm.dissolved { firm, firmId, dormantSince, balance, split, returned,
+ * left, sentence, at }`, then the payout as `wind-up` rows (stakes repaid
+ * pro rata, the rest to the fund), so replay rebuilds the books exactly.
+ * Emitted as `firm.dissolved`. Returns the firms dissolved.
+ */
+export function dissolveDue(now: number = Date.now()): Firm[] {
+  const done: Firm[] = [];
+  for (const d of dormancy(now).firms.filter((x) => x.due)) {
+    const f = treasuryWrite(() => {
+      const agents = listAgents(d.firmId).filter((a) => !a.retired);
+      const balance = balances()[d.firmId] ?? 0;
+      if (!(balance > 0)) return null;
+      const split = dissolutionSplit(balance, stakesOf(d.firmId), live);
+      const gone = dissolveFirm(d.firmId, new Date(now));
+      if (!gone) return null;
+      const returned = agents.filter((a) => a.lineage.origin === 'school');
+      const left = agents.filter((a) => a.lineage.origin !== 'school');
+      const sentence = dissolvedSentence({ name: gone.name, dormantSince: d.dormantSince!, balance, split, returned: returned.map((a) => a.name), left: left.map((a) => a.name) }, (x) => firm(x)?.name ?? x);
+      const data = { firm: gone, firmId: gone.id, dormantSince: d.dormantSince, balance, split, returned: returned.map((a) => a.id), left: left.map((a) => a.id), sentence, at: iso(now) };
+      record('firm.dissolved', data);
+      bookDissolution(gone.id, split, now);
+      treasuryAnnounce('firm.dissolved', structuredClone(data));
+      return firm(gone.id);
+    });
+    if (f) done.push(f);
+  }
+  return done;
 }

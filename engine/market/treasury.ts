@@ -57,6 +57,11 @@
  *   (credit); `levy`, the venture fund's share of an advance or pay
  *   (debit; its rate is FUND.levy, off until Connor says). The fund is no
  *   firm: its balance is the sum of its rows (fundBalance).
+ * - Dissolution (spec 2.4, founding.ts `dissolveDue`): `wind-up`, a
+ *   dissolving firm's balance paid out (debit), to an investor for its
+ *   outstanding stake or to the fund (`part` `stake` or `rest`);
+ *   `wind-up-in`, a stake repaid reaching an investing firm (credit). The
+ *   firm ends at 0, and no money is made.
  *
  * Pay by cause (Dec 5; Connor chose `cause-floor`): a job is paid by the
  * pay rule its award ran under (economy.ts payRuleOf; today's before the
@@ -92,8 +97,8 @@ import { commissionDue, schoolHired } from '../school/hooks.js';
 import { query, record, type LedgerEntry } from '../ledger.js';
 import { floorTopUp, PAY_TERMS, takeBack, type RevertKind } from '../../shared/economy.js';
 import { payRuleOf } from './economy.js';
-import { dividendSplit, FUND, levyOn, type CapitalPart, type Stake } from '../../shared/founding.js';
-import { foundDue } from './founding.js';
+import { dividendSplit, FUND, levyOn, type CapitalPart, type DissolutionPart, type Stake } from '../../shared/founding.js';
+import { dissolveDue, foundDue } from './founding.js';
 
 export type MoneyKind =
   | 'bid'
@@ -112,10 +117,12 @@ export type MoneyKind =
   | 'capital'
   | 'dividend'
   | 'dividend-in'
-  | 'levy';
+  | 'levy'
+  | 'wind-up'
+  | 'wind-up-in';
 
 /** The direction of each kind for the firm named on the row. */
-export const FIRM_SIGN: Record<MoneyKind, 1 | -1> = { bid: -1, run: -1, advance: 1, pay: 1, clawback: -1, 'review-pay': 1, hire: -1, sale: -1, commission: -1, refund: 1, correction: 1, stipend: 1, invest: -1, capital: 1, dividend: -1, 'dividend-in': 1, levy: -1 };
+export const FIRM_SIGN: Record<MoneyKind, 1 | -1> = { bid: -1, run: -1, advance: 1, pay: 1, clawback: -1, 'review-pay': 1, hire: -1, sale: -1, commission: -1, refund: 1, correction: 1, stipend: 1, invest: -1, capital: 1, dividend: -1, 'dividend-in': 1, levy: -1, 'wind-up': -1, 'wind-up-in': 1 };
 const MONEY_KINDS = Object.keys(FIRM_SIGN) as MoneyKind[];
 const COST_KINDS: MoneyKind[] = ['bid', 'run'];
 /** How often the engine runs dailyTick. */
@@ -341,7 +348,7 @@ function transfer(
     inspectionId?: string | null;
     agentId?: string | null;
     extra?: object;
-    note?: { reason: 'commission'; voyageId: string } | RestatementNote | { reason: ClawbackReason; revertKind?: RevertKind; payRule?: string } | { payRule: string; floor?: number } | { founded: string };
+    note?: { reason: 'commission'; voyageId: string } | RestatementNote | { reason: ClawbackReason; revertKind?: RevertKind; payRule?: string } | { payRule: string; floor?: number } | { founded: string } | { dissolved: string; part: 'stake' | 'rest' };
     /** Who is on the other side, when it is not the city: `fund`, or a firm id (Stage 7). */
     counterparty?: string;
   },
@@ -471,7 +478,8 @@ export function payAdvance(j: Job, now: number = clock()): CreditsMoved | null {
   if (j.runId && storedRun(j.runId)?.mergedWithChanges) return null;
   const bid = winningBid(j);
   if (!bid) return null;
-  if (firm(bid.firmId)?.status === 'bankrupt') return null;
+  // A bankrupt or dissolved firm is paid nothing more.
+  if (firm(bid.firmId)?.status !== 'active') return null;
   const insp = j.runId ? passedInspection(j.runId) : null;
   return atomically(() => {
     const m = transfer(
@@ -572,11 +580,14 @@ function payMerge(j: Job, now: number): void {
     return;
   }
   const winner = firm(bid.firmId);
-  if (winner?.status === 'bankrupt') {
-    // The work merged and its floors stand, but the firm is dissolved: nobody is paid the rest.
+  if (winner && winner.status !== 'active') {
+    // The work merged and its floors stand, but the firm is gone: nobody is paid the rest.
     if (alreadyNoted(j.id)) return;
     const unpaid = fromMicro(toMicro(bid.price) - Math.max(0, heldAdvance(j.id).micro));
-    const note = `merged after ${winner.name} went bankrupt: nobody was paid ${unpaid} credits (the firm is dissolved)`;
+    const note =
+      winner.status === 'dissolved'
+        ? `merged after ${winner.name} dissolved itself: nobody was paid ${unpaid} credits`
+        : `merged after ${winner.name} went bankrupt: nobody was paid ${unpaid} credits (the firm is dissolved)`;
     const data = { runId: j.runId, jobId: j.id, repo: j.repo, firmId: winner.id, note, unpaid, at: iso(now) };
     record('run.note', data);
     later('run.note', data);
@@ -880,6 +891,12 @@ export function dailyTick(now: number | Date = clock(), opts: { sales?: boolean 
   hireSpecialists(t);
   // Phase 4 ruling 22: where the school's roster is installed and the router trusted, one firm may commission a voyage.
   commissionDue(t);
+  // Spec 2.4: a firm dormant 30 days with a positive balance dissolves, before any founding (it frees a place).
+  try {
+    dissolveDue(t);
+  } catch (err) {
+    console.error(`palimpsest: the dissolution check failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
   // Stage 7: at most one firm founded a week, by spin-off or charter, when the rules truly hold.
   try {
     foundDue(t);
@@ -899,7 +916,8 @@ export function sellDarkTowers(now: number | Date = clock()): void {
   // Sales: towers that went dark on an earlier tick, of firms with no run still winding down.
   for (const tower of darkTowers(liveFirmIds())) {
     const seller = firm(tower.firmId);
-    if (!seller?.bankruptAt || Date.parse(seller.bankruptAt) >= t) continue;
+    const wentDark = seller?.bankruptAt ?? seller?.dissolvedAt ?? null;
+    if (!wentDark || Date.parse(wentDark) >= t) continue;
     const price = salePrice(tower.floors);
     const b = balances();
     const richest = listFirms()
@@ -1018,15 +1036,16 @@ export function treasuryAnnounce(type: string, data: object): void {
 
 /**
  * The city venture fund's balance (spec 2.2), from its rows: every hire fee,
- * tower sale and commission fee, every levy, and every dividend paid to it,
- * less the capital it put into new firms.
+ * tower sale and commission fee, every levy, every dividend paid to it and
+ * every dissolved firm's payout to it (2.4), less the capital it put into
+ * new firms.
  */
 export function fundBalance(): number {
   const row = openDb()
     .prepare(
       `SELECT COALESCE(SUM(CASE
          WHEN kind IN ('hire', 'sale', 'commission', 'levy') THEN 1
-         WHEN kind = 'dividend' AND json_extract(json, '$.to') = 'fund' THEN 1
+         WHEN kind IN ('dividend', 'wind-up') AND json_extract(json, '$.to') = 'fund' THEN 1
          WHEN kind = 'capital' AND json_extract(json, '$.from') = 'fund' THEN -1
          ELSE 0 END * CAST(ROUND(amount * 1000000) AS INTEGER)), 0) AS micro FROM credits`,
     )
@@ -1095,4 +1114,26 @@ function afterPaid(m: CreditsMoved | null, now: number): void {
     transfer({ kind: 'dividend', firmId: m.firmId, micro: toMicro(d.amount), runId: m.runId, jobId: m.jobId, counterparty: d.investor, note: { founded: m.firmId } }, now);
     if (d.investor !== 'fund') transfer({ kind: 'dividend-in', firmId: d.investor, micro: toMicro(d.amount), counterparty: m.firmId, note: { founded: m.firmId } }, now);
   }
+}
+
+/**
+ * A dissolving firm's payout (spec 2.4), in the caller's write: one
+ * `wind-up` row on the firm per part, to an investor for its stake or to
+ * the fund, and a `wind-up-in` row on each investing firm. Every credit
+ * leaves the dissolving firm: no money is made.
+ */
+export function bookDissolution(firmId: string, parts: readonly DissolutionPart[], now: number): CreditsMoved[] {
+  return atomically(() => {
+    const out: CreditsMoved[] = [];
+    for (const p of parts) {
+      const micro = toMicro(p.amount);
+      const m = transfer({ kind: 'wind-up', firmId, micro, counterparty: p.to, note: { dissolved: firmId, part: p.part } }, now);
+      if (m) out.push(m);
+      if (p.to !== 'fund') {
+        const i = transfer({ kind: 'wind-up-in', firmId: p.to, micro, counterparty: firmId, note: { dissolved: firmId, part: p.part } }, now);
+        if (i) out.push(i);
+      }
+    }
+    return out;
+  });
 }

@@ -346,6 +346,12 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
       if (f && f.status !== 'bankrupt') Object.assign(f, { status: 'bankrupt', bankruptAt: str(d.at) });
       return s;
     }
+    case 'firm.dissolved': {
+      // Spec 2.4: dissolved, never revived. Its agents retire by their own agent.retired, its payout follows as credits.moved.
+      const f = s.firms[str(d.firmId) ?? ''];
+      if (f && f.status === 'active') Object.assign(f, { status: 'dissolved', dissolvedAt: str(d.at) });
+      return s;
+    }
     case 'firm.benched': {
       // The bench (economy change D): its clock paused from `at`.
       const f = s.firms[str(d.firmId) ?? ''];

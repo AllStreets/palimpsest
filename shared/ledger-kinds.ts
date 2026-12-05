@@ -122,6 +122,8 @@ export const LEDGER_KINDS = [
   'economy.rules',
   // Dec 5: the breeding spec's Stage 7: a firm founded from within, by spin-off or charter, with its capital's sources.
   'firm.founded',
+  // Dec 5: the breeding spec's 2.4: a firm dormant 30 days with a positive balance dissolved, with where its money and people went.
+  'firm.dissolved',
 ] as const;
 
 export type LedgerKind = (typeof LEDGER_KINDS)[number];

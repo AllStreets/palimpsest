@@ -44,6 +44,13 @@ export const MAX_TOWERS = 4;
 export const NOT_INSTALLED = 'model not installed';
 /** Why the agents of a bankrupt firm stop working; their towers go dark rather than vanish. */
 export const BANKRUPT_REASON = 'firm bankrupt';
+/**
+ * Why the agents of a dissolved firm stop working (2.4). Their towers go
+ * dark on its plots: a school agent's stays dark, held for it while it is
+ * back on the Institute's roster (`hireable`), and moves with it when a firm
+ * hires it again; any other's sells under the dark-tower rule.
+ */
+export const DISSOLVED_REASON = 'firm dissolved';
 
 export interface AgentSeed {
   /** Also the persona file's name: `personas/<id>.md`. */
@@ -277,9 +284,27 @@ function storedAgent(id: string): StoredAgent | null {
   return row ? (JSON.parse(row.json) as StoredAgent) : null;
 }
 
-/** True while an agent's tower stands on its plot: working agents, and the dark (or sold) towers of a bankrupt firm. */
+/** True while an agent's tower stands on its plot: working agents, and the dark (or sold) towers of a bankrupt or dissolved firm. */
 function standing(a: StoredAgent): boolean {
-  return !a.retired || a.retiredReason === BANKRUPT_REASON;
+  return !a.retired || a.retiredReason === BANKRUPT_REASON || a.retiredReason === DISSOLVED_REASON;
+}
+
+/** A dark tower that may be sold: a bankrupt firm's, or a dissolved firm's that is no school agent's (those are held for it on the roster). */
+function forSale(a: StoredAgent): boolean {
+  if (!a.retired || a.soldTo) return false;
+  if (a.retiredReason === BANKRUPT_REASON) return firm(a.firmId)?.status === 'bankrupt';
+  return a.retiredReason === DISSOLVED_REASON && a.lineage.origin !== 'school' && firm(a.firmId)?.status === 'dissolved';
+}
+
+/**
+ * Whether a seed's id may be hired: nobody has it, or it is a school agent
+ * whose firm dissolved (2.4), back on the Institute's roster with its
+ * record and lineage. A hand-written (Claude) hire of a dissolved firm left
+ * with it and is not hired again.
+ */
+export function hireable(id: string): boolean {
+  const a = storedAgent(id);
+  return !a || (a.retired && a.retiredReason === DISSOLVED_REASON && a.lineage.origin === 'school');
 }
 
 function makeAgent(
@@ -391,14 +416,15 @@ function saveBooks(f: Firm, balance: number, negativeSince: string | null, bench
 }
 
 /**
- * Every dark tower of a bankrupt firm not yet sold, by firm slot then plot.
- * Towers of a firm in `busy` (one with a run still live, being killed) are
- * left out: they are not for sale until its last run has ended.
+ * Every dark tower of a bankrupt or dissolved firm not yet sold, by firm
+ * slot then plot (a dissolved firm's school agents' towers are held, not
+ * sold). Towers of a firm in `busy` (one with a run still live, being
+ * killed) are left out: they are not for sale until its last run has ended.
  */
 export function darkTowers(busy: ReadonlySet<string> = new Set()): Array<{ agentId: string; firmId: string; floors: number }> {
-  const bankrupt = new Set(listFirms().filter((f) => f.status === 'bankrupt' && !busy.has(f.id)).map((f) => f.id));
+  const gone = new Set(listFirms().filter((f) => (f.status === 'bankrupt' || f.status === 'dissolved') && !busy.has(f.id)).map((f) => f.id));
   return storedAgents()
-    .filter((a) => bankrupt.has(a.firmId) && a.retired && a.retiredReason === BANKRUPT_REASON && !a.soldTo)
+    .filter((a) => gone.has(a.firmId) && forSale(a))
     .map((a) => ({ agentId: a.id, firmId: a.firmId, floors: earnedFloors(agentTowerId(a.id)).length }));
 }
 
@@ -452,7 +478,7 @@ export function quarters(): Quarter[] {
           ...(a.lineage.origin === 'school' ? { school: true } : {}),
         };
       });
-    return { firmId: f.id, slot: f.slot, origin: quarterOrigin(f.slot), root: f.root, dark: f.status === 'bankrupt', towers };
+    return { firmId: f.id, slot: f.slot, origin: quarterOrigin(f.slot), root: f.root, dark: f.status !== 'active', towers };
   });
 }
 
@@ -470,7 +496,7 @@ export function quarters(): Quarter[] {
 export function hire(firmId: string, now: Date = new Date()): Agent | null {
   const f = firm(firmId);
   if (!f || f.status !== 'active') return null;
-  const seed = schoolCandidates(firmId, now.getTime()).find((r) => !storedAgent(r.id)) ?? ROSTER.find((r) => !storedAgent(r.id));
+  const seed = schoolCandidates(firmId, now.getTime()).find((r) => hireable(r.id)) ?? ROSTER.find((r) => !storedAgent(r.id));
   return seed ? hireSeed(firmId, seed, now) : null;
 }
 
@@ -490,11 +516,20 @@ export function hire(firmId: string, now: Date = new Date()): Agent | null {
  */
 export function hireSeed(firmId: string, seed: RosterSeed, now: Date = new Date(), opts: { grant?: HireGrant } = {}): Agent | null {
   const f = firm(firmId);
-  if (!f || f.status !== 'active' || storedAgent(seed.id)) return null;
+  if (!f || f.status !== 'active' || !hireable(seed.id)) return null;
   const taken = new Set(storedAgents(firmId).filter(standing).map((a) => a.towerIndex));
   if (taken.size >= MAX_TOWERS) return null;
   let towerIndex = 0;
   while (taken.has(towerIndex)) towerIndex += 1;
+  // A school agent of a dissolved firm (2.4) comes back whole: its record, lineage and floors, its held tower moving to this quarter.
+  const back = storedAgent(seed.id);
+  if (back) {
+    const { soldTo: _soldTo, ...rest } = back;
+    const a: Agent = { ...rest, firmId, towerIndex, retired: false, retiredReason: null };
+    saveAgent(a);
+    record('agent.hired', opts.grant ? { agent: a, fee: 0, grant: { ...opts.grant }, returned: true } : { agent: a, returned: true });
+    return a;
+  }
   const origin = seed.origin === 'school' ? 'school' : 'roster';
   const a = makeAgent(seed, firmId, `specialist in ${seed.specialty}`, seed.workflow, origin, towerIndex, seed.model as ModelRef, true, now.toISOString(), {
     persona: seed.persona,
@@ -632,7 +667,23 @@ export function retireFirm(firmId: string, now: Date = new Date()): Firm | null 
 }
 
 /**
- * Sells a bankrupt firm's dark tower to `buyerFirmId`: it stays on its plot
+ * Dissolves a firm (2.4; the treasury's dissolution, founding.ts
+ * `dissolveDue`, which records `firm.dissolved` and moves its money in the
+ * same write): it is `dissolved` from `now`, never revived, and every
+ * working agent retires (`agent.retired`, DISSOLVED_REASON), its tower dark
+ * on its plot. Null for a firm missing or not active.
+ */
+export function dissolveFirm(firmId: string, now: Date = new Date()): Firm | null {
+  const f = firm(firmId);
+  if (!f || f.status !== 'active') return null;
+  const gone: Firm = { ...f, status: 'dissolved', dissolvedAt: now.toISOString() };
+  saveFirm(gone);
+  for (const a of storedAgents(firmId)) if (!a.retired) retireAgent(a.id, DISSOLVED_REASON, now);
+  return gone;
+}
+
+/**
+ * Sells a bankrupt (or dissolved) firm's dark tower to `buyerFirmId`: it stays on its plot
  * and is re-clad in the buyer's root. Records `tower.sold` with the price
  * (ruling 6's `salePrice` of its floors unless the treasury names one). Null
  * when the tower is not dark, already sold, or the buyer cannot buy.
@@ -641,7 +692,7 @@ export function sellTower(agentId: string, buyerFirmId: string, price?: number):
   const a = storedAgent(agentId);
   const buyer = firm(buyerFirmId);
   if (!a || !buyer || buyer.status !== 'active' || buyer.id === a.firmId) return null;
-  if (a.soldTo || a.retiredReason !== BANKRUPT_REASON || firm(a.firmId)?.status !== 'bankrupt') return null;
+  if (!forSale(a)) return null;
   const sold: StoredAgent = { ...a, soldTo: buyer.id };
   saveAgent(sold);
   const cost = price ?? salePrice(earnedFloors(agentTowerId(a.id)).length);
