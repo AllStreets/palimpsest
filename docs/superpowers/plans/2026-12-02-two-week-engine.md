@@ -63,6 +63,11 @@ A new figure joins these: the share of merged work done by local models.
 - Days build the code those nights will need, tested on sample data: Stage 5 breeding (pulled forward from Dec 8 to 10) and Stage 8 pricing and pay as a replay he chooses from (pulled forward from Dec 18 to 21). Stage 7 founding rules follow.
 - Anything that changes prices or pay reaches him as a replay comparison first.
 
+## When the test ends (Dec 14): repurpose, never leave stale
+- Connor asked (Dec 5) that nothing built for the test sits on screen out of date afterwards.
+- Treasury's "The two-week test" panel becomes a standing progress panel (rolling weeks, local share, award rate, failure reasons) under a new title.
+- Audit app/src, engine and shared for test-dated words ("two-week", "Dec 14", "away week") and repurpose or remove each: today they are in treasury.ts, treasury-words.ts, treasury.css, api.ts, usage.ts, market/api.ts, scorecard.ts, shared/scorecard.ts and shared/types.ts.
+
 ## Rules that hold throughout
 - Coranto gets no jobs.
 - Opus builds, Sonnet reviews, Fable does final reviews only.
