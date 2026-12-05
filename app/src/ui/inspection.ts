@@ -105,7 +105,7 @@ export function createInspectionPage(parent: HTMLElement, opts: InspectionPageOp
 
   function onEvent(e: EngineEvent): void {
     if (e.type === 'engine.reconnected') return read();
-    if (e.type === 'agent.hired' || e.type === 'firm.bankrupt') read();
+    if (e.type === 'agent.hired' || e.type === 'firm.bankrupt' || e.type === 'firm.dissolved') read();
   }
 
   // ---------------------------------------------------------------- the terminal's readings

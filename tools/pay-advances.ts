@@ -73,7 +73,8 @@ function lineFor(j: Job): AdvanceLine {
   const line = { ...withBid, inspectionId: insp.id };
   if (advanced(j)) return { ...line, skip: 'already paid its advance' };
   if (hasPay(j.id)) return { ...line, skip: 'already paid at merge' };
-  if (firm(bid.firmId)?.status === 'bankrupt') return { ...line, skip: 'its firm is bankrupt' };
+  const status = firm(bid.firmId)?.status;
+  if (status && status !== 'active') return { ...line, skip: `its firm is ${status}` };
   return { ...line, advance: advanceMicro(bid.price) / MICRO, skip: null };
 }
 

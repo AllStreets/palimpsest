@@ -761,6 +761,8 @@ export interface Quarter {
   dark: boolean;
   /** A dormant firm's quarter (2.4): its lights burn low until it bids again. */
   dormant?: boolean;
+  /** A dissolved firm's quarter (2.4): dark like a bankrupt one's, its plate says dissolved. */
+  dissolved?: boolean;
   towers: TowerSpec[];
 }
 

@@ -215,7 +215,7 @@ export const empty = (text: string): HTMLElement => el('p', 'fp-empty', text);
  * firm the list shows. `label` names it on the agent page, where it is the agent's firm's.
  */
 export function balanceHead(f: Firm, firms: FirmView[], now: number, label?: Node): HTMLElement {
-  const best = Math.max(0, ...firms.filter((x) => x.status !== 'bankrupt').map((x) => x.balance).filter(Number.isFinite));
+  const best = Math.max(0, ...firms.filter((x) => x.status === 'active').map((x) => x.balance).filter(Number.isFinite));
   const box = el('div', 'fp-balance');
   const range = balanceRange(f as FirmView, best);
   box.dataset.tone = range.dataset.tone ?? 'ok';
@@ -349,7 +349,7 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
 
   /** The reputation's hairline plate: the score as a step line over the era rules, each resolved bid a tick on the base. */
   function plate(d: FirmDetail): Element | null {
-    const m = repPlate(d.reputationLine, { created: d.createdAt, endedAt: d.status === 'bankrupt' ? d.bankruptAt : null, now: Date.now() });
+    const m = repPlate(d.reputationLine, { created: d.createdAt, endedAt: d.status === 'bankrupt' ? d.bankruptAt : d.status === 'dissolved' ? (d.dissolvedAt ?? null) : null, now: Date.now() });
     if (!m) return null;
     const svg = svgEl('svg', { viewBox: `-30 -8 ${m.w + 104} ${m.h + 30}`, role: 'img', 'aria-label': `Reputation score over time, now ${m.now.score.toFixed(2)}, the ${m.now.era} era` }, 'fp-plate');
     for (const e of m.eras) {
@@ -443,7 +443,7 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
         sec: 'people',
         cls: 'firm-people',
         name: 'People',
-        count: d.status === 'bankrupt' ? 'all retired' : plural(working, 'agent'),
+        count: d.status !== 'active' ? 'all retired' : plural(working, 'agent'),
         key: ['Each agent the firm has had, its model and temper above its name, pinned on its tower where it stands. Its persona, in a line, is the name’s hover.'],
         rows,
         after: rows.length ? [] : [empty('No people.')],
@@ -617,7 +617,7 @@ export function createFirmPage(parent: HTMLElement, opts: FirmPageOptions): Firm
         count: plural(d.deals.length, 'deal'),
         key: [`A firm hires a specialist for ${HIRE_FEE} credits once it holds more than 400 and has more open jobs than idle agents. A bankrupt firm’s dark towers are sold to the firms still trading.`],
         rows,
-        after: [rows.length ? null : empty(d.status === 'bankrupt' ? 'It hired nobody before it failed.' : 'No hires yet.')],
+        after: [rows.length ? null : empty(d.status === 'bankrupt' ? 'It hired nobody before it failed.' : d.status === 'dissolved' ? 'It hired nobody before it dissolved.' : 'No hires yet.')],
       },
       open,
     );

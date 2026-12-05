@@ -477,6 +477,7 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
       case 'agent.hired':
       case 'agent.retired':
       case 'firm.bankrupt':
+      case 'firm.dissolved':
       case 'tower.sold':
         readFirms();
         return;

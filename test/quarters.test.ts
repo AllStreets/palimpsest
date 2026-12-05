@@ -319,6 +319,11 @@ test("a dormant firm's lights burn low, not out, and dimming never rebuilds the 
   // a tower another firm bought keeps its buyer's lights
   const bought = { ...q, dormant: true, towers: q.towers.map((t, i) => (i === 0 ? { ...t, firmId: 'buyer' } : t)) };
   assert.equal(quarterShow(bought).towers[0].lit, 1);
+  // a dissolved firm's quarter is dark like a bankrupt one's, and its plate says dissolved
+  const gone = quarterShow({ ...q, dark: true, dissolved: true });
+  assert.equal(gone.plate, 'dissolved');
+  assert.equal(gone.court, 0);
+  assert.equal(quarterBuildKey(gone.quarter), quarterBuildKey(lit.quarter));
 });
 
 test('a dark tower shows no lit window', () => {

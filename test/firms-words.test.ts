@@ -201,6 +201,8 @@ test('a dormant firm says so under its balance and in the head; a dissolved one 
   assert.match(balanceAria(dormant), /, dormant$/);
   const gone = aFirm('lintel', { status: 'dissolved', balance: 0, dissolvedAt: '2026-11-21T09:00:00Z', agents: [agentOf('l', true)] });
   assert.equal(balanceNote(gone, NOW), 'dissolved 21 Nov');
+  // a clawback after it wound up takes it below zero: still dissolved, never a bankruptcy countdown
+  assert.equal(balanceNote({ ...gone, balance: -12, negativeSince: '2026-11-22T09:00:00Z' }, NOW), 'dissolved 21 Nov');
   assert.ok(firmReadouts(gone, 0).some((r) => r.k === 'retired'));
   assert.deepEqual(firmsFigures([aFirm('quickset', { balance: 353 }), dormant, gone]), [
     { value: '01', label: 'active' },

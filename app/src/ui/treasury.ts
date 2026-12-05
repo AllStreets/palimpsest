@@ -972,7 +972,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
     const p = period === 'today' ? v.spend.today : v.spend.week;
     const payers = beamPayers(p, names);
     const beam = spendBeam(p, names);
-    const best = Math.max(0, ...firms.filter((f) => f.status !== 'bankrupt').map((f) => f.balance).filter(Number.isFinite));
+    const best = Math.max(0, ...firms.filter((f) => f.status === 'active').map((f) => f.balance).filter(Number.isFinite));
     const numbers = new Map<string, number>();
     for (const x of payers) {
       if (!x.at) continue;
@@ -1045,7 +1045,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
           at: x.at!,
           name: x.label,
           figure: treasuryPinFigure(payerRow(today, x.key).credits),
-          tone: f || typeof bal === 'number' ? balanceModel(bal ?? 0, { bankrupt: f?.status === 'bankrupt' }).tone : 'ok',
+          tone: f || typeof bal === 'number' ? balanceModel(bal ?? 0, { bankrupt: f ? f.status !== 'active' : false }).tone : 'ok',
         };
       });
     screen.setTargets(targets);

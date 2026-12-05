@@ -234,7 +234,7 @@ export function createJobPage(parent: HTMLElement, opts: JobPageOptions): JobPag
       return;
     }
     if (jobId === id || (runId && runIds.has(runId))) read();
-    else if (e.type === 'agent.hired' || e.type === 'firm.bankrupt' || e.type === 'tower.sold') {
+    else if (e.type === 'agent.hired' || e.type === 'firm.bankrupt' || e.type === 'firm.dissolved' || e.type === 'tower.sold') {
       firms = [];
       read();
     }

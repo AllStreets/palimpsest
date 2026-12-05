@@ -478,7 +478,7 @@ export function quarters(): Quarter[] {
           ...(a.lineage.origin === 'school' ? { school: true } : {}),
         };
       });
-    return { firmId: f.id, slot: f.slot, origin: quarterOrigin(f.slot), root: f.root, dark: f.status !== 'active', towers };
+    return { firmId: f.id, slot: f.slot, origin: quarterOrigin(f.slot), root: f.root, dark: f.status !== 'active', ...(f.status === 'dissolved' ? { dissolved: true } : {}), towers };
   });
 }
 

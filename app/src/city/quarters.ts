@@ -106,7 +106,7 @@ export interface QuarterShow {
   quarter: Quarter;
   /** The court's lamps and the walk's lanterns, 0 (out) to 1. */
   court: number;
-  plate: 'bankrupt' | 'active';
+  plate: 'bankrupt' | 'dissolved' | 'active';
   towers: TowerShow[];
   /** True when nothing in it is still moving. */
   settled: boolean;
@@ -149,7 +149,7 @@ export function quarterShow(q: Quarter, clocks: QuarterClocks = {}): QuarterShow
     if (!dark) return q.dormant && !bought ? { spec: t, lit: DORMANT_LIT, scaffold: 0, phase: 'dim' } : { spec: t, lit: 1, scaffold: 0, phase: 'lit' };
     return { spec: t, lit: own, scaffold: 0, phase: own > 0 ? 'darkening' : 'dark' };
   });
-  return { quarter: { ...q, towers: towers.map((t) => t.spec) }, court: own, plate: q.dark ? 'bankrupt' : 'active', towers, settled };
+  return { quarter: { ...q, towers: towers.map((t) => t.spec) }, court: own, plate: q.dark ? (q.dissolved ? 'dissolved' : 'bankrupt') : 'active', towers, settled };
 }
 
 /** Hires and sales arrive in bursts: a quarter's rebuild waits this long after the last change before it starts (Task 13). */
@@ -185,7 +185,7 @@ export function rebuildDebounce<T>(wait = QUARTER_DEBOUNCE_S): { touch(now: numb
  * keeps its batches; a re-clad rebuilds once, when its root and look change.
  */
 export function quarterBuildKey(q: Quarter): string {
-  const { dark: _dark, dormant: _dormant, ...rest } = q;
+  const { dark: _dark, dormant: _dormant, dissolved: _dissolved, ...rest } = q;
   return JSON.stringify({ ...rest, towers: q.towers.map(({ dark: _d, ...t }) => t) });
 }
 
