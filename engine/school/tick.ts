@@ -290,6 +290,19 @@ export function startSchool(o: SchoolOptions = {}): School {
           console.error('palimpsest: the school could not resume an arena build:', err);
         }
       }
+      // First a trained adapter's sealed race against its base (ruling 25), once a night: it holds the
+      // graduates' server behind the heavy gate, so it runs only when no train is live. It comes before the
+      // LoRA (Dec 4): a bigger base's train can take most of the window, and a race that starts late is cut off
+      // at 06:00 and spends a sealed use for nothing. An adapter trained tonight races the next night.
+      const gradKey = `${night}\ngraduate`;
+      if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && liveTrains().length === 0 && !tried.has(gradKey)) {
+        tried.add(gradKey);
+        try {
+          await graduate(later());
+        } catch (err) {
+          console.error('palimpsest: the school could not score its adapter:', err);
+        }
+      }
       // Then the LoRA (ruling 24), once he has downloaded the base and nothing else holds a train. A refusal
       // (too few examples), a failure or a finished LoRA is not tried again tonight; a gate or a pause is.
       const loraKey = `${night}\nlora`;
@@ -300,17 +313,6 @@ export function startSchool(o: SchoolOptions = {}): School {
         } catch (err) {
           tried.add(loraKey);
           console.error('palimpsest: the school could not train its LoRA:', err);
-        }
-      }
-      // Then a trained adapter's sealed race against its base (ruling 25), once a night: it holds the
-      // graduates' server behind the heavy gate, so it runs only when no train is live.
-      const gradKey = `${night}\ngraduate`;
-      if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && liveTrains().length === 0 && !tried.has(gradKey)) {
-        tried.add(gradKey);
-        try {
-          await graduate(later());
-        } catch (err) {
-          console.error('palimpsest: the school could not score its adapter:', err);
         }
       }
       // Last, a voyage (ruling 22): the unfinished one first, resumed where it stopped. It holds a

@@ -958,7 +958,7 @@ test('the LoRA and its sealed race come before the voyage, so a voyage that take
   try {
     baseReady();
     await s.tick(NIGHT);
-    assert.deepEqual(order, ['resume', 'lora', 'graduate', 'sail']);
+    assert.deepEqual(order, ['resume', 'graduate', 'lora', 'sail']);
   } finally {
     s.stop();
   }
