@@ -12,6 +12,7 @@
  *   venture fund, which is filled only by money already moving to the city.
  * - Names (2.3): the founder's surname and a craft word, from a fixed list.
  */
+import { localDay } from './day.js';
 import type { Tier } from './types.js';
 
 export const FOUNDING = {
@@ -295,6 +296,12 @@ export const DORMANT = {
   noAwardDays: 21,
   noBidDays: 14,
   dissolveAfterDays: 30,
+  /**
+   * The day this rule shipped (UTC midnight): every firm's clock starts no
+   * earlier, so no firm is judged on history from before it. The earliest
+   * any firm can dissolve is 51 days after it.
+   */
+  from: '2026-12-05T00:00:00.000Z',
 } as const;
 
 const DAY = 24 * 3600_000;
@@ -335,14 +342,15 @@ export function marketClock(bidTimes: readonly number[], now: number): MarketClo
  * Since when a firm is dormant (2.4), or null while it is not: derived, no
  * switch, so its next bid wakes it. Only an active firm can be dormant (a
  * bankrupt one stays bankrupt, a dissolved one is gone). A firm is judged
- * from its founding (no false dormancy for a new firm), and from when the
- * market last resumed bidding; a quiet market judges no one.
+ * from its founding (no false dormancy for a new firm), from when the
+ * market last resumed bidding, and from the day the rule shipped
+ * (`DORMANT.from`); a quiet market judges no one.
  */
 export function dormantSince(f: DormancyInput, now: number, market?: MarketClock): string | null {
   if (f.status !== 'active') return null;
   if (market?.quiet) return null;
   const created = Date.parse(f.createdAt);
-  const base = Math.max(Number.isFinite(created) ? created : -Infinity, market?.resumedAt ? Date.parse(market.resumedAt) : -Infinity);
+  const base = Math.max(Number.isFinite(created) ? created : -Infinity, market?.resumedAt ? Date.parse(market.resumedAt) : -Infinity, Date.parse(DORMANT.from));
   const from = (x: string | null) => Math.max(x ? Date.parse(x) : -Infinity, base);
   const since = Math.max(from(f.lastAwardAt) + DORMANT.noAwardDays * DAY, from(f.lastBidAt) + DORMANT.noBidDays * DAY);
   return Number.isFinite(since) && now >= since ? isoAt(since) : null;
@@ -389,7 +397,8 @@ export function dissolutionSplit(balance: number, stakes: readonly Stake[], live
   return out;
 }
 
-const dayOf = (iso: string) => iso.slice(0, 10);
+/** The local day (YYYY-MM-DD) that holds a moment, as the report and the brief reckon days. */
+const dayOf = (iso: string) => localDay(Date.parse(iso));
 
 /** A dormant firm's line, plainly. */
 export function dormantWords(since: string, now: number): string {

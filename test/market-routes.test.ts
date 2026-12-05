@@ -1367,27 +1367,33 @@ test('Stage 8: pricing hints are off until he turns them on; the job page then c
 });
 
 test('a firm that stopped bidding reads as dormant, and its quarter dims (spec 2.4)', async () => {
+  const { DORMANT, dissolvesOn, dormantSince, marketClock } = await import('../shared/founding.js');
   const long = new Date(Date.now() - 100 * 24 * HOUR).toISOString();
   addFirm('alpha', { createdAt: long });
   addFirm('beta', { createdAt: long });
   addAgent('a1', 'alpha', 'claude:sonnet');
   addAgent('b1', 'beta', 'claude:sonnet');
   // beta bids every day; alpha last bid a month ago and never won
+  const times: number[] = [];
   const bid = (firmId: string, at: number) => {
     const id = `bid-${firmId}-${at}`;
+    times.push(at);
     openDb().prepare('INSERT INTO bids (id, job_id, json) VALUES (?, ?, ?)').run(id, `job-${id}`, JSON.stringify({ round: 'r', bid: { id, jobId: `job-${id}`, firmId, agentId: 'x', at: new Date(at).toISOString() } }));
   };
   const now = Date.now();
   for (let d = 40; d >= 0; d--) bid('beta', now - d * 24 * HOUR);
   bid('alpha', now - 30 * 24 * HOUR);
+  // What the rule says now (before DORMANT.from + 21 days, nobody yet: the rule never judges history from before it shipped).
+  const want = dormantSince({ status: 'active', createdAt: long, lastAwardAt: null, lastBidAt: new Date(now - 30 * 24 * HOUR).toISOString() }, now, marketClock(times, now));
+  assert.equal(want === null, now < Date.parse(DORMANT.from) + 21 * 24 * HOUR);
   const firms = (await call('GET', '/api/firms')).json as Array<{ id: string; dormantSince: string | null; dissolvesOn: string | null }>;
   const alpha = firms.find((f) => f.id === 'alpha')!;
   const beta = firms.find((f) => f.id === 'beta')!;
-  assert.ok(alpha.dormantSince, 'alpha is dormant');
-  assert.equal(Date.parse(alpha.dissolvesOn!) - Date.parse(alpha.dormantSince!), 30 * 24 * HOUR);
+  assert.equal(alpha.dormantSince, want);
+  assert.equal(alpha.dissolvesOn, want ? dissolvesOn(want) : null);
   assert.equal(beta.dormantSince, null);
-  assert.equal((await call('GET', '/api/firms/alpha')).json.dormantSince, alpha.dormantSince);
+  assert.equal((await call('GET', '/api/firms/alpha')).json.dormantSince, want);
   const quarters = (await call('GET', '/api/quarters')).json as Array<{ firmId: string; dormant?: boolean }>;
-  assert.equal(quarters.find((q) => q.firmId === 'alpha')?.dormant, true);
+  assert.equal(quarters.find((q) => q.firmId === 'alpha')?.dormant, want ? true : undefined);
   assert.equal(quarters.find((q) => q.firmId === 'beta')?.dormant, undefined);
 });

@@ -6,15 +6,26 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { localDay } from '../shared/day.js';
 import { DORMANT, dissolutionSplit, dissolvedSentence, dissolvesOn, dormantSince, dormantWords, marketClock } from '../shared/founding.js';
 
-const T0 = Date.parse('2026-12-05T09:00:00.000Z');
+// Well after the rule shipped (DORMANT.from), so its floor does not reach these clocks.
+const T0 = Date.parse('2027-06-01T09:00:00.000Z');
 const DAY = 24 * 3600_000;
 const at = (days: number) => new Date(T0 + days * DAY).toISOString();
 const firm = (over: Partial<Parameters<typeof dormantSince>[0]> = {}) => ({ status: 'active', createdAt: at(-100), lastAwardAt: null, lastBidAt: null, ...over });
 
 test('the rule: 21 days with no award, 14 with no bid, dissolved after 30 dormant', () => {
-  assert.deepEqual({ ...DORMANT }, { noAwardDays: 21, noBidDays: 14, dissolveAfterDays: 30 });
+  assert.deepEqual({ ...DORMANT }, { noAwardDays: 21, noBidDays: 14, dissolveAfterDays: 30, from: '2026-12-05T00:00:00.000Z' });
+});
+
+test('no firm is judged on history from before the rule shipped: the earliest dormancy is 21 days after it, dissolution 51', () => {
+  const from = Date.parse(DORMANT.from);
+  const old = { status: 'active', createdAt: '2026-01-01T00:00:00.000Z', lastAwardAt: '2026-02-01T00:00:00.000Z', lastBidAt: '2026-02-01T00:00:00.000Z' };
+  assert.equal(dormantSince(old, from + 20 * DAY), null);
+  const since = dormantSince(old, from + 21 * DAY);
+  assert.equal(since, new Date(from + 21 * DAY).toISOString());
+  assert.equal(dissolvesOn(since!), new Date(from + 51 * DAY).toISOString());
 });
 
 test('dormant when it has won nothing in 21 days and bid nothing in 14, since the later of the two', () => {
@@ -108,7 +119,8 @@ test('a bankrupt investor is skipped, a stake paid back in full is owed nothing,
 
 test('the words are plain, with no dash', () => {
   const w = dormantWords(at(-1), T0);
-  assert.equal(w, 'Dormant since 2026-12-04: no award in 21 days and no bid in 14. It dissolves on 2027-01-03 unless it bids.');
+  // days are local days, as the report and the screens reckon them
+  assert.equal(w, `Dormant since ${localDay(T0 - DAY)}: no award in 21 days and no bid in 14. It dissolves on ${localDay(T0 + 29 * DAY)} unless it bids.`);
   const s = dissolvedSentence(
     { name: 'Quarry & Plumb', dormantSince: at(-30), balance: 150, split: [{ to: 'sparrow', amount: 80, part: 'stake' }, { to: 'fund', amount: 70, part: 'rest' }], returned: ['Ada Quarry'], left: ['Dagny Hollis'] },
     (id) => (id === 'sparrow' ? 'Sparrow & Co' : id),
