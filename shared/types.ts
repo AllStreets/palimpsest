@@ -1,3 +1,4 @@
+import type { EconomyRules } from './economy.js';
 export type Era = 'stone' | 'brick' | 'glass' | 'titanium' | 'scifi';
 /** `collegiate` is the school's own root (Phase 4), for its graduates' towers. */
 export type RootStyle = 'beauxarts' | 'roman' | 'gothic' | 'pagoda' | 'chicago' | 'collegiate';
@@ -168,6 +169,13 @@ export interface Settings {
    * until he turns it on; it changes no value, price or award.
    */
   pricingHints: boolean;
+  /**
+   * The award rule and pay rule the market runs (Dec 5, shared/economy.ts
+   * LIVE_AWARD_RULES and LIVE_PAY_RULES; Connor chose `markup-covered` and
+   * `cause-floor`). They take effect when the engine starts with them, from
+   * an `economy.rules` ledger row; past payments are never redone.
+   */
+  economy: EconomyRules;
 }
 
 /** A job's size within its tier and whether it is likely to clear (Stage 8, spec 3.4), with `pricingHints` on. */
@@ -404,6 +412,15 @@ export interface Bid {
    * the plan asked before; `price` is the new one, and later rounds bid it.
    */
   repriced?: { from: number; cost: number; costSource: CostSource };
+  /**
+   * The price the award rule set (Dec 5, shared/economy.ts): under the
+   * markup rule covering failures, the firm's expected cost times one plus
+   * its agent's markup `m` (never below 1/p - 1); under the second price at
+   * cost, the expected cost. `asked` is what the agent asked; `price` is
+   * the rule's (shading or the second price may move it again, as before).
+   * Absent under today's award.
+   */
+  priced?: { rule: 'markup-covered' | 'second-price-at-cost'; asked: number; cost: number; m?: number };
   /**
    * The cost estimate the bid was made against (Dec 3, spec 3.3): the
    * firm's expected cost for the work when it bid (`cost`, from `source`),

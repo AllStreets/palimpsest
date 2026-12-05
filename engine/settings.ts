@@ -1,3 +1,4 @@
+import { CHOSEN_ECONOMY, liveRules } from '../shared/economy.js';
 import type { Settings } from '../shared/types.js';
 import { openDb } from './db.js';
 import { record } from './ledger.js';
@@ -50,6 +51,8 @@ const DEFAULTS: Settings = {
   },
   // Stage 8: the tier proposals, size hints and the underpriced flag are shown only once he turns them on.
   pricingHints: false,
+  // Dec 5: Connor chose the markup rule covering failures and pay by cause with a cost floor; live from the engine's next start.
+  economy: CHOSEN_ECONOMY,
 };
 
 const isObject = (x: unknown): x is Record<string, unknown> => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
@@ -72,6 +75,8 @@ export function getSettings(): Settings {
     ...school,
     window: { ...DEFAULTS.school.window, ...(isObject(school.window) ? school.window : {}) },
   } as Settings['school'];
+  // A stored economy that is not a live pair (a hand edit, an older name) falls back to the default.
+  merged.economy = liveRules(stored.economy) ?? { ...DEFAULTS.economy };
   return merged;
 }
 

@@ -734,6 +734,8 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
       return s;
     case 'breeding.planned':
     case 'breeding.reported':
+    case 'economy.rules':
+      // economy.rules (Dec 5): the rules every later award and payment ran under; the awards and payments carry their own rows.
       // the night's breeding plan and its report (Stage 5): the genomes they name are folded from their own entries
       return s;
     case 'genome.bred': {

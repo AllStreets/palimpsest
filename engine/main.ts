@@ -14,6 +14,7 @@ import { pollFixPRs } from './fix-prs.js';
 import { pollDependencies } from './dependencies.js';
 import { watchDeploys } from './market/deploy-watch.js';
 import { bankruptcyTick, dailyTick, DAY_MS, HOUR_MS, installTreasury } from './market/treasury.js';
+import { startEconomy } from './market/economy.js';
 import { backfillReports, ensureDailyReport, latestReportDay } from './market/report.js';
 import { createScheduler, failInterruptedRuns, shutdownHandler, sweepEndedRuns, SWEEP_ENDED_MS } from './market/runs.js';
 import { failInterruptedAnalyses, seedLessons } from './repos.js';
@@ -67,6 +68,13 @@ async function main(): Promise<void> {
   // Task 17: the treasury books every payment and cost from the event bus. Every hour it checks
   // for bankruptcy (72 hours below zero); once a day it sells dark towers and hires (ruling 6).
   installTreasury();
+  // Dec 5: the award rule and pay rule in Settings take effect from here (an economy.rules row when they changed); nothing past is redone.
+  try {
+    const r = startEconomy();
+    console.log(`palimpsest: award rule ${r.award}, pay rule ${r.pay}${r.since ? `, since ${r.since}` : ''}`);
+  } catch (err) {
+    console.error('palimpsest: the economy rules could not be put in force:', err);
+  }
   // Dec 1: the lessons seeded by hand (F1PixelCup's Vercel build), once; idempotent on every start.
   try {
     seedLessons();

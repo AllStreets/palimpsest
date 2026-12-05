@@ -50,6 +50,22 @@
  *   is refunded. The row carries `voyageId` in its json and no `run_id`, so
  *   it is never counted among the voyage's own rows.
  *
+ * Pay by cause (Dec 5; Connor chose `cause-floor`): a job is paid by the
+ * pay rule its award ran under (economy.ts payRuleOf; today's before the
+ * switch, so nothing past is redone), with the shared rules the economy
+ * replay runs (shared/economy.ts advancePay, floorTopUp, takeBack):
+ * - `today`: everything above.
+ * - `cause-floor`: a closed or withdrawn PR, or a revert he marked declined
+ *   (merge.reverted `kind`), takes back half the advance, so the firm keeps
+ *   a quarter of the price; a revert of broken work or a failed deploy takes
+ *   back everything paid; a merge never pays less than the run's cost (its
+ *   `run` charges less any refund), the top-up riding on the `pay` row
+ *   (`floor`).
+ * - `scaled-clawback`: the same without the floor.
+ * Takebacks are reckoned on the run's own rows (what it was paid, net of
+ * earlier takebacks, and the advance it was paid), so a second decline takes
+ * nothing more.
+ *
  * Money is summed in integer micro-credits, so 0.1 + 0.2 is 0.3.
  */
 import { BANKRUPT_REASON, darkTowers, firm, hire, idleAgents, listFirms, quarters, retireFirm, sellTower, setFirmBooks } from './firms.js';
@@ -66,6 +82,8 @@ import { emit, subscribe, type Event } from '../events.js';
 import { COMMISSION, SURVIVE_DAYS } from '../../shared/school-rules.js';
 import { commissionDue, schoolHired } from '../school/hooks.js';
 import { query, record, type LedgerEntry } from '../ledger.js';
+import { floorTopUp, PAY_TERMS, takeBack, type RevertKind } from '../../shared/economy.js';
+import { payRuleOf } from './economy.js';
 
 export type MoneyKind = 'bid' | 'run' | 'advance' | 'pay' | 'clawback' | 'review-pay' | 'hire' | 'sale' | 'commission' | 'refund' | 'correction' | 'stipend';
 
@@ -100,6 +118,12 @@ export interface CreditsMoved {
   at: string;
   /** A commission's fee (ruling 22): `reason: 'commission'` and the voyage it paid for. A clawback: why the advance came back. */
   reason?: 'commission' | CorrectionReason | ClawbackReason;
+  /** A clawback for a revert (Dec 5): the revert's kind, declined or broken (merge.reverted `kind`). */
+  revertKind?: RevertKind;
+  /** A clawback or pay under a pay rule other than today's (Dec 5): the rule it was reckoned by. */
+  payRule?: string;
+  /** A merge's pay under the cost floor (Dec 5): the top-up that brought it to the run's cost, in credits. */
+  floor?: number;
   voyageId?: string;
   /** A restatement's correction: the runs whose charges it gave back. */
   refundedRuns?: string[];
@@ -279,7 +303,17 @@ function updateBooks(now: number): void {
 
 /** Writes a money row the treasury itself moves (pay, review-pay, hire, sale) and its ledger entry. */
 function transfer(
-  o: { kind: Exclude<MoneyKind, 'bid' | 'run'>; firmId: string; micro: number; runId?: string | null; jobId?: string | null; inspectionId?: string | null; agentId?: string | null; extra?: object; note?: { reason: 'commission'; voyageId: string } | RestatementNote | { reason: ClawbackReason } },
+  o: {
+    kind: Exclude<MoneyKind, 'bid' | 'run'>;
+    firmId: string;
+    micro: number;
+    runId?: string | null;
+    jobId?: string | null;
+    inspectionId?: string | null;
+    agentId?: string | null;
+    extra?: object;
+    note?: { reason: 'commission'; voyageId: string } | RestatementNote | { reason: ClawbackReason; revertKind?: RevertKind; payRule?: string } | { payRule: string; floor?: number };
+  },
   now: number,
 ): CreditsMoved | null {
   if (!(o.micro > 0)) return null;
@@ -419,11 +453,55 @@ export function payAdvance(j: Job, now: number = clock()): CreditsMoved | null {
  * deploy, the advance and the pay both. The firm may go below zero by it.
  * Nothing when nothing is held (never paid, or already taken back).
  */
-export function clawBack(jobId: string, reason: ClawbackReason, now: number = clock()): CreditsMoved | null {
-  // A failed deploy takes back what the job paid in all, the advance and the pay; every other reason the advance alone.
+export function clawBack(jobId: string, reason: ClawbackReason, now: number = clock(), revertKind?: RevertKind): CreditsMoved | null {
+  const run = runBooks(jobId);
+  const rule = run ? payRuleOf(jobId, run.bidId) : 'today';
+  const kindNote = reason === 'reverted' ? { revertKind: revertKind ?? ('broken' as const) } : {};
+  if (rule !== 'today' && run) {
+    // By cause (Dec 5): the shared rule on the run's own rows, what it was paid and the advance it was paid.
+    const back = toMicro(takeBack(PAY_TERMS[rule], { reason, kind: revertKind }, fromMicro(run.paid), fromMicro(run.advance)));
+    if (back <= 0 || !run.firmId) return null;
+    return transfer({ kind: 'clawback', firmId: run.firmId, micro: Math.min(back, run.paid), jobId, runId: run.runId, inspectionId: run.inspectionId, agentId: run.agentId, note: { reason, ...kindNote, payRule: rule } }, now);
+  }
+  // Today's: a failed deploy takes back what the job paid in all, the advance and the pay; every other reason the advance alone.
   const held = heldAdvance(jobId, { withPay: reason === 'deploy failed' });
   if (held.micro <= 0 || !held.firmId) return null;
-  return transfer({ kind: 'clawback', firmId: held.firmId, micro: held.micro, jobId, runId: held.runId, inspectionId: held.inspectionId, agentId: held.agentId, note: { reason } }, now);
+  return transfer({ kind: 'clawback', firmId: held.firmId, micro: held.micro, jobId, runId: held.runId, inspectionId: held.inspectionId, agentId: held.agentId, note: { reason, ...kindNote } }, now);
+}
+
+/**
+ * The books of a job's last paid run (the run of its last advance, or of its
+ * pay when it had none): the firm, the winning bid, what the run was paid
+ * net of takebacks and the advance it was paid, in micro-credits. Null when
+ * the job was never paid.
+ */
+function runBooks(jobId: string): { runId: string | null; firmId: string | null; bidId: string | null; inspectionId: string | null; agentId: string | null; paid: number; advance: number } | null {
+  const rows = openDb()
+    .prepare("SELECT firm_id, run_id, kind, amount, json FROM credits WHERE kind IN ('advance', 'pay', 'clawback') AND json_extract(json, '$.jobId') = ? ORDER BY id")
+    .all(jobId) as Array<{ firm_id: string | null; run_id: string | null; kind: string; amount: number; json: string }>;
+  const last = [...rows].reverse().find((r) => r.kind === 'advance' || r.kind === 'pay');
+  if (!last) return null;
+  const runId = last.run_id;
+  const d = JSON.parse(last.json) as { bidId?: string | null; inspectionId?: string | null; agentId?: string | null };
+  let paid = 0;
+  let advance = 0;
+  let inspectionId: string | null = d.inspectionId ?? null;
+  for (const r of rows) {
+    if ((r.run_id ?? null) !== (runId ?? null)) continue;
+    paid += FIRM_SIGN[r.kind as MoneyKind] * toMicro(r.amount);
+    if (r.kind === 'advance') {
+      advance += toMicro(r.amount);
+      inspectionId = (JSON.parse(r.json) as { inspectionId?: string | null }).inspectionId ?? inspectionId;
+    }
+  }
+  return { runId, firmId: last.firm_id, bidId: d.bidId ?? null, inspectionId, agentId: d.agentId ?? null, paid, advance };
+}
+
+/** What a run cost its firm: its `run` charges less any refund, in micro-credits (the cost floor's measure, as the economy replay's). */
+function runCostMicro(runId: string | null | undefined): number {
+  if (!runId) return 0;
+  const rows = openDb().prepare("SELECT kind, amount FROM credits WHERE run_id = ? AND kind IN ('run', 'refund')").all(runId) as Array<{ kind: string; amount: number }>;
+  return rows.reduce((s, r) => s + (r.kind === 'run' ? 1 : -1) * toMicro(r.amount), 0);
 }
 
 /** When the city paid a job's merge: its `pay` row's time, or null. */
@@ -439,7 +517,8 @@ function clawBackReverted(d: Record<string, unknown>, now: number): void {
   const at = typeof d.at === 'string' && Number.isFinite(Date.parse(d.at)) ? Date.parse(d.at) : now;
   const merged = paidAt(jobId);
   if (merged === null || at - merged > SURVIVE_DAYS * DAY_MS) return;
-  clawBack(jobId, 'reverted', now);
+  // Dec 3: a revert he marked declined says he did not want it; any other is broken work. Pay by cause reads which.
+  clawBack(jobId, 'reverted', now, d.kind === 'declined' ? 'declined' : 'broken');
 }
 
 /**
@@ -469,8 +548,12 @@ function payMerge(j: Job, now: number): void {
   }
   atomically(() => {
     payAdvance(j, now);
-    const rest = toMicro(bid.price) - Math.max(0, heldAdvance(j.id).micro);
-    transfer({ kind: 'pay', firmId: bid.firmId, micro: rest, jobId: j.id, runId: j.runId, agentId: bid.agentId, extra: { bidId: bid.id, price: bid.price } }, now);
+    // The price less the advance it holds; under a rule with the cost floor (Dec 5), topped up to the run's cost.
+    const rule = payRuleOf(j.id, bid.id);
+    const top = rule === 'today' ? 0 : toMicro(floorTopUp(PAY_TERMS[rule], bid.price, fromMicro(runCostMicro(j.runId))));
+    const rest = toMicro(bid.price) - Math.max(0, heldAdvance(j.id).micro) + top;
+    const note = rule === 'today' ? undefined : { payRule: rule, ...(top > 0 ? { floor: fromMicro(top) } : {}) };
+    transfer({ kind: 'pay', firmId: bid.firmId, micro: rest, jobId: j.id, runId: j.runId, agentId: bid.agentId, extra: { bidId: bid.id, price: bid.price }, note }, now);
   });
 }
 

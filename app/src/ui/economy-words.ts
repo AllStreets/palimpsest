@@ -10,7 +10,25 @@ import type { Readout } from './os/readout-model.js';
 export const ECONOMY_TITLE = 'Pricing and pay';
 export const ECONOMY_READING = 'Replaying the rounds since Dec 1.';
 export const ECONOMY_UNREAD = 'The engine did not answer for the replay.';
-export const ECONOMY_NOTE = 'A replay of every round and payment since Dec 1. Nothing changes live until you choose.';
+export const ECONOMY_NOTE = 'A replay of every round and payment since Dec 1, under each rule.';
+/** Before the engine has put any rules in force. */
+export const ECONOMY_LIVE_TODAY = "Live: today's award and today's pay.";
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * The rules the market runs now, in one line: "Live: Markup covering
+ * failures, Cause and floor. Active since Dec 5." (local date). Null when
+ * the engine did not say (an older engine).
+ */
+export function activeLine(v: Pick<EconomyOptionsView, 'active'>): string | null {
+  const a = v.active;
+  if (!a) return null;
+  if (!a.since) return a.award === 'today' && a.pay === 'today' ? ECONOMY_LIVE_TODAY : `Live: ${AWARD_WORDS[a.award]}, ${PAY_WORDS[a.pay]}.`;
+  const d = new Date(a.since);
+  const when = Number.isFinite(d.getTime()) ? ` Active since ${MONTHS[d.getMonth()]} ${d.getDate()}.` : '';
+  return `Live: ${AWARD_WORDS[a.award]}, ${PAY_WORDS[a.pay]}.${when}`;
+}
 
 /** The short names the radios show. */
 export const AWARD_SHORT: Record<AwardRuleId, string> = {

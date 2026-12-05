@@ -118,6 +118,8 @@ export const LEDGER_KINDS = [
   // Dec 5: the breeding spec's Stage 5: the night's breeding plan, written before it runs, and what came of it.
   'breeding.planned',
   'breeding.reported',
+  // Dec 5: the award rule and pay rule the market runs from here on (engine/market/economy.ts), recorded as the engine starts with them.
+  'economy.rules',
 ] as const;
 
 export type LedgerKind = (typeof LEDGER_KINDS)[number];

@@ -552,7 +552,13 @@ function awardProse(chosen: Bid | null, bids: Bid[], names: Names, worth: number
   // In the table's own units, percentages, so the prose and the columns read alike.
   const stated = pct(chosen.calibrated) === pct(chosen.confidence) ? '(as it stated)' : `(it stated ${pct(chosen.confidence)}; its record trims that)`;
   const parts = [`${firm} won at ${money(chosen.price)} credits, an expected value of ${money(chosen.ev)}: the ${worth} credit job, times the ${pct(chosen.calibrated)} chance the city gives its work of passing ${stated}, less ${
-      chosen.askedPrice === undefined
+      chosen.askedPrice === undefined && chosen.priced
+        ? `the ${money(chosen.price)} it is paid. It asked ${money(chosen.priced.asked)}, ${
+            chosen.priced.rule === 'markup-covered'
+              ? "but the city prices every bid at its firm's expected cost times one plus its agent's markup, never below the markup at which its merges pay for its failures"
+              : "but every bid asks its firm's expected cost, and the winner is paid the price that matches the runner-up's expected value"
+          }`
+        : chosen.askedPrice === undefined
         ? `the ${money(chosen.price)} it asked`
         : chosen.countered
           ? `the ${money(chosen.price)} it is paid. It asked ${money(chosen.askedPrice)}, and no bid was worth its price, so the city offered it the highest whole price still worth awarding at that chance, and the firm took it because it covers what the work is expected to cost`

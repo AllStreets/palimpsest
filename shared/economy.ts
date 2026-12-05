@@ -2,9 +2,14 @@
  * Stage 8, pricing that converges and how firms are paid (spec 2026-12-03,
  * sections 3.4 and 3.5; the options written up in
  * docs/superpowers/specs/2026-12-05-pricing-and-pay-options.md): the pure
- * rules the economy replay weighs, and the view the Treasury reads. Nothing
- * here changes a live price or a live payment: the award and the treasury
- * still run today's rules until Connor chooses.
+ * rules the economy replay weighs, and the view the Treasury reads. The live
+ * market runs the same functions (Dec 5, Connor chose `markup-covered` and
+ * `cause-floor`): bids.ts prices a round with `markupRound`/`markupSettle`
+ * or `secondPrice` on `atCost`, and treasury.ts pays with `advancePay`,
+ * `mergePay` and `takeBack`, so the live rule and the replay cannot drift.
+ * The rule in force is the latest `economy.rules` ledger row
+ * (engine/market/economy.ts), written when the engine starts with a setting
+ * that differs from it.
  *
  * Award rules (who wins, at what price):
  * - `ledger`: as it happened, the winner and price the ledger records.
@@ -27,7 +32,9 @@
  *   merge has held HOLD_DAYS; a revert or failed deploy forfeits it.
  * - `scaled-clawback`: a declined PR (closed or withdrawn, often taste, not
  *   broken work) takes back half the advance; broken work (a revert or a
- *   failed deploy) takes back everything paid.
+ *   failed deploy) takes back everything paid. A revert he marked declined
+ *   (merge.reverted `kind: 'declined'`, ship.ts revertKind) is a decline: the
+ *   firm keeps what a closed PR keeps, a quarter of the price.
  * - `cost-floor`: today's, but a merge never pays less than the run cost.
  * - `cause-floor`: the clawback by cause and the cost floor, no holdback.
  * - `mixed`: the holdback, the scaled clawback and the cost floor together.
@@ -92,6 +99,13 @@ export const PAY_TERMS: Record<PayRuleId, PayTerms> = {
 
 /** Why money came back from a firm, as the treasury records it. */
 export type BackReason = 'closed' | 'withdrawn' | 'reverted' | 'deploy failed';
+/** What a revert says of the change it undid (Dec 3, ship.ts revertKind): he did not want it, or it broke. */
+export type RevertKind = 'declined' | 'broken';
+/** One takeback: why, and for a revert, its kind (unmarked is broken). */
+export interface Back {
+  reason: BackReason;
+  kind?: RevertKind;
+}
 
 /** What really happened to a job's work after the award, read from the ledger: when it shipped, merged, and came back. */
 export interface Outcome {
@@ -100,7 +114,7 @@ export interface Outcome {
   cost: number;
   shippedAt: string | null;
   mergedAt: string | null;
-  backs: Array<{ reason: BackReason; at: string }>;
+  backs: Array<Back & { at: string }>;
 }
 
 /** One movement in a firm's balance under a rule: positive is money to the firm. */
@@ -114,6 +128,42 @@ export interface Flow {
 
 const cents = (x: number): number => Math.round(x * 100) / 100;
 const addDays = (iso: string, days: number): string => new Date(Date.parse(iso) + days * 86_400_000).toISOString();
+
+/** What a winning firm is paid when its work ships (its PR opens): the advance. */
+export function advancePay(terms: PayTerms, price: number): number {
+  return price * terms.advance;
+}
+
+/** The cost floor's top-up at merge: what the run cost beyond the price, under a rule with the floor; else nothing. */
+export function floorTopUp(terms: PayTerms, price: number, cost: number): number {
+  return terms.costFloor ? Math.max(0, cost - price) : 0;
+}
+
+/** What a merge pays beyond the advance: the merge share and the cost floor's top-up. */
+export function mergePay(terms: PayTerms, price: number, cost: number): number {
+  return price * terms.merge + floorTopUp(terms, price, cost);
+}
+
+/** Whether a takeback is a decline under `terms`: a closed or withdrawn PR, or, under a rule by cause, a revert he marked declined. */
+export function isDecline(terms: PayTerms, b: Back): boolean {
+  return b.reason === 'closed' || b.reason === 'withdrawn' || (b.reason === 'reverted' && b.kind === 'declined' && terms.revertBack === 'all');
+}
+
+/**
+ * What comes back from the firm on a takeback, given what it has been paid
+ * for the run (`paid`, net of earlier takebacks) and the advance it was paid
+ * (`advance`, gross): never more than `paid`, never below zero.
+ * - A decline keeps `advance x (1 - declinedBack)`: nothing under today's
+ *   pay, a quarter of the price by cause. A second decline takes nothing more.
+ * - A revert takes back the advance (today) or everything paid (by cause).
+ * - A failed deploy takes back everything paid.
+ */
+export function takeBack(terms: PayTerms, b: Back, paid: number, advance: number): number {
+  if (!(paid > 0)) return 0;
+  if (isDecline(terms, b)) return advance > 0 ? Math.max(0, Math.min(paid, paid - advance * (1 - terms.declinedBack))) : 0;
+  if (b.reason === 'reverted') return terms.revertBack === 'all' ? paid : Math.min(paid, advance);
+  return paid;
+}
 
 /**
  * What the winning firm is paid for work that really ran, at `price`, under
@@ -130,10 +180,10 @@ export function payFlows(terms: PayTerms, price: number, o: Outcome, end: string
     paid += x;
   };
   const backs = [...o.backs].sort((a, b) => a.at.localeCompare(b.at));
-  const events: Array<{ at: string; what: 'ship' | 'merge' | 'release' | BackReason }> = [];
+  const events: Array<{ at: string; what: 'ship' | 'merge' | 'release' | BackReason; back?: Back }> = [];
   if (o.shippedAt) events.push({ at: o.shippedAt, what: 'ship' });
   if (o.mergedAt) events.push({ at: o.mergedAt, what: 'merge' });
-  for (const b of backs) events.push({ at: b.at, what: b.reason });
+  for (const b of backs) events.push({ at: b.at, what: b.reason, back: b });
   const broken = backs.find((b) => b.reason === 'reverted' || b.reason === 'deploy failed');
   const releaseAt = o.mergedAt && terms.hold > 0 ? addDays(o.mergedAt, HOLD_DAYS) : null;
   if (releaseAt && (!broken || broken.at > releaseAt)) events.push({ at: releaseAt, what: 'release' });
@@ -143,25 +193,19 @@ export function payFlows(terms: PayTerms, price: number, o: Outcome, end: string
   for (const e of events) {
     if (e.at > end) continue;
     if (e.what === 'ship') {
-      advance = price * terms.advance;
+      advance = advancePay(terms, price);
       pay(e.at, advance);
     } else if (e.what === 'merge') {
       // A merge with no advance on record pays the advance first (push mode), as the treasury does.
       if (advance === 0) {
-        advance = price * terms.advance;
+        advance = advancePay(terms, price);
         pay(e.at, advance);
       }
-      const base = price * terms.merge;
-      const floorTop = terms.costFloor ? Math.max(0, o.cost - price) : 0;
-      pay(e.at, base + floorTop);
+      pay(e.at, mergePay(terms, price, o.cost));
     } else if (e.what === 'release') {
       pay(e.at, price * terms.hold);
-    } else if (e.what === 'closed' || e.what === 'withdrawn') {
-      if (advance > 0 && paid > 0) pay(e.at, -Math.min(paid, advance * terms.declinedBack));
-    } else if (e.what === 'reverted') {
-      if (paid > 0) pay(e.at, -(terms.revertBack === 'all' ? paid : Math.min(paid, advance)));
-    } else if (e.what === 'deploy failed') {
-      if (paid > 0) pay(e.at, -paid);
+    } else if (e.back) {
+      pay(e.at, -takeBack(terms, e.back, paid, advance));
     }
   }
   const held = releaseAt && releaseAt > end && (!broken || broken.at > end) ? price * terms.hold : 0;
@@ -239,6 +283,97 @@ export function coveringMarkup(p: number): number {
 export function nextMarkup(m: number, result: 'won' | 'lost-lower' | 'other'): number {
   const n = result === 'won' ? m + MARKUP.win : result === 'lost-lower' ? m * (1 - MARKUP.lossCut) : m;
   return Math.min(MARKUP.max, Math.max(MARKUP.min, Math.round(n * 1e6) / 1e6));
+}
+
+/** An agent's starting markup: the markup its first ask shows over its expected cost, within MARKUP's limits. */
+export function startMarkup(asked: number, cost: number): number {
+  return Math.min(MARKUP.max, Math.max(MARKUP.min, asked / Math.max(0.01, cost) - 1));
+}
+
+/** The price the markup rule sets: cost x (1 + m), or under `covered` x (1 + max(m, coveringMarkup(p))); whole cents, at least one credit. */
+export function markupPrice(cost: number, m: number, p: number, covered: boolean): number {
+  return Math.max(1, cents(cost * (1 + (covered ? Math.max(m, coveringMarkup(p)) : m))));
+}
+
+/** One bid as the markup rule prices it: its agent, what it asked, its firm's expected cost and the pass probability the award ranks it on. */
+export interface MarkupBid {
+  id: string;
+  agentId: string;
+  asked: number;
+  cost: number;
+  p: number;
+}
+
+/**
+ * A round under the markup rule (spec 3.5; `covered`, Dec 5): each bid's
+ * price by its agent's markup in `state`, an agent seen for the first time
+ * starting from its ask (startMarkup, written into `state`). The live award
+ * (bids.ts) and the replay (economy-replay.ts pickAll) both call this.
+ */
+export function markupRound(state: Map<string, number>, bids: readonly MarkupBid[], covered: boolean): Map<string, number> {
+  const prices = new Map<string, number>();
+  for (const b of bids) {
+    if (!state.has(b.agentId)) state.set(b.agentId, startMarkup(b.asked, b.cost));
+    prices.set(b.id, markupPrice(b.cost, state.get(b.agentId)!, b.p, covered));
+  }
+  return prices;
+}
+
+/** After a round the markup rule awarded: the winner's agent's m rises, each agent priced above the winning price falls (nextMarkup); a round with no award changes nothing. */
+export function markupSettle(state: Map<string, number>, bids: readonly MarkupBid[], prices: ReadonlyMap<string, number>, winner: { agentId: string; price: number } | null): void {
+  if (!winner) return;
+  for (const b of bids) {
+    const m = state.get(b.agentId);
+    if (m === undefined) continue;
+    const res = b.agentId === winner.agentId ? 'won' : (prices.get(b.id) ?? 0) > winner.price ? 'lost-lower' : 'other';
+    state.set(b.agentId, nextMarkup(m, res));
+  }
+}
+
+/** The price a bid asks at its firm's expected cost (the second price at cost): whole cents, at least one credit. */
+export function atCost(cost: number): number {
+  return Math.max(1, cents(cost));
+}
+
+/** The pass probability the award ranks a bid on: the mean of its calibrated chance and the appraisal when the appraiser weighs every bid of the round (bids.ts weighed). */
+export function awardP(calibrated: number, appraisal: number | null, school: boolean): number {
+  return school && appraisal !== null ? (calibrated + appraisal) / 2 : calibrated;
+}
+
+// ---------------------------------------------------------------- the live rules (Dec 5)
+
+/** The award rules the live market can run: today's, Connor's choice, and the second price at cost. */
+export const LIVE_AWARD_RULES = ['today', 'markup-covered', 'second-price-at-cost'] as const satisfies readonly AwardRuleId[];
+export type LiveAwardRule = (typeof LIVE_AWARD_RULES)[number];
+/** The pay rules the live market can run: today's, Connor's choice, and the clawback by cause without the floor. */
+export const LIVE_PAY_RULES = ['today', 'cause-floor', 'scaled-clawback'] as const satisfies readonly PayRuleId[];
+export type LivePayRule = (typeof LIVE_PAY_RULES)[number];
+/** The rules the market runs, as Settings keeps them (`economy`). */
+export interface EconomyRules {
+  award: LiveAwardRule;
+  pay: LivePayRule;
+}
+/** Connor's choice of Dec 5: markup covering failures, pay by cause with a cost floor. */
+export const CHOSEN_ECONOMY: EconomyRules = { award: 'markup-covered', pay: 'cause-floor' };
+/** The rules before any `economy.rules` row: today's award and today's pay. */
+export const TODAY_ECONOMY: EconomyRules = { award: 'today', pay: 'today' };
+/** Other names a setting may use for a live rule. */
+const AWARD_ALIASES: Record<string, LiveAwardRule> = { 'second-price-cost': 'second-price-at-cost' };
+const PAY_ALIASES: Record<string, LivePayRule> = { cause: 'scaled-clawback' };
+
+/** A stored or sent `economy` setting read as live rules, or null when either is not one (aliases allowed). */
+export function liveRules(x: unknown): EconomyRules | null {
+  if (!x || typeof x !== 'object' || Array.isArray(x)) return null;
+  const o = x as Record<string, unknown>;
+  const a = typeof o.award === 'string' ? (AWARD_ALIASES[o.award] ?? o.award) : null;
+  const p = typeof o.pay === 'string' ? (PAY_ALIASES[o.pay] ?? o.pay) : null;
+  if (!a || !p || !(LIVE_AWARD_RULES as readonly string[]).includes(a) || !(LIVE_PAY_RULES as readonly string[]).includes(p)) return null;
+  return { award: a as LiveAwardRule, pay: p as LivePayRule };
+}
+
+/** The rules in force, as the latest `economy.rules` row has them, and since when; `since` null before any row (today's rules). */
+export interface ActiveRules extends EconomyRules {
+  since: string | null;
 }
 
 /** The interquartile range of some prices (linear interpolation), null with fewer than 2. */
@@ -330,6 +465,10 @@ export interface EconomyOptionsView {
   proposals: TierProposal[] | null;
   /** When the engine counted it. */
   at: string;
+  /** The rules the live market runs now, and since when (`since` null: today's, never switched). */
+  active?: ActiveRules;
+  /** What happened, each real award paid by the pay rule it ran under: the ledger's own balances, to the cent. */
+  recorded?: RuleResult;
 }
 
 /** A rule pair's key, "today/today". */

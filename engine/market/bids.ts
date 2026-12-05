@@ -73,6 +73,23 @@
  *   place of the agent's mean and its Claude model's mean, and each bid
  *   records the estimate it was made against (`costEstimate`).
  *
+ * The award rule in force (Dec 5, economy.ts activeRules; the rules are
+ * shared/economy.ts's, the ones the economy replay runs):
+ * - `today`: everything above, on the prices the agents asked.
+ * - `markup-covered`, Connor's choice: before the award, each bid is priced
+ *   at its firm's expected cost times one plus its agent's markup m, never
+ *   below 1/p - 1, the markup at which its merges pay for its failures
+ *   (markupRound). An agent's m starts from the markup its first ask after
+ *   the switch shows over its cost; a win adds 0.05, a round lost to a lower
+ *   price cuts a fifth (markupSettle). The award then runs as today's on
+ *   those prices (shading, the counteroffer, the record guard), and
+ *   `job.awarded` keeps every agent's m under `economy.markups`.
+ * - `second-price-at-cost`: each bid asks its expected cost; the highest EV
+ *   above zero wins and is paid the price at which its EV matches the
+ *   runner-up's (shared secondPrice), with the record guard; no shading and
+ *   no counteroffer.
+ * A bid the rule priced keeps what its agent asked under `priced`.
+ *
  * Storage: each bid, and each agent that sat out, is a row in `bids` keyed
  * to the job and to the round (the window's `bidsCloseAt`), so a job that
  * reopens starts its next round clean.
@@ -87,6 +104,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { benched, BID_COOL_OFF, COUNTER_MIN_P, denied, MAX_ATTEMPTS, calibrated as calibrate, coolOffMs, COUNTER_MIN_RECORD, counterOffer, creditsText, DEFAULT_RUN_COST, expectedValue, failureCost, failureParts, failureWords, guardRate, planInput, REVIEW_COST_DEFAULT, REVIEW_COST_WINDOW, roundOpen, SHADE_MARGIN, shadeCheck, type FailureCost, type RecordPrior } from '../../shared/market-rules.js';
 import type { Agent, Bid, CostSource, FloorSize, Job, Repo, Tier } from '../../shared/types.js';
 import { costWords, liveEstimator, type Estimator } from './cost-estimate.js';
+import { atCost, awardP, markupRound, markupSettle, secondPrice, type LiveAwardRule, type MarkupBid } from '../../shared/economy.js';
+import { activeRules, markupState, type AwardEconomy } from './economy.js';
 import { isSourceFile, isTestFile } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -510,7 +529,7 @@ async function bidOnce(cur: Job, round: string, a: Agent, now: number): Promise<
     const held = callPaused(a.model, PLAN_ESTIMATE * votes(a), now, 'plan');
     if (held) return sitOut(cur, round, a, refusalText(held), clock());
     // A kept bid the award shaded is bid again at what the agent asked; the award shades it afresh.
-    const again = { plan: kept.plan, price: kept.askedPrice ?? kept.price, confidence: kept.confidence };
+    const again = { plan: kept.plan, price: ownAsk(kept), confidence: kept.confidence };
     const reprice = unawardedRounds(cur.id, a.id, planKey) >= REPRICE_AFTER;
     return place(cur, round, a, again, { planKey, reusedFrom: kept.reusedFrom ?? kept.id, cost: 0, calls: 0, by: 'budget', ...(reprice ? { reprice } : {}) }, clock);
   }
@@ -1051,7 +1070,12 @@ function nameOf(agentId: string): string {
 
 function describe(b: Bid): string {
   const again = b.repriced ? ` (priced again from ${b.repriced.from} at its cost of ${creditsText(b.repriced.cost)})` : '';
-  return `${nameOf(b.agentId)} (${b.firmId}) at ${b.price} credits${again}${b.askedPrice !== undefined ? ` (asked ${b.askedPrice})` : ''}, confidence ${b.confidence}, calibrated ${b.calibrated}, EV ${b.ev}`;
+  const asked = b.priced
+    ? ` (asked ${b.priced.asked}${b.askedPrice !== undefined && b.askedPrice !== b.price ? `, the rule's ${b.askedPrice}` : ''})`
+    : b.askedPrice !== undefined
+      ? ` (asked ${b.askedPrice})`
+      : '';
+  return `${nameOf(b.agentId)} (${b.firmId}) at ${b.price} credits${again}${asked}, confidence ${b.confidence}, calibrated ${b.calibrated}, EV ${b.ev}`;
 }
 
 /**
@@ -1144,16 +1168,99 @@ export function decide(j: Pick<Job, 'value' | 'tier' | 'attempts'>, bids0: reado
   };
 }
 
-/** The live award's context: the failure cost now, each bid's expected cost and each agent's record guard read once, and the appraiser as the school answers. */
+/** The live award's context: the failure cost now, each bid's expected cost, each agent's record guard and each bid's appraisal read once. */
 function liveContext(j: Job): AwardContext {
   const costs = new Map<string, Cost>();
   const guards = new Map<string, GuardRecord>();
+  const appraisals = new Map<string, number | null>();
   return {
     failure: cityFailureCost(j),
     cost: (b) => costs.get(b.id) ?? (costs.set(b.id, expectedCost(j, b)), costs.get(b.id)!),
     guard: (id) => guards.get(id) ?? (guards.set(id, guardRecord(id, j.tier)), guards.get(id)!),
-    appraise: (b) => appraisal(j, b),
+    appraise: (b) => (appraisals.has(b.id) ? appraisals.get(b.id)! : (appraisals.set(b.id, appraisal(j, b)), appraisals.get(b.id)!)),
   };
+}
+
+/** What an agent asked for a bid, before any rule priced it, shaded it or countered it. */
+export function ownAsk(b: Pick<Bid, 'price' | 'askedPrice' | 'priced'>): number {
+  return b.priced?.asked ?? b.askedPrice ?? b.price;
+}
+
+/** Each bid's pass probability as the award ranks it (shared awardP): with the appraiser only when it appraises every bid of the round, as `weighed`. */
+function awardPs(bids: readonly Bid[], ctx: AwardContext): Map<string, number> {
+  const a = bids.map((b) => ctx.appraise(b));
+  const school = a.length > 0 && a.every((x) => x !== null);
+  return new Map(bids.map((b, i) => [b.id, awardP(b.calibrated, a[i], school)]));
+}
+
+/** The markup rule covering failures on a round (Dec 5): each bid at its rule price, the rows shared markupRound read, and the prices; `state` moves as markupRound moves it. */
+export function markupBids(bids: readonly Bid[], ctx: AwardContext, state: Map<string, number>): { priced: Bid[]; rows: MarkupBid[]; prices: Map<string, number> } {
+  const ps = awardPs(bids, ctx);
+  const rows: MarkupBid[] = bids.map((b) => ({ id: b.id, agentId: b.agentId, asked: ownAsk(b), cost: ctx.cost(b).cost, p: ps.get(b.id)! }));
+  const prices = markupRound(state, rows, true);
+  const priced = bids.map((b, i) => ({ ...b, price: prices.get(b.id)!, priced: { rule: 'markup-covered' as const, asked: rows[i].asked, cost: rows[i].cost, m: state.get(b.agentId)! } }));
+  return { priced, rows, prices };
+}
+
+/**
+ * The second price at cost (Dec 5, shared secondPrice): each bid asks its
+ * expected cost (atCost); the highest EV above zero among those the record
+ * guard and the last attempt let win takes the job at the price that
+ * matches the runner-up's EV, never above the reserve, never below its
+ * cost. No shading and no counteroffer. The same Decision shape as `decide`.
+ */
+export function decideSecondPrice(j: Pick<Job, 'value' | 'tier' | 'attempts'>, bids0: readonly Bid[], ctx: AwardContext): Decision {
+  const F = ctx.failure.credits;
+  const ps = awardPs(bids0, ctx);
+  const school = bids0.length > 0 && bids0.every((b) => ctx.appraise(b) !== null);
+  const lastAttempt = j.attempts >= MAX_ATTEMPTS - 1;
+  const barred = new Map<string, Barred>();
+  const bids: Bid[] = bids0.map((b) => {
+    const cost = ctx.cost(b).cost;
+    const price = atCost(cost);
+    const p = ps.get(b.id)!;
+    return { ...b, price, ev: expectedValue(p, j.value, price, F), failureCost: F, priced: { rule: 'second-price-at-cost' as const, asked: ownAsk(b), cost }, ...(school ? { appraisal: ctx.appraise(b), appraisalSource: 'appraiser' as const } : {}) };
+  });
+  for (const b of bids) {
+    const why = winBar(j, b, lastAttempt, ctx.guard(b.agentId));
+    if (why) barred.set(b.id, why);
+  }
+  const w = secondPrice(
+    bids.map((b) => ({ id: b.id, price: b.price, p: ps.get(b.id)!, barred: barred.has(b.id), at: b.at })),
+    j.value,
+    F,
+    SHADE_MARGIN,
+  );
+  const ranked0 = bids.map((b) => ({ bid: b, p: ps.get(b.id)!, ev: b.ev })).sort(betterWeighed);
+  const chosen0 = w ? (bids.find((b) => b.id === w.id) ?? null) : null;
+  const chosen: Bid | null = chosen0 && w ? { ...chosen0, price: w.price, ev: expectedValue(w.p, j.value, w.price, F) } : null;
+  const swap = (b: Bid): Bid => (chosen && b.id === chosen.id ? chosen : b);
+  const weighedRanked = ranked0.map((x) => ({ bid: swap(x.bid), p: x.p, ev: chosen && x.bid.id === chosen.id ? chosen.ev : x.ev }));
+  return {
+    chosen,
+    plainChoice: chosen,
+    ranked: weighedRanked.map((x) => x.bid),
+    weighedRanked,
+    school,
+    moved: false,
+    appraisals: school ? Object.fromEntries(bids.map((b) => [b.id, ctx.appraise(b)])) : null,
+    countered: null,
+    shadeLines: [],
+    barred,
+  };
+}
+
+/** A sentence for the award's `why` on the rule that priced the round, null under today's. */
+function ruleLine(rule: LiveAwardRule, d: Decision): string | null {
+  if (rule === 'markup-covered') {
+    return "Prices are the markup rule's (chosen Dec 5): each firm's expected cost times one plus its agent's markup, never below the markup at which its merges pay for its failures; a win raises the markup and a round lost to a lower price cuts it.";
+  }
+  if (rule === 'second-price-at-cost') {
+    return d.chosen
+      ? `Second price at cost: each bid asks its firm's expected cost, and the winner is paid ${d.chosen.price} credits, the price at which its expected value matches the runner-up's, never below its cost.`
+      : "Second price at cost: each bid asks its firm's expected cost.";
+  }
+  return null;
 }
 
 /**
@@ -1173,7 +1280,16 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
   if (now < Date.parse(cur.bidsCloseAt) && !everyone) return null;
 
   const ctx = liveContext(cur);
-  const d = decide(cur, bids, ctx);
+  // The award rule in force (Dec 5): today's on the prices asked, the markup rule on its own prices, or the second price at cost.
+  const rules = activeRules();
+  const markups = rules.award === 'markup-covered' ? markupState(rules) : null;
+  let d: Decision;
+  if (markups) {
+    const m = markupBids(bids, ctx, markups);
+    d = decide(cur, m.priced, ctx);
+    markupSettle(markups, m.rows, m.prices, d.chosen ? { agentId: d.chosen.agentId, price: d.chosen.price } : null);
+  } else if (rules.award === 'second-price-at-cost') d = decideSecondPrice(cur, bids, ctx);
+  else d = decide(cur, bids, ctx);
   const { chosen, plainChoice, ranked, countered, barred, moved } = d;
   const fail = ctx.failure;
   const failText = `a failed attempt would cost the city ${failureWords(fail)}`;
@@ -1216,6 +1332,8 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
     // Offers the firms declined.
     parts.push(...(countered?.lines ?? []));
   }
+  const rl = bids.length ? ruleLine(rules.award, d) : null;
+  if (rl) parts.push(rl);
   parts.push(...d.shadeLines);
   if (barredOut.length) parts.push(`Could not win: ${barredOut.map((s) => `${nameOf(s.agentId)} (${s.why})`).join('; ')}.`);
   if (satOut.length) parts.push(`Sat out: ${satOut.map((s) => `${nameOf(s.agentId)} (${s.reason})`).join('; ')}.`);
@@ -1247,9 +1365,12 @@ export function award(j: Job, now: number = Date.now()): Bid | null {
     ...(moved ? { appraiserMoved: true } : {}),
     // The counteroffer (Dec 2): every offer the city made this round, taken or declined, so replay and the books can follow the agreed price.
     ...(countered && countered.offers.length > 0 ? { counteroffers: countered.offers } : {}),
+    // Dec 5: the rules this round ran under, from the first economy.rules row on (the treasury pays the winner by its `pay`),
+    // and under the markup rule every agent's markup after the round, where the next round starts.
+    ...(rules.since !== null ? { economy: { award: rules.award, pay: rules.pay, ...(markups ? { markups: Object.fromEntries(markups) } : {}) } satisfies AwardEconomy } : {}),
   };
-  // A shaded or countered winner is stored at the price it is paid, so the run, the treasury and replay read it.
-  if (chosen?.askedPrice !== undefined) saveRow(chosen.id, cur.id, { round: cur.bidsCloseAt, bid: chosen });
+  // A shaded, countered or rule-priced winner is stored at the price it is paid, so the run, the treasury and replay read it.
+  if (chosen && (chosen.askedPrice !== undefined || chosen.priced)) saveRow(chosen.id, cur.id, { round: cur.bidsCloseAt, bid: chosen });
   if (chosen) transition(cur, 'awarded', { awardedBid: chosen.id });
   else transition(cur, 'open', { bidsCloseAt: null, awardedBid: null });
   record('job.awarded', data);

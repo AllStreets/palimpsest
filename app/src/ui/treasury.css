@@ -991,8 +991,14 @@
   }
 }
 
-/* ---------------------------------------------------------------- pricing and pay (Stage 8): the replay, still */
+/* ---------------------------------------------------------------- pricing and pay (Stage 8): the rules in force, then the replay */
 
+.treasury-economy .econ-live {
+  margin: 2px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--os-ink);
+}
 .treasury-economy .econ-note {
   margin: 2px 0 10px;
   font-size: 13px;

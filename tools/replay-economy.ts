@@ -96,11 +96,13 @@ for (const a of AWARD_RULES) {
   const r = view.results.find((x) => x.award === a && x.pay === 'today')!;
   out.push(`  ${AWARD_WORDS[a].padEnd(28)} ${r.lowByDay.map((x) => `${x.day.slice(5)} ${x.iqr === null ? 'n/a' : fmt(x.iqr)} (${x.median === null ? 'n/a' : fmt(x.median)}, ${x.n})`).join('  ')}`);
 }
-// The check: as it happened under today's pay must land on the ledger's own balances.
+// The check: as it happened, each award paid by the pay rule it ran under (today's before Dec 5's switch), must land on the ledger's own balances.
 const real = replayBalances(query({ kind: ['firm.seeded', 'credits.moved'] }));
-const off = base.firms.filter((f) => Math.abs((real[f.firmId] ?? 0) - f.end) > 0.05);
+const asRun = view.recorded ?? base;
+const off = asRun.firms.filter((f) => Math.abs((real[f.firmId] ?? 0) - f.end) > 0.05);
 out.push('');
-out.push(`check, as it happened under today's pay against the ledger's balances: ${off.length === 0 ? 'every firm matches' : off.map((f) => `${f.name} ${fmt(f.end)} vs ${fmt(real[f.firmId] ?? 0)}`).join(', ')}`);
+out.push(`check, as it happened under the pay each award ran under against the ledger's balances: ${off.length === 0 ? 'every firm matches' : off.map((f) => `${f.name} ${fmt(f.end)} vs ${fmt(real[f.firmId] ?? 0)}`).join(', ')}`);
+if (view.active?.since) out.push(`live rules since ${view.active.since}: ${AWARD_WORDS[view.active.award]} / ${PAY_WORDS[view.active.pay]}`);
 if (view.estimator) {
   const e = view.estimator;
   out.push(`cost estimator held out by time (each run since ${sinceArg} from the runs before it): one weight for every level (before Dec 5) MAE ${e.before.mae} log1p, mean bias ${fmt(e.before.meanBias)} credits, 80% coverage ${fmt(e.before.coverage)} over ${e.before.n} runs; one weight per level (Dec 5) MAE ${e.after.mae}, bias ${fmt(e.after.meanBias)}, coverage ${fmt(e.after.coverage)}`);

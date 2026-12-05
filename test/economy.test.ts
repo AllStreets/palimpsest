@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { AWARD_RULES, AWARD_WORDS, coveringMarkup, expectedPayFlows, HOLD_DAYS, iqr, MARKUP, nextMarkup, PAY_RULES, PAY_TERMS, PAY_WORDS, payFlows, secondPrice, type EconomyOptionsView, type Flow, type Outcome, type RuleResult } from '../shared/economy.js';
-import { AWARD_SUMS, ECONOMY_NOTE, economyGrid, economyReadouts, estimatorLine, firmBars, PAY_SUMS, proposalReadouts } from '../app/src/ui/economy-words.js';
+import { activeLine, AWARD_SUMS, ECONOMY_NOTE, economyGrid, economyReadouts, estimatorLine, firmBars, PAY_SUMS, proposalReadouts } from '../app/src/ui/economy-words.js';
 import { assertVoice } from './voice.js';
 
 const T0 = '2026-12-01T12:00:00.000Z';
@@ -149,6 +149,7 @@ test("the Treasury's words: the pair against what happened, the firms, the grid 
   assertVoice(
     [
       ECONOMY_NOTE,
+      activeLine({ active: { award: 'markup-covered', pay: 'cause-floor', since: '2026-12-05T21:00:00.000Z' } }) ?? '',
       estimatorLine(v),
       ...Object.values(AWARD_WORDS),
       ...Object.values(PAY_WORDS),
@@ -161,4 +162,22 @@ test("the Treasury's words: the pair against what happened, the firms, the grid 
     ],
     'economy words',
   );
+});
+
+test('the Treasury says which rules are live and since when', () => {
+  const since = new Date(2026, 11, 5, 15, 0, 0).toISOString();
+  assert.equal(activeLine({ active: { award: 'markup-covered', pay: 'cause-floor', since } }), 'Live: Markup covering failures, Cause and floor. Active since Dec 5.');
+  assert.equal(activeLine({ active: { award: 'today', pay: 'today', since: null } }), "Live: today's award and today's pay.");
+  assert.equal(activeLine({}), null, 'an older engine says nothing');
+});
+
+test('pay by cause reads the revert kind: a declined revert keeps what a closed PR keeps, a broken one nothing; today’s pay keeps the rest either way', () => {
+  const o = (kind?: 'declined' | 'broken'): Outcome => ({ firmId: 'f', cost: 5, shippedAt: '2026-12-05T10:00:00.000Z', mergedAt: '2026-12-05T11:00:00.000Z', backs: [{ reason: 'reverted', at: '2026-12-05T12:00:00.000Z', ...(kind ? { kind } : {}) }] });
+  const net = (pay: 'today' | 'cause-floor' | 'scaled-clawback', x: Outcome) => payFlows(PAY_TERMS[pay], 40, x, '2026-12-06T00:00:00.000Z').reduce((s, f) => s + f.delta, 0);
+  assert.equal(net('cause-floor', o('declined')), 10);
+  assert.equal(net('scaled-clawback', o('declined')), 10);
+  assert.equal(net('cause-floor', o('broken')), 0);
+  assert.equal(net('cause-floor', o()), 0, 'unmarked is broken');
+  assert.equal(net('today', o('declined')), 20);
+  assert.equal(net('today', o('broken')), 20);
 });

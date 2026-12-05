@@ -139,7 +139,7 @@ test('tools/replay-economy.ts reads a snapshot, never writes it, prints every ru
   assert.match(out, /rounds with bids: 2; jobs/);
   assert.match(out, /As it happened \/ Today's pay/);
   assert.match(out, /Markup rule \/ Holdback, cause and floor/);
-  assert.match(out, /check, as it happened under today's pay against the ledger's balances: every firm matches/);
+  assert.match(out, /check, as it happened under the pay each award ran under against the ledger's balances: every firm matches/);
   const view = JSON.parse(readFileSync(json, 'utf8')) as EconomyOptionsView;
   assert.equal(view.results.length, 36);
   assert.ok(view.proposals && view.proposals.length === 3);

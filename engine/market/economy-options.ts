@@ -5,11 +5,12 @@
  * one shrinkage weight against one per level, and the tier proposals when
  * asked for. Read-only. tools/replay-economy.ts prints it from a snapshot;
  * GET /api/economy serves it to the Treasury, counted at most once per
- * ECONOMY_TTL_MS.
+ * ECONOMY_TTL_MS, with the rules the live market runs (`active`, Dec 5).
  */
 import type { EconomyOptionsView } from '../../shared/economy.js';
 import { heldOut, runCosts, type FitOptions } from './cost-estimate.js';
-import { readHistory, simulateAll } from './economy-replay.js';
+import { readHistory, simulate, simulateAll } from './economy-replay.js';
+import { activeRules } from './economy.js';
 import { tierProposals } from './pricing-hints.js';
 
 /** The day the replay starts: Dec 1, local midnight, when bids began to be kept and priced near cost. */
@@ -34,7 +35,15 @@ export function economyOptions(since: string = sinceIso(), opts: FitOptions & { 
     end: h.end,
     estimator: before.n ? { before: strip(before), after: strip(after) } : null,
     results: simulateAll(h),
+    recorded: simulate(h, 'ledger', 'today', undefined, { asRecorded: true }),
     proposals: opts.proposals ? tierProposals(h.end, runs) : null,
     at: new Date(opts.now ?? Date.parse(h.end)).toISOString(),
+    active: liveActive(),
   };
+}
+
+/** The rules the live market runs, without the ledger id. */
+function liveActive(): EconomyOptionsView['active'] {
+  const a = activeRules();
+  return { award: a.award, pay: a.pay, since: a.since };
 }

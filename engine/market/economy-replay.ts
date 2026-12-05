@@ -22,6 +22,15 @@
  *   out. A real award the rule does not make takes out its run and pay too.
  * - Every other movement of money (bid fees, review pay, refunds of other
  *   runs, stipends, pay for work awarded before the window) stays as it was.
+ * - From Dec 5 the live market runs one of these rules itself, with the same
+ *   shared functions (economy.ts; bids.ts and treasury.ts). A bid a live
+ *   rule priced is read back at what its agent asked (`priced.asked`); each
+ *   round keeps the rules it ran under (`job.awarded` `economy`, today's
+ *   before the first `economy.rules` row), and `simulate(..., { asRecorded })`
+ *   pays each real award by the pay rule it ran under, which is how the
+ *   ledger's balances are checked once the rules changed. A revert's
+ *   takeback carries its kind (declined or broken), from the clawback's
+ *   `revertKind` or else the job's `merge.reverted`.
  */
 import { MAX_ATTEMPTS, SHADE_MARGIN, START_BALANCE, calibrated as calibrate, expectedValue, type FailureCost } from '../../shared/market-rules.js';
 import { localDay } from '../../shared/day.js';
@@ -29,20 +38,26 @@ import {
   AWARD_RULES,
   PAY_RULES,
   PAY_TERMS,
+  atCost as atCostPrice,
+  awardP,
   ev as evOf,
   expectedPayFlows,
   iqr,
-  nextMarkup,
+  liveRules,
+  markupRound,
+  markupSettle,
   payFlows,
   secondPrice,
-  MARKUP,
-  coveringMarkup,
+  TODAY_ECONOMY,
   type AwardRuleId,
   type BackReason,
+  type EconomyRules,
   type FirmLine,
   type Flow,
+  type MarkupBid,
   type Outcome,
   type PayRuleId,
+  type RevertKind,
   type RuleResult,
 } from '../../shared/economy.js';
 import type { Agent, Bid, Job, Tier } from '../../shared/types.js';
@@ -75,6 +90,8 @@ export interface Round {
   school: boolean;
   /** The ledger's winner at the price it was paid. */
   real: { bidId: string; agentId: string; firmId: string; price: number; p: number } | null;
+  /** The live rules the round ran under (today's before the first `economy.rules` row). */
+  rules: EconomyRules;
 }
 
 export interface Episode {
@@ -87,6 +104,8 @@ export interface Episode {
   /** The ledger ids of the real award's pay and run-cost movements, taken out of the background. */
   realIds: { pay: number[]; cost: number[] };
   realFlows: { pay: Flow[]; cost: Flow[] };
+  /** The pay rule the real award ran under (today's before the switch). */
+  realPay: PayRuleId;
 }
 
 export interface History {
@@ -100,6 +119,8 @@ export interface History {
   moves: Array<Flow & { id: number }>;
   /** The firms active at the end (a bankrupt firm's books no longer move). */
   firms: Array<{ id: string; name: string }>;
+  /** Every change of the live rules on record (`economy.rules`), in order. */
+  ruleChanges: Array<EconomyRules & { at: string }>;
 }
 
 const cents = (x: number): number => Math.round(x * 100) / 100;
@@ -120,13 +141,13 @@ function jobAt(jobId: string, entryId: number, data: Record<string, unknown>): {
   };
 }
 
-/** A considered bid as its agent asked it, before shading, a counteroffer or the city's repricing of a kept plan. */
+/** A considered bid as its agent asked it, before a live rule priced it (Dec 5), shading, a counteroffer or the city's repricing of a kept plan. */
 function asAsked(b: Bid): Bid {
-  const { askedPrice, countered: _c, shadeCost: _s, shadeCostSource: _ss, ...rest } = b;
+  const { askedPrice, countered: _c, shadeCost: _s, shadeCostSource: _ss, priced, ...rest } = b;
   void _c;
   void _s;
   void _ss;
-  return { ...rest, price: askedPrice ?? b.price };
+  return { ...rest, price: priced?.asked ?? askedPrice ?? b.price };
 }
 
 /**
@@ -176,22 +197,32 @@ export function readHistory(since: string, estimator: FitOptions = {}): History 
       bids,
       school,
       real: chosen ? { bidId: chosen.id, agentId: chosen.agentId, firmId: chosen.firmId, price: chosen.price, p: chosenAppraisal !== null ? (chosen.calibrated + chosenAppraisal) / 2 : chosen.calibrated } : null,
+      rules: liveRules(data.economy) ?? TODAY_ECONOMY,
     });
   }
 
   // Every movement in the window, and the runs' own movements.
   const moves: History['moves'] = [];
-  const byRun = new Map<string, Array<{ id: number; kind: string; at: string; delta: number; firmId: string; reason?: string }>>();
+  const byRun = new Map<string, Array<{ id: number; kind: string; at: string; delta: number; firmId: string; reason?: string; revertKind?: RevertKind }>>();
+  // A revert's kind (Dec 3): the clawback names it from Dec 5; before, the job's merge.reverted does (unmarked is broken).
+  const revertKinds = new Map<string, RevertKind>();
+  for (const e of query({ kind: 'merge.reverted' })) {
+    const d = e.data as { jobId?: string; runId?: string; kind?: string };
+    const k: RevertKind = d.kind === 'declined' ? 'declined' : 'broken';
+    if (d.runId) revertKinds.set(`run:${d.runId}`, k);
+    if (d.jobId) revertKinds.set(`job:${d.jobId}`, k);
+  }
   for (const e of query({ kind: 'credits.moved' })) {
     if (e.at < since) continue;
-    const m = e.data as { kind: string; firmId: string; delta: number; runId: string | null; reason?: string; at?: string };
+    const m = e.data as { kind: string; firmId: string; delta: number; runId: string | null; jobId?: string | null; reason?: string; revertKind?: RevertKind; at?: string };
     if (!m.firmId || typeof m.delta !== 'number') continue;
     const at = e.at;
     const kind = m.kind === 'run' || m.kind === 'refund' ? 'cost' : 'pay';
     moves.push({ id: e.id, at, firmId: m.firmId, delta: m.delta, kind });
     if (m.runId) {
       const list = byRun.get(m.runId) ?? [];
-      list.push({ id: e.id, kind: m.kind, at, delta: m.delta, firmId: m.firmId, reason: m.reason });
+      const revertKind = m.reason === 'reverted' ? (m.revertKind ?? revertKinds.get(`run:${m.runId}`) ?? (m.jobId ? revertKinds.get(`job:${m.jobId}`) : undefined) ?? 'broken') : undefined;
+      list.push({ id: e.id, kind: m.kind, at, delta: m.delta, firmId: m.firmId, reason: m.reason, ...(revertKind ? { revertKind } : {}) });
       byRun.set(m.runId, list);
     }
   }
@@ -208,7 +239,7 @@ export function readHistory(since: string, estimator: FitOptions = {}): History 
     let cur: Round[] = [];
     const close = (realRound: Round | null): void => {
       if (cur.length === 0) return;
-      const ep: Episode = { jobId, rounds: cur, realAgent: realRound?.real?.agentId ?? null, real: null, realIds: { pay: [], cost: [] }, realFlows: { pay: [], cost: [] } };
+      const ep: Episode = { jobId, rounds: cur, realAgent: realRound?.real?.agentId ?? null, real: null, realIds: { pay: [], cost: [] }, realFlows: { pay: [], cost: [] }, realPay: realRound?.rules.pay ?? 'today' };
       const run = realRound?.real ? runOfBid.get(realRound.real.bidId) : undefined;
       if (realRound?.real && run) {
         const mv = byRun.get(run.id) ?? [];
@@ -227,7 +258,7 @@ export function readHistory(since: string, estimator: FitOptions = {}): History 
           cost: cents(-costMv.reduce((s, x) => s + x.delta, 0)),
           shippedAt: payMv.find((x) => x.kind === 'advance')?.at ?? null,
           mergedAt: payMv.find((x) => x.kind === 'pay')?.at ?? null,
-          backs: payMv.filter((x) => x.kind === 'clawback').map((x) => ({ reason: (x.reason ?? 'closed') as BackReason, at: x.at })),
+          backs: payMv.filter((x) => x.kind === 'clawback').map((x) => ({ reason: (x.reason ?? 'closed') as BackReason, at: x.at, ...(x.revertKind ? { kind: x.revertKind } : {}) })),
         };
       }
       episodes.push(ep);
@@ -242,7 +273,11 @@ export function readHistory(since: string, estimator: FitOptions = {}): History 
   const start = replayBalances(query({ kind: ['firm.seeded', 'credits.moved'] }).filter((e) => e.at < since));
   const firms = listFirms().filter((f) => f.status === 'active').map((f) => ({ id: f.id, name: f.name }));
   for (const f of firms) start[f.id] ??= START_BALANCE;
-  return { since, end, rounds, episodes, start, moves, firms };
+  const ruleChanges = query({ kind: 'economy.rules' }).flatMap((e) => {
+    const r = liveRules(e.data);
+    return r ? [{ ...r, at: e.at }] : [];
+  });
+  return { since, end, rounds, episodes, start, moves, firms, ruleChanges };
 }
 
 /** What a rule chose in one round. */
@@ -258,9 +293,9 @@ export interface Pick {
   doneLine: boolean;
 }
 
-/** The pass probability the award ranks a bid on: with the appraiser weighed in when every bid has an appraisal (bids.ts weighed). */
+/** The pass probability the award ranks a bid on: with the appraiser weighed in when every bid has an appraisal (shared awardP, as the live award). */
 function pOf(r: Round, b: RoundBid): number {
-  return r.school && b.appraisal !== null ? (b.bid.calibrated + b.appraisal) / 2 : b.bid.calibrated;
+  return awardP(b.bid.calibrated, b.appraisal, r.school);
 }
 
 function doneLine(r: Round, winnerId: string, price: (b: RoundBid) => number): boolean {
@@ -297,9 +332,9 @@ function secondPriceAt(r: Round, prices: Map<string, number>): Pick | null {
   return { bidId: w.id, agentId: b.bid.agentId, firmId: b.bid.firmId, price: w.price, p: w.p, ev: w.ev, cost: b.cost, doneLine: doneLine(r, w.id, (x) => (x.bid.id === w.id ? w.price : (prices.get(x.bid.id) ?? x.bid.price))) };
 }
 
-/** The price a bid asks at its firm's expected cost: whole cents, at least one credit. */
+/** The price a bid asks at its firm's expected cost (shared atCost, as the live second price at cost). */
 function atCost(b: RoundBid): number {
-  return Math.max(1, cents(b.cost.cost));
+  return atCostPrice(b.cost.cost);
 }
 
 /** Runs one award rule over every round, in order: what it picks in each (null for no award). */
@@ -319,22 +354,11 @@ export function pickAll(h: History, rule: AwardRuleId): Map<number, Pick | null>
     else if (rule === 'second-price') pick = secondPriceAt(r, asked);
     else if (rule === 'second-price-at-cost') pick = secondPriceAt(r, new Map(r.bids.map((b) => [b.bid.id, atCost(b)])));
     else {
-      // The markup rule: each agent's m starts at the markup its first ask in the window shows over its cost.
-      const prices = new Map<string, number>();
-      for (const b of r.bids) {
-        if (!markup.has(b.bid.agentId)) markup.set(b.bid.agentId, Math.min(MARKUP.max, Math.max(MARKUP.min, b.bid.price / Math.max(0.01, b.cost.cost) - 1)));
-        const m = markup.get(b.bid.agentId)!;
-        prices.set(b.bid.id, Math.max(1, cents(b.cost.cost * (1 + (rule === 'markup-covered' ? Math.max(m, coveringMarkup(pOf(r, b))) : m)))));
-      }
+      // The markup rule (shared markupRound and markupSettle, as the live award): each agent's m starts at the markup its first ask in the window shows over its cost.
+      const rows: MarkupBid[] = r.bids.map((b) => ({ id: b.bid.id, agentId: b.bid.agentId, asked: b.bid.price, cost: b.cost.cost, p: pOf(r, b) }));
+      const prices = markupRound(markup, rows, rule === 'markup-covered');
       pick = decideAt(r, prices);
-      if (pick) {
-        const won = pick;
-        for (const b of r.bids) {
-          const m = markup.get(b.bid.agentId)!;
-          const res = b.bid.agentId === won.agentId ? 'won' : (prices.get(b.bid.id) ?? 0) > won.price ? 'lost-lower' : 'other';
-          markup.set(b.bid.agentId, nextMarkup(m, res));
-        }
-      }
+      markupSettle(markup, rows, prices, pick ? { agentId: pick.agentId, price: pick.price } : null);
     }
     out.set(r.id, pick);
   }
@@ -379,9 +403,13 @@ function firmLines(h: History, flows: Flow[]): FirmLine[] {
   return out;
 }
 
-/** One award rule crossed with one pay rule, over the history. `picks` is pickAll's for the award rule. */
-export function simulate(h: History, award: AwardRuleId, pay: PayRuleId, picks: Map<number, Pick | null> = pickAll(h, award)): RuleResult {
-  const terms = PAY_TERMS[pay];
+/**
+ * One award rule crossed with one pay rule, over the history. `picks` is
+ * pickAll's for the award rule. `asRecorded` pays each real award by the
+ * pay rule it ran under instead (`ledger` with it is what happened, to the
+ * cent, across a change of the live rules).
+ */
+export function simulate(h: History, award: AwardRuleId, pay: PayRuleId, picks: Map<number, Pick | null> = pickAll(h, award), opts: { asRecorded?: boolean } = {}): RuleResult {
   const removed = new Set<number>();
   for (const ep of h.episodes) for (const id of [...ep.realIds.pay, ...ep.realIds.cost]) removed.add(id);
   const flows: Flow[] = h.moves.filter((m) => !removed.has(m.id)).map(({ id: _id, ...f }) => f);
@@ -397,6 +425,7 @@ export function simulate(h: History, award: AwardRuleId, pay: PayRuleId, picks: 
     const first = ep.rounds.find((r) => picks.get(r.id));
     if (!first) continue;
     const pick = picks.get(first.id)!;
+    const terms = PAY_TERMS[opts.asRecorded ? ep.realPay : pay];
     jobsAwarded++;
     if (pick.ev <= 0 || pick.doneLine) badValue++;
     if (pick.price < pick.cost.cost - 1e-9) belowCost++;

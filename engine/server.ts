@@ -11,6 +11,7 @@ import type { Event } from './events.js';
 import { emit, subscribe } from './events.js';
 import { HttpError, readJsonBody, sendJson } from './http.js';
 import { AUDIT_CREDITS_RANGE, AUDIT_MODEL_SHAPE as AUDIT_MODEL, pushModeRefusal as pushChecksRefusal } from '../shared/market-rules.js';
+import { liveRules } from '../shared/economy.js';
 import { handleMarketApi, scrub, setMarketExtras } from './market/api.js';
 import { fakeProvider } from './market/fake-provider.js';
 import { setProvider } from './market/providers.js';
@@ -144,7 +145,7 @@ function validateSettingsPatch(body: unknown, current: Settings): Partial<Settin
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return null;
   const b = body as Record<string, unknown>;
   const patch: Partial<Settings> = {};
-  const allowed = new Set(['quality', 'dayCapPct', 'nightCapPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'hardStopPct', 'keepAwake', 'ollamaHost', 'anthropicApi', 'auditOnConnect', 'auditModel', 'auditMaxCredits', 'todayCapPct', 'school', 'pricingHints']);
+  const allowed = new Set(['quality', 'dayCapPct', 'nightCapPct', 'claudeConcurrency', 'localConcurrency', 'bidWindowSec', 'hardStopPct', 'keepAwake', 'ollamaHost', 'anthropicApi', 'auditOnConnect', 'auditModel', 'auditMaxCredits', 'todayCapPct', 'school', 'pricingHints', 'economy']);
   if (Object.keys(b).some((k) => !allowed.has(k))) return null;
 
   if ('quality' in b) {
@@ -191,6 +192,12 @@ function validateSettingsPatch(body: unknown, current: Settings): Partial<Settin
   if ('pricingHints' in b) {
     if (typeof b.pricingHints !== 'boolean') return null;
     patch.pricingHints = b.pricingHints;
+  }
+  if ('economy' in b) {
+    // Dec 5: a live award rule and pay rule; it takes effect when the engine next starts (economy.ts startEconomy).
+    const rules = liveRules(b.economy);
+    if (!rules) return null;
+    patch.economy = rules;
   }
   if ('auditModel' in b) {
     // By shape only: a route never runs `ollama list` (the audit picks and checks the model when it starts).

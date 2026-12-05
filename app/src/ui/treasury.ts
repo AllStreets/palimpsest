@@ -15,7 +15,7 @@ import { figure } from './story';
 import { beamPayers, calibrationLine, entriesToRead, KIND_WORDS, latestReportDay, NO_FAILURES, noBeamWords, nowReadouts, pauseReadout, pauseWords, reasonWords, reportBlocks, reportDays, resetWords, SCORE_READING, SCORE_TITLE, SCORE_UNREAD, scoreReadouts, scoreThisWeek, scoreTrend, spendBeam, treasuryFigures, treasuryPinFigure, trendLabel, weekLabel, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
 import { scoreWeek } from '../../../shared/scorecard';
 import { AWARD_RULES, PAY_RULES, type AwardRuleId, type EconomyOptionsView, type PayRuleId } from '../../../shared/economy';
-import { AWARD_SHORT, AWARD_SUMS, ECONOMY_NOTE, ECONOMY_READING, ECONOMY_TITLE, ECONOMY_UNREAD, economyGrid, economyReadouts, estimatorLine, firmBars, PAY_SHORT, PAY_SUMS, proposalReadouts } from './economy-words';
+import { activeLine, AWARD_SHORT, AWARD_SUMS, ECONOMY_NOTE, ECONOMY_READING, ECONOMY_TITLE, ECONOMY_UNREAD, economyGrid, economyReadouts, estimatorLine, firmBars, PAY_SHORT, PAY_SUMS, proposalReadouts } from './economy-words';
 import { clock } from './time-words';
 import './market.css';
 import './firms.css';
@@ -170,7 +170,10 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   const econPick = el('div', 'econ-pick');
   econPick.append(awardRadios.root, payRadios.root);
   const econBody = el('div', 'econ-body');
-  econSec.append(econHead.el, el('p', 'econ-note', ECONOMY_NOTE), econPick, econBody);
+  // Dec 5: the rules the market runs now and since when, above the replay of every rule.
+  const econLive = el('p', 'econ-live');
+  econLive.hidden = true;
+  econSec.append(econHead.el, econLive, el('p', 'econ-note', ECONOMY_NOTE), econPick, econBody);
   const reportHead = sectionHead('Daily report', 'report');
   const reportSec = el('section', 'treasury-report');
   reportSec.setAttribute('aria-labelledby', reportHead.el.id);
@@ -978,7 +981,10 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
     scoreWhen.textContent = `week of ${weekLabel(thisWeek)}`;
     draw(scoreBody, JSON.stringify([score?.weeks ?? null, scoreFailed, thisWeek]), () => scoreNodes(now));
 
-    // Pricing and pay.
+    // Pricing and pay: the rules in force, then the replay.
+    const live = econ ? activeLine(econ) : null;
+    econLive.textContent = live ?? '';
+    econLive.hidden = !live;
     draw(econBody, JSON.stringify([econ?.at ?? null, econ?.end ?? null, econFailed, econAward, econPay, !!econ?.proposals]), () => econNodes());
 
     // The report.

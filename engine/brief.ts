@@ -336,6 +336,11 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
       });
     }
   }
+  /** What the firm gave back for a revert he declined: by cause (Dec 5) it keeps a quarter of its price, as for a PR he closed. */
+  const declinedPayWords = (jobId: string | undefined): string => {
+    const back = jobId ? query({ kind: 'credits.moved', jobId }).find((m) => (m.data as { kind?: string; reason?: string }).kind === 'clawback' && (m.data as { reason?: string }).reason === 'reverted') : undefined;
+    return (back?.data as { payRule?: string } | undefined)?.payRule ? 'The firm keeps a quarter of its price, as for a PR you close' : 'The firm pays back what it was paid';
+  };
   for (const e of query({ kind: 'merge.reverted', from: since })) {
     const d = e.data as { repo: string; jobId?: string; mergeSha?: string; kind?: string };
     const j = d.jobId ? storedJob(d.jobId) : null;
@@ -348,7 +353,7 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
       // A revert he marked declined (ship.ts revertKind) halts nothing; any other is breakage and halted the repo.
       text:
         d.kind === 'declined'
-          ? `You declined "${j?.title ?? 'a city merge'}" on ${d.repo} and reverted it${sha}. The firm pays back what it was paid; the market there keeps going.`
+          ? `You declined "${j?.title ?? 'a city merge'}" on ${d.repo} and reverted it${sha}. ${declinedPayWords(d.jobId)}; the market there keeps going.`
           : `A merge of "${j?.title ?? 'a city merge'}" on ${d.repo} was reverted${sha}. The market there is halted until you resume it.`,
       at: e.at,
       refs: d.jobId ? { jobId: d.jobId } : {},
