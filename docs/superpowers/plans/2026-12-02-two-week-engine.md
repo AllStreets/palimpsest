@@ -58,6 +58,11 @@ A new figure joins these: the share of merged work done by local models.
 - Connor is mostly away, with push mode on the non-deploying repos and a fresh job board stocked by the city.
 - Record a short demo of a merge happening with no one at the keyboard: the city, the Brief and the PR.
 
+## Build ahead by day (Dec 5)
+- Nights are for what only nights can do: training, sealed races, arena builds and market outcomes.
+- Days build the code those nights will need, tested on sample data: Stage 5 breeding (pulled forward from Dec 8 to 10) and Stage 8 pricing and pay as a replay he chooses from (pulled forward from Dec 18 to 21). Stage 7 founding rules follow.
+- Anything that changes prices or pay reaches him as a replay comparison first.
+
 ## Rules that hold throughout
 - Coranto gets no jobs.
 - Opus builds, Sonnet reviews, Fable does final reviews only.
