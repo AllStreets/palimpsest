@@ -353,7 +353,16 @@ export function planNight(i: PlanInput): NightPlan {
     if (fits({ kind: 'screen', child: g.id, name: g.name, parents: g.parents, minutes: screenMinutes(g) })) screens++;
   };
   const mine = alive.filter((g) => g.base.id === base);
-  // children trained on an earlier night and never screened go first
+  // a child an earlier night began and a gate paused (its LoRA run paused or training) goes on first, from its checkpoint
+  const runsById = new Map(i.runs.map((r) => [r.id, r]));
+  for (const g of i.genomes.filter((x) => x.base.id === base && isChild(x) && (x.status === 'planned' || x.status === 'training'))) {
+    const run = g.adapter?.loraId ? runsById.get(g.adapter.loraId) : undefined;
+    if (run && run.status !== 'paused' && run.status !== 'training') continue;
+    const merged = g.adapter?.made.kind === 'merged';
+    const left = run && run.iters > 0 ? Math.max(0.1, 1 - run.saved / run.iters) : 1;
+    fits({ kind: merged ? 'cross' : 'mutate', child: g.id, name: g.name, parents: g.parents, ...(merged ? { method: g.adapter!.made.merge!.method } : {}), minutes: merged ? BREED.minutes.merge : Math.ceil(trainMinutes(base, g.recipe?.epochs ?? 3) * left) });
+  }
+  // children trained on an earlier night and never screened go next
   for (const g of mine.filter((x) => isChild(x) && !x.screen).sort((a, b) => b.bornAt.localeCompare(a.bornAt))) screen(g);
   const parents = mine
     .map((g) => ({ g, f: fitness(g, all) }))
@@ -678,9 +687,9 @@ export interface BreedDeps {
 const realDeps: BreedDeps = { merge: mergeLoras, train: (now, o) => trainLora(now, o), screen: beagleScreen, screenTasks: screenTaskCount, screenedBefore, mixable: dataMixable };
 let deps: BreedDeps = realDeps;
 
-/** Replaces the operators and the screen (tests), or `null` for the real ones. */
+/** Replaces some of the operators and the screen over the ones installed now (tests), or `null` for the real ones. */
 export function setBreedDeps(d: Partial<BreedDeps> | null): void {
-  deps = d ? { ...realDeps, ...d } : realDeps;
+  deps = d ? { ...deps, ...d } : realDeps;
 }
 
 /** When the training window (or Train now) that `now` falls in ends; `now` itself when it is in neither. */

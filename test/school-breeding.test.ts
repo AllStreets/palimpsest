@@ -134,7 +134,7 @@ beforeEach(() => {
     merge: async (c) => {
       seen();
       merges.push({ genome: c.genome, method: c.method });
-      const run = putRun(`lora-m0000${String(++n).padStart(3, '0')}`, { bred: { genome: c.genome, how: 'cross', parents: c.parents } });
+      const run = putRun(`lora-e0000${String(++n).padStart(3, '0')}`, { bred: { genome: c.genome, how: 'cross', parents: c.parents } });
       return { status: 'trained', reason: null, lora: run, train: null } satisfies LoraTrainResult;
     },
   });
@@ -402,6 +402,65 @@ test('a screen the gate stops waits for a later tick, and the night is reported 
   assert.ok(rep);
   assert.match(rep.sentence, /None was screened before the window closed/);
   assert.equal(reportDue(morning + MIN), null, 'reported once');
+});
+
+test('with two living genomes a night crosses them three ways, mutates the fittest, screens two children and reports the best', async () => {
+  const r = root('lora-0000a001');
+  const c1 = child(r, 'lora-0000a002', 0.1);
+  setBreedDeps({
+    screenTasks: async () => 30,
+    screenedBefore: async () => true,
+    screen: async (c, p) => {
+      screens.push({ child: c.id, parent: p.id });
+      return screens.length === 1 ? { status: 'done', reason: null, diff: 0.07, lo: 0.01, hi: 0.13, tasks: 30 } : { status: 'done', reason: null, diff: -0.03, lo: -0.1, hi: 0.04, tasks: 30 };
+    },
+    merge: async (c) => {
+      merges.push({ genome: c.genome, method: c.method });
+      const run = putRun(`lora-e00000${merges.length}0`, { bred: { genome: c.genome, how: 'cross', parents: c.parents } });
+      return { status: 'trained', reason: null, lora: run, train: null } satisfies LoraTrainResult;
+    },
+  });
+  // 01:05: the whole window, so two screens of 90 minutes fit after the crosses and the train
+  const out = await breedNight(new Date(2026, 11, 7, 1, 5).getTime());
+  assert.equal(out.status, 'done');
+  assert.deepEqual(merges.map((m) => m.method), ['linear', 'ties', 'dare']);
+  assert.equal(trains.length, 1);
+  assert.equal(screens.length, 2);
+  assert.deepEqual(screens.map((s) => s.parent), ['lora-0000a002', 'lora-0000a002'], 'a cross is screened against its fittest parent');
+  const crosses = listGenomes().filter((g) => g.adapter?.made.kind === 'merged');
+  assert.equal(crosses.length, 3);
+  for (const g of crosses) assert.deepEqual(g.parents, [c1.id, r.id]);
+  const report = query({ kind: 'breeding.reported' }).map((e) => (e.data as { report: { sentence: string; best: { name: string } | null } }).report).at(-1)!;
+  assert.match(report.sentence, /4 of 4 children made, 2 screened/);
+  assert.match(report.sentence, /linear of .+ beat its parent .+ by 0\.07 \(interval 0\.01 to 0\.13\)/);
+  assert.equal(listGenomes().filter((g) => g.status === 'retired').length, 1, 'the cross that lost is retired');
+  assert.deepEqual(verifyReplay().diffs.filter((d) => /genome|lineage/.test(d)), []);
+});
+
+test("a mutant's train the window paused goes on first the next night, from its own run", async () => {
+  root('lora-0000a001');
+  let pausedRun: LoraRun | null = null;
+  setBreedDeps({
+    screenTasks: async () => 30,
+    screenedBefore: async () => false,
+    train: async (_now, o) => {
+      trains.push({ genome: o.child.genome, parentLora: o.child.parentLora });
+      if (!pausedRun) {
+        pausedRun = putRun('lora-c00000f1', { status: 'paused', iters: 200, saved: 150, bred: { genome: o.child.genome, how: 'mutate', parents: [o.child.parentLora] } });
+        return { status: 'paused', reason: 'outside the training window', lora: pausedRun, train: null } satisfies LoraTrainResult;
+      }
+      const run = putRun('lora-c00000f1', { bred: { genome: o.child.genome, how: 'mutate', parents: [o.child.parentLora] } });
+      return { status: 'trained', reason: null, lora: run, train: null } satisfies LoraTrainResult;
+    },
+  });
+  assert.equal((await breedNight(LATE)).status, 'waiting');
+  const genome = trains[0].genome;
+  assert.equal(getGenome(genome)?.status, 'training');
+  const next = await breedNight(LATE + 24 * 60 * MIN);
+  assert.equal(next.plan?.steps[0].child, genome, 'the paused child is the first step');
+  assert.equal(next.plan?.steps[0].minutes, Math.ceil(BREED.minutes.train.a * (genesOf(getGenome(genome)!).epochs / 3) * 0.25), 'only what is left of it');
+  assert.equal(trains[1].genome, genome);
+  assert.equal(getGenome(genome)?.status, 'trained');
 });
 
 test('the race step races the first line as before until breeding begins, and races nothing when no screened child waits', async () => {
