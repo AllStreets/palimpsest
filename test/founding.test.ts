@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, test } from 'node:test';
 
+import { briefData, briefItems } from '../engine/brief.js';
 import { openDb } from '../engine/db.js';
 import { emit } from '../engine/events.js';
 import { entries, record } from '../engine/ledger.js';
@@ -354,4 +355,17 @@ test('the daily tick founds through the treasury, and names skip a bankrupt firm
   dailyTick(clock);
   const f = listFirms().find((x) => x.name === 'Quarry & Lintel');
   assert.ok(f, listFirms().map((x) => x.name).join(', '));
+});
+
+test('the Brief says plainly when a firm was founded and why', () => {
+  schoolLine();
+  record5of6();
+  const f = foundDue(clock)!;
+  // the ledger stamps entries with the wall clock, so the Brief is read at the wall clock
+  const item = briefItems(briefData(Date.now())).find((i) => i.id === `founded:${f.id}`);
+  assert.ok(item);
+  assert.equal(item.title, 'Quarry & Plumb was founded');
+  assert.match(item.text, /Ada Quarry left Sparrow & Co to found Quarry & Plumb: 5 of 6 low-tier runs merged \(a smoothed pass rate of 0\.75\)/);
+  assert.match(item.text, /150 credits from Sparrow & Co; no new money\./);
+  assert.doesNotMatch(item.text, /—|--/);
 });

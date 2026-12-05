@@ -202,6 +202,8 @@ const EVENT_TYPES = [
   'firm.bankrupt',
   'tower.sold',
   'agent.hired',
+  // Stage 7: a firm founded from within; its quarter stands on the next plot.
+  'firm.founded',
   'agent.retired',
   'trip.started',
   'trip.ended',

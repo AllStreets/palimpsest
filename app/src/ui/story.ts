@@ -100,6 +100,16 @@ function bookText(r: BookRow, count: number, names: StoryNames): string {
       return title ? `Refund: the city ended the work on ${title}` : 'Refund: the city ended the work';
     case 'stipend':
       return stipendLine();
+    case 'invest':
+      return 'Invested in a firm founded from within';
+    case 'capital':
+      return 'Founding capital';
+    case 'dividend':
+      return title ? `Dividend to an investor on ${title}` : 'Dividend to an investor';
+    case 'dividend-in':
+      return 'Dividend from a firm it invested in';
+    case 'levy':
+      return title ? `Venture fund levy on ${title}` : 'Venture fund levy';
     default:
       return r.kind;
   }

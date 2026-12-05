@@ -391,6 +391,21 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
       actions: ['dismiss'],
     });
   }
+  // Stage 7: a firm founded from within, plainly: who, how, why, and where its capital came from.
+  for (const e of query({ kind: 'firm.founded', from: since })) {
+    const d = e.data as { firm?: { id?: string; name?: string }; sentence?: string };
+    if (!d.firm?.id || typeof d.sentence !== 'string' || !d.sentence) continue;
+    drafts.push({
+      id: `founded:${d.firm.id}`,
+      kind: 'note',
+      repo: null,
+      title: `${d.firm.name ?? d.firm.id} was founded`,
+      text: d.sentence,
+      at: e.at,
+      refs: {},
+      actions: ['dismiss'],
+    });
+  }
   const audits = new Map(listAudits().map((a) => [a.id, a]));
   for (const e of query({ kind: 'audit.ended', from: since })) {
     const d = e.data as { auditId: string; repo: string; status: string; audit?: Audit };

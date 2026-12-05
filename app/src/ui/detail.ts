@@ -729,6 +729,12 @@ function sentence(row: LedgerRow, names: Names): string {
       if (d.kind === 'correction' && d.reason === 'toolless-review') return `${names.firm(String(d.to))} got back the ${amount} credits the work cost: the reviewer that failed it had no tools to read the repo.`;
       if (d.kind === 'correction') return `${names.firm(String(d.to))} got back ${amount} credits when the city restated last week’s books under the new rules.`;
       if (d.kind === 'stipend') return `${names.firm(String(d.to))} was paid its ${amount} credit stipend: it is benched, so the city pays it once a day.`;
+      const party = (x: unknown) => (String(x) === 'fund' ? 'the city venture fund' : names.firm(String(x)));
+      if (d.kind === 'invest') return `${names.firm(String(d.from))} invested ${amount} credits in ${names.firm(String(d.to))}, a firm founded from within.`;
+      if (d.kind === 'capital') return `${names.firm(String(d.to))} received ${amount} credits of founding capital from ${party(d.from)}.`;
+      if (d.kind === 'dividend') return `${names.firm(String(d.from))} paid ${party(d.to)} a ${amount} credit dividend, a fifth of its pay, until its stake is back one and a half times.`;
+      if (d.kind === 'dividend-in') return `${names.firm(String(d.to))} was paid a ${amount} credit dividend by ${names.firm(String(d.from))}.`;
+      if (d.kind === 'levy') return `${names.firm(String(d.from))} paid the city venture fund a ${amount} credit levy.`;
       if (d.kind === 'refund') return `${names.firm(String(d.to))} got back the ${amount} credits the work cost: the city ended the run, not the firm.`;
       return `${amount} credits moved (${t(d.kind, 40)}).`;
     }

@@ -339,12 +339,13 @@ const REFRESH_ON = new Set([
   'tower.sold',
   'agent.hired',
   'agent.retired',
+  'firm.founded',
 ]);
 /**
  * Events that change the names on the market's floors (who works where, and which runs have reports) and
  * the firms' plates (how many agents, how many credits).
  */
-const NAMES_ON = new Set(['agent.hired', 'agent.retired', 'firm.bankrupt', 'tower.sold', 'inspection.done', 'run.ended', 'merge.detected', 'floor.lit', 'report.written']);
+const NAMES_ON = new Set(['agent.hired', 'agent.retired', 'firm.founded', 'firm.bankrupt', 'tower.sold', 'inspection.done', 'run.ended', 'merge.detected', 'floor.lit', 'report.written']);
 /** Events after which the job sites are read afresh: a run starting or ending, or a floor laid, lit or taken down under one. */
 const LIVE_ON = new Set(['run.started', 'run.ended', 'floor.laid', 'floor.lit', 'floor.removed', 'floor.scarred', 'merge.detected', 'trip.started', 'trip.ended']);
 /** Events that change what the exchange's tote board shows: a job posted or moved on, a bid placed or declined. */

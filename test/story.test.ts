@@ -162,3 +162,14 @@ test('the firms footer explains the bench', () => {
   assert.match(key, /clock pauses until it recovers/);
   assert.doesNotMatch(key, /—|--|\p{Extended_Pictographic}/u);
 });
+
+test('the books say what founding money is (Stage 7)', () => {
+  const names = { agent: (id: string) => id, firm: (id: string) => id, job: () => null };
+  const texts = bookLines([row('invest', -150, 150), row('capital', 150, 150), row('dividend', -1, 149), row('dividend-in', 1, 151), row('levy', -0.5, 150)], names).map((l) => l.text);
+  assert.equal(texts[0], 'Invested in a firm founded from within');
+  assert.equal(texts[1], 'Founding capital');
+  assert.match(texts[2], /^Dividend to an investor/);
+  assert.equal(texts[3], 'Dividend from a firm it invested in');
+  assert.match(texts[4], /^Venture fund levy/);
+  for (const t of texts) assert.doesNotMatch(t, /—|--/);
+});
