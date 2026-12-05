@@ -166,6 +166,8 @@ test('a mutation changes one or two genes, each to another value within the boun
     assert.deepEqual(mutate(parent, seed), m);
   }
   assert.deepEqual([...counts].sort(), [1, 2]);
+  // data with one kind of example only (lora-5ac98074's, built before the test examples): its mix is never a gene
+  for (let seed = 0; seed < 200; seed++) assert.ok(!mutate(parent, seed, false).changed.includes('testsShare'), `seed ${seed}`);
   assert.equal(warmStarts(parent, { ...parent, lr: 1e-4 }), true);
   assert.equal(warmStarts(parent, { ...parent, rank: 16 }), false);
   assert.equal(warmStarts(parent, { ...parent, layers: -1 }), false);
@@ -270,6 +272,17 @@ test('two living genomes: crosses of both by linear, TIES and DARE, a mutant of 
   const tight = planNight({ night: '2026-12-08', now: FIRST, windowEnd: FIRST + 30 * MIN, genomes: listGenomes(), runs: loraRuns(), screenTasks: 30, screenedBefore: () => true });
   assert.deepEqual(tight.steps.map((s) => s.kind), ['cross', 'cross', 'cross']);
   assert.ok(tight.skipped.some((s) => /do not fit/.test(s.why)));
+});
+
+test('parents whose adapted layers differ are never crossed', () => {
+  const r = root('lora-0000a001');
+  putRun('lora-0000a009', { bred: { genome: 'x', how: 'mutate', parents: ['lora-0000a001'] } });
+  const m = { genes: { ...genesOf(r), layers: 8 }, changed: ['layers' as const] };
+  const g = breed({ ...mutantBirth(r, m, 3, FIRST), status: 'trained' }, 'mutate');
+  updateGenome(g.id, 'genome.screened', { status: 'screened', adapter: { ...g.adapter!, loraId: 'lora-0000a009' }, screen: { diff: 0.2, lo: 0.05, hi: 0.3, tasks: 30, parent: r.id, passed: true } });
+  const plan = planNight({ night: '2026-12-08', now: FIRST, windowEnd: FIRST + 300 * MIN, genomes: listGenomes(), runs: loraRuns(), screenTasks: 30, screenedBefore: () => true });
+  assert.ok(!plan.steps.some((s) => s.kind === 'cross'));
+  assert.ok(plan.skipped.some((s) => /do not line up/.test(s.why)));
 });
 
 test('no plan breeds what cannot be raced or a frozen line, nor when the window is over', () => {

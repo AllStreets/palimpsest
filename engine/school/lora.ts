@@ -1381,6 +1381,16 @@ export function isTestsLine(line: string): boolean {
   }
 }
 
+/** Whether LoRA `id`'s own copy of its training data holds both source and test-writing examples (Stage 5): only then can its mix change. */
+export function dataMixable(id: string): boolean {
+  try {
+    const lines = readFileSync(join(adapterDir(id), 'data', 'train.jsonl'), 'utf8').split('\n').filter((l) => l.trim());
+    return lines.some(isTestsLine) && !lines.every(isTestsLine);
+  } catch {
+    return false;
+  }
+}
+
 /** `n` of `items`, evenly spaced, in their order (all of them when n is at least their number). */
 function spread<T>(items: T[], n: number): T[] {
   if (n >= items.length) return items;
@@ -1417,6 +1427,9 @@ function startChild(c: ChildTrain, now: number, other: LoraBase | null): { run: 
   const from = join(adapterDir(parent.id), 'data');
   if (!existsSync(join(from, 'train.jsonl')) || !existsSync(join(from, 'valid.jsonl'))) return { refused: `Its parent ${parent.id} has no copy of its data` };
   const lines = readFileSync(join(from, 'train.jsonl'), 'utf8').split('\n').filter((l) => l.trim());
+  if (c.testsShare !== null && c.testsShare > 0 && c.testsShare < 1 && (!lines.some(isTestsLine) || lines.every(isTestsLine))) {
+    return { refused: `Its parent's data holds only one kind of example, so a ${Math.round(c.testsShare * 100)}% share of test examples cannot be met` };
+  }
   const train = mixLines(lines, c.testsShare);
   if (train.length < 10) return { refused: `Its data mix leaves ${train.length} training examples, under 10` };
   const id = `lora-${randomUUID().slice(0, 8)}`;

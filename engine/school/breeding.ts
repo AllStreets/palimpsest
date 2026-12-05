@@ -42,6 +42,7 @@ import { getSettings } from '../settings.js';
 import { listArenas, registerArenas } from './arenas.js';
 import { breed, genomeIdOf, getGenome, listGenomes, updateGenome, type GenomeBirth } from './genomes.js';
 import {
+  dataMixable,
   EVAL_RETRIES,
   firstLineDue,
   graduate,
@@ -159,11 +160,15 @@ export function genesOf(g: GenomeV2): Genes {
 
 const BOUNDS: { [K in Gene]: readonly Genes[K][] } = { lr: BREED.lrs, rank: BREED.ranks, layers: BREED.layers, epochs: BREED.epochs, testsShare: BREED.testsShares };
 
-/** One or two genes of `parent` changed, each to another value within its bounds (1.4). */
-export function mutate(parent: Genes, seed: number): { genes: Genes; changed: Gene[] } {
+/**
+ * One or two genes of `parent` changed, each to another value within its bounds (1.4). Without
+ * `mixable` (the parent's data holds no test-writing examples, or only those) the data mix is not
+ * a gene it can change, since no share of it could be met.
+ */
+export function mutate(parent: Genes, seed: number, mixable = true): { genes: Genes; changed: Gene[] } {
   const r = rng(seed);
   const count = r() < 0.5 ? 1 : 2;
-  const pool: Gene[] = [...GENES];
+  const pool: Gene[] = GENES.filter((g) => mixable || g !== 'testsShare');
   const changed: Gene[] = [];
   const genes: Genes = { ...parent };
   while (changed.length < count && pool.length) {
@@ -259,6 +264,8 @@ export interface PlanStep {
   genes?: Gene[];
   /** A mutant's seed: its genes and its train's order follow from it. */
   seed?: number;
+  /** Whether its parent's data could be mixed (it holds both kinds of example): the genes the seed could change. */
+  mixable?: boolean;
   /** The estimate it was planned with. */
   minutes: number;
 }
@@ -288,6 +295,8 @@ export interface PlanInput {
   screenTasks: number;
   /** Whether a parent's LoRA has already raced the screen tasks (its runs are reused, not raced again). */
   screenedBefore: (loraId: string) => boolean;
+  /** Whether a LoRA's data holds both source and test-writing examples, so its mix can be changed; all can when absent. */
+  mixable?: (loraId: string) => boolean;
 }
 
 /** Breeds the plan's children only when it may: a minute estimate per step from 1.8, trains by their epochs. */
@@ -352,8 +361,11 @@ export function planNight(i: PlanInput): NightPlan {
     .sort((a, b) => b.f - a.f || b.g.bornAt.localeCompare(a.g.bornAt))
     .map((x) => x.g);
   const tonight: GenomeV2[] = [];
-  if (parents.length >= 2) {
-    const pair = parents.slice(0, 2);
+  // a cross needs parents whose tensors line up: the fittest, and the next fittest that adapts the same layers
+  const mate = parents.slice(1).find((p) => genesOf(p).layers === genesOf(parents[0]).layers);
+  if (parents.length >= 2 && !mate) plan.skipped.push({ name: 'a cross', why: 'no second genome adapts the same layers as the fittest, so their tensors do not line up' });
+  if (mate) {
+    const pair = [parents[0], mate];
     for (const method of METHODS) {
       const birth = crossBirth(pair, method, i.now);
       const id = genomeIdOf(birth);
@@ -365,11 +377,12 @@ export function planNight(i: PlanInput): NightPlan {
     const p = parents[0];
     for (let k = 0; k < 8; k++) {
       const seed = seedOf(i.night, p.id, String(k));
-      const m = mutate(genesOf(p), seed);
+      const mixable = i.mixable ? i.mixable(p.adapter!.loraId!) : true;
+      const m = mutate(genesOf(p), seed, mixable);
       const birth = mutantBirth(p, m, seed, i.now);
       const id = genomeIdOf(birth);
       if (all.has(id)) continue;
-      if (fits({ kind: 'mutate', child: id, name: birth.name, parents: birth.parents, genes: m.changed, seed, minutes: trainMinutes(base, m.genes.epochs) })) tonight.push({ ...birth, id, status: 'planned', screen: null });
+      if (fits({ kind: 'mutate', child: id, name: birth.name, parents: birth.parents, genes: m.changed, seed, mixable, minutes: trainMinutes(base, m.genes.epochs) })) tonight.push({ ...birth, id, status: 'planned', screen: null });
       break;
     }
   }
@@ -658,9 +671,11 @@ export interface BreedDeps {
   /** The planted tasks a screen may use. */
   screenTasks: () => Promise<number>;
   screenedBefore: (lora: string) => Promise<boolean>;
+  /** Whether a LoRA's own copy of its data holds both kinds of example. */
+  mixable: (lora: string) => boolean;
 }
 
-const realDeps: BreedDeps = { merge: mergeLoras, train: (now, o) => trainLora(now, o), screen: beagleScreen, screenTasks: screenTaskCount, screenedBefore };
+const realDeps: BreedDeps = { merge: mergeLoras, train: (now, o) => trainLora(now, o), screen: beagleScreen, screenTasks: screenTaskCount, screenedBefore, mixable: dataMixable };
 let deps: BreedDeps = realDeps;
 
 /** Replaces the operators and the screen (tests), or `null` for the real ones. */
@@ -707,7 +722,7 @@ function birthFor(step: PlanStep, now: number): GenomeV2 | null {
     return g.id === step.child ? g : null;
   }
   if (step.kind === 'mutate' && step.seed !== undefined) {
-    const birth = mutantBirth(ps[0], mutate(genesOf(ps[0]), step.seed), step.seed, now);
+    const birth = mutantBirth(ps[0], mutate(genesOf(ps[0]), step.seed, step.mixable ?? true), step.seed, now);
     if (genomeIdOf(birth) === step.child) return breed(birth, 'mutate');
   }
   return null;
@@ -790,7 +805,7 @@ export async function breedNight(now: number = Date.now()): Promise<BreedNightRe
     const parentLoras = genomes.map((g) => g.adapter?.loraId).filter((x): x is string => !!x);
     const before = new Set<string>();
     for (const l of parentLoras) if (await deps.screenedBefore(l)) before.add(l);
-    plan = planNight({ night, now, windowEnd: windowEnd(now), genomes, runs, screenTasks: n, screenedBefore: (l) => before.has(l) });
+    plan = planNight({ night, now, windowEnd: windowEnd(now), genomes, runs, screenTasks: n, screenedBefore: (l) => before.has(l), mixable: deps.mixable });
     record('breeding.planned', { plan });
   }
   const began = Date.now();
