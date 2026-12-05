@@ -985,6 +985,129 @@ test('the school view counts the examples trainLora would use, from the same bui
   assert.equal(l.stale, true, 'no connected repo has 97 verified changes now, so the stored count is older than the history');
 });
 
+// ---------------------------------------------------------------- Stage 5: bred children
+
+/** The first line's LoRA, trained to the end on LORA.min examples (90 to train), as breeding's parent. */
+async function trainedParent(): Promise<string> {
+  baseReady();
+  examples = LORA.min;
+  const p = trainLora(NIGHT);
+  await flush();
+  const run = loraRuns()[0];
+  writeFileSync(join(paths().school, 'lora', 'adapters', run.id, 'adapters.safetensors'), safetensors(16));
+  finish(spawned.at(-1)!, 270, 270);
+  assert.equal((await p).status, 'trained');
+  return run.id;
+}
+
+test('a mutant trains its own run on its parent\'s data with its genes, and the first line never takes it for its own (Stage 5)', async () => {
+  const parent = await trainedParent();
+  const child = { genome: 'g-00000000000000c1', parentLora: parent, lr: 3e-5, layers: 8, rank: 16, epochs: 1, testsShare: null, warm: false, seed: 5 };
+  const p = trainLora(NIGHT, { child });
+  await flush();
+  assert.equal(spawned.length, 2);
+  assert.equal(built.length, 1, 'no data is built for a child: it trains on its parent\'s copy');
+  const run = loraRuns().find((r) => r.bred?.genome === child.genome)!;
+  assert.ok(run);
+  const c = command(spawned[1]) as ReturnType<typeof command> & { lora_parameters?: unknown };
+  assert.equal(flag(c.args, '--learning-rate'), '3e-5');
+  assert.equal(flag(c.args, '--num-layers'), '8');
+  assert.equal(flag(c.args, '--iters'), '90', 'one epoch over 90 examples');
+  assert.equal(flag(c.args, '--seed'), '5');
+  assert.equal(flag(c.args, '--resume-adapter-file'), undefined, 'rank 16 does not line up with its parent: no warm start');
+  assert.deepEqual(c.lora_parameters, { rank: 16, scale: 20, dropout: 0 });
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  assert.equal(readFileSync(join(dir, 'data', 'train.jsonl'), 'utf8'), readFileSync(join(paths().school, 'lora', 'adapters', parent, 'data', 'train.jsonl'), 'utf8'));
+  assert.deepEqual(run.sealedArenas, loraRuns().find((r) => r.id === parent)!.sealedArenas);
+  assert.equal(run.bred?.how, 'mutate');
+  assert.deepEqual(run.bred?.parents, [parent]);
+
+  // while the child trains, the first line's adapter is still its trained parent, and no second train starts
+  assert.equal(trainedAdapter()?.id, parent);
+  assert.equal((await trainLora(NIGHT + 1000)).status, 'waiting');
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, 2));
+  finish(spawned[1], 90, 90);
+  const r = await p;
+  assert.equal(r.status, 'trained');
+  assert.equal(r.lora?.id, run.id);
+  assert.equal(trainedAdapter()?.id, parent, 'the first line\'s newest is its own, never a bred child');
+  // asked again it answers the run it made
+  const again = await trainLora(NIGHT + 2000, { child });
+  assert.equal(again.lora?.id, run.id);
+  assert.equal(spawned.length, 2);
+});
+
+test('a mutant with its parent\'s rank and layers starts from its parent\'s adapter, and its data mix thins the tests (Stage 5)', async () => {
+  const parent = await trainedParent();
+  const child = { genome: 'g-00000000000000c2', parentLora: parent, lr: 1e-4, layers: 16, rank: 8, epochs: 2, testsShare: 0, warm: true, seed: 0 };
+  const p = trainLora(NIGHT, { child });
+  await flush();
+  const run = loraRuns().find((r) => r.bred?.genome === child.genome)!;
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  const c = command(spawned[1]);
+  assert.equal(flag(c.args, '--resume-adapter-file'), join(dir, 'warm.safetensors'));
+  assert.deepEqual(readFileSync(join(dir, 'warm.safetensors')), readFileSync(join(paths().school, 'lora', 'adapters', parent, 'adapters.safetensors')));
+  assert.equal(run.bred?.warmFrom, parent);
+  spawned[1].end(1);
+  await p;
+
+  const { mixLines, isTestsLine, TESTS_DESCRIBE } = await import('../engine/school/lora.js');
+  const t = (i: number) => JSON.stringify({ messages: [{ role: 'system', content: `${TESTS_DESCRIBE} more` }, { role: 'user', content: `t${i}` }] });
+  const s = (i: number) => JSON.stringify({ messages: [{ role: 'system', content: 'Fix it.' }, { role: 'user', content: `s${i}` }] });
+  const lines = [s(0), t(0), s(1), t(1), s(2), t(2), t(3), t(4)];
+  assert.deepEqual(mixLines(lines, null), lines);
+  assert.deepEqual(mixLines(lines, 0), [s(0), s(1), s(2)]);
+  const half = mixLines(lines, 0.5);
+  assert.equal(half.filter(isTestsLine).length, 3, 'tests thinned to the share, evenly');
+  assert.equal(half.filter((l) => !isTestsLine(l)).length, 3);
+  assert.equal(mixLines([s(0), s(1), t(0)], 0.5).length, 2, 'source thinned when tests are under their share');
+});
+
+test('a cross runs merge_adapters over its parents behind the heavy gate and is trained only on a whole, finite file, held out where both were (Stage 5)', async () => {
+  const p1 = await trainedParent();
+  const { mergeLoras, commonSealed } = await import('../engine/school/lora.js');
+  // a second trained parent by hand, its data held out of a second arena too
+  const p2 = 'lora-000000b2';
+  const runs = join(paths().school, 'ctl', 'lora');
+  const first = loraRuns().find((r) => r.id === p1)!;
+  writeFileSync(join(runs, `${p2}.json`), JSON.stringify({ ...first, id: p2, sealedArenas: { ...first.sealedArenas, other: 'h' } }));
+  mkdirSync(join(paths().school, 'lora', 'adapters', p2), { recursive: true });
+  writeFileSync(join(paths().school, 'lora', 'adapters', p2, 'adapters.safetensors'), safetensors(16, 3));
+  assert.deepEqual(commonSealed([{ sealedArenas: { x: '1', y: '2' } }, { sealedArenas: { x: '1', y: '3' } }]), { x: '1' });
+
+  const p = mergeLoras({ genome: 'g-00000000000000c3', parents: [p1, p2], weights: [0.5, 0.5], method: 'ties', density: 0.5, seed: 9 }, NIGHT);
+  await flush();
+  const f = spawned.at(-1)!;
+  const c = JSON.parse(String(f.opts.stdin).trim()) as { cmd: string; method: string; parents: Array<{ dir: string; weight: number }>; out: string; density: number };
+  assert.equal(c.cmd, 'merge_adapters');
+  assert.equal(c.method, 'ties');
+  assert.equal(c.density, 0.5);
+  assert.deepEqual(c.parents.map((x) => x.dir), [p1, p2].map((id) => join(paths().school, 'lora', 'adapters', id)));
+  const run = loraRuns().find((r) => r.bred?.genome === 'g-00000000000000c3')!;
+  assert.equal(c.out, join(paths().school, 'lora', 'adapters', run.id));
+  writeFileSync(join(c.out, 'adapters.safetensors'), safetensors(16, 0.5));
+  f.push(JSON.stringify({ id: 1, ok: true, method: 'ties', rank: 8, modules: 1, sha256: 'ab'.repeat(32), seconds: 1.5, stopped: false }));
+  f.end(0);
+  const r = await p;
+  assert.equal(r.status, 'trained', r.reason ?? '');
+  assert.equal(r.lora?.bred?.how, 'cross');
+  assert.deepEqual(r.lora?.bred?.merge, { method: 'ties', weights: [0.5, 0.5], density: 0.5, rank: 8, sha256: 'ab'.repeat(32), seconds: 1.5 });
+  assert.deepEqual(r.lora?.sealedArenas, first.sealedArenas, 'only the splits held out of both parents');
+  assert.equal(trainedAdapter(run.id)?.id, run.id);
+  assert.equal(trainedAdapter()?.id, p1);
+
+  // a cross asked again answers the run it made; one that wrote no finite file fails
+  assert.equal((await mergeLoras({ genome: 'g-00000000000000c3', parents: [p1, p2], weights: [0.5, 0.5], method: 'ties', density: 0.5, seed: 9 }, NIGHT)).lora?.id, run.id);
+  const q = mergeLoras({ genome: 'g-00000000000000c4', parents: [p1, p2], weights: [0.5, 0.5], method: 'dare', density: 0.5, seed: 9 }, NIGHT);
+  await flush();
+  const g = spawned.at(-1)!;
+  const out = (JSON.parse(String(g.opts.stdin).trim()) as { out: string }).out;
+  writeFileSync(join(out, 'adapters.safetensors'), safetensors(16, NaN));
+  g.push(JSON.stringify({ id: 1, ok: true, rank: 8, stopped: false }));
+  g.end(0);
+  assert.equal((await q).status, 'failed');
+});
+
 test('before any build the view has no read time and counts no examples', async () => {
   const l = (await schoolView(NIGHT)).lora;
   assert.equal(l.examples, 0);

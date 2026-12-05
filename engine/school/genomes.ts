@@ -85,7 +85,7 @@ export function breed(birth: GenomeBirth, how: LineageEdge['how']): GenomeV2 {
 type LifeKind = 'genome.trained' | 'genome.screened' | 'genome.raced' | 'genome.graduated' | 'genome.retired';
 
 /** Changes a genome's living fields (never its id or birth) and records it whole under `kind`. */
-export function updateGenome(id: string, kind: LifeKind, patch: Partial<Pick<GenomeV2, 'status' | 'screen' | 'adapter' | 'recipe'>>): GenomeV2 | null {
+export function updateGenome(id: string, kind: LifeKind, patch: Partial<Pick<GenomeV2, 'status' | 'screen' | 'adapter' | 'recipe' | 'retired'>>): GenomeV2 | null {
   const had = getGenome(id);
   if (!had) return null;
   const g: GenomeV2 = { ...had, ...patch, id: had.id };

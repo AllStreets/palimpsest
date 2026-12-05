@@ -897,3 +897,201 @@ class LoraValidation(unittest.TestCase):
         self.assertEqual([l["trained_tokens"] for l in losses], [120, 240, 360])
         self.assertEqual(losses[-1]["tokens_per_second"], 450.0)
         self.assertEqual(losses[-1]["peak_memory"], 9.3)
+
+
+class LoraParameters(unittest.TestCase):
+    """A bred child's rank, scale and dropout reach mlx-lm (Stage 5); nothing else does."""
+
+    def setUp(self):
+        self.school = school_module()
+        self.school.STOPPING = False
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def captured(self, params):
+        import contextlib
+        import io
+
+        fake = FakeMlxLm({})
+        seen = {}
+        real = fake.modules["mlx_lm.lora"].run
+
+        def run(ns):
+            seen["lora_parameters"] = getattr(ns, "lora_parameters", None)
+            return real(ns)
+
+        fake.modules["mlx_lm.lora"].run = run
+        args = ["--model", "/base", "--train", "--data", "/data", "--fine-tune-type", "lora", "--batch-size", "1", "--iters", "2",
+                "--save-every", "2", "--steps-per-eval", "2", "--val-batches", "-1", "--steps-per-report", "1", "--adapter-path", self.tmp.name]
+        with fake, contextlib.redirect_stdout(io.StringIO()):
+            self.school.lora_train({"id": 9, "args": args, "start": 0, "of": 2, **({} if params is None else {"lora_parameters": params})})
+        return seen
+
+    def test_a_childs_rank_reaches_mlx_lm_and_none_keeps_the_defaults(self):
+        self.assertEqual(self.captured({"rank": 16, "scale": 20, "dropout": 0})["lora_parameters"], {"rank": 16, "scale": 20.0, "dropout": 0.0})
+        self.assertIsNone(self.captured(None)["lora_parameters"], "the fake's defaults hold none, so nothing was set")
+
+    def test_lora_parameters_out_of_bounds_or_with_other_keys_are_refused(self):
+        for bad in ({"rank": 0}, {"rank": 512}, {"rank": 8.5}, {"scale": -1}, {"dropout": 0.9}, {"rank": 8, "keys": ["x"]}, "rank 8"):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                self.school.lora_parameters(bad)
+
+
+def breed_module():
+    sys.path.insert(0, HERE)
+    try:
+        import breed
+    finally:
+        sys.path.remove(HERE)
+    return breed
+
+
+class MergeAdapters(unittest.TestCase):
+    """merge_adapters (Stage 5): crossing tiny synthetic adapters of one base, checked against the dense math."""
+
+    MODULES = {"model.layers.0.self_attn.q_proj": (12, 10), "model.layers.0.mlp.down_proj": (20, 12), "model.layers.1.self_attn.q_proj": (12, 10)}
+
+    def setUp(self):
+        import numpy as np
+
+        self.np = np
+        self.breed = breed_module()
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def adapter(self, name, rank, seed, scale=20.0, model="/base", modules=None, num_layers=2, kind="lora"):
+        rng = self.np.random.default_rng(seed)
+        d = os.path.join(self.tmp.name, name)
+        os.makedirs(d)
+        tensors = {}
+        for m, (i, o) in (modules or self.MODULES).items():
+            tensors[m + ".lora_a"] = rng.standard_normal((i, rank)).astype(self.np.float32) * 0.1
+            tensors[m + ".lora_b"] = rng.standard_normal((rank, o)).astype(self.np.float32) * 0.1
+        self.breed.write_safetensors(os.path.join(d, "adapters.safetensors"), tensors)
+        with open(os.path.join(d, "adapter_config.json"), "w") as f:
+            json.dump({"model": model, "fine_tune_type": kind, "num_layers": num_layers, "lora_parameters": {"rank": rank, "scale": scale, "dropout": 0.0}}, f)
+        return d, tensors
+
+    def dense(self, tensors, m, scale):
+        return scale * (tensors[m + ".lora_a"].astype(self.np.float64) @ tensors[m + ".lora_b"].astype(self.np.float64))
+
+    def merged(self, out):
+        t = self.breed.read_safetensors(os.path.join(out, "adapters.safetensors"))
+        with open(os.path.join(out, "adapter_config.json")) as f:
+            return t, json.load(f)
+
+    def test_the_safetensors_round_trip_is_exact_and_bf16_is_widened(self):
+        d, tensors = self.adapter("p", 4, 1)
+        back = self.breed.read_safetensors(os.path.join(d, "adapters.safetensors"))
+        for k, v in tensors.items():
+            self.assertTrue(self.np.array_equal(back[k], v))
+        x = self.np.array([1.5, -2.0, 0.15625], dtype=self.np.float32)
+        raw = (x.view(self.np.uint32) >> 16).astype(self.np.uint16).tobytes()
+        head = json.dumps({"w": {"dtype": "BF16", "shape": [3], "data_offsets": [0, 6]}}).encode()
+        p = os.path.join(self.tmp.name, "bf16.safetensors")
+        with open(p, "wb") as f:
+            f.write(len(head).to_bytes(8, "little") + head + raw)
+        self.assertTrue(self.np.array_equal(self.breed.read_safetensors(p)["w"], x))
+
+    def test_linear_is_exactly_the_weighted_sum_at_the_summed_rank_with_scales_folded(self):
+        a, ta = self.adapter("a", 4, 1, scale=20.0)
+        b, tb = self.adapter("b", 8, 2, scale=10.0)
+        out = os.path.join(self.tmp.name, "child")
+        r = self.breed.merge({"method": "linear", "parents": [{"dir": a, "weight": 0.7}, {"dir": b, "weight": 0.3}], "out": out})
+        self.assertEqual(r["rank"], 12)
+        t, cfg = self.merged(out)
+        self.assertEqual(cfg["lora_parameters"]["rank"], 12)
+        self.assertEqual(cfg["lora_parameters"]["scale"], 20.0)
+        self.assertEqual(cfg["merged"]["method"], "linear")
+        for m in self.MODULES:
+            want = 0.7 * self.dense(ta, m, 20.0) + 0.3 * self.dense(tb, m, 10.0)
+            self.assertTrue(self.np.allclose(self.dense(t, m, 20.0), want, atol=1e-5), m)
+        self.assertEqual(len(r["sha256"]), 64)
+
+    def test_dare_at_density_1_is_the_weighted_sum_refactored_to_rank_r_exactly(self):
+        a, ta = self.adapter("a", 2, 1)
+        b, tb = self.adapter("b", 2, 2)
+        out = os.path.join(self.tmp.name, "child")
+        r = self.breed.merge({"method": "dare", "density": 1.0, "rank": 4, "parents": [{"dir": a, "weight": 0.5}, {"dir": b, "weight": 0.5}], "out": out})
+        self.assertEqual(r["rank"], 4)
+        t, cfg = self.merged(out)
+        self.assertEqual(cfg["lora_parameters"]["rank"], 4)
+        for m, (i, o) in self.MODULES.items():
+            self.assertEqual(t[m + ".lora_a"].shape, (i, 4))
+            self.assertEqual(t[m + ".lora_b"].shape, (4, o))
+            want = 0.5 * self.dense(ta, m, 20.0) + 0.5 * self.dense(tb, m, 20.0)
+            self.assertTrue(self.np.allclose(self.dense(t, m, 20.0), want, atol=1e-4), m)
+
+    def test_dare_drops_about_its_share_and_rescales_the_rest_reproducibly(self):
+        np = self.np
+        u = np.ones((200, 50), dtype=np.float32)
+        out = self.breed.dare([u], [1.0], 0.3, np.random.default_rng(0))
+        kept = out != 0
+        self.assertAlmostEqual(kept.mean(), 0.3, delta=0.03)
+        self.assertTrue(np.allclose(out[kept], 1 / 0.3))
+        self.assertTrue(np.array_equal(out, self.breed.dare([u], [1.0], 0.3, np.random.default_rng(0))))
+
+    def test_ties_trims_elects_a_sign_and_averages_only_the_agreeing_entries(self):
+        np = self.np
+        u1 = np.array([[3.0, -1.0, 0.1, 2.0]], dtype=np.float32)
+        u2 = np.array([[1.0, 2.0, -0.2, -4.0]], dtype=np.float32)
+        got = self.breed.ties([u1, u2], [1.0, 1.0], 0.75)
+        # trimmed to the top 3 of 4: u1 [3, -1, 0, 2], u2 [1, 2, 0, -4]; elected signs + + 0 -; agreeing means 2, 2, 0, -4
+        self.assertTrue(np.allclose(got, [[2.0, 2.0, 0.0, -4.0]]))
+
+    def test_ties_on_identical_parents_gives_the_parent_back_at_its_rank(self):
+        import shutil
+
+        a, ta = self.adapter("a", 3, 1)
+        b = os.path.join(self.tmp.name, "b")
+        shutil.copytree(a, b)
+        out = os.path.join(self.tmp.name, "child")
+        self.breed.merge({"method": "ties", "density": 1.0, "parents": [{"dir": a, "weight": 0.5}, {"dir": b, "weight": 0.5}], "out": out})
+        t, cfg = self.merged(out)
+        self.assertEqual(cfg["lora_parameters"]["rank"], 3, "the parents' rank when none is asked")
+        for m in self.MODULES:
+            self.assertTrue(self.np.allclose(self.dense(t, m, 20.0), self.dense(ta, m, 20.0), atol=1e-4), m)
+
+    def test_low_rank_is_the_best_rank_r_approximation(self):
+        np = self.np
+        m = np.random.default_rng(3).standard_normal((30, 40)).astype(np.float32)
+        a, b = self.breed.low_rank(m, 5)
+        u, s, vt = np.linalg.svd(m.astype(np.float64), full_matrices=False)
+        best = (u[:, :5] * s[:5]) @ vt[:5]
+        self.assertLess(np.linalg.norm(a @ b - best) / np.linalg.norm(best), 1e-3)
+
+    def test_parents_that_do_not_line_up_are_never_crossed(self):
+        a, _ = self.adapter("a", 4, 1)
+        other_base, _ = self.adapter("b", 4, 2, model="/other")
+        other_mods, _ = self.adapter("c", 4, 3, modules={"model.layers.0.self_attn.q_proj": (12, 10)})
+        other_size, _ = self.adapter("d", 4, 4, modules={**self.MODULES, "model.layers.0.mlp.down_proj": (24, 12)})
+        dora, _ = self.adapter("e", 4, 5, kind="dora")
+        layers, _ = self.adapter("f", 4, 6, num_layers=8)
+        out = os.path.join(self.tmp.name, "child")
+        for bad in (other_base, other_mods, other_size, dora, layers):
+            with self.assertRaises(ValueError, msg=bad):
+                self.breed.merge({"method": "linear", "parents": [{"dir": a, "weight": 0.5}, {"dir": bad, "weight": 0.5}], "out": out})
+        two = [{"dir": a, "weight": 0.5}, {"dir": a, "weight": 0.5}]
+        for req in ({"method": "slerp", "parents": two}, {"method": "linear", "parents": [{"dir": a, "weight": 1}]}, {"method": "ties", "density": 0, "parents": two},
+                    {"method": "linear", "parents": [{"dir": "rel", "weight": 1}, {"dir": a, "weight": 1}]}, {"method": "linear", "parents": [{"dir": a, "weight": -1}, {"dir": a, "weight": 1}]}):
+            with self.assertRaises(ValueError, msg=str(req)):
+                self.breed.merge({"out": out, **req})
+        self.assertFalse(os.path.exists(os.path.join(out, "adapters.safetensors")), "nothing is written for a refused cross")
+
+    def test_merge_adapters_runs_through_the_line_loop_with_a_step_per_module(self):
+        a, _ = self.adapter("a", 2, 1)
+        b, _ = self.adapter("b", 2, 2)
+        out = os.path.join(self.tmp.name, "child")
+        req = {"id": 4, "cmd": "merge_adapters", "method": "dare", "density": 0.5, "seed": 7, "parents": [{"dir": a, "weight": 0.5}, {"dir": b, "weight": 0.5}], "out": out}
+        res = subprocess.run([sys.executable, SCHOOL], input=json.dumps(req) + "\n", capture_output=True, text=True, cwd=self.tmp.name, env=env(), timeout=120)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        lines = [json.loads(l) for l in res.stdout.splitlines() if l.strip()]
+        self.assertEqual([l["step"] for l in lines if "step" in l], [1, 2, 3])
+        last = lines[-1]
+        self.assertTrue(last["ok"], last)
+        self.assertEqual((last["method"], last["modules"], last["stopped"]), ("dare", 3, False))
+        self.assertTrue(os.path.exists(os.path.join(out, "adapters.safetensors")))

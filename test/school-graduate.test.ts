@@ -713,3 +713,79 @@ test('Beagle\'s concurrency a race set aside is put back after it, and at engine
   assert.equal(existsSync(concurrencyMarker()), false);
   assert.equal(await restoreBeagleConcurrency(), false);
 });
+
+// ---------------------------------------------------------------- Stage 5: a bred child races its parent
+
+/** A bred child's LoRA run on top of `trainedLora`: what breeding.ts makes, with its parent's run first. */
+function bredLora(id: string, parent: string, sealedArenas: Record<string, string>): void {
+  trainedLora(id, sealedArenas);
+  const file = join(paths().school, 'ctl', 'lora', `${id}.json`);
+  const run = JSON.parse(readFileSync(file, 'utf8')) as LoraRun;
+  run.bred = { genome: `g-${id.slice(5)}00000000`, how: 'mutate', parents: [parent], lr: 3e-5, layers: 16, rank: 8, epochs: 2, testsShare: null, warmFrom: parent, seed: 1 };
+  writeFileSync(file, JSON.stringify(run, null, 2));
+}
+
+test('a bred child races its parent adapter, never the base, and graduates only when the interval against the parent is above zero (Stage 5)', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  bredLora(LORA_2, LORA, { 'arena-a': a.sealedHash! });
+  right = (model) => model === `mlx:${LORA_2}`;
+  const g = await graduate(LORA_2, NOW, { against: LORA });
+  assert.ok(g, JSON.stringify(runOf(LORA_2).evaluations));
+  assert.equal(g.against, LORA);
+  assert.equal(g.genomeId, `g-${LORA_2.slice(5)}00000000`);
+  assert.deepEqual(g.vsBase, { diff: 1, lo: 1, hi: 1 });
+  assert.equal(g.agentId, null, 'graduating hires no one: a firm hires it only with his grant');
+  assert.equal(runOf(LORA_2).evaluations!.at(-1)!.against, LORA);
+  const models = new Set(calls.map((c) => c.model));
+  assert.deepEqual([...models].sort(), [`mlx:${LORA}`, `mlx:${LORA_2}`]);
+  assert.ok(!models.has(MLX_BASE), 'the base alone is never served for a child');
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 1, 'one sealed use, as every graduation race');
+  assert.deepEqual(schoolDiffs(), []);
+});
+
+test('a child that only ties its parent is not graduated, and its reason names the parent (Stage 5)', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  bredLora(LORA_2, LORA, { 'arena-a': a.sealedHash! });
+  right = () => true;
+  assert.equal(await graduate(LORA_2, NOW, { against: LORA }), null);
+  const ev = runOf(LORA_2).evaluations!.at(-1)!;
+  assert.equal(ev.status, 'failed');
+  assert.match(ev.reason ?? '', /did not beat its parent/);
+  assert.match(ev.reason ?? '', /against parent 1\.00/);
+});
+
+test("trainedAdapter without an id never offers a bred child, so the first line's graduation never races one (Stage 5)", async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! }, new Date(NOW - 3 * HOUR).toISOString());
+  bredLora(LORA_2, LORA, { 'arena-a': a.sealedHash! });
+  const { trainedAdapter, firstLineDue } = await import('../engine/school/lora.js');
+  assert.equal(trainedAdapter()?.id, LORA);
+  assert.equal(trainedAdapter(LORA_2)?.id, LORA_2, 'by its own id it is offered, for its screen and race');
+  assert.equal(firstLineDue(), LORA);
+});
+
+test("the screen races child and parent on the planted race and breeding tasks only, pairs them, and reuses the parent's runs (Stage 5)", async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  bredLora(LORA_2, LORA, { 'arena-a': a.sealedHash! });
+  const { beagleScreen } = await import('../engine/school/breeding.js');
+  // the child gets the race tasks right, the parent only r1; neither the breeding ones
+  right = (model, q) => (model === `mlx:${LORA_2}` ? q.startsWith('r') : q === 'r1');
+  const r = await beagleScreen(runOf(LORA_2), runOf(LORA), NOW);
+  assert.equal(r.status, 'done', r.reason ?? '');
+  assert.equal(r.tasks, 7, 'three race and four breeding tasks');
+  assert.deepEqual({ diff: r.diff, lo: r.lo, hi: r.hi }, pairedCi([1, 1, 1, 0, 0, 0, 0], [1, 0, 0, 0, 0, 0, 0], 1));
+  assert.ok(!calls.some((c) => (SEALED as readonly string[]).includes(c.q)), 'no sealed task is ever shown to a screen');
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0, 'a screen spends no sealed use');
+  const parentCalls = calls.filter((c) => c.model === `mlx:${LORA}`).length;
+
+  // a second child of the same parent: the parent's runs stand, only the child races
+  const LORA_3 = 'lora-0000000c';
+  bredLora(LORA_3, LORA, { 'arena-a': a.sealedHash! });
+  const r2 = await beagleScreen(runOf(LORA_3), runOf(LORA), NOW + 1000);
+  assert.equal(r2.status, 'done');
+  assert.equal(calls.filter((c) => c.model === `mlx:${LORA}`).length, parentCalls, "the parent's screen runs are reused");
+  assert.equal(liveTrains().length, 0);
+});

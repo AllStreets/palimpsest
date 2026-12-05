@@ -732,6 +732,10 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
     case 'base.downloaded':
       // its manifest is on disk beside the weights; no table
       return s;
+    case 'breeding.planned':
+    case 'breeding.reported':
+      // the night's breeding plan and its report (Stage 5): the genomes they name are folded from their own entries
+      return s;
     case 'genome.bred': {
       const g = obj(d.genome) as GenomeV2 | null;
       if (g && str(g.id)) s.genomes[g.id] = clone(g);

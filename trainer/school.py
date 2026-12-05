@@ -122,6 +122,24 @@ def lora_args(argv):
             raise ValueError(f"lora_train needs {needed}")
 
 
+def lora_parameters(p):
+    """A bred child's LoRA rank, scale and dropout (Stage 5), checked; None keeps mlx-lm's defaults (rank 8, scale 20)."""
+    if p is None:
+        return None
+    if not isinstance(p, dict) or set(p) - {"rank", "scale", "dropout"}:
+        raise ValueError("lora_parameters holds rank, scale and dropout only")
+    rank = p.get("rank", 8)
+    scale = p.get("scale", 20.0)
+    dropout = p.get("dropout", 0.0)
+    if not isinstance(rank, int) or isinstance(rank, bool) or not 1 <= rank <= 256:
+        raise ValueError("rank is a whole number from 1 to 256")
+    if not isinstance(scale, (int, float)) or isinstance(scale, bool) or not 0 < scale <= 100:
+        raise ValueError("scale is a number in (0, 100]")
+    if not isinstance(dropout, (int, float)) or isinstance(dropout, bool) or not 0 <= dropout <= 0.5:
+        raise ValueError("dropout is a number from 0 to 0.5")
+    return {"rank": rank, "scale": float(scale), "dropout": float(dropout)}
+
+
 def train_dtype(model):
     """Casts every float16 weight of `model` to bfloat16 and answers "float16", or None when it held none.
 
@@ -208,6 +226,9 @@ def lora_train(request):
     for k, v in lora.CONFIG_DEFAULTS.items():
         if args.get(k) is None:
             args[k] = v
+    params = lora_parameters(request.get("lora_parameters"))
+    if params is not None:
+        args["lora_parameters"] = params
     iters = int(args["iters"])
     save_every = int(args["save_every"])
     eval_every = int(args["steps_per_eval"])
@@ -415,7 +436,17 @@ def download_base(request):
     return {"dir": dest} if revision is None else {"dir": dest, "revision": revision}
 
 
-COMMANDS = {"ping": ping, "sleep": sleep, "train_net": train_net, "predict_net": predict_net, "lora_train": lora_train, "download_base": download_base}
+def merge_adapters(request):
+    """Crosses two or three adapters of one base into a child adapter (breed.py, the breeding spec 1.4).
+
+    A {"step", "of"} line per module; SIGTERM stops it between modules, and nothing is written then."""
+    import breed  # numpy only, loaded when a merge is asked for
+
+    rid = request.get("id")
+    return breed.merge(request, stopping=stopping, progress=lambda step, of: progress(rid, step, of))
+
+
+COMMANDS = {"ping": ping, "sleep": sleep, "train_net": train_net, "predict_net": predict_net, "lora_train": lora_train, "download_base": download_base, "merge_adapters": merge_adapters}
 
 
 def answer(line):

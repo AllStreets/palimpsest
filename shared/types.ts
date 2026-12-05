@@ -1141,11 +1141,26 @@ export interface GenomeV2 {
     maxSeq: number;
     seed: number;
     dataHash: string | null;
+    /**
+     * Stage 5: the share of test-writing examples (lora.ts `tests` examples) a bred child keeps, the
+     * rest being source examples; absent or null keeps the data as it was built.
+     */
+    testsShare?: number | null;
+    /** Stage 5: the LoRA run whose adapter a bred child started from (warm start), or null when it trained from scratch. */
+    warmFrom?: string | null;
+    /** Stage 5: the genes a mutation changed from its parent, by name. */
+    mutated?: string[];
   };
   traits: { instructions: string; tools: string[]; workflow: string; memory: number; maxTurns: number; temperature: number };
   status: 'planned' | 'training' | 'trained' | 'failed' | 'screened' | 'graduated' | 'retired';
-  /** Its screen score against its parent, once screened (Stage 5). */
-  screen: { diff: number; lo: number; hi: number } | null;
+  /**
+   * Its screen score against its parent, once screened (Stage 5): the paired difference over `tasks`
+   * planted race and breeding tasks, the parent it was paired with, and whether it passed (`lo > -0.05`
+   * and `diff > 0`).
+   */
+  screen: { diff: number; lo: number; hi: number; tasks?: number; parent?: string; passed?: boolean } | null;
+  /** Why it was retired (Stage 5 pruning), once it was. */
+  retired?: string | null;
   bornAt: string;
 }
 
@@ -1504,6 +1519,12 @@ export interface Graduate {
   loraId: string;
   /** Its genome v2 (Stage 3), when it was bred into the family tree. */
   genomeId?: string;
+  /**
+   * What it raced on the sealed tasks (Stage 5): `base` (generation 0 and the first line, as before),
+   * or a bred child's parent adapter, its LoRA id. `baseSealed` and `vsBase` are then the parent's
+   * score and the paired difference against the parent.
+   */
+  against?: 'base' | string;
   sealed: Interval;
   baseSealed: Interval;
   vsBase: { diff: number; lo: number; hi: number };

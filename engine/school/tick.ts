@@ -151,6 +151,10 @@ export interface SchoolOptions {
   graduate?: (now: number) => Promise<unknown>;
   /** Mines his repos' history for durability rows (offline, cached, bounded) before the labels are counted; defaults to `mineHistory`. */
   mine?: (now: number) => Promise<unknown>;
+  /** Tonight's breeding (Stage 5) after the LoRA, answering `waiting` when a gate stopped it; defaults to breeding.ts `breedNight`. */
+  breed?: (now: number) => Promise<{ status: string }>;
+  /** Reports a bred night whose window has closed (Stage 5), before the gate; defaults to breeding.ts `reportDue`. */
+  report?: (now: number) => Promise<unknown>;
   deps?: DatasetDeps;
 }
 
@@ -201,7 +205,10 @@ export function startSchool(o: SchoolOptions = {}): School {
   // loaded when first used, like the voyages (lora.ts reaches back here through arenas.ts)
   // rotation.ts picks the night's base (Stage 3); until its first night, and whenever it picks A, it is `trainLora(now)` as before
   const lora = o.lora ?? (async (now: number) => (await import('./rotation.js')).trainNight(now));
-  const graduate = o.graduate ?? (async (now: number) => (await import('./lora.js')).graduateDue(now));
+  // breeding.ts races the first line's adapter as lora.ts's graduateDue did, and from Stage 5's first night a screened child when none is due
+  const graduate = o.graduate ?? (async (now: number) => (await import('./breeding.js')).raceNight(now));
+  const breedStep = o.breed ?? (async (now: number) => (await import('./breeding.js')).breedNight(now));
+  const report = o.report ?? (async (now: number) => (await import('./breeding.js')).reportDue(now));
   const mine = o.mine ?? (async (now: number) => (await import('./history-rows.js')).mineHistory(now));
   /** Nets tried tonight that came back thin or failed: not tried again until the next night. */
   const tried = new Set<string>();
@@ -237,6 +244,12 @@ export function startSchool(o: SchoolOptions = {}): School {
       acted = await act(nowIn === undefined ? Date.now : now);
     } catch (err) {
       console.error('palimpsest: the city could not act under his grants:', err);
+    }
+    // A bred night whose window closed is reported whatever the gate says, so the morning Brief has it.
+    try {
+      await report(now);
+    } catch (err) {
+      console.error('palimpsest: the school could not report its breeding:', err);
     }
     if (busy || liveTrains().length > 0) return skip('a train is already running', asked, acted);
     busy = true;
@@ -313,6 +326,18 @@ export function startSchool(o: SchoolOptions = {}): School {
         } catch (err) {
           tried.add(loraKey);
           console.error('palimpsest: the school could not train its LoRA:', err);
+        }
+      }
+      // Then tonight's breeding (Stage 5), once the night's LoRA is settled and nothing else holds a train: the plan
+      // is written before its first step, and a gate that stops a step leaves the rest for a later tick tonight.
+      const breedKey = `${night}\nbreed`;
+      if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && tried.has(loraKey) && liveTrains().length === 0 && !tried.has(breedKey)) {
+        try {
+          const r = await breedStep(later());
+          if (r.status !== 'waiting') tried.add(breedKey);
+        } catch (err) {
+          tried.add(breedKey);
+          console.error('palimpsest: the school could not breed:', err);
         }
       }
       // Last, a voyage (ruling 22): the unfinished one first, resumed where it stopped. It holds a

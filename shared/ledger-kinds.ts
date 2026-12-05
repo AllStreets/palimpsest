@@ -115,6 +115,9 @@ export const LEDGER_KINDS = [
   // base by the city with a merge commit, or left for him with why it could not be.
   'pr.refreshed',
   'pr.conflicted',
+  // Dec 5: the breeding spec's Stage 5: the night's breeding plan, written before it runs, and what came of it.
+  'breeding.planned',
+  'breeding.reported',
 ] as const;
 
 export type LedgerKind = (typeof LEDGER_KINDS)[number];

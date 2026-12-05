@@ -75,6 +75,37 @@ export const GATE = { pollMs: 30_000, minFreeGB: 20, trainNowHours: 3, killGrace
  * batches, and the adapter served and raced is the checkpoint with the lowest validation loss.
  */
 export const LORA = { min: 100, iters: 600, epochs: 3, saveEvery: 50, valBatches: 25, layers: 16, batch: 1, lr: 1e-5, maxSeq: 8192, maxFileBytes: 24_000, gb: 4.3 } as const;
+
+/**
+ * Breeding (the breeding spec's 1.4, 1.5, 1.8 and Stage 5).
+ *
+ * - `from`: the first night (noon to noon, named by its first day) the nightly loop breeds; the night of Dec 5
+ *   to 6 trains B's generation 0 as the rotation decides, and nothing else.
+ * - Mutation genes and their bounds: `lrs`, `ranks`, `layers` (-1 is every layer), `epochs`, and the data mix,
+ *   the share of test-writing examples kept (`testsShares`; null keeps the data as built). One or two change.
+ * - Merges: `density` for TIES (the share of entries kept) and DARE (1 minus the drop rate), equal weights.
+ * - Screen: at most `screenTasks` planted race and breeding tasks, paired against the parent; a child passes
+ *   with `lo > screenLo` and `diff > 0`.
+ * - Pruning: `maxLiving` genomes, `perFamily` per family, a line frozen after `frozenAfter` generations with no
+ *   screened improvement.
+ * - `minutes`: the estimates a night is planned with (1.8) until a train's measured speed replaces them: a
+ *   trained child per base, one merge, one task raced by one genome, and the margin kept before the window ends.
+ */
+export const BREED = {
+  from: '2026-12-06',
+  lrs: [1e-5, 3e-5, 1e-4],
+  ranks: [8, 16, 32],
+  layers: [8, 16, -1],
+  epochs: [1, 2, 3],
+  testsShares: [null, 0, 0.25, 0.5],
+  density: 0.5,
+  screenTasks: 30,
+  screenLo: -0.05,
+  maxLiving: 12,
+  perFamily: 3,
+  frozenAfter: 3,
+  minutes: { train: { a: 70, b: 140, c: 200, d: 70 }, merge: 5, task: 3, margin: 10 },
+} as const;
 /**
  * Arenas (rulings 20 and 21). Since Dec 5 (the breeding spec's Stage 4, arenas with power) a planted
  * build whose head suite passes within `fastHeadMs` tries up to `fastMutants` bugs and keeps up to

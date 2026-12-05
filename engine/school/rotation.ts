@@ -49,7 +49,8 @@ export function baseStates(): Record<BaseId, BaseState> {
   const runs = loraRuns();
   const out = {} as Record<BaseId, BaseState>;
   for (const b of BASES) {
-    const latest = runs.filter((r) => r.status !== 'failed' && onBase(r, b.id)).at(-1) ?? null;
+    // a bred child's run (Stage 5) is breeding.ts's, never the rotation's: it never holds a base's night
+    const latest = runs.filter((r) => r.status !== 'failed' && onBase(r, b.id) && !r.bred).at(-1) ?? null;
     out[b.id] = { onDisk: b.id === 'a' ? baseReady() : baseOnDisk(b.id), latest: latest?.status ?? null };
   }
   return out;

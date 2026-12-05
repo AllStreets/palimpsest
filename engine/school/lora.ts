@@ -1152,6 +1152,45 @@ export interface LoraRun {
    * good copy (0 when there is none). Such a LoRA is failed, never raced.
    */
   diverged?: { step: number; loss: string | null; good: number } | null;
+  /**
+   * A bred child (Stage 5, breeding.ts): the genome it holds, how it was made and from which
+   * parents' LoRA runs. A bred run is never the first line's: the rotation, the first line's
+   * `trainLora(now)` and `trainedAdapter()` without an id leave it alone.
+   */
+  bred?: BredRun;
+}
+
+/** How a bred child's LoRA run was made (Stage 5). */
+export interface BredRun {
+  genome: string;
+  how: 'mutate' | 'cross';
+  /** The parents' LoRA runs, the first the one it is screened and raced against. */
+  parents: string[];
+  /** A mutant's genes, as it trains. */
+  lr?: number;
+  layers?: number;
+  rank?: number;
+  epochs?: number;
+  testsShare?: number | null;
+  /** The parent run whose adapter it started from, or null. */
+  warmFrom?: string | null;
+  seed?: number;
+  /** A cross's method, weights and density, and what the trainer answered. */
+  merge?: { method: 'linear' | 'ties' | 'dare'; weights: number[]; density: number | null; rank: number | null; sha256: string | null; seconds: number | null };
+}
+
+/** The spec a bred mutant trains from (breeding.ts): its genome, its parent's run and its genes. */
+export interface ChildTrain {
+  genome: string;
+  parentLora: string;
+  lr: number;
+  layers: number;
+  rank: number;
+  epochs: number;
+  testsShare: number | null;
+  /** Warm start from the parent's adapter (only when rank and layers are the parent's). */
+  warm: boolean;
+  seed: number;
 }
 
 /** A loss as school.py writes it: a number, or "nan", "inf" or "-inf" (JSON has no NaN). */
@@ -1194,8 +1233,9 @@ export function loraRuns(): LoraRun[] {
  * is never evaluated (Review Focus 1) nor served (ruling 26).
  */
 export function trainedAdapter(id?: string): { id: string; path: string; file: string } | null {
-  // base A's alone (Stage 3): the graduates' server and the sealed race serve A's base, so another base's adapter is never offered
-  const run = loraRuns().filter((r) => r.status === 'trained' && onBase(r, 'a') && (id === undefined || r.id === id)).at(-1);
+  // base A's alone (Stage 3): the graduates' server and the sealed race serve A's base, so another base's adapter is never offered.
+  // Without an id, the first line's newest (Stage 5): a bred child is offered only by its own id, once breeding.ts screened it.
+  const run = loraRuns().filter((r) => r.status === 'trained' && onBase(r, 'a') && (id === undefined ? !r.bred : r.id === id)).at(-1);
   if (!run) return null;
   const path = adapterDir(run.id);
   const file = join(path, ADAPTER_FILE);
@@ -1213,16 +1253,16 @@ export function baseReady(): boolean {
 }
 
 /** Ruling 24's argv for `mlx_lm.lora`, as `lora_train` passes it on: the full run, or the remaining steps from the checkpoint. */
-export function loraArgs(o: { dir: string; iters: number; resume: boolean; model?: string; maxSeq?: number }): string[] {
+export function loraArgs(o: { dir: string; iters: number; resume: boolean; model?: string; maxSeq?: number; lr?: number; layers?: number; warm?: string | null; seed?: number }): string[] {
   const args = [
     '--model', o.model ?? loraBaseDir(),
     '--train',
     '--data', join(o.dir, 'data'),
     '--fine-tune-type', 'lora',
-    '--num-layers', String(LORA.layers),
+    '--num-layers', String(o.layers ?? LORA.layers),
     '--batch-size', String(LORA.batch),
     '--iters', String(o.iters),
-    '--learning-rate', LORA.lr.toExponential(),
+    '--learning-rate', (o.lr ?? LORA.lr).toExponential(),
     '--max-seq-length', String(o.maxSeq ?? LORA.maxSeq),
     '--mask-prompt',
     '--grad-checkpoint',
@@ -1235,6 +1275,9 @@ export function loraArgs(o: { dir: string; iters: number; resume: boolean; model
     '--adapter-path', o.dir,
   ];
   if (o.resume) args.push('--resume-adapter-file', join(o.dir, ADAPTER_FILE));
+  // a bred mutant's first train starts from its parent's adapter (Stage 5, warm start); a resume loads its own
+  else if (o.warm) args.push('--resume-adapter-file', o.warm);
+  if (o.seed !== undefined) args.push('--seed', String(o.seed));
   return args;
 }
 
@@ -1323,6 +1366,96 @@ function fitLines(from: string, to: string, maxSeq: number): number {
   return kept.length;
 }
 
+/** mlx-lm's LoRA scale (its default, which every adapter here was trained at). */
+export const LORA_SCALE = 20;
+/** A bred mutant's copy of its parent's adapter, which its first train starts from (warm start). */
+const WARM_FILE = 'warm.safetensors';
+
+/** Whether a training line is a test-writing example (Dec 5): its system turn opens with TESTS_DESCRIBE. */
+export function isTestsLine(line: string): boolean {
+  try {
+    const m = (JSON.parse(line) as { messages?: ChatMessage[] }).messages;
+    return Array.isArray(m) && typeof m[0]?.content === 'string' && m[0].content.startsWith(TESTS_DESCRIBE);
+  } catch {
+    return false;
+  }
+}
+
+/** `n` of `items`, evenly spaced, in their order (all of them when n is at least their number). */
+function spread<T>(items: T[], n: number): T[] {
+  if (n >= items.length) return items;
+  if (n <= 0) return [];
+  return Array.from({ length: n }, (_, i) => items[Math.floor((i * items.length) / n)]);
+}
+
+/**
+ * The data mix gene (Stage 5): the training lines with the test-writing share `share` (null keeps
+ * them all). The kind over its share is thinned, evenly through the file; nothing is ever repeated.
+ */
+export function mixLines(lines: string[], share: number | null): string[] {
+  if (share === null) return lines;
+  const tests = lines.filter(isTestsLine);
+  const source = lines.filter((l) => !isTestsLine(l));
+  let keepTests = tests;
+  let keepSource = source;
+  if (share <= 0) keepTests = [];
+  else if (share >= 1) keepSource = [];
+  else if (tests.length / Math.max(1, lines.length) > share) keepTests = spread(tests, Math.floor((share * source.length) / (1 - share)));
+  else keepSource = spread(source, Math.floor((tests.length * (1 - share)) / share));
+  const kept = new Set([...keepTests, ...keepSource]);
+  return lines.filter((l) => kept.has(l));
+}
+
+/**
+ * A bred mutant's LoRA run, made (Stage 5): its parent's own copy of the data, mixed by its gene,
+ * the parent's held-out sealed splits (the data is a part of the parent's, so the same splits stay
+ * held out), its iterations from its epochs, and the parent's adapter copied in for a warm start.
+ */
+function startChild(c: ChildTrain, now: number, other: LoraBase | null): { run: LoraRun } | { refused: string } {
+  const parent = runById(c.parentLora);
+  if (!parent || parent.status !== 'trained') return { refused: `Its parent ${c.parentLora} is not a trained LoRA` };
+  const from = join(adapterDir(parent.id), 'data');
+  if (!existsSync(join(from, 'train.jsonl')) || !existsSync(join(from, 'valid.jsonl'))) return { refused: `Its parent ${parent.id} has no copy of its data` };
+  const lines = readFileSync(join(from, 'train.jsonl'), 'utf8').split('\n').filter((l) => l.trim());
+  const train = mixLines(lines, c.testsShare);
+  if (train.length < 10) return { refused: `Its data mix leaves ${train.length} training examples, under 10` };
+  const id = `lora-${randomUUID().slice(0, 8)}`;
+  const dir = adapterDir(id);
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(join(dir, 'data', 'train.jsonl'), train.map((l) => `${l}\n`).join(''));
+  copyFileSync(join(from, 'valid.jsonl'), join(dir, 'data', 'valid.jsonl'));
+  if (c.warm) copyFileSync(join(adapterDir(parent.id), ADAPTER_FILE), join(dir, WARM_FILE));
+  const valid = readFileSync(join(dir, 'data', 'valid.jsonl'), 'utf8').split('\n').filter((l) => l.trim()).length;
+  const run: LoraRun = {
+    id,
+    base: parent.base,
+    ...(other ? { baseId: other.id } : parent.baseId ? { baseId: parent.baseId } : {}),
+    status: 'training',
+    reason: null,
+    iters: Math.max(1, Math.min(LORA.iters, c.epochs * train.length)),
+    trainExamples: train.length,
+    saved: 0,
+    examples: train.length + valid,
+    createdAt: new Date(now).toISOString(),
+    endedAt: null,
+    trains: [],
+    resumes: [],
+    pauses: [],
+    good: 0,
+    torn: [],
+    optimizerReset: false,
+    sealedArenas: { ...(parent.sealedArenas ?? {}) },
+    evaluations: [],
+    dataHash: dataHashOf({ path: join(dir, 'data', 'train.jsonl'), validPath: join(dir, 'data', 'valid.jsonl') }),
+    checkpoints: [],
+    best: null,
+    perf: [],
+    bred: { genome: c.genome, how: 'mutate', parents: [parent.id], lr: c.lr, layers: c.layers, rank: c.rank, epochs: c.epochs, testsShare: c.testsShare, warmFrom: c.warm ? parent.id : null, seed: c.seed },
+  };
+  writeRun(run);
+  return { run };
+}
+
 /**
  * Trains the school's LoRA (ruling 24) one night's stretch at a time,
  * behind the heavy gate. Refused without the base model, or under
@@ -1335,11 +1468,13 @@ function fitLines(from: string, to: string, maxSeq: number): number {
  * `optimizerReset: true`. It is `trained` only when every step is saved and
  * the trainer answered ok; a trained LoRA is not trained again.
  */
-export async function trainLora(now: number = Date.now(), o: { base?: LoraBase } = {}): Promise<LoraTrainResult> {
+export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; child?: ChildTrain } = {}): Promise<LoraTrainResult> {
   const answer = (status: LoraTrainResult['status'], reason: string | null, lora: LoraRun | null = null, train: TrainState | null = null): LoraTrainResult => ({ status, reason, lora, train });
   // base A unless rotation.ts names another (Stage 3); A's path is as it was
   const other = o.base && o.base.id !== 'a' ? o.base : null;
   const baseId = other?.id ?? 'a';
+  // a bred mutant (Stage 5) trains its own run on its parent's data; the first line's path below is as it was
+  const child = o.child ?? null;
   if (other ? !existsSync(join(other.dir, 'config.json')) : !baseReady()) return answer('refused', 'The base model is not downloaded');
   if (training) return answer('waiting', 'a LoRA is already training');
   training = true;
@@ -1347,7 +1482,13 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase }
   const began = Date.now();
   const at = (): number => now + (Date.now() - began);
   try {
-    let run = loraRuns().filter((r) => r.status !== 'failed' && onBase(r, baseId)).at(-1) ?? null;
+    let run = child
+      ? (loraRuns().find((r) => r.bred?.genome === child.genome && r.status !== 'failed') ?? null)
+      : (loraRuns().filter((r) => r.status !== 'failed' && onBase(r, baseId) && !r.bred).at(-1) ?? null);
+    if (child && !run) {
+      const failed = loraRuns().find((r) => r.bred?.genome === child.genome);
+      if (failed) return answer('refused', `The child's LoRA failed (${failed.id}): ${failed.reason ?? 'no reason given'}. A bred child is not trained twice`, failed);
+    }
     // A run kept as trained whose adapter is not finite (from before the finite checks, Dec 3) is a failure, never a
     // finished LoRA: left as it was, every later night skipped training on it (Dec 4).
     if (run?.status === 'trained') {
@@ -1366,6 +1507,11 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase }
     const g = await readGate('heavy', now);
     if (!g.ok) return answer('waiting', g.reason ?? 'the gate closed', run);
 
+    if (!run && child) {
+      const made = startChild(child, now, other);
+      if ('refused' in made) return answer('refused', made.refused);
+      run = made.run;
+    }
     if (!run) {
       // the sealed splits the data is about to be built without: only these may ever score this adapter
       const sealedArenas = heldOutSplits();
@@ -1384,7 +1530,7 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase }
       // LORA.min also keeps valid.jsonl (the newest 10%) at 10 or more, never under the batch mlx-lm needs
       if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes`);
       const dataHash = dataHashOf(data);
-      const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash && onBase(r, baseId));
+      const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash && onBase(r, baseId) && !r.bred);
       if (failures.length >= LORA_FAIL_CAP) {
         const last = failures.at(-1)!;
         const why = `The LoRA failed ${failures.length} times on the same data, last: ${last.reason ?? 'no reason given'}. The Institute does not train it again until the data changes`;
@@ -1544,7 +1690,20 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase }
     const state = await startTrain({
       kind: 'lora',
       gate: 'heavy',
-      command: { id: 1, cmd: 'lora_train', args: loraArgs({ dir, iters, resume: resumed, ...(other ? { model: other.dir, maxSeq: other.maxSeq } : {}) }), start: from, of: run.iters },
+      command: {
+        id: 1,
+        cmd: 'lora_train',
+        args: loraArgs({
+          dir,
+          iters,
+          resume: resumed,
+          ...(other ? { model: other.dir, maxSeq: other.maxSeq } : {}),
+          ...(run.bred ? { lr: run.bred.lr, layers: run.bred.layers, seed: run.bred.seed, warm: !resumed && run.bred.warmFrom ? join(dir, WARM_FILE) : null } : {}),
+        }),
+        start: from,
+        of: run.iters,
+        ...(run.bred?.rank !== undefined ? { lora_parameters: { rank: run.bred.rank, scale: LORA_SCALE, dropout: 0 } } : {}),
+      },
       gb: other?.gb ?? LORA.gb,
       onLine,
       now: startAt,
@@ -1579,6 +1738,134 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase }
     } else {
       run.status = 'failed';
       run.reason = got?.ok === false ? `the trainer answered: ${got.error ?? 'an error'}` : state.reason ?? `the trainer stopped at step ${run.saved} of ${run.iters} without finishing`;
+    }
+    writeRun(run);
+    return answer(run.status, run.reason, run, state);
+  } finally {
+    training = false;
+  }
+}
+
+// ---------------------------------------------------------------- crossing (Stage 5)
+
+/** A cross the breeding loop asks for: its genome, its parents' LoRA runs (the first is the one it is screened against), how. */
+export interface ChildMerge {
+  genome: string;
+  parents: string[];
+  weights: number[];
+  method: 'linear' | 'ties' | 'dare';
+  density: number | null;
+  seed: number;
+}
+
+/**
+ * The sealed splits a cross may be scored on: those every parent's data was built without, with the
+ * same sealed hash in each (the child holds what each parent learned, so only a split held out of all
+ * of them is still unseen).
+ */
+export function commonSealed(parents: Array<Pick<LoraRun, 'sealedArenas'>>): Record<string, string> {
+  const [first, ...rest] = parents;
+  const out: Record<string, string> = {};
+  for (const [arena, hash] of Object.entries(first?.sealedArenas ?? {})) {
+    if (rest.every((p) => p.sealedArenas?.[arena] === hash)) out[arena] = hash;
+  }
+  return out;
+}
+
+/**
+ * Crosses trained LoRAs of one base into a child adapter (the breeding spec 1.4, operator 3), as a
+ * LoRA run of its own: the trainer's `merge_adapters` behind the heavy gate, the parents read in
+ * place, the child written to its own folder. It is `trained` once the trainer answered ok and the
+ * file is whole and finite; then it may be screened, served and raced like any trained LoRA, on the
+ * sealed splits held out of every parent (`commonSealed`). A cross is made once: asked again, it
+ * answers the run it made.
+ */
+export async function mergeLoras(c: ChildMerge, now: number = Date.now()): Promise<LoraTrainResult> {
+  const answer = (status: LoraTrainResult['status'], reason: string | null, lora: LoraRun | null = null, train: TrainState | null = null): LoraTrainResult => ({ status, reason, lora, train });
+  const had = loraRuns().find((r) => r.bred?.genome === c.genome);
+  if (had?.status === 'trained' || had?.status === 'failed') return answer(had.status, had.reason, had);
+  const parents = c.parents.map((id) => runById(id));
+  if (parents.length < 2 || parents.some((p) => !p || p.status !== 'trained' || !adapterIntact(join(adapterDir(p.id), ADAPTER_FILE)))) {
+    return answer('refused', 'Every parent of a cross is a trained LoRA with a whole adapter');
+  }
+  const ps = parents as LoraRun[];
+  if (new Set(ps.map((p) => p.baseId ?? 'a')).size !== 1) return answer('refused', 'Adapters are crossed only within one base');
+  if (training) return answer('waiting', 'a LoRA is already training');
+  if (!getSettings().school.enabled) return answer('waiting', 'the Institute is off');
+  if (!trainerPython()) return answer('failed', 'The trainer is not set up on this Mac');
+  training = true;
+  try {
+    const run: LoraRun = had ?? {
+      id: `lora-${randomUUID().slice(0, 8)}`,
+      base: ps[0].base,
+      ...(ps[0].baseId ? { baseId: ps[0].baseId } : {}),
+      status: 'training',
+      reason: null,
+      iters: 0,
+      trainExamples: Math.max(...ps.map((p) => p.trainExamples ?? 0)),
+      saved: 0,
+      examples: Math.max(...ps.map((p) => p.examples)),
+      createdAt: new Date(now).toISOString(),
+      endedAt: null,
+      trains: [],
+      resumes: [],
+      pauses: [],
+      good: 0,
+      torn: [],
+      optimizerReset: false,
+      sealedArenas: commonSealed(ps),
+      evaluations: [],
+      checkpoints: [],
+      best: null,
+      perf: [],
+      bred: { genome: c.genome, how: 'cross', parents: ps.map((p) => p.id), merge: { method: c.method, weights: [...c.weights], density: c.density, rank: null, sha256: null, seconds: null } },
+    };
+    const dir = adapterDir(run.id);
+    mkdirSync(dir, { recursive: true });
+    writeRun(run);
+    let reply: { ok: boolean; error?: string; rank?: number; sha256?: string; seconds?: number; stopped?: boolean } | null = null;
+    const state = await startTrain({
+      kind: 'lora',
+      gate: 'heavy',
+      command: {
+        id: 1,
+        cmd: 'merge_adapters',
+        method: c.method,
+        parents: ps.map((p, i) => ({ dir: adapterDir(p.id), weight: c.weights[i] })),
+        ...(c.density !== null ? { density: c.density } : {}),
+        seed: c.seed,
+        out: dir,
+      },
+      gb: LORA.gb,
+      now,
+      onLine: (line) => {
+        if (line.stream !== 'stdout' || !line.line.startsWith('{')) return;
+        try {
+          const d = JSON.parse(line.line) as Record<string, unknown>;
+          if (typeof d.ok === 'boolean') reply = d as unknown as typeof reply;
+        } catch {
+          // not the answer
+        }
+      },
+      extra: { lora: { id: run.id, merge: c.method } },
+    });
+    if (state.status === 'waiting' || (state.status === 'failed' && state.endedAt === null)) {
+      return answer(state.status, state.reason, run, state);
+    }
+    run.trains.push(state.id);
+    run.endedAt = state.endedAt;
+    const got = reply as { ok: boolean; error?: string; rank?: number; sha256?: string; seconds?: number; stopped?: boolean } | null;
+    const file = join(dir, ADAPTER_FILE);
+    if (state.status === 'paused' || got?.stopped) {
+      run.status = 'paused';
+      run.reason = state.reason ?? 'the merge was stopped before it finished';
+    } else if (state.status === 'done' && got?.ok === true && adapterFinite(file)) {
+      run.status = 'trained';
+      run.adapter = { step: 0, valLoss: null, chosen: 'last' };
+      run.bred!.merge = { ...run.bred!.merge!, rank: got.rank ?? null, sha256: got.sha256 ?? null, seconds: got.seconds ?? null };
+    } else {
+      run.status = 'failed';
+      run.reason = got?.ok === false ? `the trainer answered: ${got.error ?? 'an error'}` : (state.reason ?? 'the merge did not write a whole, finite adapter');
     }
     writeRun(run);
     return answer(run.status, run.reason, run, state);
@@ -1744,6 +2031,12 @@ export interface LoraEvaluation {
   credits: number;
   /** The graduate it made, once `graduate()` made one. */
   graduate: string | null;
+  /**
+   * What it raced (Stage 5): `base`, or a bred child's parent, by its LoRA id. `baseSealed` and
+   * `vsBase` are then the parent's score and the paired difference against the parent. Absent on a
+   * record from before, which raced the base.
+   */
+  against?: string;
 }
 
 /** An adapter that cannot be scored now, and why; nothing was raced or spent. */
@@ -1865,7 +2158,7 @@ export async function restoreBeagleConcurrency(): Promise<boolean> {
  */
 export const RACE_INSTRUCTIONS = '';
 
-function genomeOf(id: string, model: string, tools: string[]): BeagleGenome {
+export function raceGenome(id: string, model: string, tools: string[]): BeagleGenome {
   return { id, name: id === BASE_GENOME ? 'The base model' : `Adapter ${id}`, model, instructions: RACE_INSTRUCTIONS, tools: [...tools], workflow: { shape: 'single' }, memory: { examples: 0 } };
 }
 
@@ -1903,17 +2196,17 @@ let evaluating = false;
  * start; otherwise resolves with the evaluation, also kept on the LoRA's
  * record. It graduates nothing: `graduate()` does.
  */
-export async function evaluateAdapter(loraId: string, now: number = Date.now()): Promise<LoraEvaluation> {
+export async function evaluateAdapter(loraId: string, now: number = Date.now(), o: { against?: string } = {}): Promise<LoraEvaluation> {
   if (evaluating) throw new EvaluationRefused('An adapter is already being scored');
   evaluating = true;
   try {
-    return await evaluate(loraId, now);
+    return await evaluate(loraId, now, o.against ?? null);
   } finally {
     evaluating = false;
   }
 }
 
-async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
+async function evaluate(loraId: string, now: number, against: string | null): Promise<LoraEvaluation> {
   const mlx = await import('../market/mlx.js');
   const canStart = (): void => {
     if (!getSettings().school.enabled) throw new EvaluationRefused('The Institute is off');
@@ -1926,6 +2219,13 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
   const trained = run ? trainedAdapter(loraId) : null;
   if (!run || !trained) throw new EvaluationRefused(`${loraId} is not a trained adapter, so it is not scored`);
   if (!adapterFinite(trained.file)) throw new EvaluationRefused(`${loraId}'s weights are not finite numbers (its train diverged), so it is not raced and no sealed use is spent`);
+  // a bred child races its parent adapter (Stage 5), which must be as servable as the child
+  if (against !== null) {
+    const opp = against === loraId ? null : trainedAdapter(against);
+    if (!opp || !adapterFinite(opp.file)) throw new EvaluationRefused(`${against}, the parent it races, is not a trained adapter with finite weights, so nothing is raced and no sealed use is spent`);
+  }
+  const oppId = against ?? BASE_GENOME;
+  const oppWord = against === null ? 'base' : 'parent';
   if (!baseReady()) throw new EvaluationRefused('The base model is not downloaded');
   scoringArenas(run);
   const g = await readGate('heavy', now);
@@ -1974,7 +2274,8 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
   };
   const unhold = holdTrain(train, (reason) => ctl.abort(reason));
   const unregister = registerAbort(() => ctl.abort(TURNED_OFF_REASON));
-  const releaseBase = mlx.serveBase();
+  // the base alone is served only when the base is what it races
+  const releaseBase = against === null ? mlx.serveBase() : () => {};
   const restore = oneRunAtATime(b);
   const creditsBefore = trainCredits(loraId);
   const inner = schoolDriver({ voyageId: loraId, designer: getSettings().school.designer, signal: ctl.signal, now: clock, kind: 'train' });
@@ -2051,12 +2352,12 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
       unspent = fresh;
       let r: Awaited<ReturnType<typeof b.race.sealedRace>>;
       try {
-        r = await b.race.sealedRace(a.id, [genomeOf(loraId, `mlx:${loraId}`, tools), genomeOf(BASE_GENOME, mlx.MLX_BASE, tools)], { signal: ctl.signal, seed: 1 });
+        r = await b.race.sealedRace(a.id, [raceGenome(loraId, `mlx:${loraId}`, tools), against === null ? raceGenome(BASE_GENOME, mlx.MLX_BASE, tools) : raceGenome(against, `mlx:${against}`, tools)], { signal: ctl.signal, seed: 1 });
       } finally {
         unspent = null;
       }
       const ours = r.perTask[loraId] ?? {};
-      const base = r.perTask[BASE_GENOME] ?? {};
+      const base = r.perTask[oppId] ?? {};
       const tasks = Object.keys(ours).filter((t) => t in base).sort();
       if (!r.complete) {
         arenas.push({ id: a.id, hash: r.hash, uses: usesOf(a.id), tasks: 0 });
@@ -2089,14 +2390,14 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
   const extra = { lora, arenas: spent.map((a) => structuredClone(arenaInfo(a.id) ?? a)) };
 
   const end = clock();
-  const ev: LoraEvaluation = { at: iso(now), status: 'stopped', reason: null, train: train.id, arenas, sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null };
+  const ev: LoraEvaluation = { at: iso(now), status: 'stopped', reason: null, train: train.id, arenas, sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null, ...(against !== null ? { against } : {}) };
   if (stop !== null) {
     ev.reason = spent.length
       ? `${stop}. The sealed race stopped before it finished, and the uses its races began are spent (${usesLine(spent)}); it is not scored`
       : `${stop}. The sealed race stopped before its first call, so no sealed use was spent; it is not scored`;
   } else if (mine.length === 0) {
     ev.status = 'failed';
-    ev.reason = changed.length ? `The sealed tasks of ${changed.join(', ')} changed since its data was built, so nothing was scored` : 'No sealed task was finished by both the adapter and its base';
+    ev.reason = changed.length ? `The sealed tasks of ${changed.join(', ')} changed since its data was built, so nothing was scored` : `No sealed task was finished by both the adapter and its ${oppWord}`;
   } else {
     ev.sealed = ci(mine, 1);
     ev.baseSealed = ci(theirs, 1);
@@ -2105,7 +2406,7 @@ async function evaluate(loraId: string, now: number): Promise<LoraEvaluation> {
     ev.status = won ? 'passed' : 'failed';
     ev.reason = won
       ? null
-      : `The adapter did not beat its base on the sealed tasks: the paired difference was ${two(ev.vsBase.diff)} [${two(ev.vsBase.lo)}, ${two(ev.vsBase.hi)}] over ${mine.length} sealed tasks (adapter ${two(ev.sealed.value)} against base ${two(ev.baseSealed.value)}), and it graduates only when the whole interval is above zero`;
+      : `The adapter did not beat its ${oppWord} on the sealed tasks: the paired difference was ${two(ev.vsBase.diff)} [${two(ev.vsBase.lo)}, ${two(ev.vsBase.hi)}] over ${mine.length} sealed tasks (adapter ${two(ev.sealed.value)} against ${oppWord} ${two(ev.baseSealed.value)}), and it graduates only when the whole interval is above zero`;
   }
   ev.credits = Math.round((trainCredits(loraId) - creditsBefore) * 1e6) / 1e6;
 
@@ -2166,10 +2467,10 @@ export function graduates(): Graduate[] {
  * graduate and is not raced again. Throws `EvaluationRefused` as
  * `evaluateAdapter` does.
  */
-export async function graduate(loraId: string, now: number = Date.now()): Promise<Graduate | null> {
+export async function graduate(loraId: string, now: number = Date.now(), o: { against?: string } = {}): Promise<Graduate | null> {
   const already = graduates().find((g) => g.loraId === loraId);
   if (already) return already;
-  const ev = await evaluateAdapter(loraId, now);
+  const ev = await evaluateAdapter(loraId, now, o);
   const run = runById(loraId);
   if (ev.status !== 'passed' || !ev.sealed || !ev.baseSealed || !ev.vsBase || !run) return null;
   const short = baseShort(run.base);
@@ -2182,6 +2483,8 @@ export async function graduate(loraId: string, now: number = Date.now()): Promis
     model: `mlx:${id}`,
     base: run.base,
     loraId,
+    ...(run.bred ? { genomeId: run.bred.genome } : {}),
+    against: o.against ?? 'base',
     sealed: ev.sealed,
     baseSealed: ev.baseSealed,
     vsBase: ev.vsBase,
@@ -2204,6 +2507,19 @@ export async function graduate(loraId: string, now: number = Date.now()): Promis
  * (`graduate`). A race that stopped may be run again on a later night; a
  * scored one never is. Null when nothing graduated; a refusal is logged.
  */
+/**
+ * The first line's LoRA the tick would race tonight (`graduateDue`), or null when there is none: the
+ * newest trained adapter that is not bred, has not graduated, has no finished race and is not held.
+ * Stage 5's breeding races a screened child only when this is null, so a night races at most once.
+ */
+export function firstLineDue(): string | null {
+  const t = trainedAdapter();
+  if (!t || graduates().some((g) => g.loraId === t.id)) return null;
+  const run = runById(t.id);
+  if (!run || (run.evaluations ?? []).some((e) => e.status !== 'stopped') || run.evaluationHeld) return null;
+  return t.id;
+}
+
 export async function graduateDue(now: number = Date.now()): Promise<Graduate | null> {
   const t = trainedAdapter();
   if (!t || graduates().some((g) => g.loraId === t.id)) return null;

@@ -371,6 +371,21 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
       actions: ['why', 'dismiss'],
     });
   }
+  // Stage 5: the night's breeding, as the school reported it: which child beat its parent and by how much, or that none did.
+  for (const e of query({ kind: 'breeding.reported', from: since })) {
+    const r = (e.data as { report?: { night?: string; sentence?: string } }).report;
+    if (!r || typeof r.sentence !== 'string' || !r.sentence) continue;
+    drafts.push({
+      id: `breeding:${r.night ?? e.id}`,
+      kind: 'note',
+      repo: null,
+      title: "Last night's breeding",
+      text: r.sentence,
+      at: e.at,
+      refs: {},
+      actions: ['dismiss'],
+    });
+  }
   const audits = new Map(listAudits().map((a) => [a.id, a]));
   for (const e of query({ kind: 'audit.ended', from: since })) {
     const d = e.data as { auditId: string; repo: string; status: string; audit?: Audit };
