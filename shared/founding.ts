@@ -283,3 +283,145 @@ export function foundedSentence(f: FoundedWords, firmName: (id: string) => strin
   const how = f.kind === 'spinoff' ? `${f.founder} left ${f.parent ? firmName(f.parent) : 'its firm'} to found ${f.name}` : `The city chartered ${f.name} around ${f.founder}, bred at the Institute`;
   return `${how}: ${f.why}. Its capital is ${money}; no new money.`;
 }
+
+// ---------------------------------------------------------------- dormancy and dissolution (2.4)
+
+/**
+ * Winding down (2.4). A firm is dormant when it has won no award in
+ * `noAwardDays` and placed no bid in `noBidDays`; it wakes with its next
+ * bid. Dormant `dissolveAfterDays` with a positive balance, it dissolves.
+ */
+export const DORMANT = {
+  noAwardDays: 21,
+  noBidDays: 14,
+  dissolveAfterDays: 30,
+} as const;
+
+const DAY = 24 * 3600_000;
+const isoAt = (ms: number) => new Date(ms).toISOString();
+
+/** What dormancy reads of a firm. */
+export interface DormancyInput {
+  status: string;
+  createdAt: string;
+  /** Its last award (`job.awarded` choosing it), or null for none. */
+  lastAwardAt: string | null;
+  /** Its last bid placed, or null for none. */
+  lastBidAt: string | null;
+}
+
+/** The market as a whole: quiet when no firm bid in `noBidDays`, and when bidding last resumed after such a gap. */
+export interface MarketClock {
+  quiet: boolean;
+  /** The first bid after the last gap of `noBidDays` or more (or the first bid ever); null with no bid. */
+  resumedAt: string | null;
+}
+
+/**
+ * The market's clock from every firm's bid times (ms) up to `now`. With
+ * no jobs posted no firm bids, and that is no firm's fault: a quiet market
+ * judges no one, and when bidding resumes every firm's clock starts again.
+ */
+export function marketClock(bidTimes: readonly number[], now: number): MarketClock {
+  const ts = bidTimes.filter((t) => Number.isFinite(t) && t <= now).sort((a, b) => a - b);
+  if (ts.length === 0) return { quiet: true, resumedAt: null };
+  const gap = DORMANT.noBidDays * DAY;
+  let resumed = ts[0];
+  for (let i = 1; i < ts.length; i++) if (ts[i] - ts[i - 1] >= gap) resumed = ts[i];
+  return { quiet: now - ts[ts.length - 1] >= gap, resumedAt: isoAt(resumed) };
+}
+
+/**
+ * Since when a firm is dormant (2.4), or null while it is not: derived, no
+ * switch, so its next bid wakes it. Only an active firm can be dormant (a
+ * bankrupt one stays bankrupt, a dissolved one is gone). A firm is judged
+ * from its founding (no false dormancy for a new firm), and from when the
+ * market last resumed bidding; a quiet market judges no one.
+ */
+export function dormantSince(f: DormancyInput, now: number, market?: MarketClock): string | null {
+  if (f.status !== 'active') return null;
+  if (market?.quiet) return null;
+  const created = Date.parse(f.createdAt);
+  const base = Math.max(Number.isFinite(created) ? created : -Infinity, market?.resumedAt ? Date.parse(market.resumedAt) : -Infinity);
+  const from = (x: string | null) => Math.max(x ? Date.parse(x) : -Infinity, base);
+  const since = Math.max(from(f.lastAwardAt) + DORMANT.noAwardDays * DAY, from(f.lastBidAt) + DORMANT.noBidDays * DAY);
+  return Number.isFinite(since) && now >= since ? isoAt(since) : null;
+}
+
+/** When a firm dormant since `since` dissolves, if it is still dormant then with a positive balance. */
+export function dissolvesOn(since: string): string {
+  return isoAt(Date.parse(since) + DORMANT.dissolveAfterDays * DAY);
+}
+
+/** One part of a dissolving firm's balance: a stake repaid to an investor, or the rest, to the fund. */
+export interface DissolutionPart {
+  /** A firm id, or `fund`. */
+  to: string;
+  amount: number;
+  part: 'stake' | 'rest';
+}
+
+/**
+ * Where a dissolving firm's balance goes (2.4): its investors' outstanding
+ * stakes (stake less dividends already returned) first, pro rata when the
+ * balance does not cover them, then the rest to the venture fund. An
+ * investor `live` says no to (a bankrupt firm) is skipped, as dividends do.
+ * Micro-credit dust from the split goes to the fund. Nothing for a balance
+ * at or below zero.
+ */
+export function dissolutionSplit(balance: number, stakes: readonly Stake[], live: (investor: string) => boolean): DissolutionPart[] {
+  const bal = toMicro(balance);
+  if (!(bal > 0)) return [];
+  const owed = stakes
+    .filter((s) => s.investor === 'fund' || live(s.investor))
+    .map((s) => ({ to: s.investor, micro: Math.max(0, toMicro(s.stake) - toMicro(s.returned)) }))
+    .filter((s) => s.micro > 0);
+  const total = owed.reduce((t, s) => t + s.micro, 0);
+  const out: DissolutionPart[] = [];
+  let paid = 0;
+  for (const s of owed) {
+    const m = bal >= total ? s.micro : Math.floor((bal * s.micro) / total);
+    if (m <= 0) continue;
+    out.push({ to: s.to, amount: fromMicro(m), part: 'stake' });
+    paid += m;
+  }
+  if (bal - paid > 0) out.push({ to: 'fund', amount: fromMicro(bal - paid), part: 'rest' });
+  return out;
+}
+
+const dayOf = (iso: string) => iso.slice(0, 10);
+
+/** A dormant firm's line, plainly. */
+export function dormantWords(since: string, now: number): string {
+  const on = dissolvesOn(since);
+  const when = Date.parse(on) <= now ? 'It dissolves on the next daily tick unless it bids.' : `It dissolves on ${dayOf(on)} unless it bids.`;
+  return `Dormant since ${dayOf(since)}: no award in ${DORMANT.noAwardDays} days and no bid in ${DORMANT.noBidDays}. ${when}`;
+}
+
+/** What `firm.dissolved` carries for the Brief's sentence. */
+export interface DissolvedWords {
+  name: string;
+  dormantSince: string;
+  balance: number;
+  split: readonly DissolutionPart[];
+  /** Names of its school agents back on the Institute's roster. */
+  returned: readonly string[];
+  /** Names of its other agents, who left with it. */
+  left: readonly string[];
+}
+
+const listWords = (xs: readonly string[]) => (xs.length <= 1 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}`);
+
+/** The Brief's sentence for a dissolution, plainly: why, where its money went, and where its people went. */
+export function dissolvedSentence(d: DissolvedWords, firmName: (id: string) => string = (x) => x): string {
+  const days = Math.round((Date.parse(dissolvesOn(d.dormantSince)) - Date.parse(d.dormantSince)) / DAY);
+  const money = d.split.map((p) => (p.to === 'fund' ? `${p.amount} to the city venture fund${p.part === 'stake' ? ' for its stake' : ''}` : `${p.amount} to ${firmName(p.to)} for its stake`));
+  const parts = [`${d.name} dissolved itself after ${days} days dormant: no award in ${DORMANT.noAwardDays} days and no bid in ${DORMANT.noBidDays}.`];
+  parts.push(money.length ? `Its ${d.balance} credits went ${listWords(money)}.` : 'It had no credits to pay out.');
+  const people: string[] = [];
+  if (d.returned.length) people.push(`${listWords(d.returned)} went back to the Institute's roster`);
+  if (d.left.length) people.push(`${listWords(d.left)} left with the firm`);
+  if (people.length) parts.push(`${people.join(', and ')}.`);
+  parts.push('Its towers went dark.');
+  return parts.join(' ');
+}
