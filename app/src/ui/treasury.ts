@@ -6,7 +6,7 @@ import { el } from './controls';
 import { balanceRange, towerStands } from './firms';
 import { balanceModel, balanceNote, FLY_THERE } from './firms-words';
 import { ROOT_NAMES } from './inspector';
-import { osKey, osRadios, revealChecked, stripRadios, weighKey } from './os/control';
+import { osField, osKey, osRadios, revealChecked, stripRadios, weighKey } from './os/control';
 import type { OsCity, PinTarget } from './os/pins';
 import { figure as headFigure, rangefinder, readoutRow, type Readout } from './os/readout';
 import { mountScreen } from './os/screen';
@@ -15,7 +15,7 @@ import { figure } from './story';
 import { beamPayers, calibrationLine, entriesToRead, KIND_WORDS, latestReportDay, NO_FAILURES, noBeamWords, nowReadouts, pauseReadout, pauseWords, reasonWords, reportBlocks, reportDays, resetWords, SCORE_READING, SCORE_TITLE, SCORE_UNREAD, scoreReadouts, scoreThisWeek, scoreTrend, spendBeam, treasuryFigures, treasuryPinFigure, trendLabel, weekLabel, windowModel, type ReportBlock, type ReportSpan, type SpendBeam } from './treasury-words';
 import { scoreWeek } from '../../../shared/scorecard';
 import { AWARD_RULES, PAY_RULES, type AwardRuleId, type EconomyOptionsView, type PayRuleId } from '../../../shared/economy';
-import { activeLine, AWARD_SHORT, AWARD_SUMS, ECONOMY_NOTE, ECONOMY_READING, ECONOMY_TITLE, ECONOMY_UNREAD, economyGrid, economyReadouts, estimatorLine, firmBars, PAY_SHORT, PAY_SUMS, proposalReadouts } from './economy-words';
+import { activeLine, AWARD_PICK, AWARD_SHORT, AWARD_SUMS, ECONOMY_HIDE, ECONOMY_NOTE, ECONOMY_READING, ECONOMY_SHOW, ECONOMY_TITLE, ECONOMY_UNREAD, economyGrid, economyReadouts, estimatorLine, firmBars, optionText, PAY_PICK, PAY_SHORT, PAY_SUMS, proposalReadouts, ruleSentence } from './economy-words';
 import { clock } from './time-words';
 import './market.css';
 import './firms.css';
@@ -159,21 +159,59 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   econSec.setAttribute('aria-labelledby', econHead.el.id);
   let econAward: AwardRuleId = 'ledger';
   let econPay: PayRuleId = 'today';
-  const awardRadios = osRadios<AwardRuleId>('Award', AWARD_RULES.map((a) => ({ value: a, text: AWARD_SHORT[a], sum: AWARD_SUMS[a] })), econAward, (v) => {
+  /** Folded by default to its one line; kept open or shut across visits while the app runs (no stored per-viewer state exists to follow). */
+  let econOpen = false;
+  /** A picker: a native select in the os field, its options the short names, and the chosen rule's long line under it. */
+  function rulePick<V extends string>(label: string, rules: readonly V[], short: Record<V, string>, sums: Record<V, string>, pick: (v: V) => void) {
+    const sel = document.createElement('select');
+    for (const r of rules) {
+      const o = document.createElement('option');
+      o.value = r;
+      o.textContent = short[r];
+      sel.append(o);
+    }
+    const field = osField(sel, label);
+    const sum = el('p', 'econ-pick-sum');
+    sum.id = `${sel.id}-sum`;
+    sel.setAttribute('aria-describedby', sum.id);
+    const box = el('div', 'econ-pick-one');
+    box.append(field, sum);
+    sel.addEventListener('change', () => pick(sel.value as V));
+    return {
+      root: box,
+      set(v: V, live: V | null): void {
+        if (sel.value !== v) sel.value = v;
+        for (const o of sel.options) o.textContent = optionText(short[o.value as V], o.value === live);
+        sum.textContent = ruleSentence(sums[v]);
+      },
+    };
+  }
+  const awardPick = rulePick<AwardRuleId>(AWARD_PICK, AWARD_RULES, AWARD_SHORT, AWARD_SUMS, (v) => {
     econAward = v;
     render();
-  }, 'econ-award');
-  const payRadios = osRadios<PayRuleId>('Pay', PAY_RULES.map((x) => ({ value: x, text: PAY_SHORT[x], sum: PAY_SUMS[x] })), econPay, (v) => {
+  });
+  const payPick = rulePick<PayRuleId>(PAY_PICK, PAY_RULES, PAY_SHORT, PAY_SUMS, (v) => {
     econPay = v;
     render();
-  }, 'econ-pay');
+  });
   const econPick = el('div', 'econ-pick');
-  econPick.append(awardRadios.root, payRadios.root);
+  econPick.append(awardPick.root, payPick.root);
   const econBody = el('div', 'econ-body');
-  // Dec 5: the rules the market runs now and since when, above the replay of every rule.
+  // Dec 5: the rules the market runs now and since when, the one line shown while folded; the replay opens under it.
   const econLive = el('p', 'econ-live');
-  econLive.hidden = true;
-  econSec.append(econHead.el, econLive, el('p', 'econ-note', ECONOMY_NOTE), econPick, econBody);
+  const econMore = el('div', 'econ-more');
+  econMore.id = 'treasury-econ-more';
+  econMore.hidden = true;
+  econMore.append(el('p', 'econ-note', ECONOMY_NOTE), econPick, econBody);
+  const econToggle = osKey(ECONOMY_SHOW, 'look', () => {
+    econOpen = !econOpen;
+    render();
+  }, { className: 'econ-toggle' });
+  econToggle.setAttribute('aria-controls', econMore.id);
+  econToggle.setAttribute('aria-expanded', 'false');
+  const econTop = el('div', 'econ-top');
+  econTop.append(econLive, econToggle);
+  econSec.append(econHead.el, econTop, econMore);
   const reportHead = sectionHead('Daily report', 'report');
   const reportSec = el('section', 'treasury-report');
   reportSec.setAttribute('aria-labelledby', reportHead.el.id);
@@ -854,42 +892,39 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       }
       out.push(list);
     }
-    // The grid of every pair: spend on work over the value the city kept; the chosen pair lit.
-    const table = el('table', 'econ-grid');
-    const head = el('tr', '');
-    head.append(el('th', 'econ-corner', 'paid / kept'));
-    for (const p of PAY_RULES) head.append(el('th', '', PAY_SHORT[p]));
-    const thead = el('thead', '');
-    thead.append(head);
-    const tbody = el('tbody', '');
+    // Every pair, a block per award rule with a cell per pay rule (paid for work over the value the city kept), the
+    // cells wrapping to the width so nothing scrolls sideways; the chosen pair lit.
+    const gridBox = el('div', 'econ-grid');
+    const key = el('p', 'econ-grid-key');
+    key.append(el('span', 'econ-spend', 'paid'), document.createTextNode(' for work, '), el('span', 'econ-kept', 'kept'), document.createTextNode(' by the city'));
+    gridBox.append(key);
+    const list = el('ol', 'econ-rows');
     for (const row of economyGrid(v)) {
-      const tr = el('tr', '');
-      tr.append(el('th', '', row.label));
+      const li = el('li', 'econ-row');
+      const name = el('span', 'econ-row-name', row.label);
+      const cells = el('div', 'econ-cells');
       for (const c of row.cells) {
-        const td = el('td', 'os-figs');
         const b = el('button', 'econ-cell os-focus');
         (b as HTMLButtonElement).type = 'button';
         b.title = c.title;
         b.dataset.focus = `econ:${row.award}/${c.pay}`;
         b.setAttribute('aria-label', c.title);
-        b.classList.toggle('is-on', row.award === econAward && c.pay === econPay);
-        b.append(el('span', 'econ-spend', c.spend), el('span', 'econ-kept', c.kept));
+        const on = row.award === econAward && c.pay === econPay;
+        b.classList.toggle('is-on', on);
+        b.setAttribute('aria-pressed', String(on));
+        b.append(el('span', 'econ-cell-pay', c.label), el('span', 'econ-spend os-figs', c.spend), el('span', 'econ-kept os-figs', c.kept));
         b.addEventListener('click', () => {
           econAward = row.award;
           econPay = c.pay;
-          awardRadios.set(row.award);
-          payRadios.set(c.pay);
           render();
         });
-        td.append(b);
-        tr.append(td);
+        cells.append(b);
       }
-      tbody.append(tr);
+      li.append(name, cells);
+      list.append(li);
     }
-    table.append(thead, tbody);
-    const wrap = el('div', 'econ-grid-wrap');
-    wrap.append(table);
-    out.push(wrap);
+    gridBox.append(list);
+    out.push(gridBox);
     const est = estimatorLine(v);
     if (est) out.push(el('p', 'econ-est', est));
     if (v.proposals) {
@@ -983,9 +1018,15 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
 
     // Pricing and pay: the rules in force, then the replay.
     const live = econ ? activeLine(econ) : null;
-    econLive.textContent = live ?? '';
-    econLive.hidden = !live;
-    draw(econBody, JSON.stringify([econ?.at ?? null, econ?.end ?? null, econFailed, econAward, econPay, !!econ?.proposals]), () => econNodes());
+    econLive.textContent = live ?? (econ ? ECONOMY_NOTE : econFailed ? ECONOMY_UNREAD : ECONOMY_READING);
+    econLive.classList.toggle('is-quiet', !live);
+    econToggle.setAttribute('aria-expanded', String(econOpen));
+    const toggleLabel = econToggle.querySelector('.os-key-label');
+    if (toggleLabel) toggleLabel.textContent = econOpen ? ECONOMY_HIDE : ECONOMY_SHOW;
+    econMore.hidden = !econOpen;
+    awardPick.set(econAward, econ?.active?.award ?? null);
+    payPick.set(econPay, econ?.active?.pay ?? null);
+    if (econOpen) draw(econBody, JSON.stringify([econ?.at ?? null, econ?.end ?? null, econFailed, econAward, econPay, !!econ?.proposals]), () => econNodes());
 
     // The report.
     dayPicker(v);

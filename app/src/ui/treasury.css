@@ -993,22 +993,63 @@
 
 /* ---------------------------------------------------------------- pricing and pay (Stage 8): the rules in force, then the replay */
 
+/* Read top to bottom only: every part of the section fits the sheet's width and nothing in it scrolls sideways. */
+.treasury-economy {
+  min-width: 0;
+  max-width: 100%;
+}
+/* Folded: the one line of what is live, and the key that opens the comparison. */
+.econ-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+  margin: 2px 0 8px;
+}
 .treasury-economy .econ-live {
-  margin: 2px 0 4px;
+  flex: 1 1 18em;
+  min-width: 0;
+  margin: 0;
   font-size: 14px;
   font-weight: 600;
   color: var(--os-ink);
+  overflow-wrap: anywhere;
+}
+.treasury-economy .econ-live.is-quiet {
+  font-weight: 400;
+  color: var(--os-ink2);
+}
+.econ-toggle {
+  flex: none;
+}
+.econ-more {
+  min-width: 0;
+  padding-top: 6px;
 }
 .treasury-economy .econ-note {
-  margin: 2px 0 10px;
+  margin: 2px 0 12px;
   font-size: 13px;
   color: var(--os-ink2);
 }
+/* The two pickers side by side where they fit, stacked where they do not; each rule's line under its select. */
 .econ-pick {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 22px;
-  margin-bottom: 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15em), 1fr));
+  gap: 12px 22px;
+  margin-bottom: 12px;
+}
+.econ-pick-one {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  min-width: 0;
+}
+.econ-pick-sum {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--os-dim);
+  overflow-wrap: anywhere;
 }
 .treasury-economy .econ-reads {
   column-gap: 22px;
@@ -1033,6 +1074,8 @@
   align-items: center;
 }
 .econ-firm-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-family: var(--os-display);
   font-size: 14px;
   color: var(--os-ink);
@@ -1072,42 +1115,94 @@
   color: var(--os-dim);
   overflow-wrap: anywhere;
 }
-.econ-grid-wrap {
-  max-width: 100%;
-  overflow-x: auto;
-  margin-bottom: 10px;
-}
+/*
+ * Every pair: a block per award rule, its six pay cells in three columns at the sheet's narrowest and in one row of
+ * six where the width holds them, so the columns line up block to block and nothing scrolls sideways.
+ */
 .econ-grid {
-  border-collapse: collapse;
+  container-type: inline-size;
+  min-width: 0;
+  margin-bottom: 12px;
   font-size: 12px;
 }
-.econ-grid th {
-  padding: 3px 8px;
+.econ-grid-key {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--os-dim);
+}
+.econ-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.econ-row {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.econ-row-name {
   font-family: var(--os-display);
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--os-ink2);
-  text-align: left;
-  white-space: nowrap;
 }
-.econ-grid td {
-  padding: 2px;
+.econ-cells {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+@container (min-width: 600px) {
+  .econ-cells {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
 }
 .econ-cell {
   display: grid;
-  gap: 1px;
-  min-width: 5.5em;
-  padding: 4px 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 1fr auto;
+  grid-template-areas: 'pay pay' 'spend kept';
+  /* A pay name that wraps grows its row; the figures keep to the foot of every cell, so they line up across it. */
+  align-items: last baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 5px 8px;
   border: 1px solid rgba(var(--os-amber-rgb), 0.18);
   background: transparent;
   color: var(--os-ink);
   font: inherit;
-  text-align: right;
+  text-align: left;
   cursor: pointer;
+}
+.econ-cell:hover {
+  border-color: rgba(var(--os-amber-rgb), 0.45);
 }
 .econ-cell.is-on {
   border-color: var(--os-amber);
   background: rgba(var(--os-amber-rgb), 0.12);
+}
+.econ-cell-pay {
+  grid-area: pay;
+  align-self: start;
+  min-width: 0;
+  font-family: var(--os-mono);
+  font-size: 11px;
+  line-height: 1.25;
+  color: var(--os-dim);
+  overflow-wrap: anywhere;
+}
+.econ-cell.is-on .econ-cell-pay {
+  color: var(--os-amber);
+}
+.econ-cell .econ-spend {
+  grid-area: spend;
+  font-size: 13px;
+}
+.econ-cell .econ-kept {
+  grid-area: kept;
+  text-align: right;
 }
 .econ-spend {
   color: var(--os-amber-hi);

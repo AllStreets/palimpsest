@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { AWARD_RULES, AWARD_WORDS, coveringMarkup, expectedPayFlows, HOLD_DAYS, iqr, MARKUP, nextMarkup, PAY_RULES, PAY_TERMS, PAY_WORDS, payFlows, secondPrice, type EconomyOptionsView, type Flow, type Outcome, type RuleResult } from '../shared/economy.js';
-import { activeLine, AWARD_SUMS, ECONOMY_NOTE, economyGrid, economyReadouts, estimatorLine, firmBars, PAY_SUMS, proposalReadouts } from '../app/src/ui/economy-words.js';
+import { activeLine, AWARD_PICK, AWARD_SHORT, AWARD_SUMS, ECONOMY_HIDE, ECONOMY_NOTE, ECONOMY_SHOW, economyGrid, economyReadouts, estimatorLine, firmBars, optionText, PAY_LIVE, PAY_PICK, PAY_SHORT, PAY_SUMS, proposalReadouts, ruleSentence } from '../app/src/ui/economy-words.js';
 import { assertVoice } from './voice.js';
 
 const T0 = '2026-12-01T12:00:00.000Z';
@@ -144,6 +144,7 @@ test("the Treasury's words: the pair against what happened, the firms, the grid 
   const grid = economyGrid(v);
   assert.equal(grid.length, AWARD_RULES.length);
   assert.equal(grid[0].cells.length, PAY_RULES.length);
+  assert.deepEqual(grid[0].cells.map((c) => c.label), PAY_RULES.map((p) => PAY_SHORT[p]), 'each cell names its pay rule, so a wrapped row still reads');
   assert.match(estimatorLine(v), /0\.415 before Dec 5, 0\.387 now/);
   assert.equal(proposalReadouts(v.proposals![0]).find((r) => r.key === 'suggested')?.v, '20');
   assertVoice(
@@ -166,9 +167,23 @@ test("the Treasury's words: the pair against what happened, the firms, the grid 
 
 test('the Treasury says which rules are live and since when', () => {
   const since = new Date(2026, 11, 5, 15, 0, 0).toISOString();
-  assert.equal(activeLine({ active: { award: 'markup-covered', pay: 'cause-floor', since } }), 'Live: Markup covering failures, Cause and floor. Active since Dec 5.');
+  assert.equal(activeLine({ active: { award: 'markup-covered', pay: 'cause-floor', since } }), 'Live: Markup covering failures, pay by cause with a cost floor. Active since Dec 5.');
   assert.equal(activeLine({ active: { award: 'today', pay: 'today', since: null } }), "Live: today's award and today's pay.");
+  assert.equal(activeLine({ active: { award: 'markup-covered', pay: 'scaled-clawback', since: null } }), 'Live: Markup covering failures, pay by cause.');
   assert.equal(activeLine({}), null, 'an older engine says nothing');
+});
+
+test('the folded section and its pickers: short option names, the live rule marked, the chosen rule as a sentence under its select', () => {
+  assert.equal(optionText(AWARD_SHORT['markup-covered'], true), 'Markup, covered (live)');
+  assert.equal(optionText(PAY_SHORT.holdback, false), 'Holdback');
+  assert.equal(ruleSentence(PAY_SUMS['cost-floor']), 'A merge never pays less than its run cost.');
+  assert.equal(ruleSentence(''), '');
+  for (const s of [...Object.values(AWARD_SHORT), ...Object.values(PAY_SHORT)]) assert.ok(s.length <= 20, `${s} is short enough for a select`);
+  assert.deepEqual(Object.keys(PAY_LIVE).sort(), [...PAY_RULES].sort());
+  assertVoice(
+    [ECONOMY_SHOW, ECONOMY_HIDE, AWARD_PICK, PAY_PICK, ...Object.values(PAY_LIVE), ...Object.values(AWARD_SUMS).map(ruleSentence), ...Object.values(PAY_SUMS).map(ruleSentence)],
+    'economy picker words',
+  );
 });
 
 test('pay by cause reads the revert kind: a declined revert keeps what a closed PR keeps, a broken one nothing; today’s pay keeps the rest either way', () => {

@@ -13,24 +13,51 @@ export const ECONOMY_UNREAD = 'The engine did not answer for the replay.';
 export const ECONOMY_NOTE = 'A replay of every round and payment since Dec 1, under each rule.';
 /** Before the engine has put any rules in force. */
 export const ECONOMY_LIVE_TODAY = "Live: today's award and today's pay.";
+/** The disclosure that opens the replay under the summary line. */
+export const ECONOMY_SHOW = 'Show the comparison';
+export const ECONOMY_HIDE = 'Hide the comparison';
+/** The two pickers' labels. */
+export const AWARD_PICK = 'Award rule';
+export const PAY_PICK = 'Pay rule';
+
+/** The pay rules in the summary line's plain words, after the award rule. */
+export const PAY_LIVE: Record<PayRuleId, string> = {
+  today: "today's pay",
+  holdback: 'a fifth of pay held for a week',
+  'scaled-clawback': 'pay by cause',
+  'cost-floor': 'pay with a cost floor',
+  'cause-floor': 'pay by cause with a cost floor',
+  mixed: 'pay by cause with a cost floor and a fifth held for a week',
+};
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /**
  * The rules the market runs now, in one line: "Live: Markup covering
- * failures, Cause and floor. Active since Dec 5." (local date). Null when
- * the engine did not say (an older engine).
+ * failures, pay by cause with a cost floor. Active since Dec 5." (local
+ * date), the summary the section shows while folded. Null when the engine
+ * did not say (an older engine).
  */
 export function activeLine(v: Pick<EconomyOptionsView, 'active'>): string | null {
   const a = v.active;
   if (!a) return null;
-  if (!a.since) return a.award === 'today' && a.pay === 'today' ? ECONOMY_LIVE_TODAY : `Live: ${AWARD_WORDS[a.award]}, ${PAY_WORDS[a.pay]}.`;
+  if (!a.since) return a.award === 'today' && a.pay === 'today' ? ECONOMY_LIVE_TODAY : `Live: ${AWARD_WORDS[a.award]}, ${PAY_LIVE[a.pay]}.`;
   const d = new Date(a.since);
   const when = Number.isFinite(d.getTime()) ? ` Active since ${MONTHS[d.getMonth()]} ${d.getDate()}.` : '';
-  return `Live: ${AWARD_WORDS[a.award]}, ${PAY_WORDS[a.pay]}.${when}`;
+  return `Live: ${AWARD_WORDS[a.award]}, ${PAY_LIVE[a.pay]}.${when}`;
 }
 
-/** The short names the radios show. */
+/** A picker's option: its short name, marked when it is the rule in force. */
+export function optionText(short: string, live: boolean): string {
+  return live ? `${short} (live)` : short;
+}
+
+/** A rule's one line, as the sentence under its picker for the chosen rule. */
+export function ruleSentence(sum: string): string {
+  return sum ? `${sum[0].toUpperCase()}${sum.slice(1)}.` : '';
+}
+
+/** The short names the pickers and the grid show. */
 export const AWARD_SHORT: Record<AwardRuleId, string> = {
   ledger: 'As it was',
   today: 'Today',
@@ -48,7 +75,7 @@ export const PAY_SHORT: Record<PayRuleId, string> = {
   mixed: 'All three',
 };
 
-/** One line on what each rule does, for the radios' titles. */
+/** One line on what each rule does, shown under its picker for the chosen rule. */
 export const AWARD_SUMS: Record<AwardRuleId, string> = {
   ledger: 'the winners and prices the ledger records',
   today: "today's award on the prices asked: failure cost, shading, counteroffer, record guard",
@@ -118,7 +145,7 @@ export function firmBars(v: EconomyOptionsView, award: AwardRuleId, pay: PayRule
 }
 
 /** The grid: a row per award rule, a cell per pay rule, each the spend on work and the value the city kept. */
-export function economyGrid(v: EconomyOptionsView): Array<{ award: AwardRuleId; label: string; cells: Array<{ pay: PayRuleId; spend: string; kept: string; title: string }> }> {
+export function economyGrid(v: EconomyOptionsView): Array<{ award: AwardRuleId; label: string; cells: Array<{ pay: PayRuleId; label: string; spend: string; kept: string; title: string }> }> {
   return AWARD_RULES.map((award) => ({
     award,
     label: AWARD_SHORT[award],
@@ -126,6 +153,7 @@ export function economyGrid(v: EconomyOptionsView): Array<{ award: AwardRuleId; 
       const r = result(v, award, pay);
       return {
         pay,
+        label: PAY_SHORT[pay],
         spend: r ? fig(r.spend) : '',
         kept: r ? fig(r.value - r.spend) : '',
         title: r ? `${AWARD_WORDS[award]} with ${PAY_WORDS[pay]}: paid ${fig(r.spend)} for work, the city kept ${fig(r.value - r.spend)} of value` : '',
