@@ -226,7 +226,7 @@ test('a suite whose failure comes after 64 KB of passing tests is still read who
   // 3000 passing TAP tests (~140 KB) before the one that fails, as his palimpsest suite writes ~460 KB
   writeFileSync(
     join(dir, 'check.mjs'),
-    "import { readFileSync } from 'node:fs';\nconst t = readFileSync('test/a.test.js', 'utf8');\nfor (let i = 1; i <= 3000; i++) console.log(`ok ${i} - passing test number ${i} with a long enough name`);\nif (t.includes('good')) { console.log('ok 3001 - a works'); process.exit(0); }\nconsole.log('not ok 3001 - a works');\nconsole.log('  ---');\nconsole.log(\"  error: 'expected good in test/a.test.js'\");\nconsole.log('  ...');\nprocess.exit(1);\n",
+    "import { readFileSync } from 'node:fs';\nconst t = readFileSync('test/a.test.js', 'utf8');\nfor (let i = 1; i <= 3000; i++) console.log(`ok ${i} - passing test number ${i} with a long enough name`);\nif (t.includes('good')) { console.log('ok 3001 - a works'); } else {\nconsole.log('not ok 3001 - a works');\nconsole.log('  ---');\nconsole.log(\"  error: 'expected good in test/a.test.js'\");\nconsole.log('  ...');\n// exitCode, not exit(): exit() can cut a piped stdout short before its 140 KB is written (flaky, Dec 5)\nprocess.exitCode = 1; }\n",
   );
   m.replies = [
     { json: answer([{ file: 'test/a.test.js', find: "const want = 'bad';", replace: "const want = 'worse';" }]) },
