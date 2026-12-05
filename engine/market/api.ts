@@ -11,6 +11,7 @@ import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, 
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { homedir } from 'node:os';
 import { join, sep } from 'node:path';
+import { Worker } from 'node:worker_threads';
 
 import { audit as storedAudit, listAudits } from '../audit/store.js';
 import { killAudit, queueAudit } from '../audit/run.js';
@@ -631,19 +632,69 @@ function scorecardView(now = Date.now()): ScorecardView {
 /** The options last counted, for which home, when, and whether the proposals were in it. */
 let economyCache: { home: string; at: number; hints: boolean; view: EconomyOptionsView } | null = null;
 
+/** A count of the options under way, for which home and hints, so callers share one worker. */
+let economyPending: { home: string; hints: boolean; promise: Promise<EconomyOptionsView> } | null = null;
+
+/** The keep-alive flags a worker needs (tsx's loader), and none of the test runner's. */
+function workerExecArgv(): string[] {
+  const out: string[] = [];
+  const a = process.execArgv;
+  for (let i = 0; i < a.length; i++) {
+    if ((a[i] === '--import' || a[i] === '--require' || a[i] === '--loader') && a[i + 1]) out.push(a[i], a[++i]);
+    else if (a[i].startsWith('--import=') || a[i] === '--no-warnings') out.push(a[i]);
+  }
+  return out;
+}
+
+/** Counts the options in a worker (economy-worker.ts); on the main thread only if a worker cannot start. */
+function countEconomy(hints: boolean, now: number): Promise<EconomyOptionsView> {
+  return new Promise((resolve, reject) => {
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./economy-worker.ts', import.meta.url), { workerData: { proposals: hints, now }, execArgv: workerExecArgv() });
+    } catch {
+      try { resolve(economyOptions(undefined, { proposals: hints, now })); } catch (err) { reject(err); }
+      return;
+    }
+    let settled = false;
+    worker.once('message', (m: { ok: boolean; view?: EconomyOptionsView; error?: string }) => {
+      settled = true;
+      if (m.ok && m.view) resolve(m.view);
+      else reject(new Error(m.error ?? 'the economy replay failed'));
+      void worker.terminate();
+    });
+    worker.once('error', (err) => { if (!settled) { settled = true; reject(err); } });
+    worker.once('exit', (code) => { if (!settled) { settled = true; reject(new Error(`the economy replay stopped (${code})`)); } });
+  });
+}
+
 /**
  * The replay of every award rule against every pay rule since Dec 1
  * (economy-options.ts), counted at most once per ECONOMY_TTL_MS: it reads
- * every round since Dec 1, a few seconds of work. The tier proposals ride
- * along only with `pricingHints` on. Read-only.
+ * every round since Dec 1, a few seconds of work, so it is counted in a
+ * worker and the engine keeps answering meanwhile. A count past its time is
+ * served while the next one is counted; only the first ever waits. The tier
+ * proposals ride along only with `pricingHints` on. Read-only.
  */
-function economyView(now = Date.now()): EconomyOptionsView {
+async function economyView(now = Date.now()): Promise<EconomyOptionsView> {
   const home = dataHome();
   const hints = pricingHintsOn();
-  if (economyCache && economyCache.home === home && economyCache.hints === hints && now - economyCache.at < ECONOMY_TTL_MS && now >= economyCache.at) return economyCache.view;
-  const view = economyOptions(undefined, { proposals: hints, now });
-  economyCache = { home, at: now, hints, view };
-  return view;
+  const same = economyCache && economyCache.home === home && economyCache.hints === hints && now >= economyCache.at;
+  if (same && now - economyCache!.at < ECONOMY_TTL_MS) return economyCache!.view;
+  if (!economyPending || economyPending.home !== home || economyPending.hints !== hints) {
+    const promise = countEconomy(hints, now).then(
+      (view) => {
+        if (dataHome() === home) economyCache = { home, at: now, hints, view };
+        return view;
+      },
+    ).finally(() => {
+      if (economyPending?.promise === promise) economyPending = null;
+    });
+    economyPending = { home, hints, promise };
+    promise.catch((err) => console.error('palimpsest: the economy replay failed:', err instanceof Error ? err.message : err));
+  }
+  if (same) return economyCache!.view;
+  return economyPending.promise;
 }
 
 // ------------------------------------------------------------------ the router
@@ -816,7 +867,7 @@ export async function handleMarketApi(
   // treasury, reports, providers
   if (pathname === '/api/treasury' && method === 'GET') return send(200, treasuryView());
   if (pathname === '/api/scorecard' && method === 'GET') return send(200, scorecardView());
-  if (pathname === '/api/economy' && method === 'GET') return send(200, economyView());
+  if (pathname === '/api/economy' && method === 'GET') return send(200, await economyView());
   if (pathname === '/api/treasury/credits' && method === 'GET') return send(200, creditsFor(search));
   if (pathname === '/api/treasury/resume-stale' && method === 'POST') {
     // Only a stale or unreadable reading can be resumed past: a resume taken now must not carry the city past a later one.

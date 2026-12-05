@@ -1364,6 +1364,13 @@ test('Stage 8: pricing hints are off until he turns them on; the job page then c
   assert.equal(econ.json.proposals.length, 3, 'the tier proposals ride along with the setting on');
   assert.equal(entries().length, ledgerBefore, 'the replay writes nothing');
   assert.equal(job(j.id)!.value, j.value, 'no value changed');
+  // Counted in a worker (economy-worker.ts): the count is kept, and turning the hints off counts again without proposals.
+  const again = await call('GET', '/api/economy');
+  assert.deepEqual(again.json, econ.json, 'the kept count is served');
+  await patch({ pricingHints: false });
+  const [a, b] = await Promise.all([call('GET', '/api/economy'), call('GET', '/api/economy')]);
+  assert.equal(a.json.proposals, null);
+  assert.deepEqual(a.json, b.json, 'two requests at once share one count');
 });
 
 test('a firm that stopped bidding reads as dormant, and its quarter dims (spec 2.4)', async () => {
