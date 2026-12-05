@@ -217,6 +217,11 @@ test('the head figures, in the order work moves; waiting is hot above 0', () => 
   );
   assert.equal(f[3].tone, 'hot');
   assert.equal(boardFigures([job('p', 'proposed')], NOW)[3].tone, undefined);
+  // each figure is a key to its section on the board (Dec 5)
+  assert.deepEqual(
+    f.map((x) => x.sec),
+    ['proposed', 'bidding', 'running', 'waiting', 'done', 'failed'],
+  );
 });
 
 test("a pin's figure is the job's state or its worth, short", () => {

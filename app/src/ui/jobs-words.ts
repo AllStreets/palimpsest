@@ -168,7 +168,7 @@ const pad2 = (n: number): string => String(Math.max(0, Math.round(n))).padStart(
  * merged today, failed.
  * An empty board (nothing on it now) has none.
  */
-export function boardFigures(jobs: Job[], now: number = Date.now()): Array<{ value: string; label: string; tone?: Tone | 'hot' }> {
+export function boardFigures(jobs: Job[], now: number = Date.now()): Array<{ value: string; label: string; sec: 'proposed' | 'bidding' | 'running' | 'waiting' | 'done' | 'failed'; tone?: Tone | 'hot' }> {
   const n = { proposed: 0, bidding: 0, running: 0, waiting: 0, merged: 0, failed: 0 };
   let on = 0;
   for (const j of jobs) {
@@ -180,12 +180,12 @@ export function boardFigures(jobs: Job[], now: number = Date.now()): Array<{ val
   }
   if (on === 0) return [];
   return [
-    { value: pad2(n.proposed), label: 'proposed' },
-    { value: pad2(n.bidding), label: 'bidding' },
-    { value: pad2(n.running), label: 'running' },
-    { value: pad2(n.waiting), label: 'waiting on you', ...(n.waiting > 0 ? { tone: 'hot' as const } : {}) },
-    { value: pad2(n.merged), label: 'merged today' },
-    { value: pad2(n.failed), label: 'failed' },
+    { value: pad2(n.proposed), label: 'proposed', sec: 'proposed' as const },
+    { value: pad2(n.bidding), label: 'bidding', sec: 'bidding' as const },
+    { value: pad2(n.running), label: 'running', sec: 'running' as const },
+    { value: pad2(n.waiting), label: 'waiting on you', sec: 'waiting' as const, ...(n.waiting > 0 ? { tone: 'hot' as const } : {}) },
+    { value: pad2(n.merged), label: 'merged today', sec: 'done' as const },
+    { value: pad2(n.failed), label: 'failed', sec: 'failed' as const },
   ];
 }
 

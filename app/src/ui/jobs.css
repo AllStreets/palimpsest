@@ -1105,3 +1105,7 @@ a.audit-line-title:hover {
 .prop-line.audit-line > .job-acts {
   grid-column: 2;
 }
+
+/* A head figure is a key to its section (Dec 5): no button chrome, a pointer, its label lit on hover. */
+.jobs-fig-go { all: unset; cursor: pointer; display: inline-flex; }
+.jobs-fig-go:hover .os-label, .jobs-fig-go:focus-visible .os-label { color: var(--ink, currentColor); text-decoration: underline; text-underline-offset: 3px; }

@@ -1044,7 +1044,19 @@ export function createJobs(parent: HTMLElement, opts: JobsOptions): JobsScreen {
     const k = JSON.stringify([counts, figures]);
     if (k === headKey) return;
     headKey = k;
-    figs.replaceChildren(...figures.map((f) => figure(f.value, f.label, f.tone)));
+    // Each figure takes him to its section, as its rail segment does (Dec 5).
+    figs.replaceChildren(
+      ...figures.map((f) => {
+        const fig = figure(f.value, f.label, f.tone);
+        const go = el('button', 'jobs-fig-go os-focus');
+        go.type = 'button';
+        go.dataset.sec = f.sec;
+        go.setAttribute('aria-label', `${f.value} ${f.label}: go to the section`);
+        go.append(fig);
+        go.addEventListener('click', () => goTo(f.sec));
+        return go;
+      }),
+    );
     drawRail(rail, counts, false);
     drawRail(slimRail, counts, true);
   }
