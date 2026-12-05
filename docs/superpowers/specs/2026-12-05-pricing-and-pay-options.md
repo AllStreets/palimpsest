@@ -1,7 +1,16 @@
 # Pricing and pay: the options, replayed since Dec 1
 
-Date: 2026-12-05. Status: for Connor to choose. Nothing here is live: prices and pay run today's rules until you pick.
+Date: 2026-12-05. Status: Chosen Dec 5: markup covering failures, pay by cause with a cost floor; live from 6eea98a.
 Answers Stage 8 of `2026-12-03-breeding-firms-economy.md` (sections 3.4 and 3.5) and your Dec 3 line on how firms are paid.
+
+## Live (Dec 5)
+
+- **When.** The rules hold from the engine's next start. It writes one `economy.rules` row to the ledger, and the Treasury's Pricing and pay section says "Live: Markup covering failures, Cause and floor. Active since Dec 5." Nothing past is paid again: a job awarded before that row is paid and taken back by today's rules.
+- **Same functions as the replay.** The live award and the treasury call the replay's own rules in `shared/economy.ts` (`markupRound`, `markupSettle`, `advancePay`, `floorTopUp`, `takeBack`). Tests award real rounds, replay that same ledger, and get the same winners, prices and balances.
+- **Prices.** Each bid is priced at its firm's expected cost times one plus its agent's markup, never below 1/p - 1. Each agent's markup starts from its first ask after the switch. The award then runs as before: shading, the counteroffer, the record guard. Each bid keeps what its agent asked.
+- **Pay.** A revert you mark `Palimpsest: declined` counts as a decline, like a PR you close: the firm keeps a quarter of the price. An unmarked revert or a failed deploy gives back everything. The replay now reads the revert's kind too.
+  - Dec 3's eight reverts were marked declined. Over the real awards to Dec 5 13:47, cause and floor now pays 793 against today's 782. Without the kind it would have paid less than today.
+- **The old rules stay selectable.** Settings `economy` takes `award` (`today`, `markup-covered`, `second-price-at-cost`) and `pay` (`today`, `cause-floor`, `scaled-clawback`). A change holds from the engine's next start.
 
 ## The short answer
 
