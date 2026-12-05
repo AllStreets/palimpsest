@@ -353,6 +353,14 @@ The treasury's `dailyTick` checks two kinds of founding. At most **one founding 
 
 **Bankruptcy stays final**, exactly as today: 72 hours below zero, with the bench and the stipend, no revival and no payout of debt. A dissolved firm is not revived either. A later founding is a new firm with a new id and name.
 
+**As built (Dec 5; shared/founding.ts `DORMANT`, engine/market/founding.ts `dissolveDue`).** Where this section was silent:
+- **A quiet market judges no one.** When no firm has bid in 14 days (no jobs posted, say), no firm is dormant, and when bidding resumes every firm's clock starts again from then. Turning the market off for a month must not dissolve every firm.
+- **The rule starts when it shipped.** Every clock starts no earlier than `DORMANT.from`, 2026-12-05 UTC, so no firm is judged on history from before it. The earliest any firm can dissolve is 51 days later.
+- **The rule covers every firm**, seeded or founded. A firm with a live run or a job it won still at work (awarded, running, inspecting, shipping, or its PR waiting) waits for that to end.
+- **School towers are held dark, not sold.** Every tower goes dark. A Claude or hand-written hire leaves with the firm, and its tower sells under the dark-tower rule. A school agent goes back on the Institute's roster as the same agent, and its tower is tied to its id: its floors, record and lineage. So its tower stays dark on its plot, not for sale, and moves with it when a firm hires it again. Selling it would have handed the buyer floors that walk away on a re-hire.
+- **Money.** `wind-up` rows pay the balance out (to an investor for its stake, or the rest to the fund), and `wind-up-in` credits an investing firm. A stake is repaid up to what is outstanding, its stake less the dividends it had back. A dissolved investor's stakes in other firms are forfeited like a bankrupt's: it is paid no dividend and no repayment.
+- **After it is gone.** A dissolved firm is paid nothing more, its late bids are never entered or awarded, and a clawback after it wound up shows as dissolved, never as a bankruptcy clock.
+
 ### 2.5 Why this is not just more Claude firms
 
 Every founding is tied to a **bred local lineage**. Firms are how the city expresses which lineages are earning a living. Claude workers stay a scarce resource drawn from his plan, granted by him. In time the market's shape shows the breeding: many small collegiate and lineage-rooted firms on the low lanes, and a few Claude houses on the hard work.
