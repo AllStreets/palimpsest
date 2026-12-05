@@ -97,7 +97,7 @@ for (const a of AWARD_RULES) {
   out.push(`  ${AWARD_WORDS[a].padEnd(28)} ${r.lowByDay.map((x) => `${x.day.slice(5)} ${x.iqr === null ? 'n/a' : fmt(x.iqr)} (${x.median === null ? 'n/a' : fmt(x.median)}, ${x.n})`).join('  ')}`);
 }
 // The check: as it happened, each award paid by the pay rule it ran under (today's before Dec 5's switch), must land on the ledger's own balances.
-const real = replayBalances(query({ kind: ['firm.seeded', 'credits.moved'] }));
+const real = replayBalances(query({ kind: ['firm.seeded', 'firm.founded', 'credits.moved'] }));
 const asRun = view.recorded ?? base;
 const off = asRun.firms.filter((f) => Math.abs((real[f.firmId] ?? 0) - f.end) > 0.05);
 out.push('');

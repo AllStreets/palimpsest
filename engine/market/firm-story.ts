@@ -35,7 +35,7 @@ export const OLDER_SQL = "SELECT COUNT(*) AS n, COALESCE(SUM(CAST(ROUND(json_ext
 /** The firm's balance as `firm.seeded` set it (the start balance for a firm seeded before that was recorded). */
 function openingOf(firmId: string): number {
   const row = openDb()
-    .prepare("SELECT json FROM ledger WHERE kind = 'firm.seeded' AND json_extract(json, '$.firm.id') = ? ORDER BY id LIMIT 1")
+    .prepare("SELECT json FROM ledger WHERE kind IN ('firm.seeded', 'firm.founded') AND json_extract(json, '$.firm.id') = ? ORDER BY id LIMIT 1")
     .get(firmId) as { json: string } | undefined;
   return num(row ? (JSON.parse(row.json) as { firm?: Data }).firm?.balance : null) ?? START_BALANCE;
 }

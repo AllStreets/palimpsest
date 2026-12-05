@@ -679,3 +679,34 @@ export function toGenome(a: Agent): Genome {
   }
   return g;
 }
+
+/**
+ * Stores a firm founded from within (Stage 7, engine/market/founding.ts),
+ * which records it as `firm.founded` in the same write. Its quarter is the
+ * next plot on the district spiral (`nextSlot`), as a seeded firm's.
+ */
+export function saveFoundedFirm(f: Omit<Firm, 'slot'>): Firm {
+  const stored: Firm = { ...f, slot: nextSlot('firm', f.id) };
+  saveFirm(stored);
+  return stored;
+}
+
+/**
+ * Moves a working agent to `firmId` (a spin-off's founder, Stage 7): its
+ * tower leaves its old quarter for the lowest free plot of the new one,
+ * keeping its floors, its record and its lineage. Records nothing: the
+ * founding's `firm.founded` carries the moved agent whole. Null when the
+ * agent is missing or retired, or the firm is missing, not active or full.
+ */
+export function moveAgentTo(agentId: string, firmId: string): Agent | null {
+  const a = storedAgent(agentId);
+  const f = firm(firmId);
+  if (!a || a.retired || !f || f.status !== 'active') return null;
+  const taken = new Set(storedAgents(firmId).filter(standing).map((x) => x.towerIndex));
+  if (taken.size >= MAX_TOWERS) return null;
+  let towerIndex = 0;
+  while (taken.has(towerIndex)) towerIndex += 1;
+  const moved: StoredAgent = { ...a, firmId, towerIndex };
+  saveAgent(moved);
+  return publicAgent(moved);
+}

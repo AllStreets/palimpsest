@@ -312,6 +312,19 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
       s.balances[f.id] = typeof f.balance === 'number' ? f.balance : START_BALANCE;
       return s;
     }
+    case 'firm.founded': {
+      // Stage 7: the firm whole at 0 (its capital follows as credits.moved), and a spin-off's founder moved into it whole.
+      const f = d.firm as Firm | undefined;
+      if (!f?.id) return s;
+      s.firms[f.id] = clone(f);
+      s.balances[f.id] = typeof f.balance === 'number' ? f.balance : 0;
+      const a = d.agent as Agent | undefined;
+      if (a?.id) {
+        const soldTo = s.agents[a.id]?.soldTo;
+        s.agents[a.id] = { ...clone(a), ...(soldTo ? { soldTo } : {}) };
+      }
+      return s;
+    }
     case 'agent.seeded':
     case 'agent.hired':
     case 'agent.revived':

@@ -21,7 +21,9 @@
  *   `firm_id NULL`, and nothing is refunded if it is paused, capped or makes
  *   no champion. At most one commissioned voyage is live.
  * - `firstRefusal(agentSeedId, now)`: the firm that commissioned a champion's
- *   voyage, for 7 days after it ended, while the champion is unhired.
+ *   voyage, for 7 days after it ended, while the champion is unhired; and
+ *   (Stage 7) a spin-off, on its line's graduates made in the 7 days after
+ *   its founding, while those days last (founding.ts `spinoffRefusal`).
  * - Hiring (firms.ts `hire()`, through hooks.ts): where the router is
  *   trusted (its card says `trusted`, and the school is on), a firm is
  *   offered the school's seeds before the hand-written roster: a champion
@@ -45,6 +47,7 @@ import { openDb } from '../db.js';
 import { record } from '../ledger.js';
 import { agent as storedAgent, agentTowerId, firm, idleAgents, isGraduateAgent, listAgents, listFirms, type RosterSeed } from '../market/firms.js';
 import { balances, payCommission } from '../market/treasury.js';
+import { lineOfGraduate, spinoffRefusal } from '../market/founding.js';
 import { fromCampus, type TripOptions } from '../market/trips.js';
 import { earnedFloors, getRepo } from '../repos.js';
 import { getSettings } from '../settings.js';
@@ -188,14 +191,17 @@ export function schoolOrigin(a: Agent): { voyage: VoyageView | null; graduate: G
   return none;
 }
 
+/** A school seed, the voyage that bred it (null for a graduate) and, for a graduate, its row. */
+type Made = { seed: RosterSeed; voyage: VoyageView | null; graduate?: Graduate };
+
 /** Every school seed with the voyage that bred it (null for a graduate), oldest first. */
-function made(): Array<{ seed: RosterSeed; voyage: VoyageView | null }> {
-  const out: Array<{ seed: RosterSeed; voyage: VoyageView | null }> = [];
+function made(): Made[] {
+  const out: Made[] = [];
   const ids = new Set<string>();
-  const add = (seed: RosterSeed, voyage: VoyageView | null) => {
+  const add = (seed: RosterSeed, voyage: VoyageView | null, graduate?: Graduate) => {
     if (ids.has(seed.id)) return;
     ids.add(seed.id);
-    out.push({ seed, voyage });
+    out.push({ seed, voyage, ...(graduate ? { graduate } : {}) });
   };
   for (const v of voyages()) {
     if (v.status !== 'done' || v.claim !== true || !v.champion?.body) continue;
@@ -204,7 +210,7 @@ function made(): Array<{ seed: RosterSeed; voyage: VoyageView | null }> {
   graduatesOf()
     .slice()
     .sort((a, z) => a.at.localeCompare(z.at) || a.id.localeCompare(z.id))
-    .forEach((g, i) => add(graduateSeed(g, i), null));
+    .forEach((g, i) => add(graduateSeed(g, i), null, g));
   return out;
 }
 
@@ -213,7 +219,12 @@ export function schoolRoster(): RosterSeed[] {
   return made().map((m) => m.seed);
 }
 
-function refusalOf(m: { seed: RosterSeed; voyage: VoyageView | null }, now: number): string | null {
+function refusalOf(m: Made, now: number): string | null {
+  // Stage 7: a spin-off holds first refusal on its line's graduates made in the 7 days after its founding.
+  if (m.graduate && !storedAgent(m.seed.id)) {
+    const holder = spinoffRefusal(lineOfGraduate(m.graduate), m.graduate.at, now);
+    if (holder) return holder;
+  }
   const by = m.voyage?.commissionedBy;
   if (!by || storedAgent(m.seed.id)) return null;
   const ended = Date.parse(m.voyage?.endedAt ?? '');

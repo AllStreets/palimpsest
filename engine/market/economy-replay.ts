@@ -270,7 +270,12 @@ export function readHistory(since: string, estimator: FitOptions = {}): History 
     }
     close(null);
   }
-  const start = replayBalances(query({ kind: ['firm.seeded', 'credits.moved'] }).filter((e) => e.at < since));
+  const start = replayBalances(query({ kind: ['firm.seeded', 'firm.founded', 'credits.moved'] }).filter((e) => e.at < since));
+  // A firm founded within the window (Stage 7) opens at 0; its capital is among the moves.
+  for (const e of query({ kind: 'firm.founded' })) {
+    const id = (e.data as { firm?: { id?: string } }).firm?.id;
+    if (id && e.at >= since) start[id] ??= 0;
+  }
   const firms = listFirms().filter((f) => f.status === 'active').map((f) => ({ id: f.id, name: f.name }));
   for (const f of firms) start[f.id] ??= START_BALANCE;
   const ruleChanges = query({ kind: 'economy.rules' }).flatMap((e) => {

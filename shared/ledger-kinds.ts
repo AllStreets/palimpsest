@@ -120,6 +120,8 @@ export const LEDGER_KINDS = [
   'breeding.reported',
   // Dec 5: the award rule and pay rule the market runs from here on (engine/market/economy.ts), recorded as the engine starts with them.
   'economy.rules',
+  // Dec 5: the breeding spec's Stage 7: a firm founded from within, by spin-off or charter, with its capital's sources.
+  'firm.founded',
 ] as const;
 
 export type LedgerKind = (typeof LEDGER_KINDS)[number];

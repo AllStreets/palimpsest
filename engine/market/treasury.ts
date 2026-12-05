@@ -49,6 +49,14 @@
  *   are `school` rows with `firm_id NULL`, like any voyage's, and nothing
  *   is refunded. The row carries `voyageId` in its json and no `run_id`, so
  *   it is never counted among the voyage's own rows.
+ * - Stage 7, firms founded from within (shared/founding.ts): `invest`, the
+ *   parent's stake, to the new firm (debit); `capital`, the new firm's
+ *   founding money, from its parent or the city venture fund (`fund`)
+ *   (credit); `dividend`, the founded firm's share of its pay to an investor
+ *   (debit); `dividend-in`, that dividend reaching an investing firm
+ *   (credit); `levy`, the venture fund's share of an advance or pay
+ *   (debit; its rate is FUND.levy, off until Connor says). The fund is no
+ *   firm: its balance is the sum of its rows (fundBalance).
  *
  * Pay by cause (Dec 5; Connor chose `cause-floor`): a job is paid by the
  * pay rule its award ran under (economy.ts payRuleOf; today's before the
@@ -84,11 +92,30 @@ import { commissionDue, schoolHired } from '../school/hooks.js';
 import { query, record, type LedgerEntry } from '../ledger.js';
 import { floorTopUp, PAY_TERMS, takeBack, type RevertKind } from '../../shared/economy.js';
 import { payRuleOf } from './economy.js';
+import { dividendSplit, FUND, levyOn, type CapitalPart, type Stake } from '../../shared/founding.js';
+import { foundDue } from './founding.js';
 
-export type MoneyKind = 'bid' | 'run' | 'advance' | 'pay' | 'clawback' | 'review-pay' | 'hire' | 'sale' | 'commission' | 'refund' | 'correction' | 'stipend';
+export type MoneyKind =
+  | 'bid'
+  | 'run'
+  | 'advance'
+  | 'pay'
+  | 'clawback'
+  | 'review-pay'
+  | 'hire'
+  | 'sale'
+  | 'commission'
+  | 'refund'
+  | 'correction'
+  | 'stipend'
+  | 'invest'
+  | 'capital'
+  | 'dividend'
+  | 'dividend-in'
+  | 'levy';
 
 /** The direction of each kind for the firm named on the row. */
-export const FIRM_SIGN: Record<MoneyKind, 1 | -1> = { bid: -1, run: -1, advance: 1, pay: 1, clawback: -1, 'review-pay': 1, hire: -1, sale: -1, commission: -1, refund: 1, correction: 1, stipend: 1 };
+export const FIRM_SIGN: Record<MoneyKind, 1 | -1> = { bid: -1, run: -1, advance: 1, pay: 1, clawback: -1, 'review-pay': 1, hire: -1, sale: -1, commission: -1, refund: 1, correction: 1, stipend: 1, invest: -1, capital: 1, dividend: -1, 'dividend-in': 1, levy: -1 };
 const MONEY_KINDS = Object.keys(FIRM_SIGN) as MoneyKind[];
 const COST_KINDS: MoneyKind[] = ['bid', 'run'];
 /** How often the engine runs dailyTick. */
@@ -125,6 +152,8 @@ export interface CreditsMoved {
   /** A merge's pay under the cost floor (Dec 5): the top-up that brought it to the run's cost, in credits. */
   floor?: number;
   voyageId?: string;
+  /** A founding's money (Stage 7): the firm it founded. */
+  founded?: string;
   /** A restatement's correction: the runs whose charges it gave back. */
   refundedRuns?: string[];
   /** A restatement's correction that started the firm's 72 hours below zero again from its own time. */
@@ -312,7 +341,9 @@ function transfer(
     inspectionId?: string | null;
     agentId?: string | null;
     extra?: object;
-    note?: { reason: 'commission'; voyageId: string } | RestatementNote | { reason: ClawbackReason; revertKind?: RevertKind; payRule?: string } | { payRule: string; floor?: number };
+    note?: { reason: 'commission'; voyageId: string } | RestatementNote | { reason: ClawbackReason; revertKind?: RevertKind; payRule?: string } | { payRule: string; floor?: number } | { founded: string };
+    /** Who is on the other side, when it is not the city: `fund`, or a firm id (Stage 7). */
+    counterparty?: string;
   },
   now: number,
 ): CreditsMoved | null {
@@ -322,8 +353,9 @@ function transfer(
     settle(now);
     const credits = fromMicro(o.micro);
     const inbound = FIRM_SIGN[o.kind] > 0;
-    const from = inbound ? 'city' : o.firmId;
-    const to = inbound ? o.firmId : 'city';
+    const other = o.counterparty ?? 'city';
+    const from = inbound ? other : o.firmId;
+    const to = inbound ? o.firmId : other;
     const result = openDb()
       .prepare('INSERT INTO credits (at, firm_id, run_id, kind, amount, usd, json) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(
@@ -441,10 +473,14 @@ export function payAdvance(j: Job, now: number = clock()): CreditsMoved | null {
   if (!bid) return null;
   if (firm(bid.firmId)?.status === 'bankrupt') return null;
   const insp = j.runId ? passedInspection(j.runId) : null;
-  return transfer(
-    { kind: 'advance', firmId: bid.firmId, micro: advanceMicro(bid.price), jobId: j.id, runId: j.runId, inspectionId: insp?.id ?? null, agentId: bid.agentId, extra: { bidId: bid.id, price: bid.price } },
-    now,
-  );
+  return atomically(() => {
+    const m = transfer(
+      { kind: 'advance', firmId: bid.firmId, micro: advanceMicro(bid.price), jobId: j.id, runId: j.runId, inspectionId: insp?.id ?? null, agentId: bid.agentId, extra: { bidId: bid.id, price: bid.price } },
+      now,
+    );
+    afterPaid(m, now);
+    return m;
+  });
 }
 
 /**
@@ -553,7 +589,7 @@ function payMerge(j: Job, now: number): void {
     const top = rule === 'today' ? 0 : toMicro(floorTopUp(PAY_TERMS[rule], bid.price, fromMicro(runCostMicro(j.runId))));
     const rest = toMicro(bid.price) - Math.max(0, heldAdvance(j.id).micro) + top;
     const note = rule === 'today' ? undefined : { payRule: rule, ...(top > 0 ? { floor: fromMicro(top) } : {}) };
-    transfer({ kind: 'pay', firmId: bid.firmId, micro: rest, jobId: j.id, runId: j.runId, agentId: bid.agentId, extra: { bidId: bid.id, price: bid.price }, note }, now);
+    afterPaid(transfer({ kind: 'pay', firmId: bid.firmId, micro: rest, jobId: j.id, runId: j.runId, agentId: bid.agentId, extra: { bidId: bid.id, price: bid.price }, note }, now), now);
   });
 }
 
@@ -686,8 +722,9 @@ function onEvent(e: Event): void {
  * Subscribes the treasury to the event bus and returns the unsubscribe.
  * `now` is the clock its rows and books are stamped with (tests inject it).
  */
-export function installTreasury(o: { now?: () => number } = {}): () => void {
+export function installTreasury(o: { now?: () => number; levy?: number } = {}): () => void {
   clock = o.now ?? (() => Date.now());
+  levyShare = o.levy ?? FUND.levy;
   cursor = settledThrough();
   primed = true;
   try {
@@ -709,10 +746,10 @@ export function installTreasury(o: { now?: () => number } = {}): () => void {
 const SIGN_SQL = `CASE c.kind ${MONEY_KINDS.map((k) => `WHEN '${k}' THEN ${FIRM_SIGN[k]}`).join(' ')} ELSE 0 END`;
 const KIND_SQL = MONEY_KINDS.map((k) => `'${k}'`).join(', ');
 
-/** Every firm's opening, from its first `firm.seeded` entry, read in one pass through the ledger's kind index. */
+/** Every firm's opening, from its first `firm.seeded` entry (or `firm.founded`, which opens at 0 before its capital), read in one pass through the ledger's kind index. */
 function openings(): Map<string, number> {
   const rows = openDb()
-    .prepare("SELECT json_extract(json, '$.firm.id') AS firm, json_extract(json, '$.firm.balance') AS balance FROM ledger WHERE kind = 'firm.seeded' ORDER BY id")
+    .prepare("SELECT json_extract(json, '$.firm.id') AS firm, json_extract(json, '$.firm.balance') AS balance FROM ledger WHERE kind IN ('firm.seeded', 'firm.founded') ORDER BY id")
     .all() as Array<{ firm: string | null; balance: number | null }>;
   const out = new Map<string, number>();
   for (const r of rows) if (r.firm && typeof r.balance === 'number' && !out.has(r.firm)) out.set(r.firm, r.balance);
@@ -763,7 +800,7 @@ export function negativeSinceOf(firmId: string): string | null {
 export function replayBalances(log: LedgerEntry[]): Record<string, number> {
   const micro: Record<string, number> = {};
   for (const e of log) {
-    if (e.kind === 'firm.seeded') {
+    if (e.kind === 'firm.seeded' || e.kind === 'firm.founded') {
       const f = (e.data as { firm?: { id?: string; balance?: number } }).firm;
       if (f?.id) micro[f.id] = toMicro(typeof f.balance === 'number' ? f.balance : START_BALANCE);
     } else if (e.kind === 'credits.moved') {
@@ -843,6 +880,12 @@ export function dailyTick(now: number | Date = clock(), opts: { sales?: boolean 
   hireSpecialists(t);
   // Phase 4 ruling 22: where the school's roster is installed and the router trusted, one firm may commission a voyage.
   commissionDue(t);
+  // Stage 7: at most one firm founded a week, by spin-off or charter, when the rules truly hold.
+  try {
+    foundDue(t);
+  } catch (err) {
+    console.error(`palimpsest: the founding check failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /**
@@ -956,4 +999,100 @@ export function cityLedger(dayStart: string | number | Date, dayEnd: string | nu
     net: fromMicro(receivedTotal - paidTotal),
     firms: Object.fromEntries(Object.entries(firms).map(([k, v]) => [k, fromMicro(v)])),
   };
+}
+
+// ---------------------------------------------------------------- Stage 7: the venture fund, capital, dividends and the levy
+
+/** The levy's rate this process runs (FUND.levy unless installTreasury says otherwise). */
+let levyShare: number = FUND.levy;
+
+/** Runs `fn` in the treasury's write, so its rows and entries land together or not at all; events wait for the end. */
+export function treasuryWrite<T>(fn: () => T): T {
+  return atomically(fn);
+}
+
+/** Emits once the treasury's outermost write has landed. */
+export function treasuryAnnounce(type: string, data: object): void {
+  later(type, data);
+}
+
+/**
+ * The city venture fund's balance (spec 2.2), from its rows: every hire fee,
+ * tower sale and commission fee, every levy, and every dividend paid to it,
+ * less the capital it put into new firms.
+ */
+export function fundBalance(): number {
+  const row = openDb()
+    .prepare(
+      `SELECT COALESCE(SUM(CASE
+         WHEN kind IN ('hire', 'sale', 'commission', 'levy') THEN 1
+         WHEN kind = 'dividend' AND json_extract(json, '$.to') = 'fund' THEN 1
+         WHEN kind = 'capital' AND json_extract(json, '$.from') = 'fund' THEN -1
+         ELSE 0 END * CAST(ROUND(amount * 1000000) AS INTEGER)), 0) AS micro FROM credits`,
+    )
+    .get() as { micro: number | bigint };
+  return fromMicro(Number(row.micro));
+}
+
+/**
+ * A founding's capital (spec 2.2), in the caller's write: from the fund, one
+ * `capital` row on the new firm; from a parent, its `invest` row and the new
+ * firm's `capital` row. No money is made: every credit leaves a firm or the
+ * fund, and the fund never pays more than it holds.
+ */
+export function bookCapital(firmId: string, parts: readonly CapitalPart[], now: number): CreditsMoved[] {
+  return atomically(() => {
+    const out: CreditsMoved[] = [];
+    for (const p of parts) {
+      const micro = toMicro(p.amount);
+      if (p.from === 'fund') {
+        if (toMicro(fundBalance()) < micro) throw new Error(`the venture fund holds ${fundBalance()} credits, under ${p.amount}`);
+      } else {
+        const m = transfer({ kind: 'invest', firmId: p.from, micro, counterparty: firmId, note: { founded: firmId } }, now);
+        if (m) out.push(m);
+      }
+      const c = transfer({ kind: 'capital', firmId, micro, counterparty: p.from, note: { founded: firmId } }, now);
+      if (c) out.push(c);
+    }
+    return out;
+  });
+}
+
+/** A founded firm's investors (its `capital` rows) and what each has had back in dividends. */
+export function stakesOf(firmId: string): Stake[] {
+  const rows = openDb().prepare("SELECT kind, amount, json FROM credits WHERE firm_id = ? AND kind IN ('capital', 'dividend') ORDER BY id").all(firmId) as Array<{ kind: string; amount: number; json: string }>;
+  const by = new Map<string, { stake: number; returned: number }>();
+  for (const r of rows) {
+    const d = JSON.parse(r.json) as { from?: string; to?: string };
+    const who = r.kind === 'capital' ? d.from : d.to;
+    if (!who) continue;
+    const s = by.get(who) ?? { stake: 0, returned: 0 };
+    if (r.kind === 'capital') s.stake = fromMicro(toMicro(s.stake) + toMicro(r.amount));
+    else s.returned = fromMicro(toMicro(s.returned) + toMicro(r.amount));
+    by.set(who, s);
+  }
+  return [...by.entries()].map(([investor, s]) => ({ investor, ...s }));
+}
+
+/** What a run has kept so far: its advances and pay, less takebacks and levies, in micro-credits; `exceptRow` left out. */
+function keptMicro(runId: string, exceptRow: number): number {
+  const rows = openDb().prepare("SELECT id, kind, amount FROM credits WHERE run_id = ? AND kind IN ('advance', 'pay', 'clawback', 'levy')").all(runId) as Array<{ id: number | bigint; kind: string; amount: number }>;
+  return rows.reduce((s, r) => (Number(r.id) === exceptRow ? s : s + FIRM_SIGN[r.kind as MoneyKind] * toMicro(r.amount)), 0);
+}
+
+/** After an advance or pay: the levy into the fund (when it is on), then a founded firm's dividends to its investors. */
+function afterPaid(m: CreditsMoved | null, now: number): void {
+  if (!m || (m.kind !== 'advance' && m.kind !== 'pay')) return;
+  if (levyShare > 0 && m.runId) {
+    const levy = levyOn(m.amount, fromMicro(keptMicro(m.runId, m.rowIds[0])), fromMicro(runCostMicro(m.runId)), levyShare);
+    transfer({ kind: 'levy', firmId: m.firmId, micro: toMicro(levy), runId: m.runId, jobId: m.jobId, agentId: m.agentId, counterparty: 'fund' }, now);
+  }
+  const stakes = stakesOf(m.firmId);
+  if (stakes.length === 0) return;
+  for (const d of dividendSplit(m.amount, stakes)) {
+    // A bankrupt investor's stake is settled as lost: it is paid nothing more.
+    if (d.investor !== 'fund' && firm(d.investor)?.status !== 'active') continue;
+    transfer({ kind: 'dividend', firmId: m.firmId, micro: toMicro(d.amount), runId: m.runId, jobId: m.jobId, counterparty: d.investor, note: { founded: m.firmId } }, now);
+    if (d.investor !== 'fund') transfer({ kind: 'dividend-in', firmId: d.investor, micro: toMicro(d.amount), counterparty: m.firmId, note: { founded: m.firmId } }, now);
+  }
 }
