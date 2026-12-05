@@ -72,6 +72,14 @@
 
 - [ ] Tests: tonight's night runs no breeding step; the plan is recorded before the first step; the report says which child beat its parent and by how much, or that none did; the Brief shows it.
 
+### As built (Dec 5), and the decisions the spec left open
+
+- A mutant trains on its parent's own copy of the data (mixed by its gene), not a fresh build: the parent's held-out sealed splits then stay held out exactly, and a screen compares a gene change, not a data change. The spec's "newest data" retrain is the first line's (`trainLora(now)`), unchanged.
+- The data mix gene is the share of test-writing examples. It is offered only when the parent's data holds both kinds (`dataMixable`); lora-5ac98074's Dec 4 data holds none, so its children never draw it.
+- A linear cross is exact at the summed rank; TIES and DARE are factored back to the parents' largest rank. On two real rank-8 checkpoints of lora-5ac98074, the TIES update lost about 31% of its norm to that factoring, and still 30% at rank 16 (its trim makes it high rank), so the rank was kept; DARE's child sat 5.6% from the linear average. Measured: linear 0.2 s and 0.3 GB, TIES 124 s and 4.2 GB, DARE 42 s and 2.9 GB peak, 112 modules.
+- The screen reuses a parent's runs: one Beagle voyage per arena and task set (`<school>/ctl/screens.json`), generation 0, so a parent races the screen tasks once.
+- A dry plan on a copy of the live database (Dec 5): night 2026-12-06 at 02:15 adopts lora-5ac98074 as "Qwen2.5 Coder 7B gen 0, lora-5ac98074", marks A's NaN generation 0 failed, and plans one mutant (2 epochs, 47 minutes); its screen (180 minutes, parent not yet raced) does not fit and goes first on the next night with room.
+
 ### Task 7: ship
 
 - [ ] Full `npm test` and `npm run test:trainer`; README count; rebase; push.

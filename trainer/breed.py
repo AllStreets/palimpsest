@@ -205,6 +205,8 @@ def merge(request, stopping=lambda: False, progress=lambda step, of: None):
         if len(ins) != 1 or len(outs) != 1:
             raise ValueError(f"{m} has different sizes in the parents, so they are never crossed")
     ranks = [t[mods[0] + ".lora_a"].shape[1] for t in tensors]
+    # the parents' largest rank. A TIES update is not low rank (its trim is): on two real rank-8 adapters of
+    # base A (Dec 5) its factoring lost about 30% of it at rank 8 and still 30% at rank 16, so more rank buys little
     rank = request.get("rank", max(ranks))
     if not isinstance(rank, int) or isinstance(rank, bool) or not 1 <= rank <= 256:
         raise ValueError("rank is a whole number from 1 to 256")
