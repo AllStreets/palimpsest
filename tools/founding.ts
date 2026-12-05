@@ -7,8 +7,10 @@
  * <snapshot.db> is a copy of the live database, taken with
  * `sqlite3 -readonly <live.db> ".backup '<snapshot.db>'"`. The tool copies it
  * into a fresh temporary home and reads the copy; it refuses the live
- * database and the real data home. Nothing is founded: it prints
- * founding.ts `foundingView`, each rule's view in words.
+ * database and the real data home. Nothing is founded or dissolved: it
+ * prints founding.ts `foundingView`, each rule's view in words, then each
+ * firm's dormancy (spec 2.4, `dormancy`): active, dormant since when, or
+ * when it would dissolve and where its balance would go.
  */
 import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,11 +35,18 @@ copyFileSync(src, join(home, 'palimpsest.db'));
 
 try {
   const { installRoster } = await import('../engine/school/roster.js');
-  const { foundingView } = await import('../engine/market/founding.js');
+  const { dormancy, foundingView } = await import('../engine/market/founding.js');
   installRoster();
-  const view = foundingView(Date.now());
-  if (args.includes('--json')) console.log(JSON.stringify(view, null, 2));
-  else for (const line of view.lines) console.log(line);
+  const now = Date.now();
+  const view = foundingView(now);
+  const dorm = dormancy(now);
+  if (args.includes('--json')) console.log(JSON.stringify({ ...view, dormancy: dorm }, null, 2));
+  else {
+    for (const line of view.lines) console.log(line);
+    console.log('');
+    console.log(dorm.market.quiet ? 'Dormancy: no firm bid in 14 days, so the market is quiet and no firm is judged.' : `Dormancy: the market has bid without a 14-day gap since ${dorm.market.resumedAt?.slice(0, 10) ?? 'never'}.`);
+    for (const d of dorm.firms) console.log(d.line);
+  }
 } finally {
   rmSync(home, { recursive: true, force: true });
 }
