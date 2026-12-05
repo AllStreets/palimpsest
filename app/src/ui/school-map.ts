@@ -18,7 +18,7 @@
 import type { NetName } from '../../../shared/types.js';
 import { placeHref } from '../router.js';
 import { routePath, type Point } from './os/route.js';
-import type { LiveState, Pulse } from './school-live.js';
+import { raceRing, type LiveState, type Pulse } from './school-live.js';
 import type { netNode } from './school-words.js';
 
 type MapNode = ReturnType<typeof netNode>;
@@ -261,14 +261,11 @@ export function paintLive(region: HTMLElement, s: LiveState): void {
   const lora = root.querySelector<SVGElement>('.netmap-lora');
   lora?.classList.toggle('is-live', !!lt);
   lora?.classList.toggle('is-race', lt?.target === 'race');
-  setRing(lora?.querySelector('.netmap-progress') ?? null, lt?.done ?? null, lt?.of ?? null);
+  const ring = lt?.target === 'race' ? raceRing(lt) : null;
+  setRing(lora?.querySelector('.netmap-progress') ?? null, ring ? ring.done : (lt?.done ?? null), ring ? ring.of : (lt?.of ?? null));
   const state = root.querySelector('.netmap-lora-state');
   if (state) {
-    state.textContent = !lt
-      ? 'not training'
-      : lt.target === 'race'
-        ? lt.done !== null && lt.of !== null ? `sealed race, ${lt.done} of ${lt.of} arenas` : 'sealed race'
-        : lt.done !== null && lt.of !== null ? `step ${lt.done} of ${lt.of}` : 'training';
+    state.textContent = !lt ? 'not training' : ring ? ring.words : lt.done !== null && lt.of !== null ? `step ${lt.done} of ${lt.of}` : 'training';
   }
   root.querySelector('.netmap-server')?.classList.toggle('is-up', s.server);
   const server = root.querySelector('.netmap-server-state');

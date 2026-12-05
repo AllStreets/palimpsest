@@ -36,12 +36,14 @@ import { join } from 'node:path';
 import { baseSpec, type BaseId } from '../../shared/bases.js';
 import { BREED, GATE, inWindow } from '../../shared/school-rules.js';
 import type { GenomeV2, Graduate, TrainState } from '../../shared/types.js';
+import { emit } from '../events.js';
 import { paths } from '../home.js';
 import { query, record } from '../ledger.js';
 import { getSettings } from '../settings.js';
 import { listArenas, registerArenas } from './arenas.js';
 import { breed, genomeIdOf, getGenome, listGenomes, updateGenome, type GenomeBirth } from './genomes.js';
 import {
+  countedStops,
   dataMixable,
   EVAL_RETRIES,
   firstLineDue,
@@ -53,6 +55,7 @@ import {
   mergeLoras,
   oneRunAtATime,
   raceGenome,
+  raceWatch,
   trainLora,
   EvaluationRefused,
   type ChildMerge,
@@ -602,7 +605,14 @@ export const beagleScreen: Screener = async (child, parent, now) => {
   const unhold = holdTrain(train, (reason) => ctl.abort(reason));
   const unregister = registerAbort(() => ctl.abort(TURNED_OFF_REASON));
   const restore = oneRunAtATime(b);
-  useDriver(schoolDriver({ voyageId: child.id, designer: getSettings().school.designer, signal: ctl.signal, now: clock, kind: 'train' }));
+  // no call answered and no run scored for the watch's length stops the screen (Dec 5); a stopped screen goes on the next night
+  const watch = raceWatch();
+  const inner = schoolDriver({ voyageId: child.id, designer: getSettings().school.designer, signal: ctl.signal, now: clock, kind: 'train' });
+  useDriver(async (provider, name, turns, call) => {
+    const reply = await inner(provider, name, turns, call);
+    watch.touch();
+    return reply;
+  });
   const reasonOf = (s: AbortSignal): string => (s.reason instanceof Error ? s.reason.message : String(s.reason ?? 'stopped'));
   const checkNow = (): boolean => {
     if (ctl.signal.aborted) return true;
@@ -614,6 +624,10 @@ export const beagleScreen: Screener = async (child, parent, now) => {
   let lastGate = Date.now();
   const timer = setInterval(() => {
     if (checkNow()) return;
+    if (watch.stalled()) {
+      ctl.abort(watch.reason);
+      return;
+    }
     if (Date.now() - lastGate >= GATE.pollMs) {
       lastGate = Date.now();
       void readGate('heavy', clock()).then(
@@ -623,8 +637,11 @@ export const beagleScreen: Screener = async (child, parent, now) => {
         () => undefined,
       );
     }
-  }, 2_000);
+  }, watch.pollMs);
   timer.unref?.();
+  /** Every run of the screen, the parent's reused ones included, for the school's map (shown, never recorded). */
+  const runCount = { all: plan.reduce((n, p) => n + 2 * p.tasks.length, 0), before: 0 };
+  const lora = { id: child.id };
   const mine: number[] = [];
   const theirs: number[] = [];
   let stop: string | null = null;
@@ -641,7 +658,19 @@ export const beagleScreen: Screener = async (child, parent, now) => {
         putScreenVoyage(key, voyage);
       }
       const tools = b.arenas.getArena(p.arena).tools.map((t) => t.name);
-      const r = await b.race.race(voyage, 0, [raceGenome(child.id, `mlx:${child.id}`, tools), raceGenome(parent.id, `mlx:${parent.id}`, tools)], { baselines: false, tasks: p.tasks, signal: ctl.signal });
+      const r = await b.race.race(voyage, 0, [raceGenome(child.id, `mlx:${child.id}`, tools), raceGenome(parent.id, `mlx:${parent.id}`, tools)], {
+        baselines: false,
+        tasks: p.tasks,
+        signal: ctl.signal,
+        onEvent: (e) => {
+          if (e.type !== 'run') return;
+          watch.touch();
+          // runs reused from before are counted as done, so the ring starts where the screen does
+          const done = runCount.before + (b.store.open().prepare('SELECT COUNT(*) AS n FROM runs WHERE voyage = ? AND generation = 0 AND genome IN (?, ?)').get(voyage, child.id, parent.id) as { n: number }).n;
+          emit('race.task', { lora, train: { id: train.id, kind: train.kind }, arena: p.arena, genome: e.genome, task: e.task, score: e.score, tasks: { done, of: runCount.all } });
+        },
+      });
+      runCount.before += 2 * p.tasks.length;
       if (!r.complete) {
         stop = ctl.signal.aborted ? reasonOf(ctl.signal) : (r.reason ?? 'the screen stopped');
         break;
@@ -845,7 +874,7 @@ export async function raceNight(now: number = Date.now()): Promise<Graduate | nu
       const run = runs.get(g.adapter!.loraId!);
       if (!run || run.status !== 'trained' || run.evaluationHeld) return false;
       const evs = run.evaluations ?? [];
-      return !evs.some((e) => e.status !== 'stopped') && evs.filter((e) => e.status === 'stopped').length < EVAL_RETRIES;
+      return !evs.some((e) => e.status !== 'stopped') && countedStops(evs) < EVAL_RETRIES;
     })
     .sort((a, b) => b.screen!.diff - a.screen!.diff || b.screen!.lo - a.screen!.lo);
   const g = candidates[0];

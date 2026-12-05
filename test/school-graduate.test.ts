@@ -34,7 +34,7 @@ import type { BeagleArena } from '../engine/school/beagle-api.js';
 import { closeBeagle, loadBeagle } from '../engine/school/beagle.js';
 import { campusOrigin, ensureCampus } from '../engine/school/campus.js';
 import { resetGateCache } from '../engine/school/gate.js';
-import { askEvaluation, concurrencyMarker, evaluateAdapter, graduate, graduateDue, graduates, GRADUATE_INSTRUCTIONS, loraBaseDir, loraRuns, oneRunAtATime, restoreBeagleConcurrency, type LoraRun } from '../engine/school/lora.js';
+import { askEvaluation, concurrencyMarker, evaluateAdapter, setRaceStall, graduate, graduateDue, graduates, GRADUATE_INSTRUCTIONS, loraBaseDir, loraRuns, oneRunAtATime, restoreBeagleConcurrency, type LoraRun } from '../engine/school/lora.js';
 import { buildPlanted } from '../engine/school/arenas.js';
 import { installRoster } from '../engine/school/roster.js';
 import { pairedCi } from '../engine/school/stats.js';
@@ -788,4 +788,122 @@ test("the screen races child and parent on the planted race and breeding tasks o
   assert.equal(r2.status, 'done');
   assert.equal(calls.filter((c) => c.model === `mlx:${LORA}`).length, parentCalls, "the parent's screen runs are reused");
   assert.equal(liveTrains().length, 0);
+});
+
+// ---------------------------------------------------------------- a race that hangs (Dec 5)
+
+/** Every call refused as a limit, and Beagle told to wait ten minutes before it tries again: the Dec 4 hang. */
+async function hangOnLimits(): Promise<void> {
+  const b = await loadBeagle();
+  process.env.BEAGLE_BACKOFF_MS = '600000';
+  before = async () => {
+    throw new b.models.LimitError('the city held this call');
+  };
+}
+
+test('a sealed race that makes no progress is stopped by the engine with a plain reason, and the stop never counts against the adapter (Dec 5)', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  right = (model) => model === ADAPTER;
+  await hangOnLimits();
+  setRaceStall(300);
+  try {
+    const t0 = Date.now();
+    const ev = await evaluateAdapter(LORA, NOW);
+    assert.ok(Date.now() - t0 < 10_000, 'it fails fast');
+    assert.equal(ev.status, 'stopped');
+    assert.equal(ev.cause, 'engine');
+    assert.match(ev.reason ?? '', /^The race made no progress for 0\.3 seconds\./);
+    assert.match(ev.reason ?? '', /does not count against the adapter/);
+    assert.equal(liveTrains().length, 0);
+    // two more nights hang the same way: the engine's own stops never hold it
+    for (const n of [1, 2]) assert.equal(await graduateDue(NOW + n), null);
+    const evs = runOf(LORA).evaluations!;
+    assert.equal(evs.length, 3);
+    assert.ok(evs.every((e) => e.status === 'stopped' && e.cause === 'engine'));
+    assert.equal(runOf(LORA).evaluationHeld ?? null, null, 'not held: the hang was the engine, not the adapter');
+    // the machine answers again: it is raced, and graduates
+    before = async () => {};
+    process.env.BEAGLE_BACKOFF_MS = '0';
+    const g = await graduateDue(NOW + 3);
+    assert.equal(g?.model, 'mlx:grad-qwen25c7-1');
+  } finally {
+    setRaceStall(null);
+  }
+});
+
+test('a slow race that keeps answering is never stopped as a hang (Dec 5)', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  right = (model) => model === ADAPTER;
+  // each call takes a third of the watch, the race as a whole twice it
+  before = () => new Promise((r) => setTimeout(r, 100));
+  setRaceStall(300);
+  try {
+    const ev = await evaluateAdapter(LORA, NOW);
+    assert.equal(ev.status, 'passed', ev.reason ?? '');
+    assert.equal(ev.cause, undefined);
+  } finally {
+    setRaceStall(null);
+  }
+});
+
+test('a sealed race emits race.task per run scored, with its genome, score and the runs done of all, never into the ledger (Dec 5)', async () => {
+  const a = await fakeArena('arena-a');
+  const b2 = await fakeArena('arena-b');
+  trainedLora(LORA, { 'arena-a': a.sealedHash!, 'arena-b': b2.sealedHash! });
+  right = (model) => model === ADAPTER;
+  const seen: Event[] = [];
+  const off = subscribe((e) => {
+    if (e.type === 'race.task') seen.push(e);
+  });
+  try {
+    const ev = await evaluateAdapter(LORA, NOW);
+    assert.equal(ev.status, 'passed', ev.reason ?? '');
+  } finally {
+    off();
+  }
+  type T = { lora: { id: string }; train: { id: string; kind: string }; arena: string; genome: string; task: string; score: number; tasks: { done: number; of: number } };
+  const ds = seen.map((e) => e.data as T);
+  assert.equal(ds.length, 12, 'three sealed tasks, two genomes, two arenas');
+  assert.deepEqual(ds.map((d) => d.tasks.done), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], 'the ring advances one run at a time');
+  assert.ok(ds.every((d) => d.tasks.of === 12 && d.lora.id === LORA && d.train.kind === 'eval'));
+  assert.deepEqual([...new Set(ds.map((d) => d.arena))], ['arena-a', 'arena-b']);
+  for (const d of ds) assert.equal(d.score, d.genome === LORA ? 1 : 0, `${d.genome} on ${d.task}`);
+  assert.deepEqual([...new Set(ds.map((d) => d.genome))].sort(), ['base', LORA].sort());
+  assert.equal(query({}).filter((e) => (e.kind as string) === 'race.task').length, 0);
+});
+
+test('a screen that makes no progress stops with the same plain reason, and a screen that runs emits race.task per run (Dec 5)', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  bredLora(LORA_2, LORA, { 'arena-a': a.sealedHash! });
+  const { beagleScreen } = await import('../engine/school/breeding.js');
+  await hangOnLimits();
+  setRaceStall(300);
+  try {
+    const r = await beagleScreen(runOf(LORA_2), runOf(LORA), NOW);
+    assert.equal(r.status, 'stopped');
+    assert.match(r.reason ?? '', /^The race made no progress for 0\.3 seconds/);
+    assert.equal(liveTrains().length, 0);
+  } finally {
+    setRaceStall(null);
+  }
+  before = async () => {};
+  process.env.BEAGLE_BACKOFF_MS = '0';
+  right = (model, q) => model === `mlx:${LORA_2}` && q.startsWith('r');
+  const seen: Event[] = [];
+  const off = subscribe((e) => {
+    if (e.type === 'race.task') seen.push(e);
+  });
+  try {
+    const r = await beagleScreen(runOf(LORA_2), runOf(LORA), NOW + 1000);
+    assert.equal(r.status, 'done', r.reason ?? '');
+  } finally {
+    off();
+  }
+  const ds = seen.map((e) => e.data as { genome: string; tasks: { done: number; of: number } });
+  assert.equal(ds.length, 14, 'seven tasks, two genomes');
+  assert.equal(ds.at(-1)!.tasks.done, 14);
+  assert.ok(ds.every((d) => d.tasks.of === 14));
 });

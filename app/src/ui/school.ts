@@ -535,7 +535,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
 
   function onEvent(e: EngineEvent): void {
     if (e.type === 'engine.reconnected') return read();
-    if (/^(train\.|race\.call$|lora\.checkpoint$)/.test(e.type)) {
+    if (/^(train\.|race\.call$|race\.task$|lora\.checkpoint$)/.test(e.type)) {
       const r = applyLive(live, e);
       if (r.state !== live) {
         live = r.state;
@@ -549,7 +549,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       }
       if (r.pulse && route === 'school' && screen.shown) pulseMap(region, r.pulse);
       // a step or a save, or a model call, moves the map only; a start or an end is read whole
-      if (e.type === 'train.progress' || e.type === 'train.saved' || e.type === 'race.call' || e.type === 'lora.checkpoint') return;
+      if (e.type === 'train.progress' || e.type === 'train.saved' || e.type === 'race.call' || e.type === 'race.task' || e.type === 'lora.checkpoint') return;
     }
     if (/^(train\.|net\.|voyage\.|graduate\.|arena\.|autonomy\.|settings\.|agent\.|firm\.)/.test(e.type)) read();
   }

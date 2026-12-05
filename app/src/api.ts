@@ -223,6 +223,8 @@ const EVENT_TYPES = [
   'train.progress',
   'train.saved',
   'race.call',
+  // Dec 5: each run a sealed race or a screen scored, so the race ring moves per run.
+  'race.task',
   'lora.checkpoint',
   'net.trained',
   'net.promoted',

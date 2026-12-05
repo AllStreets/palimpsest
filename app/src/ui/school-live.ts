@@ -7,8 +7,8 @@
  *
  * The live state is the running trains, each on the part of the map it moves (a net, the LoRA, the sealed race),
  * read from the view and folded from the engine's events (train.started, train.progress, train.saved,
- * train.ended, train.paused, race.call, lora.checkpoint). Each event gives at most one pulse: a step, a save, a
- * model call answered. Nothing here invents motion: with no train running the state is empty and the map still.
+ * train.ended, train.paused, race.call, race.task, lora.checkpoint). Each event gives at most one pulse: a step, a save, a
+ * model call answered, a race run scored. Nothing here invents motion: with no train running the state is empty and the map still.
  */
 import { rivalWord } from '../../../shared/school-rules.js';
 import type { TrainKind, TrainState } from '../../../shared/types.js';
@@ -34,6 +34,8 @@ export interface LiveTrain {
   target: LiveTarget;
   done: number | null;
   of: number | null;
+  /** A race's runs scored of all its runs, as the last race.task said (Dec 5): the race ring moves by these. */
+  runs?: { done: number; of: number };
 }
 
 export interface LiveState {
@@ -67,7 +69,7 @@ export function liveFromView(v: SchoolView, before: LiveState | null = null): Li
     if (t.status !== 'running') continue;
     const was = before?.trains[t.id];
     const target = was && was.target !== 'nets' ? was.target : targetOf(t.kind, null);
-    trains[t.id] = { id: t.id, kind: t.kind, target, done: t.steps?.done ?? was?.done ?? null, of: t.steps?.of ?? was?.of ?? null };
+    trains[t.id] = { id: t.id, kind: t.kind, target, done: t.steps?.done ?? was?.done ?? null, of: t.steps?.of ?? was?.of ?? null, ...(was?.runs ? { runs: was.runs } : {}) };
   }
   return { trains, server: !!v.server?.up, best: v.lora?.latest?.best ?? null };
 }
@@ -88,6 +90,14 @@ export function applyLive(s: LiveState, e: { type: string; data: unknown }): { s
   const id = t.id;
   const kind = t.kind as TrainKind;
   if (e.type === 'race.call') return { state: { ...s, server: true }, pulse: { target: 'race', kind: 'call' } };
+  if (e.type === 'race.task') {
+    const tk = d.tasks && typeof d.tasks === 'object' ? (d.tasks as Record<string, unknown>) : null;
+    const done = num(tk?.done);
+    const of = num(tk?.of);
+    if (done === null || of === null) return none;
+    const was = s.trains[id] ?? { id, kind, target: targetOf(kind, null), done: null, of: null };
+    return { state: { ...s, server: true, trains: { ...s.trains, [id]: { ...was, runs: { done, of } } } }, pulse: { target: 'race', kind: 'step' } };
+  }
   if (e.type === 'train.ended' || e.type === 'train.paused') {
     if (!s.trains[id]) return none;
     const { [id]: _gone, ...rest } = s.trains;
@@ -98,11 +108,17 @@ export function applyLive(s: LiveState, e: { type: string; data: unknown }): { s
   const named = targetOf(kind, d.net);
   const target = named !== 'nets' ? named : (was?.target ?? named);
   const steps = t.steps && typeof t.steps === 'object' ? (t.steps as Record<string, unknown>) : null;
-  const next: LiveTrain = { id, kind, target, done: num(steps?.done) ?? was?.done ?? null, of: num(steps?.of) ?? was?.of ?? null };
+  const next: LiveTrain = { id, kind, target, done: num(steps?.done) ?? was?.done ?? null, of: num(steps?.of) ?? was?.of ?? null, ...(was?.runs ? { runs: was.runs } : {}) };
   const state = { ...s, trains: { ...s.trains, [id]: next } };
   if (e.type === 'train.progress') return { state, pulse: { target, kind: 'step' } };
   if (e.type === 'train.saved') return { state, pulse: { target, kind: 'save' } };
   return { state, pulse: null };
+}
+
+/** The race ring and its words (Dec 5): the runs scored once one is, else the arenas raced. */
+export function raceRing(t: LiveTrain): { done: number | null; of: number | null; words: string } {
+  if (t.runs) return { done: t.runs.done, of: t.runs.of, words: `sealed race, ${t.runs.done} of ${t.runs.of} runs scored` };
+  return { done: t.done, of: t.of, words: t.done !== null && t.of !== null ? `sealed race, ${t.done} of ${t.of} arenas` : 'sealed race' };
 }
 
 /** The view with the live steps and the best checkpoint laid over it, so the rows say what the map shows. */

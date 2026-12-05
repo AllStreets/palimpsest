@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import type { SchoolView } from '../app/src/api.js';
 import * as liveWords from '../app/src/ui/school-live.js';
 import { nowCaption } from '../app/src/ui/school-map.js';
-import { applyLive, latestRows, liveFromView, loraNowReadouts, schoolBlocks, withLive, type LiveState } from '../app/src/ui/school-live.js';
+import { applyLive, latestRows, liveFromView, loraNowReadouts, raceRing, schoolBlocks, withLive, type LiveState } from '../app/src/ui/school-live.js';
 import type { TrainState } from '../shared/types.js';
 import { assertVoice, exportedStrings } from './voice.js';
 
@@ -157,4 +157,28 @@ test('the latest result says how the last race ended, failures and stops as plai
   assert.deepEqual(latestRows(view()), []);
   const said = [...failed, ...stopped, ...passed, ...diverged].flatMap((r) => [r.title, r.line, ...r.reads.flatMap((x) => [x.v, x.k ?? ""])]);
   assertVoice([...said, ...exportedStrings(liveWords)], 'school-live');
+});
+
+test('race.task moves the race ring one run at a time and pulses the race, the arenas raced kept beside it (Dec 5)', () => {
+  let s: LiveState = { trains: { e1: { id: 'e1', kind: 'eval', target: 'race', done: 0, of: 2 } }, server: false, best: null };
+  const task = (done: number, of: number) => ({ type: 'race.task', data: { lora: { id: 'lora-1' }, train: { id: 'e1', kind: 'eval' }, arena: 'arena-a', genome: 'base', task: 't1', score: 1, tasks: { done, of } } });
+  let r = applyLive(s, task(3, 12));
+  s = r.state;
+  assert.deepEqual(s.trains.e1.runs, { done: 3, of: 12 });
+  assert.deepEqual([s.trains.e1.done, s.trains.e1.of], [0, 2], 'the arenas raced stay as they were');
+  assert.deepEqual(r.pulse, { target: 'race', kind: 'step' });
+  assert.deepEqual(raceRing(s.trains.e1), { done: 3, of: 12, words: 'sealed race, 3 of 12 runs scored' });
+  // a read of the view keeps the runs the events counted
+  const v = view({ trains: [train({ id: 'e1', kind: 'eval', steps: { done: 0, of: 2, lost: 0, optimizerReset: false } })] });
+  assert.deepEqual(liveFromView(v, s).trains.e1.runs, { done: 3, of: 12 });
+  // before any run, the ring is the arenas raced
+  assert.deepEqual(raceRing({ id: 'e2', kind: 'eval', target: 'race', done: 1, of: 2 }), { done: 1, of: 2, words: 'sealed race, 1 of 2 arenas' });
+  assert.deepEqual(raceRing({ id: 'e3', kind: 'eval', target: 'race', done: null, of: null }), { done: null, of: null, words: 'sealed race' });
+  // a race.task for a train the page never saw still moves it; a malformed one changes nothing
+  r = applyLive({ trains: {}, server: false, best: null }, task(1, 6));
+  assert.deepEqual(r.state.trains.e1.runs, { done: 1, of: 6 });
+  assert.equal(r.state.trains.e1.target, 'race');
+  const bad = applyLive(s, { type: 'race.task', data: { train: { id: 'e1', kind: 'eval' }, tasks: { done: 'x', of: 6 } } });
+  assert.equal(bad.state, s);
+  assert.equal(bad.pulse, null);
 });

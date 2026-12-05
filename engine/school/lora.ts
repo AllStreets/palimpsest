@@ -2029,6 +2029,52 @@ export const GRADUATE_INSTRUCTIONS =
 export const EVAL_RETRIES = 2;
 /** How often a sealed race reads the stop file and the switch; the gate is read every `GATE.pollMs`. */
 const EVAL_POLL_MS = 2_000;
+/**
+ * How long a sealed race or a screen may go with no model call answered and
+ * no run scored before the engine stops it (Dec 5): three times a slow honest
+ * call (CALL_MAX_MS, 5 min). On Dec 4 a race whose calls were refused as
+ * limits sat for hours while Beagle waited them out.
+ */
+export const RACE_STALL_MS = 15 * 60_000;
+let raceStallMs = RACE_STALL_MS;
+
+/** Sets the watch's length (tests), or puts back `RACE_STALL_MS` with `null`. */
+export function setRaceStall(ms: number | null): void {
+  raceStallMs = ms ?? RACE_STALL_MS;
+}
+
+/** The plain words for a race the watch stopped. */
+export function raceStallReason(ms: number = raceStallMs): string {
+  const span = ms >= 60_000 ? `${Math.round(ms / 60_000)} minutes` : `${Math.round(ms / 100) / 10} seconds`;
+  return `The race made no progress for ${span}`;
+}
+
+/**
+ * A race's progress watch: `touch` on every model call answered and every run
+ * scored; `stalled` once none came for the watch's length. `pollMs` is how
+ * often to look, never longer than `EVAL_POLL_MS`.
+ */
+export function raceWatch(): { touch(): void; stalled(): boolean; reason: string; pollMs: number } {
+  const ms = raceStallMs;
+  let last = Date.now();
+  return {
+    touch: () => {
+      last = Date.now();
+    },
+    stalled: () => Date.now() - last >= ms,
+    reason: raceStallReason(ms),
+    pollMs: Math.max(25, Math.min(EVAL_POLL_MS, Math.floor(ms / 4))),
+  };
+}
+
+/**
+ * The stopped races that count against an adapter (Dec 5): not one the
+ * engine stopped itself (`cause: 'engine'`, a race that made no progress),
+ * only those since he last asked for it to be raced (`asked`, an ISO time).
+ */
+export function countedStops(evs: LoraEvaluation[], asked = ''): number {
+  return evs.filter((e) => e.status === 'stopped' && e.cause !== 'engine' && e.at > asked).length;
+}
 
 /** One sealed race of an adapter against its base: what it raced, what it cost and what came of it. */
 export interface LoraEvaluation {
@@ -2052,6 +2098,8 @@ export interface LoraEvaluation {
    * record from before, which raced the base.
    */
   against?: string;
+  /** `engine`: a stop the engine made itself (the race made no progress), which never counts against the adapter (Dec 5). */
+  cause?: 'engine';
 }
 
 /** An adapter that cannot be scored now, and why; nothing was raced or spent. */
@@ -2260,6 +2308,9 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   const ctl = new AbortController();
   const train: TrainState = { id: `train-eval-${randomUUID().slice(0, 8)}`, kind: 'eval', status: 'running', reason: null, startedAt: iso(now), endedAt: null, seconds: 0, steps: null, credits: 0 };
   const lora = { id: loraId };
+  /** No call answered and no run scored for the watch's length stops the race as the engine's own stop (Dec 5). */
+  const watch = raceWatch();
+  let stalled = false;
   /** The arenas whose use this evaluation spent, as the table holds them after it. */
   const spent: ArenaInfo[] = [];
   /** The arena whose race is under way and has not yet spent its use: its first model call spends it. */
@@ -2304,6 +2355,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
     }
     try {
       const reply = await inner(provider, name, turns, call);
+      watch.touch();
       // each model call answered in the race, as the school screen's pulse on the adapter (shown, never recorded)
       emit('race.call', { lora, train: { id: train.id, kind: train.kind } });
       return reply;
@@ -2322,9 +2374,47 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
     else if (mlx.heavyRunning()) ctl.abort(`${mlx.heavyRunning()} took the machine`);
     return ctl.signal.aborted;
   };
+  /**
+   * The runs of the sealed race under way, read from Beagle's store (Beagle's `sealedRace` has no per-run
+   * callback): each new one is a `race.task` for the school's map (shown, never recorded) and progress for
+   * the watch. Read only, one small query a poll.
+   */
+  const store = b.store.open();
+  const runsOf = { all: 0, done: 0 };
+  for (const a of raced) {
+    runsOf.all += 2 * (store.prepare("SELECT COUNT(*) AS n FROM tasks WHERE arena = ? AND split = 'sealed'").get(b.arenas.dataOf(a.id)) as { n: number }).n;
+  }
+  let racing: { arena: string; known: Set<string>; voyage: string | null; seen: Set<string> } | null = null;
+  const sealedVoyagesOf = (arena: string): string[] => (store.prepare("SELECT id FROM voyages WHERE status = 'sealed' AND arena = ?").all(arena) as Array<{ id: string }>).map((r) => r.id);
+  const readRuns = (): void => {
+    const r = racing;
+    if (!r) return;
+    try {
+      r.voyage ??= sealedVoyagesOf(r.arena).find((id) => !r.known.has(id)) ?? null;
+      if (!r.voyage) return;
+      const rows = store.prepare('SELECT genome, task, score FROM runs WHERE voyage = ? AND generation = -1 ORDER BY at, rowid').all(r.voyage) as Array<{ genome: string; task: string; score: number }>;
+      for (const x of rows) {
+        const key = `${x.genome}\n${x.task}`;
+        if (r.seen.has(key)) continue;
+        r.seen.add(key);
+        runsOf.done++;
+        watch.touch();
+        emit('race.task', { lora, train: { id: train.id, kind: train.kind }, arena: r.arena, genome: x.genome, task: x.task, score: x.score, tasks: { done: runsOf.done, of: runsOf.all } });
+      }
+    } catch (err) {
+      // the map's steps are a reading, never a reason to stop the race
+      console.error("palimpsest: the sealed race's runs could not be read:", err);
+    }
+  };
   let lastGate = Date.now();
   const timer = setInterval(() => {
     if (checkNow()) return;
+    readRuns();
+    if (watch.stalled()) {
+      stalled = true;
+      ctl.abort(watch.reason);
+      return;
+    }
     if (Date.now() - lastGate >= GATE.pollMs) {
       lastGate = Date.now();
       void readGate('heavy', clock()).then(
@@ -2336,7 +2426,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
         },
       );
     }
-  }, EVAL_POLL_MS);
+  }, watch.pollMs);
   timer.unref?.();
 
   const arenas: LoraEvaluation['arenas'] = [];
@@ -2365,11 +2455,15 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
       if (fresh.status === 'spent' || fresh.sealedUses >= SEALED_USES) continue;
       const tools = b.arenas.getArena(a.id).tools.map((t) => t.name);
       unspent = fresh;
+      racing = { arena: a.id, known: new Set(sealedVoyagesOf(a.id)), voyage: null, seen: new Set() };
       let r: Awaited<ReturnType<typeof b.race.sealedRace>>;
       try {
         r = await b.race.sealedRace(a.id, [raceGenome(loraId, `mlx:${loraId}`, tools), against === null ? raceGenome(BASE_GENOME, mlx.MLX_BASE, tools) : raceGenome(against, `mlx:${against}`, tools)], { signal: ctl.signal, seed: 1 });
       } finally {
         unspent = null;
+        // the last runs of the race, read before the next one begins
+        readRuns();
+        racing = null;
       }
       const ours = r.perTask[loraId] ?? {};
       const base = r.perTask[oppId] ?? {};
@@ -2410,6 +2504,10 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
     ev.reason = spent.length
       ? `${stop}. The sealed race stopped before it finished, and the uses its races began are spent (${usesLine(spent)}); it is not scored`
       : `${stop}. The sealed race stopped before its first call, so no sealed use was spent; it is not scored`;
+    if (stalled) {
+      ev.cause = 'engine';
+      ev.reason += '. The engine stopped it, so this stop does not count against the adapter';
+    }
   } else if (mine.length === 0) {
     ev.status = 'failed';
     ev.reason = changed.length ? `The sealed tasks of ${changed.join(', ')} changed since its data was built, so nothing was scored` : `No sealed task was finished by both the adapter and its ${oppWord}`;
@@ -2542,7 +2640,7 @@ export async function graduateDue(now: number = Date.now()): Promise<Graduate | 
   if (!run || (run.evaluations ?? []).some((e) => e.status !== 'stopped')) return null;
   if (run.evaluationHeld) return null;
   const asked = run.evaluationAskedAt ?? '';
-  const stops = (run.evaluations ?? []).filter((e) => e.status === 'stopped' && e.at > asked).length;
+  const stops = countedStops(run.evaluations ?? [], asked);
   if (stops >= EVAL_RETRIES) {
     run.evaluationHeld = `Its sealed race stopped ${stops} times before it finished, so the Institute does not race it again on its own until he asks`;
     writeRun(run);
