@@ -582,6 +582,14 @@ The away week (Dec 10 to 14) gets **no market-rule changes**, only fixes. Breedi
 - The provenance mix is shown on each genome.
 - Cross-family distillation, starting with a C-line teacher for an A-line student.
 - **Done when** a generation trained with at least 30% self-passes screens no worse than its verified-only sibling, and the mix is visible.
+- **As built (Dec 5), where this section was silent:**
+  - B is the passes of adapters on the student's own base, C those on every other base; which one a pass is depends only on the student. C is recorded by the teacher's base.
+  - A pass is a run scored 1 (the whole suite passing). Arena passes are read from Beagle's store: breeding-split tasks only, never a sealed race, and a task whose change or planted bug is also a race or sealed task's is left out. Sheltered-lane passes are a graduate's transcript (kept whole since Stage 6, `<school>/lora/passes`) whose PR merged as the city shipped it, with no clawback.
+  - D is enforced by model, not by trust: only a school adapter's own model (`mlx:<its LoRA>` in Beagle, `mlx:grad-` in the market, the run's own model, never the transcript's word) is read. A test pins that no Claude run can enter.
+  - The weights are a cap on the passes: they may take at most 0.3 of the set, rising linearly to 0.6 as B holds 300. Over the cap, B and C are thinned in proportion by a seeded draw. Verified changes are never thinned to make room, so a scarce B leaves A over its weight rather than the set smaller.
+  - The passes go after the verified training lines; valid.jsonl stays the newest verified changes, so siblings are judged on the same held-out examples. With no pass, both files are byte for byte what they were (pinned by a test).
+  - Each LoRA run records its mix (`mix`), counted on its own copy of the data (a shorter base's fit, a mutant's gene); a cross's is its parents' summed. A recipe's `dataMix` says the shares once any pass is in it. The screen leaves out every task the child's or the parent's data saw.
+  - The dry run is `tools/lora-mix.ts` on a snapshot.
 
 **Stage 7. Firms founded from within (Dec 15 to 18, 2 to 3 days). Section 2.**
 - The venture fund and levy.
