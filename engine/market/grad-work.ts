@@ -41,6 +41,7 @@ import { paths } from '../home.js';
 import { getRepo } from '../repos.js';
 import { applyScopedEdits, failingTests, newJournal, rollbackEdits, scopeRefusal, SUITE_OUTPUT_BYTES, testOutputFor } from '../school/arenas.js';
 import { editPrompt, editSystem, estimateTokens, readTurns, testsPrompt, TRAIN_ASK, type ChatMessage } from '../school/lora.js';
+import { writeMarketPass } from '../school/distil.js';
 import { execFileTool, execTool, reapRun } from './broker.js';
 import type { RunLogLine, Usage, WorkInput } from './provider.js';
 import { spentOn } from './provider.js';
@@ -219,6 +220,8 @@ export async function gradWork(i: WorkInput, call: GradCall, o: GradOptions): Pr
   let passed: boolean | null = null;
   let firstFailed = false;
   let lastWhy = '';
+  /** The turns up to the kept answer (Stage 6): its transcript, kept once the work finishes with it. */
+  let keptTurns: ChatMessage[] | null = null;
 
   try {
     const reads = await contextReads(i, runRoot, ctl.signal, log);
@@ -289,6 +292,8 @@ export async function gradWork(i: WorkInput, call: GradCall, o: GradOptions): Pr
           }
         } else {
           kept = { edits: parsed.edits, round };
+          // the answer as the arena's JSON, as a training example's is; the turns before it as they ran
+          keptTurns = [...messages.map((x) => ({ ...x })), { role: 'assistant', content: JSON.stringify({ action: 'answer', answer: { edits: parsed.edits } }) }];
           passed = null;
           progress.filesChanged = new Set(journal.files.map((f) => f.file)).size;
           tick();
@@ -324,6 +329,14 @@ export async function gradWork(i: WorkInput, call: GradCall, o: GradOptions): Pr
     }
 
     if (!kept) return end('finished', null, `No answer could be applied: ${lastWhy || 'none was given'}.`);
+    // Stage 6: the whole transcript, which the run log clips; it is a training example only once its PR merges (distil.ts).
+    if (keptTurns) {
+      try {
+        writeMarketPass({ runId: i.runId, model: i.agent.model, at: now(), messages: keptTurns });
+      } catch (err) {
+        log({ at: now(), kind: 'engine', text: `[palimpsest] the transcript could not be kept: ${err instanceof Error ? err.message : String(err)}` });
+      }
+    }
     const files = [...new Set(journal.files.map((f) => f.file))];
     progress.filesChanged = files.length;
     tick();

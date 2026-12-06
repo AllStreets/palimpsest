@@ -178,7 +178,7 @@ export async function trainNight(now: number = Date.now()): Promise<LoraTrainRes
       if (g.adapter.loraId === null && g.status === 'planned') attachLora(g.id, run.id);
       const now0 = generationZero(id);
       if (now0?.adapter?.loraId === run.id && now0.status === 'training' && (run.status === 'trained' || run.status === 'failed')) {
-        settleLora(now0.id, { trained: run.status === 'trained', sha256: null, dataHash: run.dataHash ?? null });
+        settleLora(now0.id, { trained: run.status === 'trained', sha256: null, dataHash: run.dataHash ?? null, mix: run.mix ?? null });
       }
     });
   }

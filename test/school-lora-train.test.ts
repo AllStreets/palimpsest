@@ -5,7 +5,7 @@
  * fake egress, so nothing here reaches the network. Temp home only.
  */
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, mock, test } from 'node:test';
 
@@ -1114,4 +1114,33 @@ test('before any build the view has no read time and counts no examples', async 
   assert.equal(l.readAt, null);
   assert.equal(l.verified, null);
   assert.equal(l.mix, null);
+});
+
+test('Stage 6: a LoRA records the mix of its own copy of the data, a mutant counts the lines it kept, and the manifests stay out of the data folder', async () => {
+  baseReady();
+  examples = LORA.min;
+  // the built set's manifest names two of its training lines as passes: one of A's own family, one of C's
+  const line = (i: number) => JSON.stringify({ messages: [{ role: 'system', content: 'Reply with JSON only.' }, { role: 'user', content: `change ${i}` }, { role: 'assistant', content: '{"action":"answer","answer":{"edits":[]}}' }] });
+  const { lineKey } = await import('../engine/school/distil.js');
+  writeFileSync(
+    join(paths().school, 'lora', 'mix.json'),
+    JSON.stringify({ mix: { verified: 98, self: 1, cross: 1, crossFrom: { c: 1 }, tasks: ['t1', 't2'], available: { self: 1, cross: 1 }, selfShare: 0.301 }, lines: { [lineKey(line(3))]: { from: 'self', base: 'a', lora: 'lora-0000000a', task: 't1' }, [lineKey(line(4))]: { from: 'cross', base: 'c', lora: 'lora-0000000c', task: 't2' } } }),
+  );
+  const p = trainLora(NIGHT);
+  await flush();
+  const run = loraRuns()[0];
+  assert.deepEqual(run.mix, { verified: 98, self: 1, cross: 1, crossFrom: { c: 1 }, tasks: ['t1', 't2'], available: { self: 1, cross: 1 }, selfShare: 0.301 });
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  assert.deepEqual(readdirSync(join(dir, 'data')).sort(), ['train.jsonl', 'valid.jsonl'], 'the trainer\'s data folder holds its two files alone');
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16));
+  finish(spawned.at(-1)!, 270, 270);
+  assert.equal((await p).status, 'trained');
+
+  const child = { genome: 'g-00000000000000c6', parentLora: run.id, lr: 3e-5, layers: 8, rank: 16, epochs: 1, testsShare: null, warm: false, seed: 5 };
+  const c = trainLora(NIGHT, { child });
+  await flush();
+  const kid = loraRuns().find((r) => r.bred?.genome === child.genome)!;
+  assert.deepEqual({ verified: kid.mix?.verified, self: kid.mix?.self, cross: kid.mix?.cross, tasks: kid.mix?.tasks }, { verified: 98, self: 1, cross: 1, tasks: ['t1', 't2'] });
+  spawned.at(-1)!.end(1);
+  await c;
 });

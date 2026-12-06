@@ -76,7 +76,7 @@ import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, re
 import { join } from 'node:path';
 
 import { GATE, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
-import type { ArenaInfo, Graduate, Interval, Repo, TrainState } from '../../shared/types.js';
+import type { ArenaInfo, DataMix, Graduate, Interval, Repo, TrainState } from '../../shared/types.js';
 import { isTestCode } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -96,6 +96,7 @@ import { listRepos } from '../repos.js';
 import { arenaInfo, creationRefused, listArenas, protectedReason, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
+import { answerKey, builtManifestPath, copyManifest, lineKey, localPasses, mergedMix, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
 import { checksNeverFinish, isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
 import { ci, pairedCi } from './stats.js';
 import { registerAbort, TURNED_OFF_REASON } from './tick.js';
@@ -121,6 +122,8 @@ export interface LoraExample {
   kind: LoraKind;
   /** The files this example answers for, when it is one part of a change split because it was too long whole. */
   part?: string[];
+  /** A local pass (Stage 6): its own family's (`self`) or another family's (`cross`); absent on a verified change. */
+  from?: 'self' | 'cross';
   tokens: number;
   messages: ChatMessage[];
 }
@@ -138,6 +141,10 @@ export interface LoraData {
   split: { changes: number; parts: number };
   /** Examples dropped because an earlier one already answers with the very same edits (a fork's or a cherry-pick's copy). */
   duplicates: number;
+  /** Where the examples came from (Stage 6): verified changes and the local passes drawn beside them. */
+  mix?: DataMix;
+  /** The passing local runs that are not examples, by why (Stage 6). */
+  passesLeft?: Record<PassLeft, number>;
   /** `train.jsonl`. */
   path: string;
   /** `valid.jsonl`. */
@@ -824,6 +831,8 @@ export interface LoraUsable {
   split?: { changes: number; parts: number };
   /** Examples dropped as copies of an earlier one (Dec 5; absent before it). */
   duplicates?: number;
+  /** Where the examples came from (Stage 6; absent before it). */
+  sources?: DataMix;
   /** When the build was read. */
   at: string;
 }
@@ -841,6 +850,7 @@ export function recordUsable(data: LoraData, now: number): LoraUsable {
     kinds: { ...data.kinds },
     split: { ...data.split },
     duplicates: data.duplicates,
+    ...(data.mix ? { sources: structuredClone(data.mix) } : {}),
     at: new Date(now).toISOString(),
   };
   mkdirSync(join(paths().school, 'lora'), { recursive: true });
@@ -875,7 +885,7 @@ function writeAtomic(path: string, text: string): void {
  * gated test checks first. A repo whose history cannot be read is named in
  * `failed` and adds nothing.
  */
-export async function buildLoraData(now: number, o: { check?: boolean; signal?: AbortSignal } = {}): Promise<LoraData> {
+export async function buildLoraData(now: number, o: { check?: boolean; signal?: AbortSignal; base?: string; seed?: number; passes?: PassScan } = {}): Promise<LoraData> {
   const skipped: Record<LoraSkip, number> = { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0 };
   const split = { changes: 0, parts: 0 };
   let verified = 0;
@@ -939,14 +949,53 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   const nValid = examples.length ? Math.max(1, Math.round(examples.length * VALID_SHARE)) : 0;
   const train = examples.slice(0, examples.length - nValid);
   const valid = examples.slice(examples.length - nValid);
+
+  // Stage 6: local passes (B, C) drawn beside the verified set, after its training lines; valid.jsonl stays the
+  // newest verified changes, so a set with passes and one without are judged on the same held-out examples.
+  // No pass at all leaves both files exactly as they were.
+  let scan: PassScan;
+  try {
+    scan = o.passes ?? localPasses();
+  } catch (err) {
+    // the passes never stop the verified set from building
+    console.error('palimpsest: the local passes could not be read; the LoRA data is verified changes alone:', err);
+    scan = { passes: [], left: { 'not-adapter': 0, 'unknown-teacher': 0, 'not-breeding': 0, raced: 0, shape: 0, 'no-answer': 0, 'not-kept': 0, secret: 0, 'too-long': 0 } };
+  }
+  const fresh = scan.passes.filter((p) => {
+    const key = answerKey(p.messages);
+    if (answers.has(key)) return false;
+    answers.add(key);
+    return true;
+  });
+  const student = o.base ?? 'a';
+  const { kept, mix } = mixPasses({ student, verified: examples.length, passes: fresh, seed: o.seed ?? 0 });
+  const drawn: LoraExample[] = kept.map((p) => ({
+    repo: p.repo,
+    ref: p.key,
+    sha: '',
+    at: p.at,
+    kind: p.messages[0]?.content.startsWith(TESTS_DESCRIBE) ? 'tests' : 'source',
+    tokens: p.tokens,
+    messages: p.messages,
+    from: p.teacher.base === student ? 'self' : 'cross',
+  }));
+  for (const e of drawn) kinds[e.kind]++;
+
   const dir = loraDataDir();
   mkdirSync(dir, { recursive: true });
   const path = join(dir, 'train.jsonl');
   const validPath = join(dir, 'valid.jsonl');
-  const jsonl = (list: LoraExample[]) => list.map((e) => `${JSON.stringify({ messages: e.messages })}\n`).join('');
-  writeAtomic(path, jsonl(train));
+  const line = (e: LoraExample) => JSON.stringify({ messages: e.messages });
+  const jsonl = (list: LoraExample[]) => list.map((e) => `${line(e)}\n`).join('');
+  writeAtomic(path, jsonl([...train, ...drawn]));
   writeAtomic(validPath, jsonl(valid));
-  return { examples, skipped, verified, kinds, split, duplicates, path, validPath, failed };
+  const lines: Record<string, PassLine> = {};
+  kept.forEach((p, i) => {
+    lines[lineKey(line(drawn[i]))] = { from: drawn[i].from!, base: p.teacher.base, lora: p.teacher.lora, task: p.task };
+  });
+  const manifest: MixManifest = { mix, lines };
+  writeAtomic(builtManifestPath(), JSON.stringify(manifest));
+  return { examples: [...train, ...drawn, ...valid], skipped, verified, kinds, split, duplicates, mix, passesLeft: { ...scan.left }, path, validPath, failed };
 }
 
 // ---------------------------------------------------------------- training (ruling 24)
@@ -1160,6 +1209,12 @@ export interface LoraRun {
    * `trainLora(now)` and `trainedAdapter()` without an id leave it alone.
    */
   bred?: BredRun;
+  /**
+   * Where its training examples came from (Stage 6): verified changes, its own family's passes and
+   * other families' (`distil.ts`), counted on its own copy of the data; a cross's is its parents'
+   * summed. Absent on a run from before, whose data was all verified changes.
+   */
+  mix?: DataMix;
 }
 
 /** How a bred child's LoRA run was made (Stage 5). */
@@ -1321,7 +1376,7 @@ function dataHashOf(data: Pick<LoraData, 'path' | 'validPath'>): string {
   return createHash('sha256').update(readFileSync(data.path)).update('\0').update(readFileSync(data.validPath)).digest('hex');
 }
 
-type DataBuilder = (now: number, o: { check?: boolean; signal?: AbortSignal }) => Promise<LoraData>;
+type DataBuilder = (now: number, o: { check?: boolean; signal?: AbortSignal; base?: string }) => Promise<LoraData>;
 let dataBuilder: DataBuilder = buildLoraData;
 
 /** Installs the dataset builder for tests, or `null` for `buildLoraData`. */
@@ -1350,6 +1405,19 @@ export interface LoraBase {
   repo: string;
   maxSeq: number;
   gb: number;
+}
+
+/** A LoRA's mix (Stage 6): its own, or for a run from before, all its examples verified changes. */
+export function mixOfRun(run: Pick<LoraRun, 'mix' | 'examples'>): DataMix {
+  return run.mix ?? { verified: run.examples, self: 0, cross: 0, crossFrom: {}, tasks: [] };
+}
+
+/** A LoRA's own mix manifest (Stage 6), beside its data folder, never in it. */
+const MIX_FILE = 'mix.json';
+
+/** Every line of a LoRA folder's own train and valid files. */
+function dataLines(dir: string): string[] {
+  return ['train.jsonl', 'valid.jsonl'].flatMap((f) => readFileSync(join(dir, 'data', f), 'utf8').split('\n').filter((l) => l.trim()));
 }
 
 /** Keeps the lines of a chat jsonl whose estimated tokens fit `maxSeq`; returns how many were kept. */
@@ -1441,6 +1509,8 @@ function startChild(c: ChildTrain, now: number, other: LoraBase | null): { run: 
   copyFileSync(join(from, 'valid.jsonl'), join(dir, 'data', 'valid.jsonl'));
   if (c.warm) copyFileSync(join(adapterDir(parent.id), ADAPTER_FILE), join(dir, WARM_FILE));
   const valid = readFileSync(join(dir, 'data', 'valid.jsonl'), 'utf8').split('\n').filter((l) => l.trim()).length;
+  // the passes its gene kept of its parent's (Stage 6); a parent from before has no manifest, so all are verified
+  const mix = copyManifest(readManifest(join(adapterDir(parent.id), MIX_FILE)), dataLines(dir), join(dir, MIX_FILE));
   const run: LoraRun = {
     id,
     base: parent.base,
@@ -1466,6 +1536,7 @@ function startChild(c: ChildTrain, now: number, other: LoraBase | null): { run: 
     best: null,
     perf: [],
     bred: { genome: c.genome, how: 'mutate', parents: [parent.id], lr: c.lr, layers: c.layers, rank: c.rank, epochs: c.epochs, testsShare: c.testsShare, warmFrom: c.warm ? parent.id : null, seed: c.seed },
+    mix,
   };
   writeRun(run);
   return { run };
@@ -1530,7 +1601,7 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
     if (!run) {
       // the sealed splits the data is about to be built without: only these may ever score this adapter
       const sealedArenas = heldOutSplits();
-      let data = await dataBuilder(now, { check: true });
+      let data = await dataBuilder(now, { check: true, base: baseId });
       let n = recordUsable(data, now).usable;
       if (other && other.maxSeq < LORA.maxSeq) {
         // a base that trains shorter (C at 4096) keeps only the examples that fit, never one cut short
@@ -1586,6 +1657,8 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       mkdirSync(join(dir, 'data'), { recursive: true });
       copyFileSync(data.path, join(dir, 'data', 'train.jsonl'));
       copyFileSync(data.validPath, join(dir, 'data', 'valid.jsonl'));
+      // its mix (Stage 6), counted on the copy it trains on, so a shorter base's fit counts only what it kept
+      run.mix = copyManifest(readManifest(builtManifestPath()), dataLines(dir), join(dir, MIX_FILE));
       writeRun(run);
     }
     const dir = adapterDir(run.id);
@@ -1834,6 +1907,7 @@ export async function mergeLoras(c: ChildMerge, now: number = Date.now()): Promi
       best: null,
       perf: [],
       bred: { genome: c.genome, how: 'cross', parents: ps.map((p) => p.id), merge: { method: c.method, weights: [...c.weights], density: c.density, rank: null, sha256: null, seconds: null } },
+      mix: mergedMix(ps.map(mixOfRun)),
     };
     const dir = adapterDir(run.id);
     mkdirSync(dir, { recursive: true });

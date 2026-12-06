@@ -6,6 +6,7 @@
  * a real repo, the network or a model.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -24,6 +25,7 @@ import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { LORA } from '../shared/school-rules.js';
 import type { Repo } from '../shared/types.js';
+import { putArena, putLora, putRun, putTask } from './distil-fixtures.js';
 import { checks, FULL, setUp, tearDown, tempDir } from './guild-fixtures.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -548,4 +550,51 @@ test('the same change in a fork trains once, and the build is the same bytes eac
   assert.equal(rec.verified, 32, "both repos' 16 verified changes were looked at");
   assert.deepEqual(rec.skipped, { sealed: 0, secret: 0, 'too-large': 2, 'too-long': 2, 'not-unique': 0, 'no-edit': 0 }, 'set aside counts changes that gave no example; a copy dropped is not one');
   assert.deepEqual({ usable: rec.usable, kinds: rec.kinds, split: rec.split, duplicates: rec.duplicates }, { usable: 15, kinds: { source: 14, tests: 1 }, split: { changes: 0, parts: 0 }, duplicates: 15 });
+});
+
+// ---------------------------------------------------------------- Stage 6: no pass, no change
+
+/** The world's set as the builder wrote it before local passes existed (Dec 5, 9cafb93): its train and valid files' sha256 and its examples' refs in order. */
+const GOLD = {
+  train: 'b3b268da5b3e58de0ae474e42d2e270bd41764a190b8b625e510d26553505984',
+  valid: '023f9bf13cf47cb26e13b0c5cc1582aa828aaf2e95b9f1ec9e1fb65eac4d16db',
+  order: 'e1b3e7c93c4176e9c99b952e39f1545872b9fcd82d2b7d82adda273e67d29e51',
+};
+
+const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+
+test('Stage 6: with no local pass the set is the very same bytes, examples and order it was before passes existed', async () => {
+  const w = world();
+  sealTask('arena-x:3', w.sealedCommit, { ref: `commit:${w.sealedCommit}`, sha: w.sealedCommit, commits: [w.sealedCommit] }, 'race');
+  sealTask('arena-x:4', w.util, { ref: `commit:${w.util}`, sha: w.util, commits: [w.util] }, 'breeding');
+  const got = await buildLoraData(NOW);
+  const before = readFileSync(got.path, 'utf8');
+  const order = sha(got.examples.map((e) => `${e.repo} ${e.ref} ${e.kind} ${(e.part ?? []).join(',')}`).join('\n'));
+  assert.deepEqual({ train: sha(readFileSync(got.path, 'utf8')), valid: sha(readFileSync(got.validPath, 'utf8')), order }, GOLD);
+  assert.deepEqual(got.mix, { verified: got.examples.length, self: 0, cross: 0, crossFrom: {}, tasks: [], available: { self: 0, cross: 0 }, selfShare: 0.3 });
+
+  // Passing runs that may never train change nothing: Claude's, a race task's, a sealed race's, a failed one.
+  putArena('arena-p');
+  putTask('arena-p:b1', 'arena-p', 'breeding');
+  putTask('arena-p:r1', 'arena-p', 'race');
+  putLora('lora-0000000a', 'a');
+  putRun({ arena: 'arena-p', task: 'arena-p:b1', genome: 'claude-genome', model: 'claude:sonnet' });
+  putRun({ arena: 'arena-p', task: 'arena-p:b1', genome: 'lora-0000000a', model: 'claude:opus', generation: 1 });
+  putRun({ arena: 'arena-p', task: 'arena-p:r1', genome: 'lora-0000000a' });
+  putRun({ arena: 'arena-p', task: 'arena-p:b1', genome: 'lora-0000000a', voyageStatus: 'sealed', generation: -1 });
+  putRun({ arena: 'arena-p', task: 'arena-p:b1', genome: 'lora-0000000a', score: 0.5 });
+  const again = await buildLoraData(NOW);
+  assert.equal(sha(readFileSync(again.path, 'utf8')), GOLD.train);
+  assert.equal(sha(readFileSync(again.validPath, 'utf8')), GOLD.valid);
+  assert.deepEqual(again.examples, got.examples);
+  assert.equal(again.mix?.self, 0);
+  assert.deepEqual({ claude: again.passesLeft?.['not-adapter'], raced: again.passesLeft?.['not-breeding'] }, { claude: 2, raced: 1 });
+
+  // One pass that may train goes after the verified training lines; valid.jsonl is untouched.
+  putRun({ arena: 'arena-p', task: 'arena-p:b1', genome: 'lora-0000000a' });
+  const mixed = await buildLoraData(NOW);
+  assert.equal(sha(readFileSync(mixed.validPath, 'utf8')), GOLD.valid);
+  assert.ok(readFileSync(mixed.path, 'utf8').startsWith(before), 'the verified lines are first and unchanged');
+  assert.equal(readFileSync(mixed.path, 'utf8').split('\n').filter(Boolean).length, before.split('\n').filter(Boolean).length + 1);
+  assert.deepEqual({ self: mixed.mix?.self, cross: mixed.mix?.cross, tasks: mixed.mix?.tasks }, { self: 1, cross: 0, tasks: ['arena-p:b1'] });
 });

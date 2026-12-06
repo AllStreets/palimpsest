@@ -75,6 +75,13 @@ export const GATE = { pollMs: 30_000, minFreeGB: 20, trainNowHours: 3, killGrace
  * batches, and the adapter served and raced is the checkpoint with the lowest validation loss.
  */
 export const LORA = { min: 100, iters: 600, epochs: 3, saveEvery: 50, valBatches: 25, layers: 16, batch: 1, lr: 1e-5, maxSeq: 8192, maxFileBytes: 24_000, gb: 4.3 } as const;
+/**
+ * Self-distillation (the breeding spec's 1.6 and Stage 6): the share of a LoRA's set its local passes (B, its own
+ * family's; C, other families') may take. It starts at `start` and moves linearly to `end` as B holds `ramp`
+ * examples; verified changes (A) are never thinned to make room. A run passes at a score of `pass` (the whole
+ * suite passing).
+ */
+export const SELF_MIX = { start: 0.3, end: 0.6, ramp: 300, pass: 1 } as const;
 
 /**
  * Breeding (the breeding spec's 1.4, 1.5, 1.8 and Stage 5).

@@ -41,7 +41,7 @@ import { paths } from '../home.js';
 import { query, record } from '../ledger.js';
 import { getSettings } from '../settings.js';
 import { listArenas, registerArenas } from './arenas.js';
-import { breed, genomeIdOf, getGenome, listGenomes, updateGenome, type GenomeBirth } from './genomes.js';
+import { breed, genomeIdOf, getGenome, listGenomes, recipeWithMix, updateGenome, type GenomeBirth } from './genomes.js';
 import {
   countedStops,
   dataMixable,
@@ -53,6 +53,7 @@ import {
   LORA_SCALE,
   loraRuns,
   mergeLoras,
+  mixOfRun,
   oneRunAtATime,
   raceGenome,
   raceWatch,
@@ -423,7 +424,7 @@ export function adoptRuns(now: number): GenomeV2[] {
       const u = updateGenome(g.id, 'genome.trained', { status: 'failed' });
       if (u) out.push(u);
     } else if (run.status === 'trained' && (g.status === 'planned' || g.status === 'training')) {
-      const u = updateGenome(g.id, 'genome.trained', { status: 'trained', ...(g.recipe ? { recipe: { ...g.recipe, dataHash: run.dataHash ?? null } } : {}), ...(g.adapter && run.bred?.merge?.sha256 ? { adapter: { ...g.adapter, sha256: run.bred.merge.sha256 } } : {}) });
+      const u = updateGenome(g.id, 'genome.trained', { status: 'trained', ...(g.recipe ? { recipe: recipeWithMix({ ...g.recipe, dataHash: run.dataHash ?? null }, run.mix) } : {}), ...(g.adapter && run.bred?.merge?.sha256 ? { adapter: { ...g.adapter, sha256: run.bred.merge.sha256 } } : {}) });
       if (u) out.push(u);
     }
   }
@@ -440,7 +441,7 @@ export function adoptRuns(now: number): GenomeV2[] {
         parents: [`base:${spec.id}`],
         base: zero ? { ...zero.base } : { id: spec.id, family: spec.family, repo: spec.repo, revision: spec.revision, params: spec.params, licence: spec.licence, tokenizerHash: null },
         adapter: { method: 'lora', rank: 8, scale: LORA_SCALE, layers: 16, targetModules: null, made: { kind: 'trained' }, loraId: run.id, sha256: null },
-        recipe: { dataMix: { verified: 1 }, repoWeights: {}, format: 'arena', epochs: 3, lr: 1e-5, maxSeq: spec.maxSeq, seed: 0, dataHash: run.dataHash ?? null },
+        recipe: recipeWithMix({ dataMix: { verified: 1 }, repoWeights: {}, format: 'arena', epochs: 3, lr: 1e-5, maxSeq: spec.maxSeq, seed: 0, dataHash: run.dataHash ?? null }, run.mix),
         traits: { instructions: GRADUATE_INSTRUCTIONS, tools: [], workflow: 'single', memory: 0, maxTurns: 0, temperature: 0 },
         bornAt: run.createdAt,
         status: 'trained',
@@ -565,6 +566,16 @@ async function screenedBefore(lora: string): Promise<boolean> {
 }
 
 /**
+ * The screen's tasks less every task whose pass is in the child's or the parent's data (Stage 6, the
+ * spec's 1.5: "the breeding split's tasks the child's data never saw"), so neither is scored on a task
+ * it trained on. Their order is kept.
+ */
+export function unseenTasks<T extends { id: string }>(rows: readonly T[], child: Pick<LoraRun, 'mix' | 'examples'>, parent: Pick<LoraRun, 'mix' | 'examples'>): T[] {
+  const seen = new Set([...mixOfRun(child).tasks, ...mixOfRun(parent).tasks]);
+  return rows.filter((r) => !seen.has(r.id));
+}
+
+/**
  * The real screen: the child and its parent, served in turn by the graduates' server behind the
  * heavy gate (a train of kind `eval`, as a sealed race holds it), race the planted arenas' race and
  * breeding tasks (race first, then breeding, by id, at most `BREED.screenTasks`) in one Beagle voyage
@@ -592,7 +603,7 @@ export const beagleScreen: Screener = async (child, parent, now) => {
     const rows = db
       .prepare("SELECT id, input, truth FROM tasks WHERE arena = ? AND split IN ('race', 'breeding') ORDER BY CASE split WHEN 'race' THEN 0 ELSE 1 END, id")
       .all(b.arenas.dataOf(a)) as Array<{ id: string; input: string; truth: string | null }>;
-    const tasks = rows.slice(0, room);
+    const tasks = unseenTasks(rows, child, parent).slice(0, room);
     room -= tasks.length;
     if (tasks.length) plan.push({ arena: a, tasks });
   }
@@ -810,7 +821,7 @@ async function runStep(step: PlanStep, now: number): Promise<StepOutcome> {
     updateGenome(g.id, 'genome.trained', {
       status: 'trained',
       adapter: { ...now0.adapter!, loraId: r.lora.id, sha256: r.lora.bred?.merge?.sha256 ?? null },
-      ...(now0.recipe ? { recipe: { ...now0.recipe, dataHash: r.lora.dataHash ?? null } } : {}),
+      ...(now0.recipe ? { recipe: recipeWithMix({ ...now0.recipe, dataHash: r.lora.dataHash ?? null }, r.lora.mix) } : {}),
     });
     return 'done';
   }

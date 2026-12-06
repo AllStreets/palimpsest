@@ -1201,6 +1201,27 @@ export interface LineageEdge {
   at: string;
 }
 
+/**
+ * Where a LoRA's training examples came from (the breeding spec's 1.6, Stage 6): verified changes (A), its own
+ * family's passes (B) and other families' arena passes (C, by the teacher's base). Claude's transcripts (D) are
+ * never in it.
+ */
+export interface DataMix {
+  verified: number;
+  self: number;
+  cross: number;
+  /** C by the teacher's base id. */
+  crossFrom: Record<string, number>;
+  /** The arena tasks whose passes are in the data: a screen leaves them out. */
+  tasks: string[];
+  /** The passes found before the share capped them, when the set was built. */
+  available?: { self: number; cross: number };
+  /** The share of the set the passes were allowed, when the set was built. */
+  selfShare?: number;
+  /** A cross's mix: its parents' summed, since a merge trains on nothing of its own. */
+  merged?: boolean;
+}
+
 /** The Institute's family tree as the agent page shows it (Stage 3): each base, then each genome with its parents and recipe. */
 export interface FamilyTree {
   bases: Array<{ id: GenomeV2['base']['id']; label: string; repo: string; revision: string | null; licence: string; onDisk: boolean }>;
@@ -1214,6 +1235,8 @@ export interface FamilyTree {
     recipe: GenomeV2['recipe'];
     loraId: string | null;
     screen: GenomeV2['screen'];
+    /** What its LoRA trained on, by source (Stage 6); absent before its LoRA started. */
+    mix?: DataMix | null;
   }>;
 }
 

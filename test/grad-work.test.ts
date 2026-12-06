@@ -311,3 +311,26 @@ test('the credit cap holds for a graduate', async () => {
   assert.match(r.reason ?? '', /credit cap/);
   assert.equal(readFileSync(join(paths().runs, 'run-cap', 'repo', 'test', 'a.test.js'), 'utf8'), TEST);
 });
+
+test('Stage 6: the turns up to the kept answer are kept whole, the answer as the arena JSON; a run with no answer kept leaves none', async () => {
+  repo('node check.mjs');
+  run('run-kept');
+  m.replies = [
+    { json: answer([{ file: 'test/a.test.js', find: "const want = 'bad';", replace: "const want = 'worse';" }]) },
+    { json: answer([{ file: 'test/a.test.js', find: "const want = 'bad';", replace: "const want = 'good';" }]) },
+  ];
+  const r = await mlxProvider().work(input('run-kept', agent(GRAD_1, 'school')));
+  assert.equal(r.ended, 'finished', r.reason ?? '');
+  const file = join(paths().school, 'lora', 'passes', 'run-kept.json');
+  const t = JSON.parse(readFileSync(file, 'utf8')) as { runId: string; model: string; messages: Msg[] };
+  assert.equal(t.runId, 'run-kept');
+  assert.equal(t.model, GRAD_1);
+  const second = m.bodies[1].messages as Msg[];
+  assert.deepEqual(t.messages.slice(0, second.length), second, 'the turns as they ran: the prompt, the first answer and the failure');
+  assert.deepEqual(t.messages.at(-1), { role: 'assistant', content: JSON.stringify({ action: 'answer', answer: { edits: [{ file: 'test/a.test.js', find: "const want = 'bad';", replace: "const want = 'good';" }] } }) });
+
+  run('run-none');
+  m.replies = [{ json: answer([{ file: 'src/a.js', find: 'return 1', replace: 'return 2' }]) }, { json: answer([{ file: 'src/a.js', find: 'return 1', replace: 'return 3' }]) }];
+  await mlxProvider().work(input('run-none', agent(GRAD_1, 'school')));
+  assert.equal(existsSync(join(paths().school, 'lora', 'passes', 'run-none.json')), false);
+});

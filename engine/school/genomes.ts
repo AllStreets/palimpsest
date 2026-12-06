@@ -10,18 +10,21 @@
  * (1.4, operator 1). `seedGenerationZero` breeds it, planned, as soon as its
  * base is on disk: its parent is `base:<id>`, its recipe the base's maxSeq
  * and the school's LoRA settings, and its adapter is filled in when the
- * night that trains it starts (`attachLora`) and ends (`settleLora`).
+ * night that trains it starts (`attachLora`) and ends (`settleLora`). Since
+ * Stage 6 the family tree carries each genome's data mix from its LoRA run,
+ * and a recipe whose LoRA trained on local passes says so in its `dataMix`.
  */
 import { createHash } from 'node:crypto';
 
 import { BASES, baseSpec, type BaseId } from '../../shared/bases.js';
 import { LORA } from '../../shared/school-rules.js';
-import type { FamilyTree, GenomeV2, LineageEdge } from '../../shared/types.js';
+import type { DataMix, FamilyTree, GenomeV2, LineageEdge } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { record } from '../ledger.js';
 import { canonical } from '../market/replay.js';
 import { baseOnDisk, readManifest } from './bases.js';
-import { GRADUATE_INSTRUCTIONS } from './lora.js';
+import { dataMixShares } from './distil.js';
+import { GRADUATE_INSTRUCTIONS, loraRuns, mixOfRun } from './lora.js';
 
 export type GenomeBirth = Omit<GenomeV2, 'id' | 'status' | 'screen'> & Partial<Pick<GenomeV2, 'status' | 'screen'>>;
 
@@ -147,16 +150,26 @@ export function attachLora(id: string, loraId: string): GenomeV2 | null {
   return updateGenome(id, 'genome.trained', { status: 'training', adapter: { ...g.adapter, loraId } });
 }
 
-/** A genome's adapter once its LoRA ended: trained with the served file's hash, or failed. */
-export function settleLora(id: string, o: { trained: boolean; sha256: string | null; dataHash: string | null }): GenomeV2 | null {
+/**
+ * A recipe with its data mix gene the shares its LoRA actually trained on (Stage 6), when any of
+ * its examples were local passes; a set of verified changes alone leaves the recipe as it was.
+ */
+export function recipeWithMix(recipe: NonNullable<GenomeV2['recipe']>, mix: DataMix | null | undefined): NonNullable<GenomeV2['recipe']> {
+  const shares = dataMixShares(mix);
+  return shares ? { ...recipe, dataMix: shares } : recipe;
+}
+
+/** A genome's adapter once its LoRA ended: trained with the served file's hash, or failed; its recipe's mix as it trained (Stage 6). */
+export function settleLora(id: string, o: { trained: boolean; sha256: string | null; dataHash: string | null; mix?: DataMix | null }): GenomeV2 | null {
   const g = getGenome(id);
   if (!g?.adapter || !g.recipe) return g;
-  return updateGenome(id, 'genome.trained', { status: o.trained ? 'trained' : 'failed', adapter: { ...g.adapter, sha256: o.sha256 }, recipe: { ...g.recipe, dataHash: o.dataHash } });
+  return updateGenome(id, 'genome.trained', { status: o.trained ? 'trained' : 'failed', adapter: { ...g.adapter, sha256: o.sha256 }, recipe: recipeWithMix({ ...g.recipe, dataHash: o.dataHash }, o.mix) });
 }
 
 /** The family tree as the agent page shows it: each base, then each genome with its parents and recipe. */
 export function familyTree(aReady: boolean): FamilyTree {
   const edges = lineageEdges();
+  const runs = new Map(loraRuns().map((r) => [r.id, r]));
   return {
     bases: BASES.map((b) => ({ id: b.id, label: b.label, repo: b.repo, revision: readManifest(b.id)?.revision ?? baseSpec(b.id)!.revision, licence: b.licence, onDisk: onDisk(b.id, aReady) })),
     genomes: listGenomes().map((g) => ({
@@ -169,6 +182,7 @@ export function familyTree(aReady: boolean): FamilyTree {
       recipe: g.recipe,
       loraId: g.adapter?.loraId ?? null,
       screen: g.screen,
+      mix: g.adapter?.loraId && runs.has(g.adapter.loraId) ? mixOfRun(runs.get(g.adapter.loraId)!) : null,
     })),
   };
 }
