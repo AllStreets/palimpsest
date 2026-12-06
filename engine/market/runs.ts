@@ -403,6 +403,9 @@ function repoBusy(fullName: string): boolean {
   return reserved.has(fullName) || [...live.values()].some((x) => x.run.repo === fullName);
 }
 
+/** The main CI watch's read in flight (Dec 6): at most one at a time. */
+let mainCiFlight: Promise<unknown> | null = null;
+
 function track<T>(p: Promise<T>): Promise<T> {
   pending.add(p);
   void p.finally(() => pending.delete(p)).catch(() => {});
@@ -2120,7 +2123,16 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     // The README audits (Phase 3) start outside the market-on filter, so an on-demand audit on a market-off repo runs.
     if (!drained) track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));
 
-    for (const step of [config.pollPRs, config.watchDeploys, config.watchReverts, config.pollFixPRs, config.pollDependencies, config.watchMainCi]) {
+    // Dec 6: the main CI watch reads in the background (a few gh calls and a mirror fetch), at most one read in
+    // flight, so the tick returns at once; stop() and idle() still wait for it through track.
+    if (config.watchMainCi && !mainCiFlight) {
+      mainCiFlight = track(config.watchMainCi(now))
+        .catch((err) => console.warn(`palimpsest: the main CI watch failed: ${errText(err)}`))
+        .finally(() => {
+          mainCiFlight = null;
+        });
+    }
+    for (const step of [config.pollPRs, config.watchDeploys, config.watchReverts, config.pollFixPRs, config.pollDependencies]) {
       try {
         await step?.(now);
       } catch (err) {
@@ -2252,6 +2264,7 @@ export function resetRuns(): void {
   live.clear();
   resetAudits();
   pending.clear();
+  mainCiFlight = null;
   if (watcher) clearInterval(watcher);
   watcher = null;
   if (caffeinate) caffeinate.kill('SIGTERM');

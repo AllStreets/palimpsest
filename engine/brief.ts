@@ -639,8 +639,9 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
       id,
       kind: 'ci',
       repo: red.repo,
-      title: `${name}: GitHub's checks fail on ${red.branch ?? 'main'}`,
-      text: red.reason?.words ?? 'GitHub reads its checks red.',
+      // GitHub's check names and branch are not ours: through plain(), as every line is (toItem does it again).
+      title: plain(`${name}: GitHub's checks fail on ${red.branch ?? 'main'}`, 240),
+      text: plain(red.reason?.words ?? 'GitHub reads its checks red.', 600),
       at: red.at,
       actions: ['dismiss'],
       figures: { kind: 'ci', sha: red.sha.slice(0, 7) },
