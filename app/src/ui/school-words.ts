@@ -6,7 +6,7 @@
  */
 import { pctFor } from '../../../shared/credits.js';
 import { AGREE, LORA, NET_MIN, rivalWord, SEALED_USES, SURVIVE_DAYS } from '../../../shared/school-rules.js';
-import type { Agreement, ArenaInfo, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, NetVersion, Prediction, SchoolSettings, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
+import type { Agreement, ArenaInfo, DataMix, GateState, Graduate, Grant, Interval, JobSchool, NetCard, NetName, NetVersion, Prediction, SchoolSettings, TrainKind, TrainState, VoyageView, WorkKind } from '../../../shared/types.js';
 import type { SchoolView } from '../api.js';
 import type { SCHOOL_SECTIONS } from '../router.js';
 import { cleanText } from './board.js';
@@ -277,6 +277,26 @@ export function loraMix(m: { source: number; tests: number; splitChanges: number
   if (m.splitChanges > 0) parts.push(`${plural(m.splitChanges, 'big change')} split into ${plural(m.parts, 'part')}`);
   if (m.duplicates > 0) parts.push(`${m.duplicates} ${m.duplicates === 1 ? 'copy' : 'copies'} dropped`);
   return parts.join('; ');
+}
+
+/**
+ * Where a LoRA's examples came from (Stage 6), in plain words: "Trained on 300 verified changes,
+ * 120 passes by its own family and 40 by other families (40 from Devstral Small 2 24B)." A set
+ * of verified changes alone says no local passes are in it yet. `lead` opens the sentence; a cross
+ * says its parents trained on it. Null without a mix.
+ */
+export function sourcesLine(m: DataMix | null | undefined, labelOf: (base: string) => string = (b) => `base ${b.toUpperCase()}`, lead = 'Trained on'): string | null {
+  if (!m) return null;
+  const opening = m.merged ? 'Its parents trained on' : lead;
+  const verified = plural(m.verified, 'verified change');
+  if (m.self + m.cross <= 0) return `${opening} ${verified}. No local passes yet.`;
+  const from = Object.entries(m.crossFrom)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([b, n]) => `${n} from ${cleanText(labelOf(b), 60)}`)
+    .join(', ');
+  const own = `${m.self} ${m.self === 1 ? 'pass' : 'passes'} by its own family`;
+  const other = `${m.cross} by other families${from ? ` (${from})` : ''}`;
+  return `${opening} ${verified}, ${own} and ${other}.`;
 }
 
 /** "47 of 120 graded, 18 kept"; an older row without the counts says how many candidates were kept. */

@@ -14,7 +14,7 @@ import type { OsCity } from './os/pins';
 import { readoutRow, type Readout } from './os/readout';
 import { blockNodes, coalesce, pageLink } from './pages';
 import { lineageWords, longDate, shortDate, workflowWords } from './story';
-import { bredLine, diffText, fixed, graduatedLine, intervalText, signed } from './school-words';
+import { bredLine, diffText, fixed, graduatedLine, intervalText, signed, sourcesLine } from './school-words';
 import './firms.css';
 import './firm-page.css';
 
@@ -347,7 +347,9 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
         const recipe = r
           ? ` Recipe: ${Object.entries(r.dataMix).map(([k, w]) => `${Math.round(w * 100)}% ${k}`).join(', ')}, ${r.format} format, learning rate ${r.lr}, ${plural(r.epochs, 'epoch')}, at most ${r.maxSeq.toLocaleString('en-GB')} tokens.`
           : '';
-        const line = para('family-genome', `${cleanText(g.name, 80)}, generation ${g.generation}, ${STATUS_WORDS[g.status] ?? g.status}. From ${parents || 'no parent'}.${recipe}${g.id === own ? ' This agent’s own genome.' : ''}`);
+        // its provenance (Stage 6): what its LoRA trained on, by source
+        const sources = sourcesLine(g.mix, (id) => tree.bases.find((x) => x.id === id)?.label ?? `base ${id.toUpperCase()}`);
+        const line = para('family-genome', `${cleanText(g.name, 80)}, generation ${g.generation}, ${STATUS_WORDS[g.status] ?? g.status}. From ${parents || 'no parent'}.${recipe}${sources ? ` ${sources}` : ''}${g.id === own ? ' This agent’s own genome.' : ''}`);
         line.dataset.genome = g.id;
         lines.push(line);
       }
@@ -371,7 +373,7 @@ export function createAgentPage(parent: HTMLElement, opts: AgentPageOptions): Ag
         cls: 'agent-family',
         name: 'Family tree',
         count: `${plural(bases.length, 'base')}, ${plural(tree.genomes.length, 'genome')}`,
-        key: ['The bases the Institute breeds from and every genome bred on them, each with its parents and the recipe it trains by.'],
+        key: ['The bases the Institute breeds from and every genome bred on them, each with its parents, the recipe it trains by and what it trained on.'],
         rows,
       },
       open,

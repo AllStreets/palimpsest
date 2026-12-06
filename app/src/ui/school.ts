@@ -70,6 +70,7 @@ import {
   loraLine,
   loraReadouts,
   loraMix,
+  sourcesLine,
   loraSetAside,
   NET_BIAS,
   NET_LABEL,
@@ -832,6 +833,8 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
     // The LoRA's data: what it would train on, and why the changes set aside were, standing on the row (Dec 4).
     const aside = loraSetAside(v.lora);
     const mix = loraMix(v.lora.mix);
+    const labelOf = (id: string): string => (v.bases ?? []).find((b) => b.id === id)?.label ?? `base ${id.toUpperCase()}`;
+    const sources = sourcesLine(v.lora.sources, labelOf, 'Built from');
     rows.get('training')!.unshift({
       kind: 'lora',
       data: {},
@@ -840,7 +843,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
       title: 'The LoRA’s data',
       reads: loraReadouts(v.lora),
       ...(aside ? { note: p('sch-note lora-aside', aside) } : {}),
-      why: [p('lora-line', loraLine(v.lora)), ...(mix ? [p('lora-mix', mix)] : []), p('lora-base', downloadLine(v.lora, cleanText(v.settings.baseModel, 60)))],
+      why: [p('lora-line', loraLine(v.lora)), ...(mix ? [p('lora-mix', mix)] : []), ...(sources ? [p('lora-sources', sources)] : []), p('lora-base', downloadLine(v.lora, cleanText(v.settings.baseModel, 60)))],
     });
     for (const b of v.bases ?? []) {
       const bred = (v.family?.genomes ?? []).filter((g) => g.base === b.id);
@@ -857,7 +860,11 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
           { v: String(graduated), k: 'graduated' },
           ...(bred.length ? [{ v: String(Math.max(...bred.map((g) => g.generation))), k: 'latest generation' }] : []),
         ],
-        why: [p('base-line', `${cleanText(b.repo, 80)}, ${cleanText(b.licence, 40)}.`)],
+        why: [
+          p('base-line', `${cleanText(b.repo, 80)}, ${cleanText(b.licence, 40)}.`),
+          // each genome's provenance (Stage 6): what its LoRA trained on, by source
+          ...bred.filter((g) => g.mix).map((g) => p('genome-mix', `${cleanText(g.name, 80)}. ${sourcesLine(g.mix, labelOf)}`)),
+        ],
       });
     }
     return { rows, targets };

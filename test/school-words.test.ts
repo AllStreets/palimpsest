@@ -29,6 +29,7 @@ import {
   kindLabel,
   loraLine,
   loraMix,
+  sourcesLine,
   loraSetAside,
   lowPowerNote,
   masterGuessLine,
@@ -715,4 +716,26 @@ test("the pages' words keep his voice (Task 8)", () => {
   read(voiceOf.genomeReadouts({ genome: 'a', name: 'Harbor 2.1', generation: 2, mean: 0.62, lo: 0.53, hi: 0.71, parents: [] }, { diff: 0.21, lo: 0.12, hi: 0.3 }));
   said.push(voiceOf.generationMeta(1, 4), voiceOf.gateHours(home().settings, 0).of);
   assertVoice(said, 'school-words (Task 8)');
+});
+
+test("Stage 6: a LoRA's sources in plain words: verified alone says no passes yet; passes name each family; a cross says its parents", () => {
+  const none = { verified: 502, self: 0, cross: 0, crossFrom: {}, tasks: [] };
+  const mixed = { verified: 300, self: 120, cross: 40, crossFrom: { c: 30, b: 10 }, tasks: ['t'] };
+  const label = (b: string) => ({ b: 'Qwen2.5 Coder 14B', c: 'Devstral Small 2 24B' })[b] ?? b;
+  const said = [
+    sourcesLine(none)!,
+    sourcesLine(none, label, 'Built from')!,
+    sourcesLine(mixed, label)!,
+    sourcesLine({ ...mixed, self: 1, cross: 1, crossFrom: { c: 1 } })!,
+    sourcesLine({ ...mixed, merged: true }, label)!,
+  ];
+  assert.deepEqual(said, [
+    'Trained on 502 verified changes. No local passes yet.',
+    'Built from 502 verified changes. No local passes yet.',
+    "Trained on 300 verified changes, 120 passes by its own family and 40 by other families (10 from Qwen2.5 Coder 14B, 30 from Devstral Small 2 24B).",
+    "Trained on 300 verified changes, 1 pass by its own family and 1 by other families (1 from base C).",
+    "Its parents trained on 300 verified changes, 120 passes by its own family and 40 by other families (10 from Qwen2.5 Coder 14B, 30 from Devstral Small 2 24B).",
+  ]);
+  assert.equal(sourcesLine(null), null);
+  assertVoice(said, 'school-words (Stage 6)');
 });

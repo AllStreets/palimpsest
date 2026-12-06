@@ -32,6 +32,7 @@ import type {
   VoyageView,
   Agreement,
   ArenaInfo,
+  DataMix,
   GateState,
   Graduate,
   Grant,
@@ -94,6 +95,8 @@ export interface SchoolView {
     skipped: Record<'sealed' | 'secret' | 'too-large' | 'too-long' | 'not-unique' | 'no-edit', number>;
     /** What the examples are (Dec 5): by kind, the changes split into parts and those parts, and the copies dropped; null or absent before a build that counted them. */
     mix?: { source: number; tests: number; splitChanges: number; parts: number; duplicates: number } | null;
+    /** Where the examples came from (Stage 6): verified changes and local passes; null or absent before a build that counted them. */
+    sources?: DataMix | null;
     readAt: string | null;
     stale: boolean;
     counts: Record<string, { city: number; pr: number; commit: number }>;
@@ -119,7 +122,7 @@ export interface SchoolView {
   /** The school's bases, each on disk or not. */
   bases: Array<{ id: string; label: string; repo: string; licence: string; onDisk: boolean; downloading: boolean }>;
   /** The family tree: every genome bred on a base, with its generation and status. */
-  family: { genomes: Array<{ id: string; name: string; generation: number; base: string; status: string; loraId: string | null }> };
+  family: { genomes: Array<{ id: string; name: string; generation: number; base: string; status: string; loraId: string | null; mix?: DataMix | null }> };
 }
 
 /** A net's page: its card and every version it has trained, without weights paths. */
