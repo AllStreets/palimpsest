@@ -344,7 +344,12 @@ export function startSchool(o: SchoolOptions = {}): School {
       // train while it sails, so later ticks find a train running and train no net meanwhile. It comes
       // after the LoRA and its sealed race (Dec 2): a voyage sails until the window closes, and while one
       // stood unfinished before them the LoRA was never reached from Nov 23 to Dec 2.
-      if (!stopped && getSettings().school.enabled) {
+      // It waits for the night's LoRA and breeding to be settled (Dec 6): a voyage holds a train until the window
+      // closes, so one that started while the LoRA was skipped (an arena build resumed in this same tick still held
+      // its train when the LoRA looked) kept the night's base from training at all. With no base on disk there is
+      // no LoRA to wait for.
+      const settled = !getSettings().school.baseModelReady || (tried.has(loraKey) && tried.has(breedKey));
+      if (!stopped && getSettings().school.enabled && settled) {
         try {
           await sail(later());
         } catch (err) {

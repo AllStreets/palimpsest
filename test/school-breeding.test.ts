@@ -526,3 +526,43 @@ test('the tick reports before the gate and breeds after the LoRA, once the LoRA 
     s2.stop();
   }
 });
+
+test('no voyage sails before the night\'s LoRA and breeding are settled, since a voyage holds the train until the window closes (Dec 6)', async () => {
+  const order: string[] = [];
+  let loraStatus = 'waiting';
+  let breedStatus = 'waiting';
+  const s = startSchool({
+    intervalMs: 3_600_000,
+    gate: async (kind) => ({ kind, ok: true, reason: null, power: 'ac', powerMode: 0, idleMin: 60, inWindow: true, trainNowUntil: null, freeGB: 300, thermal: 'nominal' }),
+    labels: () => ({}) as never,
+    ask: () => [],
+    act: async () => 0,
+    mine: async () => undefined,
+    resume: async () => undefined,
+    graduate: async () => undefined,
+    lora: async () => {
+      order.push('lora');
+      return { status: loraStatus };
+    },
+    breed: async () => {
+      order.push('breed');
+      return { status: breedStatus };
+    },
+    report: async () => undefined,
+    sail: async () => void order.push('sail'),
+  });
+  try {
+    await s.tick(FIRST);
+    assert.deepEqual(order, ['lora'], 'a LoRA the gate held back holds the voyage back too');
+    order.length = 0;
+    loraStatus = 'trained';
+    await s.tick(FIRST + 10 * MIN);
+    assert.deepEqual(order, ['lora', 'breed'], 'a breeding step still waiting holds it back');
+    order.length = 0;
+    breedStatus = 'done';
+    await s.tick(FIRST + 20 * MIN);
+    assert.deepEqual(order, ['breed', 'sail'], 'then it sails');
+  } finally {
+    s.stop();
+  }
+});
