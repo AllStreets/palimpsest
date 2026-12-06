@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -572,6 +572,17 @@ test('Stage 6: with no local pass the set is the very same bytes, examples and o
   const order = sha(got.examples.map((e) => `${e.repo} ${e.ref} ${e.kind} ${(e.part ?? []).join(',')}`).join('\n'));
   assert.deepEqual({ train: sha(readFileSync(got.path, 'utf8')), valid: sha(readFileSync(got.validPath, 'utf8')), order }, GOLD);
   assert.deepEqual(got.mix, { verified: got.examples.length, self: 0, cross: 0, crossFrom: {}, tasks: [], available: { self: 0, cross: 0 }, selfShare: 0.3 });
+
+  // An unreadable Beagle store and a manifest that cannot be written change nothing either.
+  mkdirSync(join(paths().school, 'beagle'), { recursive: true });
+  writeFileSync(join(paths().school, 'beagle', 'beagle.db'), 'not a database');
+  rmSync(join(paths().school, 'lora', 'mix.json'), { force: true });
+  mkdirSync(join(paths().school, 'lora', 'mix.json', 'in-the-way'), { recursive: true });
+  const broken = await buildLoraData(NOW);
+  assert.deepEqual({ train: sha(readFileSync(broken.path, 'utf8')), valid: sha(readFileSync(broken.validPath, 'utf8')) }, { train: GOLD.train, valid: GOLD.valid });
+  assert.deepEqual(broken.examples, got.examples);
+  rmSync(join(paths().school, 'lora', 'mix.json'), { recursive: true, force: true });
+  rmSync(join(paths().school, 'beagle', 'beagle.db'), { force: true });
 
   // Passing runs that may never train change nothing: Claude's, a race task's, a sealed race's, a failed one.
   putArena('arena-p');

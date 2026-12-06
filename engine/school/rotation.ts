@@ -160,15 +160,17 @@ export async function trainNight(now: number = Date.now()): Promise<LoraTrainRes
   });
   const id = nightBase(nightOf(now), baseStates());
   let r: LoraTrainResult;
+  // the passes beside the verified set are drawn by its generation 0's recipe seed (Stage 6), 0 when it has none
+  const seed = generationZero(id)?.recipe?.seed ?? 0;
   if (id === 'a') {
-    r = await trainer(now);
+    r = await trainer(now, seed ? { seed } : undefined);
   } else {
     const spec = baseSpec(id)!;
     if (spec.heavy) {
       const why = await prepareHeavy();
       if (why) return { status: 'waiting', reason: why, lora: null, train: null };
     }
-    r = await trainer(now, { base: { id, dir: baseDir(id), repo: spec.repo, maxSeq: spec.maxSeq, gb: spec.gb } });
+    r = await trainer(now, { base: { id, dir: baseDir(id), repo: spec.repo, maxSeq: spec.maxSeq, gb: spec.gb }, ...(seed ? { seed } : {}) });
   }
   const run = r.lora;
   if (run) {

@@ -1118,29 +1118,49 @@ test('before any build the view has no read time and counts no examples', async 
 
 test('Stage 6: a LoRA records the mix of its own copy of the data, a mutant counts the lines it kept, and the manifests stay out of the data folder', async () => {
   baseReady();
-  examples = LORA.min;
+  examples = LORA.min + 2;
   // the built set's manifest names two of its training lines as passes: one of A's own family, one of C's
   const line = (i: number) => JSON.stringify({ messages: [{ role: 'system', content: 'Reply with JSON only.' }, { role: 'user', content: `change ${i}` }, { role: 'assistant', content: '{"action":"answer","answer":{"edits":[]}}' }] });
   const { lineKey } = await import('../engine/school/distil.js');
   writeFileSync(
     join(paths().school, 'lora', 'mix.json'),
-    JSON.stringify({ mix: { verified: 98, self: 1, cross: 1, crossFrom: { c: 1 }, tasks: ['t1', 't2'], available: { self: 1, cross: 1 }, selfShare: 0.301 }, lines: { [lineKey(line(3))]: { from: 'self', base: 'a', lora: 'lora-0000000a', task: 't1' }, [lineKey(line(4))]: { from: 'cross', base: 'c', lora: 'lora-0000000c', task: 't2' } } }),
+    JSON.stringify({ mix: { verified: 100, self: 1, cross: 1, crossFrom: { c: 1 }, tasks: ['t1', 't2'], available: { self: 1, cross: 1 }, selfShare: 0.301 }, lines: { [lineKey(line(3))]: { from: 'self', base: 'a', lora: 'lora-0000000a', task: 't1' }, [lineKey(line(4))]: { from: 'cross', base: 'c', lora: 'lora-0000000c', task: 't2' } } }),
   );
   const p = trainLora(NIGHT);
   await flush();
   const run = loraRuns()[0];
-  assert.deepEqual(run.mix, { verified: 98, self: 1, cross: 1, crossFrom: { c: 1 }, tasks: ['t1', 't2'], available: { self: 1, cross: 1 }, selfShare: 0.301 });
+  assert.deepEqual(run.mix, { verified: 100, self: 1, cross: 1, crossFrom: { c: 1 }, tasks: ['t1', 't2'], available: { self: 1, cross: 1 }, selfShare: 0.301 });
   const dir = join(paths().school, 'lora', 'adapters', run.id);
   assert.deepEqual(readdirSync(join(dir, 'data')).sort(), ['train.jsonl', 'valid.jsonl'], 'the trainer\'s data folder holds its two files alone');
   writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16));
-  finish(spawned.at(-1)!, 270, 270);
+  finish(spawned.at(-1)!, run.iters, run.iters);
   assert.equal((await p).status, 'trained');
 
   const child = { genome: 'g-00000000000000c6', parentLora: run.id, lr: 3e-5, layers: 8, rank: 16, epochs: 1, testsShare: null, warm: false, seed: 5 };
   const c = trainLora(NIGHT, { child });
   await flush();
   const kid = loraRuns().find((r) => r.bred?.genome === child.genome)!;
-  assert.deepEqual({ verified: kid.mix?.verified, self: kid.mix?.self, cross: kid.mix?.cross, tasks: kid.mix?.tasks }, { verified: 98, self: 1, cross: 1, tasks: ['t1', 't2'] });
+  assert.deepEqual({ verified: kid.mix?.verified, self: kid.mix?.self, cross: kid.mix?.cross, tasks: kid.mix?.tasks }, { verified: 100, self: 1, cross: 1, tasks: ['t1', 't2'] });
   spawned.at(-1)!.end(1);
   await c;
+});
+
+test('Stage 6: LORA.min counts verified changes alone, so 40 verified beside 60 passes is not trained; the draw takes the seed it is given', async () => {
+  baseReady();
+  examples = LORA.min;
+  const line = (i: number) => JSON.stringify({ messages: [{ role: 'system', content: 'Reply with JSON only.' }, { role: 'user', content: `change ${i}` }, { role: 'assistant', content: '{"action":"answer","answer":{"edits":[]}}' }] });
+  const { lineKey } = await import('../engine/school/distil.js');
+  const lines: Record<string, object> = {};
+  for (let i = 0; i < 60; i++) lines[lineKey(line(i))] = { from: 'self', base: 'a', lora: 'lora-0000000a', task: null };
+  writeFileSync(join(paths().school, 'lora', 'mix.json'), JSON.stringify({ mix: { verified: 40, self: 60, cross: 0, crossFrom: {}, tasks: [] }, lines }));
+  let seen: number | undefined;
+  setLoraDataBuilder(async (now, o) => {
+    seen = (o as { seed?: number }).seed;
+    return fakeData(now, o);
+  });
+  const r = await trainLora(NIGHT, { seed: 9 });
+  assert.equal(r.status, 'refused');
+  assert.equal(r.reason, `40 of ${LORA.min} verified changes, beside 60 local passes`);
+  assert.equal(seen, 9);
+  assert.equal(loraRuns().length, 0);
 });

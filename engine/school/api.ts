@@ -297,7 +297,8 @@ export async function schoolView(now: number = Date.now()): Promise<SchoolView> 
     trains: recentTrains(),
     trainedSeconds: trainedSince(periodBounds('week', now).from, now),
     lora: {
-      examples: built?.usable ?? 0,
+      // the verified changes alone are checked against LORA.min (Stage 6): passes never make a thin set trainable
+      examples: built?.sources ? built.sources.verified : (built?.usable ?? 0),
       needs: LORA.min,
       verified: built?.verified ?? null,
       skipped: built?.skipped ?? none,

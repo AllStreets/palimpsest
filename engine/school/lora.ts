@@ -96,7 +96,7 @@ import { listRepos } from '../repos.js';
 import { arenaInfo, creationRefused, listArenas, protectedReason, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
-import { answerKey, builtManifestPath, copyManifest, lineKey, localPasses, mergedMix, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
+import { answerKey, builtManifestPath, copyManifest, lineKey, localPasses, mergedMix, mixOfLines, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
 import { checksNeverFinish, isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
 import { ci, pairedCi } from './stats.js';
 import { registerAbort, TURNED_OFF_REASON } from './tick.js';
@@ -994,7 +994,12 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
     lines[lineKey(line(drawn[i]))] = { from: drawn[i].from!, base: p.teacher.base, lora: p.teacher.lora, task: p.task };
   });
   const manifest: MixManifest = { mix, lines };
-  writeAtomic(builtManifestPath(), JSON.stringify(manifest));
+  try {
+    writeAtomic(builtManifestPath(), JSON.stringify(manifest));
+  } catch (err) {
+    // never fails the build: a set with no manifest reads as all verified
+    console.error('palimpsest: the LoRA data mix could not be written:', err);
+  }
   return { examples: [...train, ...drawn, ...valid], skipped, verified, kinds, split, duplicates, mix, passesLeft: { ...scan.left }, path, validPath, failed };
 }
 
@@ -1376,7 +1381,7 @@ function dataHashOf(data: Pick<LoraData, 'path' | 'validPath'>): string {
   return createHash('sha256').update(readFileSync(data.path)).update('\0').update(readFileSync(data.validPath)).digest('hex');
 }
 
-type DataBuilder = (now: number, o: { check?: boolean; signal?: AbortSignal; base?: string }) => Promise<LoraData>;
+type DataBuilder = (now: number, o: { check?: boolean; signal?: AbortSignal; base?: string; seed?: number }) => Promise<LoraData>;
 let dataBuilder: DataBuilder = buildLoraData;
 
 /** Installs the dataset builder for tests, or `null` for `buildLoraData`. */
@@ -1414,6 +1419,11 @@ export function mixOfRun(run: Pick<LoraRun, 'mix' | 'examples'>): DataMix {
 
 /** A LoRA's own mix manifest (Stage 6), beside its data folder, never in it. */
 const MIX_FILE = 'mix.json';
+
+/** Every non-empty line of a jsonl file. */
+function readLines(file: string): string[] {
+  return readFileSync(file, 'utf8').split('\n').filter((l) => l.trim());
+}
 
 /** Every line of a LoRA folder's own train and valid files. */
 function dataLines(dir: string): string[] {
@@ -1554,7 +1564,7 @@ function startChild(c: ChildTrain, now: number, other: LoraBase | null): { run: 
  * `optimizerReset: true`. It is `trained` only when every step is saved and
  * the trainer answered ok; a trained LoRA is not trained again.
  */
-export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; child?: ChildTrain } = {}): Promise<LoraTrainResult> {
+export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; child?: ChildTrain; seed?: number } = {}): Promise<LoraTrainResult> {
   const answer = (status: LoraTrainResult['status'], reason: string | null, lora: LoraRun | null = null, train: TrainState | null = null): LoraTrainResult => ({ status, reason, lora, train });
   // base A unless rotation.ts names another (Stage 3); A's path is as it was
   const other = o.base && o.base.id !== 'a' ? o.base : null;
@@ -1601,7 +1611,8 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
     if (!run) {
       // the sealed splits the data is about to be built without: only these may ever score this adapter
       const sealedArenas = heldOutSplits();
-      let data = await dataBuilder(now, { check: true, base: baseId });
+      // the passes are drawn by the genome's recipe seed (0 when it has none)
+      let data = await dataBuilder(now, { check: true, base: baseId, seed: o.seed ?? 0 });
       let n = recordUsable(data, now).usable;
       if (other && other.maxSeq < LORA.maxSeq) {
         // a base that trains shorter (C at 4096) keeps only the examples that fit, never one cut short
@@ -1615,6 +1626,9 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       }
       // LORA.min also keeps valid.jsonl (the newest 10%) at 10 or more, never under the batch mlx-lm needs
       if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes`);
+      // and it counts verified changes alone (Stage 6): passes never make a thin set trainable
+      const verifiedN = mixOfLines([...readLines(data.path), ...readLines(data.validPath)], readManifest(builtManifestPath())).verified;
+      if (verifiedN < LORA.min) return answer('refused', `${verifiedN} of ${LORA.min} verified changes, beside ${n - verifiedN} local passes`);
       const dataHash = dataHashOf(data);
       const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash && onBase(r, baseId) && !r.bred);
       if (failures.length >= LORA_FAIL_CAP) {
