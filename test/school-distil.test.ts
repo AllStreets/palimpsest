@@ -219,3 +219,32 @@ test("a recipe's data mix gene says the shares a LoRA trained on, and stays as i
   assert.equal(dataMixShares(undefined), null);
   assert.deepEqual(familyTree(false).genomes, []);
 });
+
+test("a market pass whose job, PR, head or merge is a race or sealed task's is left out as raced, read when the set is built", () => {
+  putLora('lora-0000000a', 'a');
+  putGraduate('grad-x-1', 'lora-0000000a');
+  marketRun('run-pr', { prNumber: 41 });
+  marketRun('run-city');
+  marketRun('run-merge', { prNumber: 43, mergeSha: 'c'.repeat(40) });
+  marketRun('run-ok', { prNumber: 44 });
+  assert.equal(marketPasses().passes.length, 4, 'nothing is raced yet');
+  // sealed after the transcripts were kept
+  const raced = (id: string, ref: string, sha = '') =>
+    openDb().prepare('INSERT INTO arena_tasks (id, arena, split, ref, json) VALUES (?, ?, ?, ?, ?)').run(id, 'arena-p', 'race', ref, JSON.stringify({ truth: { kind: 'past', ref, sha, commits: sha ? [sha] : [] } }));
+  raced('arena-p:r-pr', 'pr:41');
+  raced('arena-p:r-city', 'city:job-run-city');
+  raced('arena-p:r-merge', `commit:${'c'.repeat(40)}`, 'c'.repeat(40));
+  const got = localPasses();
+  assert.deepEqual(got.passes.map((p) => p.key), ['market:run-ok']);
+  assert.equal(got.left.raced, 3);
+});
+
+test("an unreadable Beagle store drops the arena passes alone; the market's still count", () => {
+  putLora('lora-0000000a', 'a');
+  putGraduate('grad-x-1', 'lora-0000000a');
+  marketRun('run-ok');
+  mkdirSync(join(paths().school, 'beagle'), { recursive: true });
+  writeFileSync(join(paths().school, 'beagle', 'beagle.db'), 'not a database at all, just text');
+  assert.deepEqual(arenaPasses().passes, []);
+  assert.deepEqual(localPasses().passes.map((p) => p.key), ['market:run-ok']);
+});

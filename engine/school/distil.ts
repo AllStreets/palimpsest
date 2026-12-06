@@ -118,7 +118,7 @@ export function beagleSystem(arena: { describe: string; answer: object; tools: A
 }
 
 /** The keys of every race and sealed task: their refs and shas (`racedRefs`), and each planted bug by repo, file, line and the broken line. */
-function racedKeys(): Set<string> {
+export function racedKeys(): Set<string> {
   const out = new Set<string>(racedRefs());
   const rows = openDb().prepare("SELECT arena, json FROM arena_tasks WHERE split IN ('race', 'sealed')").all() as Array<{ arena: string; json: string }>;
   for (const r of rows) {
@@ -167,18 +167,19 @@ interface BeagleRunRow {
 }
 
 /** Every arena pass that may train, and why each other passing run may not. */
-export function arenaPasses(): PassScan {
+export function arenaPasses(raced: Set<string> = racedKeys()): PassScan {
   const left = none();
   const passes: Pass[] = [];
   const file = beagleDbPath();
   if (!existsSync(file)) return { passes, left };
   const breeding = new Map<string, { arena: string; json: string }>();
   for (const r of openDb().prepare("SELECT id, arena, json FROM arena_tasks WHERE split = 'breeding'").all() as Array<{ id: string; arena: string; json: string }>) breeding.set(r.id, { arena: r.arena, json: r.json });
-  const raced = racedKeys();
   const runs = new Map(loraRuns().map((r) => [r.id, r]));
   let rows: BeagleRunRow[];
-  const db = new DatabaseSync(file, { readOnly: true });
+  let db: DatabaseSync | null = null;
   try {
+    // an unreadable store drops the arena passes alone, never the market's
+    db = new DatabaseSync(file, { readOnly: true });
     rows = db
       .prepare(
         `SELECT r.id AS id, r.genome AS genome, r.task AS task, r.trace AS trace, r.at AS at, v.arena AS arena, g.body AS body
@@ -191,7 +192,7 @@ export function arenaPasses(): PassScan {
   } catch {
     return { passes, left };
   } finally {
-    db.close();
+    db?.close();
   }
   for (const r of rows) {
     let g: { model?: unknown; instructions?: unknown; tools?: unknown; workflow?: { shape?: unknown }; memory?: { examples?: unknown } } | null = null;
@@ -277,7 +278,7 @@ export function writeMarketPass(t: MarketTranscript): void {
 }
 
 /** Every market pass that may train, and why each other kept transcript may not. */
-export function marketPasses(): PassScan {
+export function marketPasses(raced: Set<string> = racedKeys()): PassScan {
   const left = none();
   const passes: Pass[] = [];
   let names: string[];
@@ -319,6 +320,13 @@ export function marketPasses(): PassScan {
       left['not-kept']++;
       continue;
     }
+    // a race or sealed task's change (its job, its PR, its head or merge) is never trained on, read now, so a task
+    // sealed after the transcript was kept still keeps it out
+    const refs = [`city:${run.jobId}`, run.prNumber !== null ? `pr:${run.prNumber}` : null, run.headSha, run.mergeSha, run.mergeSha ? `commit:${run.mergeSha}` : null, run.headSha ? `commit:${run.headSha}` : null];
+    if (refs.some((x) => typeof x === 'string' && raced.has(x))) {
+      left.raced++;
+      continue;
+    }
     const messages = t.messages.map((m) => ({ role: m.role, content: String(m.content) }));
     const why = unfit(messages);
     if (why) {
@@ -332,8 +340,10 @@ export function marketPasses(): PassScan {
 
 /** Every local pass, oldest first. */
 export function localPasses(): PassScan {
-  const a = arenaPasses();
-  const m = marketPasses();
+  // the race and sealed tasks, read once as the set is built
+  const raced = racedKeys();
+  const a = arenaPasses(raced);
+  const m = marketPasses(raced);
   const left = none();
   for (const k of Object.keys(left) as PassLeft[]) left[k] = a.left[k] + m.left[k];
   const passes = [...a.passes, ...m.passes].sort((x, y) => x.at.localeCompare(y.at) || x.key.localeCompare(y.key));
