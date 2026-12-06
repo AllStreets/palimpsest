@@ -362,6 +362,9 @@ const SCHOOL_EVENT = /^(voyage|train|net|graduate|arena|autonomy)\.|^(master\.pr
 
 /** Sends one SSE event frame. */
 function writeSseEvent(res: ServerResponse, e: Event): void {
+  // A stream already ended (the engine shutting down ends every client before their close events run) takes
+  // nothing: on Dec 6 a voyage's event written to one threw ERR_STREAM_WRITE_AFTER_END and crashed the shutdown.
+  if (res.writableEnded || res.destroyed) return;
   const data = SCHOOL_EVENT.test(e.type) ? schoolScrub(e.data) : e.data;
   res.write(`event: ${e.type}\ndata: ${JSON.stringify(scrub(data))}\n\n`);
 }
@@ -378,7 +381,7 @@ function handleSse(req: IncomingMessage, res: ServerResponse, sseClients: Set<Se
 
   const unsubscribe = subscribe((e) => writeSseEvent(res, e));
   const heartbeat = setInterval(() => {
-    res.write(': heartbeat\n\n');
+    if (!res.writableEnded && !res.destroyed) res.write(': heartbeat\n\n');
   }, HEARTBEAT_MS);
 
   sseClients.add(res);
