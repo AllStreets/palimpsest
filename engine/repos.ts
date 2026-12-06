@@ -691,7 +691,7 @@ export function patchRepo(fullName: string, p: RepoPatch): Repo {
   }
   record('repo.patched', { repo: fullName, patch: p });
   emit('repo.patched', { repo: updated });
-  if (checksPatch) proposeHarnessIfNeeded(updated);
+  if (checksPatch || (p.market === true && !repo.market)) proposeHarnessIfNeeded(updated);
   // The market turned on for the first time on a ready repo: its one automatic audit (Phase 3 ruling 6).
   if (p.market === true && !repo.market) queueAutoAudit(updated);
   // A repo whose checks were never read learns them now, before any job of its needs them.

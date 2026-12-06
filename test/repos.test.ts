@@ -977,7 +977,7 @@ function treeRunner(fullName: string, files: Record<string, string>) {
   };
 }
 
-test('analysis detects the checks from the mirror and proposes the harness when the build is missing', async () => {
+test('analysis detects the checks from the mirror and, with the market on, proposes the harness when the build is missing', async () => {
   const { listJobs } = await import('../engine/market/jobs.js');
   const fullName = 'acme/widgets';
   setRunner(treeRunner(fullName, {
@@ -995,6 +995,10 @@ test('analysis detects the checks from the mirror and proposes the harness when 
   assert.equal(repo.checks?.install, 'npm ci');
   assert.deepEqual(repo.checks?.ecosystems, ['npm']);
   assert.equal(repo.checks?.detected, true);
+  // Connected with its market off, it only trains the Institute: no harness is proposed (Dec 6).
+  assert.equal(listJobs({ repo: fullName, source: 'harness' }).length, 0);
+  // Its market turned on, the harness is proposed.
+  patchRepo(fullName, { market: true });
   const proposals = listJobs({ repo: fullName, source: 'harness' });
   assert.equal(proposals.length, 1);
   assert.equal(proposals[0].status, 'proposed');

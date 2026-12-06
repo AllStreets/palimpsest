@@ -16,6 +16,7 @@ import { openDb } from '../engine/db.js';
 import { realSpawner, setSpawner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { mirrorDir } from '../engine/mirror.js';
+import { patchRepo } from '../engine/repos.js';
 import { baseline, baselineRunId, cachedBaseline, ensureHarnessProposal, markCiTried, needsCiSteps } from '../engine/guild/baseline.js';
 import { entries } from '../engine/ledger.js';
 import { acceptProposed, dismissProposed, listJobs, transition } from '../engine/market/jobs.js';
@@ -93,6 +94,7 @@ function makeRepo(c: RepoChecks): { repo: Repo; first: string; second: string } 
     connectedAt: '2026-11-01T00:00:00.000Z',
     analyzedAt: '2026-11-01T00:00:00.000Z',
     ...repoMarketDefaults(),
+    market: true,
     joinedAt: '2026-11-01T00:00:00.000Z',
     checks: c,
   };
@@ -201,6 +203,19 @@ test('a repo without a build command gets one harness proposal, not two', () => 
   // A repo whose checks are not detected yet gets none.
   assert.equal(ensureHarnessProposal({ ...repo, fullName: 'acme/other', checks: null }), null);
   assert.equal(listJobs({ repo: 'acme/other' }).length, 0);
+});
+
+test('a repo whose market is off gets none, and turning its market on proposes it (Dec 6)', () => {
+  const { repo } = makeRepo(checks({ test: 'node --test' }));
+  const off = { ...repo, market: false };
+  openDb().prepare('INSERT OR REPLACE INTO repos (full_name, json) VALUES (?, ?)').run(off.fullName, JSON.stringify(off));
+  assert.equal(ensureHarnessProposal(off), null);
+  assert.equal(listJobs({ repo: repo.fullName, source: 'harness' }).length, 0);
+
+  patchRepo(repo.fullName, { market: true });
+  const jobs = listJobs({ repo: repo.fullName, source: 'harness' });
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].status, 'proposed');
 });
 
 test('a repo with both commands gets none', () => {

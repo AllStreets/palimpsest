@@ -222,9 +222,13 @@ async function compute(repo: Repo, sha: string, opts: BaselineOptions, kept: Che
  * waits for his click; the key rule (`HARNESS_KEY`, `keyTaken`) returns the
  * job already posted, dismissed or merged under it, so a re-analysis never
  * doubles it and a merged harness is not proposed again by itself. Null
- * when checks are not detected yet or both exist.
+ * when the repo's market is off, checks are not detected yet or both exist.
  */
 export function ensureHarnessProposal(repo: Repo): Job | null {
+  // A repo connected with its market off only trains the Institute: no job is ever worked there, so it is
+  // offered none (Dec 6: nine private repos he never meant to open each carried a harness proposal).
+  // Turning its market on proposes it then (patchRepo).
+  if (!repo.market) return null;
   const c = repo.checks;
   if (!c) return null;
   if (c.test && c.build) return null;
