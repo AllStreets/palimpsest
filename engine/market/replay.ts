@@ -638,6 +638,10 @@ export function apply(s: MarketState, e: LedgerEntry): MarketState {
       // A setting and a fact for the durability net's rows; no table holds them. A follow-up
       // never halts and never scars, so it touches neither floors nor halts here.
       return s;
+    // Dec 6: a default branch read red or green by GitHub's checks (main-ci.ts): read from the ledger itself, no table holds it.
+    case 'main-ci.red':
+    case 'main-ci.green':
+      return s;
     case 'merge.queued':
     case 'merge.held':
       // The city's wait on a PR's checks: read from the ledger itself, no table holds it.

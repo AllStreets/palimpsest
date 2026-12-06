@@ -124,6 +124,9 @@ export const LEDGER_KINDS = [
   'firm.founded',
   // Dec 5: the breeding spec's 2.4: a firm dormant 30 days with a positive balance dissolved, with where its money and people went.
   'firm.dissolved',
+  // Dec 6: a market-on repo's default branch read red by GitHub's checks (with why, in plain words), and green again after.
+  'main-ci.red',
+  'main-ci.green',
 ] as const;
 
 export type LedgerKind = (typeof LEDGER_KINDS)[number];

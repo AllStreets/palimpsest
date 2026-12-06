@@ -220,6 +220,8 @@ export interface SchedulerDeps {
   pollDependencies?: (now: number) => Promise<unknown>;
   /** Dec 1: each city merge's production deploy, read for DEPLOY_WATCH_MS after it (deploy-watch.ts), called every tick. */
   watchDeploys?: (now: number) => Promise<void>;
+  /** Dec 6: each market-on repo's default branch, read from GitHub's checks every few hours (main-ci.ts), called every tick. */
+  watchMainCi?: (now: number) => Promise<void>;
   /** Tasks 17 and 18: the daily tick, called once a local day has ended, with that day (YYYY-MM-DD). */
   daily?: (day: string) => Promise<void>;
   /** The last local day already seen (the newest daily report's day after a restart), so the day that ended while the engine was down still gets its daily call. */
@@ -269,7 +271,7 @@ export interface Scheduler {
   watch(): void;
 }
 
-type Optional = 'baseline' | 'pollPRs' | 'pollFixPRs' | 'pollDependencies' | 'watchReverts' | 'watchDeploys' | 'daily' | 'runWallMs' | 'lastDay';
+type Optional = 'baseline' | 'pollPRs' | 'pollFixPRs' | 'pollDependencies' | 'watchReverts' | 'watchDeploys' | 'watchMainCi' | 'daily' | 'runWallMs' | 'lastDay';
 type Config = Required<Omit<SchedulerDeps, Optional>> & Pick<SchedulerDeps, Optional>;
 
 let preflightOk: Promise<string | null> | null = null;
@@ -2118,7 +2120,7 @@ export function createScheduler(deps: SchedulerDeps): Scheduler {
     // The README audits (Phase 3) start outside the market-on filter, so an on-demand audit on a market-off repo runs.
     if (!drained) track(startQueuedAudit({ now: config.now, preflight: config.preflight, quiet: config.quiet, reap: config.reap, installDeps: config.installDeps, wallMs: config.runWallMs, onLive: syncWatcher, sync: syncRepo })).catch((err) => console.error(`palimpsest: the audit did not start: ${errText(err)}`));
 
-    for (const step of [config.pollPRs, config.watchDeploys, config.watchReverts, config.pollFixPRs, config.pollDependencies]) {
+    for (const step of [config.pollPRs, config.watchDeploys, config.watchReverts, config.pollFixPRs, config.pollDependencies, config.watchMainCi]) {
       try {
         await step?.(now);
       } catch (err) {

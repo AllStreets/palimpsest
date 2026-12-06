@@ -13,6 +13,7 @@ import { installRefresh, stopRefreshes } from './market/refresh.js';
 import { pollFixPRs } from './fix-prs.js';
 import { pollDependencies } from './dependencies.js';
 import { watchDeploys } from './market/deploy-watch.js';
+import { watchMainCi } from './market/main-ci.js';
 import { bankruptcyTick, dailyTick, DAY_MS, HOUR_MS, installTreasury } from './market/treasury.js';
 import { startEconomy } from './market/economy.js';
 import { backfillReports, ensureDailyReport, latestReportDay } from './market/report.js';
@@ -150,6 +151,8 @@ async function main(): Promise<void> {
     watchReverts,
     // Dec 1: a city merge's production deploy, read from GitHub's deployment statuses for 20 minutes after it.
     watchDeploys,
+    // Dec 6: each market-on repo's default branch, read from GitHub's checks every 6 hours; a red one waits on him in the Brief.
+    watchMainCi,
     // Task 18: once a local day has ended, its report (reports/<day>.md) says what the market did and what waits on him.
     daily: async (day) => {
       ensureDailyReport(day);

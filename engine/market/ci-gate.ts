@@ -38,7 +38,8 @@ export interface CiGate {
   note?: string | null;
 }
 
-const list = (xs: string[]) => (xs.length > 6 ? `${xs.slice(0, 6).join(', ')} and ${xs.length - 6} more` : xs.join(', '));
+/** Check names as the gate says them: at most six, then how many more (main-ci.ts says them so too). */
+export const list = (xs: string[]): string => (xs.length > 6 ? `${xs.slice(0, 6).join(', ')} and ${xs.length - 6} more` : xs.join(', '));
 
 /**
  * Whether checks should be expected on a change to `fullName` based at

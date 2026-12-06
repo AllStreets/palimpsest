@@ -875,7 +875,7 @@ export interface Audit {
 export type AuditView = Omit<Audit, 'markdownPath'> & { markdown: string | null; proposals: Job[] };
 
 /** `fix`: a fix PR his maintenance sessions opened outside the market (head `fix/palimpsest-*`), no firm's work. */
-export type BriefItemKind = 'merged' | 'failed' | 'pr' | 'proposal' | 'halt' | 'revert' | 'note' | 'audit' | 'audit-due' | 'usage' | 'stale' | 'milestone' | 'tour' | 'autonomy' | 'graduate' | 'acted' | 'fix' | 'signin';
+export type BriefItemKind = 'merged' | 'failed' | 'pr' | 'proposal' | 'halt' | 'revert' | 'note' | 'audit' | 'audit-due' | 'usage' | 'stale' | 'milestone' | 'tour' | 'autonomy' | 'graduate' | 'acted' | 'fix' | 'signin' | 'ci';
 export type BriefAction = 'accept' | 'tier' | 'dismiss' | 'why' | 'diff' | 'fly' | 'retry' | 'resume' | 'open-pr' | 'cap' | 'audit' | 'tour' | 'grant' | 'decline' | 'revoke';
 
 /**
@@ -902,7 +902,9 @@ export type BriefFigures =
   /** `agreed` of the last `of` pooled decisions of the kind; `here` of this repo's last `hereOf` (at most AGREE.repoLast). */
   | { kind: 'autonomy'; agreed: number; of: number; here: number; hereOf: number }
   | { kind: 'tour'; stops: number; seconds: number }
-  | { kind: 'revert'; sha: string | null };
+  | { kind: 'revert'; sha: string | null }
+  /** Dec 6: the default branch's commit GitHub's checks fail on (main-ci.ts), short. */
+  | { kind: 'ci'; sha: string };
 
 export interface BriefItem {
   id: string;

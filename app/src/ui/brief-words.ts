@@ -164,6 +164,11 @@ export function itemReadouts(item: BriefItem, names: Names): Readout[] {
     case 'halt':
       out.push({ v: 'halted', tone: 'fail' });
       break;
+    case 'ci':
+      // Dec 6: the default branch's checks read red on GitHub (main-ci.ts), at this commit.
+      out.push({ v: 'checks red', tone: 'fail' });
+      if (f?.kind === 'ci' && f.sha) out.push({ v: cleanText(f.sha, 12), k: 'commit' });
+      break;
     case 'revert':
       out.push({ v: 'reverted', tone: 'fail' });
       if (f?.kind === 'revert' && f.sha) out.push({ v: cleanText(f.sha, 12), k: 'commit' });
@@ -258,6 +263,7 @@ const TONE: Partial<Record<BriefItemKind, Tone | 'ask' | 'grant'>> = {
   usage: 'warn',
   stale: 'warn',
   signin: 'fail',
+  ci: 'fail',
   autonomy: 'grant',
 };
 

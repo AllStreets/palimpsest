@@ -34,6 +34,7 @@ import { acceptProposed, dismissProposed, job as storedJob, listJobs, plain, red
 import { listMilestones, weekTour } from './market/milestones.js';
 import { claimOf, latestReport, num, reportData, type ReportData } from './market/report.js';
 import { prUpdateWords } from './market/pr-update.js';
+import { redRepos } from './market/main-ci.js';
 import { listRuns, resumeRepo } from './market/runs.js';
 import { refreshing, refreshState } from './market/refresh.js';
 import { getRepo, listRepos } from './repos.js';
@@ -626,6 +627,25 @@ function gather(since: string, now: number, given: BriefOptions, o: { usage?: bo
       figures: { kind: 'halt', resume: reopenValue(r.fullName) },
     });
   }
+  // Dec 6: a market-on repo whose default branch GitHub's checks last read red (main-ci.ts), until it reads green.
+  // Keyed by the red sha: dismissed on an earlier day, it stays hidden until a new red sha comes.
+  const watched = new Set(repos.filter((x) => x.market).map((x) => x.fullName));
+  for (const red of redRepos()) {
+    if (!watched.has(red.repo) || typeof red.sha !== 'string') continue;
+    const id = mainCiItemId(red.repo, red.sha);
+    if (dismissedBefore(id, localDay(now))) continue;
+    const name = red.repo.split('/').pop() ?? red.repo;
+    drafts.push({
+      id,
+      kind: 'ci',
+      repo: red.repo,
+      title: `${name}: GitHub's checks fail on ${red.branch ?? 'main'}`,
+      text: red.reason?.words ?? 'GitHub reads its checks red.',
+      at: red.at,
+      actions: ['dismiss'],
+      figures: { kind: 'ci', sha: red.sha.slice(0, 7) },
+    });
+  }
   // Never audited, and worth saying: only where the market is on (an audit there would spend), and not once he
   // dismissed it, until something changes (the market turned on again, the repo connected again).
   for (const r of repos.filter((x) => x.market && latestAudit(x.fullName) === null && !auditDueDismissed(x.fullName, localDay(now)))) {
@@ -742,6 +762,8 @@ const SECTION: Record<BriefItemKind, keyof Brief['sections']> = {
   fix: 'waiting',
   // Dec 2: only he can sign Claude in again.
   signin: 'waiting',
+  // Dec 6: a default branch red on GitHub's checks (main-ci.ts) waits on him: the city cannot fix a workflow by itself.
+  ci: 'waiting',
 };
 
 /** The stored report data of each day, newest written last. */
@@ -804,6 +826,17 @@ function auditDueDismissed(repo: string, today: string): boolean {
     .sort()
     .at(-1);
   return !changed || changed <= dismissed;
+}
+
+/** The brief item of a repo's red default branch at `sha` (main-ci.ts). */
+const mainCiItemId = (repo: string, sha: string): string => `main-ci:${repo}@${sha}`;
+
+/** Whether he dismissed item `id` on a day before `today` (on the day he dismisses it, the item stays, showing it). */
+function dismissedBefore(id: string, today: string): boolean {
+  return query({ kind: 'brief.action' }).some((e) => {
+    const d = e.data as { itemId?: string; action?: string };
+    return d.itemId === id && d.action === 'dismiss' && localDay(Date.parse(e.at)) < today;
+  });
 }
 
 /** Whether the city has Claude work waiting: a job to bid on or under way on a market-on repo, or an audit waiting or reading. */

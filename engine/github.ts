@@ -533,6 +533,62 @@ export async function headChecks(fullName: string, sha: string): Promise<HeadChe
   return { state, failing, pending };
 }
 
+/** A check run on a commit that failed, with the id its annotations are read by (main-ci.ts). */
+export interface FailedRun {
+  id: number;
+  name: string;
+  conclusion: string;
+}
+
+/**
+ * The check runs on `sha` that failed (headChecks' rule: a completed run
+ * whose conclusion is in RUN_FAILED), each with its id. A separate read from
+ * headChecks, so the merge gate's contract stays as it is. Throws a GhError
+ * when GitHub cannot be read.
+ */
+export async function failedRuns(fullName: string, sha: string): Promise<FailedRun[]> {
+  checkName(fullName);
+  if (typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new GhError('other', `Bad sha ${JSON.stringify(sha)}: expected 40 hex characters`);
+  const runs = await runGh(['api', `repos/${fullName}/commits/${sha}/check-runs?per_page=100`, '--paginate', '--jq', '.check_runs[] | [.id, .name, .status, (.conclusion // "")] | @tsv']);
+  const out: FailedRun[] = [];
+  for (const line of runs.stdout.split('\n')) {
+    if (!line.trim()) continue;
+    const [id = '', name = '', status = '', conclusion = ''] = line.split('\t').map((c) => c.trim());
+    if (!/^\d{1,15}$/.test(id) || status !== 'completed' || !RUN_FAILED.has(conclusion)) continue;
+    out.push({ id: Number(id), name: name.slice(0, 100) || 'a check run', conclusion });
+  }
+  return out;
+}
+
+/** One annotation GitHub wrote on a check run: its level (notice, warning, failure) and message. */
+export interface CheckAnnotation {
+  level: string;
+  message: string;
+}
+
+/**
+ * The annotations on check run `runId`, read with `gh api` and never
+ * written. GitHub says why a run never started here (Dec 6: "The
+ * configuration 'macos-14-arm64-us-default' is not supported" on loom).
+ * Throws a GhError when GitHub cannot be read.
+ */
+export async function checkAnnotations(fullName: string, runId: number): Promise<CheckAnnotation[]> {
+  checkName(fullName);
+  if (!Number.isSafeInteger(runId) || runId <= 0) throw new GhError('other', `Bad check run id ${JSON.stringify(runId)}`);
+  const r = await runGh(['api', `repos/${fullName}/check-runs/${runId}/annotations?per_page=50`]);
+  let rows: unknown;
+  try {
+    rows = JSON.parse(r.stdout || '[]');
+  } catch {
+    throw new GhError('other', `GitHub sent annotations that are not JSON for check run ${runId}`);
+  }
+  if (!Array.isArray(rows)) return [];
+  return rows
+    .map((a) => a as { annotation_level?: unknown; message?: unknown })
+    .filter((a) => typeof a.message === 'string')
+    .map((a) => ({ level: typeof a.annotation_level === 'string' ? a.annotation_level : '', message: (a.message as string).slice(0, 2000) }));
+}
+
 export interface PRState {
   state: 'OPEN' | 'MERGED' | 'CLOSED';
   mergedAt: string | null;
