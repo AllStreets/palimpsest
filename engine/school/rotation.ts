@@ -8,6 +8,22 @@
  *   first; else the first base in `ROTATION` that is on disk (A by its
  *   config, the others by config and manifest) and has no LoRA yet, which
  *   is generation 0's first night; else A, as before.
+ * - A struck base waits its turn and has one retry (Dec 7). A base is struck
+ *   when its LoRAs since its last one that did not fail (its own, never a
+ *   bred child's) hold a divergence or reach `LORA_FAIL_CAP` failures. It
+ *   then goes after every base on disk that has no LoRA and is not struck,
+ *   so the night after D diverged C trains, and D retries once C has had its
+ *   turn. A failure after that retry sits it out of the rotation for good,
+ *   until a person clears its runs. One ordinary failure is not a strike: it
+ *   is tried again the next night, as before. (On Dec 6 D's LoRA went NaN at
+ *   step 141; without this D took every night and C never trained.)
+ * - The night tries the bases in that order and stops at the first that
+ *   does not refuse: a heavy base short of memory, or a base `trainLora`
+ *   refuses (too few examples fit, the same data failed twice), passes the
+ *   night to the next in line rather than leave it untrained. A `waiting`
+ *   from `trainLora` itself (the gate, the switch, a train already running)
+ *   holds for every base, so it ends the night. When every one refuses, the
+ *   first one's answer is the night's.
  * - A heavy base (B, C) trains only after Ollama's loaded models are
  *   unloaded (`keep_alive: 0`), which is done only when no local market run
  *   is live, and only with 20 GB of memory free (`vm_stat`). The heavy gate
@@ -23,7 +39,7 @@ import { liveWork } from '../market/budget.js';
 import { ollamaBase } from '../market/ollama.js';
 import { baseDir, baseOnDisk, recordBases } from './bases.js';
 import { attachLora, generationZero, seedGenerationZero, settleLora } from './genomes.js';
-import { baseReady, loraRuns, onBase, trainLora, type LoraRun, type LoraTrainResult } from './lora.js';
+import { baseReady, LORA_FAIL_CAP, loraRuns, onBase, trainLora, type LoraRun, type LoraTrainResult } from './lora.js';
 import { nightOf } from './tick.js';
 
 /** The first night (nightOf, local) the bases rotate; before it only A trains. */
@@ -33,15 +49,38 @@ export interface BaseState {
   onDisk: boolean;
   /** Its newest LoRA that did not fail, or null when it has none. */
   latest: LoraRun['status'] | null;
+  /** Its own LoRAs that failed since its last that did not, oldest first, and whether each diverged (absent: none). */
+  failures?: Array<{ diverged: boolean }>;
 }
 
-/** The base night `night` trains, from each base's state. */
-export function nightBase(night: string, state: Record<BaseId, BaseState>): BaseId {
-  if (night < ROTATION_FROM) return 'a';
+/**
+ * Where a base stands after its failures: `fresh` when none is a strike,
+ * `retry` when it is struck and has its one retry left, `out` when that
+ * retry failed too. The strike is the first failure that diverged or that
+ * brought the count to `LORA_FAIL_CAP`; every failure after it is the retry's.
+ */
+export function standing(failures: ReadonlyArray<{ diverged: boolean }> = []): 'fresh' | 'retry' | 'out' {
+  const strike = failures.findIndex((f, i) => f.diverged || i + 1 >= LORA_FAIL_CAP);
+  if (strike < 0) return 'fresh';
+  return failures.length - 1 > strike ? 'out' : 'retry';
+}
+
+/**
+ * The bases night `night` may train, in the order it tries them: unfinished
+ * LoRAs, then bases with no LoRA and no strike in rotation order, then
+ * struck bases on their one retry. Empty when none has anything to train.
+ */
+export function nightBases(night: string, state: Record<BaseId, BaseState>): BaseId[] {
+  if (night < ROTATION_FROM) return ['a'];
   const ready = ROTATION.filter((id) => state[id]?.onDisk);
-  const unfinished = ready.find((id) => state[id].latest === 'training' || state[id].latest === 'paused');
-  if (unfinished) return unfinished;
-  return ready.find((id) => state[id].latest === null) ?? 'a';
+  const unfinished = ready.filter((id) => state[id].latest === 'training' || state[id].latest === 'paused');
+  const untrained = ready.filter((id) => state[id].latest === null);
+  return [...unfinished, ...untrained.filter((id) => standing(state[id].failures) === 'fresh'), ...untrained.filter((id) => standing(state[id].failures) === 'retry')];
+}
+
+/** The base night `night` trains first, from each base's state: A when none has anything to train, as before. */
+export function nightBase(night: string, state: Record<BaseId, BaseState>): BaseId {
+  return nightBases(night, state)[0] ?? 'a';
 }
 
 /** Each base's state as the disk and the LoRA records hold it now. */
@@ -50,8 +89,11 @@ export function baseStates(): Record<BaseId, BaseState> {
   const out = {} as Record<BaseId, BaseState>;
   for (const b of BASES) {
     // a bred child's run (Stage 5) is breeding.ts's, never the rotation's: it never holds a base's night
-    const latest = runs.filter((r) => r.status !== 'failed' && onBase(r, b.id) && !r.bred).at(-1) ?? null;
-    out[b.id] = { onDisk: b.id === 'a' ? baseReady() : baseOnDisk(b.id), latest: latest?.status ?? null };
+    const own = runs.filter((r) => onBase(r, b.id) && !r.bred);
+    const latest = own.filter((r) => r.status !== 'failed').at(-1) ?? null;
+    const since = latest ? own.slice(own.indexOf(latest) + 1) : own;
+    const failures = since.filter((r) => r.status === 'failed').map((r) => ({ diverged: !!r.diverged }));
+    out[b.id] = { onDisk: b.id === 'a' ? baseReady() : baseOnDisk(b.id), latest: latest?.status ?? null, failures };
   }
   return out;
 }
@@ -150,15 +192,30 @@ function keepTree(fn: () => void): void {
 
 /**
  * The tick's LoRA step: the bases' manifests recorded and generation 0 bred
- * for each base on disk, then tonight's base trained. Base A is trained as
- * `trainLora(now)` always was.
+ * for each base on disk, then tonight's bases tried in `nightBases` order
+ * until one does not refuse (A when none has anything to train). Base A is
+ * trained as `trainLora(now)` always was.
  */
 export async function trainNight(now: number = Date.now()): Promise<LoraTrainResult> {
   keepTree(() => {
     recordBases();
     seedGenerationZero(now, baseReady());
   });
-  const id = nightBase(nightOf(now), baseStates());
+  const line = nightBases(nightOf(now), baseStates());
+  const plain = ({ passed: _, ...r }: LoraTrainResult & { passed: boolean }): LoraTrainResult => r;
+  if (line.length === 0) return plain(await trainBase('a', now));
+  let first: LoraTrainResult | null = null;
+  for (const id of line) {
+    const r = await trainBase(id, now);
+    // only a refusal of this base passes the night on: a waiting trainLora (the gate, the switch) holds for every base
+    if (!r.passed) return plain(r);
+    first ??= plain(r);
+  }
+  return first!;
+}
+
+/** Trains base `id` tonight; `passed` when it refused this base alone, so the next in line may have the night. */
+async function trainBase(id: BaseId, now: number): Promise<LoraTrainResult & { passed: boolean }> {
   let r: LoraTrainResult;
   // the passes beside the verified set are drawn by its generation 0's recipe seed (Stage 6), 0 when it has none
   const seed = generationZero(id)?.recipe?.seed ?? 0;
@@ -168,7 +225,7 @@ export async function trainNight(now: number = Date.now()): Promise<LoraTrainRes
     const spec = baseSpec(id)!;
     if (spec.heavy) {
       const why = await prepareHeavy();
-      if (why) return { status: 'waiting', reason: why, lora: null, train: null };
+      if (why) return { status: 'waiting', reason: why, lora: null, train: null, passed: true };
     }
     r = await trainer(now, { base: { id, dir: baseDir(id), repo: spec.repo, maxSeq: spec.maxSeq, gb: spec.gb }, ...(seed ? { seed } : {}) });
   }
@@ -184,5 +241,5 @@ export async function trainNight(now: number = Date.now()): Promise<LoraTrainRes
       }
     });
   }
-  return r;
+  return { ...r, passed: r.status === 'refused' };
 }

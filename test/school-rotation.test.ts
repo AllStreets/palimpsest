@@ -13,7 +13,7 @@ import { paths } from '../engine/home.js';
 import { baseDir, writeManifest } from '../engine/school/bases.js';
 import { generationZero, listGenomes } from '../engine/school/genomes.js';
 import { loraArgs, loraBaseDir, type LoraTrainResult } from '../engine/school/lora.js';
-import { nightBase, parseVmStat, prepareHeavy, ROTATION_FROM, setHeavyDeps, setNightTrainer, trainNight, type BaseState } from '../engine/school/rotation.js';
+import { baseStates, nightBase, nightBases, parseVmStat, prepareHeavy, ROTATION_FROM, setHeavyDeps, setNightTrainer, trainNight, type BaseState } from '../engine/school/rotation.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import type { BaseId } from '../shared/bases.js';
 import { LORA } from '../shared/school-rules.js';
@@ -142,4 +142,77 @@ test('A\'s argv is as it was; C\'s carries its own model and 4096', () => {
   assert.equal(c[c.indexOf('--model') + 1], baseDir('c'));
   assert.equal(c[c.indexOf('--max-seq-length') + 1], '4096');
   assert.equal(c.length, a.length);
+});
+
+const failed = (diverged: boolean) => ({ diverged });
+/** The state the night of Dec 6 to 7 left: A and B trained, D's one LoRA diverged, C never trained. */
+const DEC7 = { a: { onDisk: true, latest: 'trained' as const }, b: { onDisk: true, latest: 'trained' as const }, c: { onDisk: true }, d: { onDisk: true, failures: [failed(true)] } };
+
+test('the night after a base diverged the rotation moves on to a base that never trained, and the diverged base retries after it (Dec 7)', () => {
+  const n = '2026-12-07';
+  assert.equal(nightBase(n, state(DEC7)), 'c', 'C has its night before D retries');
+  assert.deepEqual(nightBases(n, state(DEC7)), ['c', 'd'], 'D is next in line if C cannot train');
+  // once C has its LoRA, D gets its one retry
+  assert.equal(nightBase(n, state({ ...DEC7, c: { onDisk: true, latest: 'trained' } })), 'd');
+  // a failure after the retry sits it out: the night falls back to A, as a night with nothing to train always did
+  assert.deepEqual(nightBases(n, state({ ...DEC7, c: { onDisk: true, latest: 'trained' }, d: { onDisk: true, failures: [failed(true), failed(true)] } })), []);
+  assert.equal(nightBase(n, state({ ...DEC7, c: { onDisk: true, latest: 'trained' }, d: { onDisk: true, failures: [failed(true), failed(false)] } })), 'a');
+});
+
+test('an ordinary failure is tried again the next night as before, until the failures reach the cap', () => {
+  const n = '2026-12-07';
+  const s = (f: Array<{ diverged: boolean }>) => state({ ...DEC7, d: { onDisk: true, failures: f } });
+  assert.equal(nightBase(n, s([failed(false)])), 'd', 'one ordinary failure: D before C, as before');
+  assert.deepEqual(nightBases(n, s([failed(false), failed(false)])), ['c', 'd'], 'two reach the cap: D waits behind C, then has one retry');
+  assert.deepEqual(nightBases(n, s([failed(false), failed(false), failed(false)])), ['c'], 'the retry failed too: D sits out');
+  // with nothing failed the order is the rotation's, as it was
+  assert.deepEqual(nightBases(n, state({ a: { onDisk: true, latest: 'trained' }, b: { onDisk: true }, c: { onDisk: true }, d: { onDisk: true } })), ['b', 'd', 'c']);
+});
+
+test('baseStates counts a base\'s own failures since its last LoRA that did not fail, and which diverged', () => {
+  const runs = join(paths().school, 'ctl', 'lora');
+  const put = (id: string, o: object) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, base: 'x', ...o }));
+  put('lora-000000d1', { baseId: 'd', status: 'failed', reason: 'the trainer stopped', createdAt: '2026-12-05T00:00:00.000Z' });
+  put('lora-000000d2', { baseId: 'd', status: 'failed', diverged: { step: 141, loss: 'nan', good: 0 }, createdAt: '2026-12-06T00:00:00.000Z' });
+  put('lora-000000d3', { baseId: 'd', status: 'failed', bred: { genome: 'g', how: 'mutate', parents: [] }, createdAt: '2026-12-06T01:00:00.000Z' });
+  put('lora-000000b1', { baseId: 'b', status: 'failed', createdAt: '2026-12-04T00:00:00.000Z' });
+  put('lora-000000b2', { baseId: 'b', status: 'trained', createdAt: '2026-12-05T00:00:00.000Z' });
+  const st = baseStates();
+  assert.equal(st.d.latest, null);
+  assert.deepEqual(st.d.failures, [failed(false), failed(true)], 'a bred child\'s failure is not the base\'s');
+  assert.deepEqual(st.b.failures, [], 'a failure before a trained LoRA no longer counts');
+  assert.deepEqual(st.a.failures, []);
+});
+
+test('a heavy base that must wait does not cost the night: the next base in line trains (Dec 7)', async () => {
+  await onDisk('c');
+  await onDisk('d');
+  const runs = join(paths().school, 'ctl', 'lora');
+  writeFileSync(join(runs, 'lora-000000d0.json'), JSON.stringify({ id: 'lora-000000d0', base: 'x', baseId: 'd', status: 'failed', diverged: { step: 141, loss: 'nan', good: 0 }, reason: 'diverged', createdAt: '2026-12-06T00:00:00.000Z' }));
+  setHeavyDeps({ localLive: () => 0, loaded: async () => [], unload: async () => {}, freeMemoryGB: async () => 8 });
+  await trainNight(NEXT);
+  assert.deepEqual(calls, [{ now: NEXT, base: 'd' }], 'C waits for memory, so D has its retry');
+});
+
+test('a refused base passes the night to the next in line; a closed gate ends it', async () => {
+  await onDisk('c');
+  await onDisk('d');
+  setNightTrainer(async (now, o) => {
+    calls.push({ now, base: o?.base?.id ?? null });
+    return o?.base?.id === 'd' ? { status: 'refused', reason: 'too few fit', lora: null, train: null } : { status: 'waiting', reason: 'the gate closed', lora: null, train: null };
+  });
+  // B is not on disk and A has its LoRA: D, then C
+  const r = await trainNight(NEXT);
+  assert.deepEqual(calls.map((c) => c.base), ['d', 'c']);
+  assert.equal(r.status, 'waiting');
+  assert.equal(r.reason, 'the gate closed');
+  calls = [];
+  setNightTrainer(async (now, o) => {
+    calls.push({ now, base: o?.base?.id ?? null });
+    return { status: 'refused', reason: `no ${o?.base?.id}`, lora: null, train: null };
+  });
+  const all = await trainNight(NEXT);
+  assert.deepEqual(calls.map((c) => c.base), ['d', 'c'], 'A is not tried: it has nothing to train');
+  assert.equal(all.status, 'refused');
+  assert.equal(all.reason, 'no d', 'the first in line says why');
 });
