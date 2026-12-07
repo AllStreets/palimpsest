@@ -30,6 +30,7 @@ import {
   reportDue,
   reportNight,
   setBreedDeps,
+  spreadTasks,
   warmStarts,
   windowEnd,
   type Genes,
@@ -577,4 +578,40 @@ test('no voyage sails before the night\'s LoRA and breeding are settled, since a
   } finally {
     s.stop();
   }
+});
+
+// ---------------------------------------------------------------- Dec 7: the screen's tasks spread over the arenas
+
+test('the screen takes its tasks round-robin over the arenas, each arena in its own order, so the first arena by id no longer takes nearly all of them (Dec 7)', () => {
+  const tasks = (arena: string, race: number, breeding: number) => [
+    ...Array.from({ length: race }, (_, i) => `${arena}-race-${String(i).padStart(2, '0')}`),
+    ...Array.from({ length: breeding }, (_, i) => `${arena}-breed-${String(i).padStart(2, '0')}`),
+  ];
+  // Dec 6: ember alone had 29 tasks and came first by id
+  const arenas = [
+    { arena: 'ember', tasks: tasks('ember', 10, 19) },
+    { arena: 'fjord', tasks: tasks('fjord', 3, 4) },
+    { arena: 'grove', tasks: tasks('grove', 2, 1) },
+    { arena: 'heath', tasks: [] as string[] },
+    { arena: 'isle', tasks: tasks('isle', 5, 5) },
+  ];
+  const plan = spreadTasks(arenas, 30);
+  assert.equal(plan.reduce((n, p) => n + p.tasks.length, 0), 30);
+  assert.deepEqual(plan.map((p) => p.arena), ['ember', 'fjord', 'grove', 'isle'], 'every arena with a task is in, in id order; an empty one is left out');
+  const by = Object.fromEntries(plan.map((p) => [p.arena, p.tasks]));
+  // grove has only 3 and fjord 7: they are taken whole, the rest shared evenly by ember and isle
+  assert.deepEqual(by.grove, tasks('grove', 2, 1));
+  assert.deepEqual(by.fjord, tasks('fjord', 3, 4));
+  assert.equal(by.ember.length, 10);
+  assert.equal(by.isle.length, 10);
+  // each arena's own order: race first, then breeding, by id
+  assert.deepEqual(by.ember, tasks('ember', 10, 19).slice(0, 10));
+  assert.deepEqual(by.isle, tasks('isle', 5, 5));
+
+  // fewer than the room: everything, unchanged
+  assert.deepEqual(spreadTasks([{ arena: 'a', tasks: ['1', '2'] }, { arena: 'b', tasks: ['3'] }], 30), [{ arena: 'a', tasks: ['1', '2'] }, { arena: 'b', tasks: ['3'] }]);
+  // a room smaller than the arenas: the first arenas by id get one each
+  assert.deepEqual(spreadTasks([{ arena: 'a', tasks: ['1', '2'] }, { arena: 'b', tasks: ['3'] }, { arena: 'c', tasks: ['4'] }], 2), [{ arena: 'a', tasks: ['1'] }, { arena: 'b', tasks: ['3'] }]);
+  assert.deepEqual(spreadTasks([{ arena: 'a', tasks: ['1'] }], 0), []);
+  assert.deepEqual(spreadTasks([], 30), []);
 });

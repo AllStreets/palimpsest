@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { openDb } from '../engine/db.js';
 import { realRunner, realSpawner, setRunner, setSpawner, type Runner, type SpawnDone, type Spawned, type SpawnLine, type SpawnOpts, type Spawner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
-import { setPortPicker, setServerKill, setServerTimers, stopServer } from '../engine/market/mlx.js';
+import { setPortPicker, setServeMemory, setServerKill, setServerTimers, stopServer } from '../engine/market/mlx.js';
 import { loraBaseDir } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import type { ModelRef } from '../shared/types.js';
@@ -222,6 +222,8 @@ export async function installMlx(): Promise<Mlx> {
   setSpawner(fakeSpawner);
   setRunner(fakeRunner);
   setPortPicker(async () => s.port);
+  // the Mac's own memory is never read: room for any base unless a test says otherwise
+  setServeMemory(async () => 64);
   setServerKill((pid, signal) => {
     s.kills.push({ pid, signal });
     return true;
@@ -247,6 +249,7 @@ export async function installMlx(): Promise<Mlx> {
 export async function uninstallMlx(): Promise<void> {
   await stopServer();
   setPortPicker(null);
+  setServeMemory(null);
   setServerTimers(null);
   setServerKill(null);
   setSpawner(realSpawner);

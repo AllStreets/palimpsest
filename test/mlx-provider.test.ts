@@ -10,8 +10,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
+import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
-import { beginHeavy, ensureServer, GraduatesDown, heavyRunning, MLX_GB, MLX_IDLE_MS, mlxProvider, reapStrayServer, SchoolOff, serverPidFile, serverState, STRAY_KILL_GRACE_MS } from '../engine/market/mlx.js';
+import { beginHeavy, ensureServer, gbOf, GraduatesDown, heavyRunning, MLX_GB, MLX_IDLE_MS, MLX_SERVE_MARGIN_GB, mlxProvider, NoRoom, reapStrayServer, roomFor, SchoolOff, servedBaseOf, serverPidFile, serverState, setServeMemory, STRAY_KILL_GRACE_MS } from '../engine/market/mlx.js';
 import type { RunLogLine, WorkInput } from '../engine/market/provider.js';
 import { providerFor } from '../engine/market/providers.js';
 import { loraBaseDir } from '../engine/school/lora.js';
@@ -19,6 +20,7 @@ import { TRAINER_DIR } from '../engine/school/trainer-env.js';
 import { schoolOff, startSchool } from '../engine/school/tick.js';
 import { setGate, startTrain } from '../engine/school/trainer.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
+import { baseSpec } from '../shared/bases.js';
 import { localCredits } from '../shared/credits.js';
 import { poolOfModel } from '../shared/market-rules.js';
 import type { Agent, GateState, Job, ModelRef, RunProgress } from '../shared/types.js';
@@ -506,4 +508,92 @@ test("a stray server is ours only when its --model is exactly the recorded base,
   m.ps.set(7103, `/venv/bin/python -m mlx_lm.server --model ${dirB}`);
   assert.equal(await reapStrayServer(), true);
   assert.deepEqual((m.kills as Array<{ pid: number }>).map((k) => k.pid), [7102, 7103]);
+});
+
+// ---------------------------------------------------------------- Dec 7: a graduate of another base is priced and served as that base
+
+/** `lora()` on base `baseId` with that base's own repo, and a graduate row that names the repo too, as `graduate()` in lora.ts writes it. */
+function gradOn(model: ModelRef, loraId: string, baseId: 'b' | 'c' | 'd'): void {
+  lora(loraId, 'trained', '2026-11-12T03:00:00.000Z');
+  const file = join(paths().school, 'ctl', 'lora', `${loraId}.json`);
+  const run = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  writeFileSync(file, JSON.stringify({ ...run, baseId, base: baseSpec(baseId)!.repo }));
+  graduate(model, loraId);
+}
+
+
+test("a graduate's credits are priced at its own base's size: A's numbers unchanged, B's at 8.3 GB (Dec 7)", async () => {
+  otherBase('b');
+  gradOn('mlx:grad-qwen25c14-1' as ModelRef, 'lora-0000000e', 'b');
+  assert.equal(servedBaseOf(GRAD_1), 'a');
+  assert.equal(gbOf(GRAD_1), MLX_GB);
+  assert.equal(servedBaseOf('mlx:grad-qwen25c14-1' as ModelRef), 'b');
+  assert.equal(gbOf('mlx:grad-qwen25c14-1' as ModelRef), 8.3);
+  assert.equal(gbOf('mlx:lora-0000000e' as ModelRef), 8.3, 'the race names the LoRA itself');
+  assert.equal(gbOf('mlx:base-d' as ModelRef), 6.7);
+  assert.equal(gbOf('mlx:base' as ModelRef), 4.3);
+  // a graduate row whose LoRA record is gone still finds its base by the repo the row names
+  openDb().prepare('INSERT OR REPLACE INTO graduates (id, json) VALUES (?, ?)').run('grad-x', JSON.stringify({ id: 'grad-x', model: 'mlx:grad-x', base: baseSpec('c')!.repo, loraId: 'lora-0000ffff' }));
+  assert.equal(servedBaseOf('mlx:grad-x' as ModelRef), 'c');
+
+  m.replies = [{ json: completion({ content: 'on a' }), delayMs: 120 }, { json: completion({ content: 'on b' }), delayMs: 120 }];
+  const a = await complete(GRAD_1);
+  assert.equal(a.usage.credits, Math.round(localCredits(a.usage.seconds, 4.3) * 1e6) / 1e6);
+  const b = await complete('mlx:grad-qwen25c14-1' as ModelRef);
+  assert.equal(b.usage.credits, Math.round(localCredits(b.usage.seconds, 8.3) * 1e6) / 1e6);
+  assert.ok(b.usage.credits > localCredits(b.usage.seconds, 4.3), 'more than base A would charge');
+});
+
+test('a graduate of a heavy base is served only with GATE.minFreeGB free, and a market job without the room goes back unspent; nothing is unloaded or stopped for it (Dec 7)', async () => {
+  otherBase('b');
+  gradOn('mlx:grad-qwen25c14-1' as ModelRef, 'lora-0000000e', 'b');
+  let free: number | null = 12;
+  setServeMemory(async () => free);
+  // A's graduate keeps its server up: the refusal of B's must not have stopped anything it did not have to
+  m.replies = [{ json: completion({ content: 'on a' }) }];
+  await complete(GRAD_1);
+  assert.equal(spawned.length, 1);
+  await assert.rejects(ensureServer('mlx:grad-qwen25c14-1' as ModelRef), (err: Error) => err instanceof NoRoom && /only 12 GB of memory free, it needs 20/.test(err.message) && !/--|—/.test(err.message));
+  assert.equal(spawned.length, 1, 'no server for B');
+  assert.ok(!m.runs.some((r) => r.join(' ').includes('ollama')), 'nothing unloaded');
+
+  const w = await mlxProvider().work({ ...workInput('run-room'), agent: { id: 'grad-b', firmId: 'firm-1', name: 'Bo', model: 'mlx:grad-qwen25c14-1', instructions: '', maxTurns: 25 } as unknown as Agent });
+  assert.equal(w.ended, 'crashed');
+  assert.equal(w.spendsAttempt, false, 'the firm keeps its attempt');
+  assert.match(w.reason ?? '', /base B \(Qwen2\.5 Coder 14B\) is not served now: only 12 GB/);
+
+  free = null;
+  assert.match((await roomFor('mlx:grad-qwen25c14-1' as ModelRef)) ?? '', /free memory could not be read/);
+  free = 20;
+  assert.equal(await roomFor('mlx:grad-qwen25c14-1' as ModelRef), null);
+  await ensureServer('mlx:grad-qwen25c14-1' as ModelRef);
+  assert.equal(spawned.length, 2);
+});
+
+test("a graduate of a non-heavy base larger than A needs its base's size and the margin free; A's graduates and a race's models are never held back (Dec 7)", async () => {
+  otherBase('d');
+  gradOn('mlx:grad-seedcoder8-1' as ModelRef, 'lora-0000000f', 'd');
+  const need = Math.ceil(6.7 + MLX_SERVE_MARGIN_GB);
+  let free = need - 0.5;
+  let reads = 0;
+  setServeMemory(async () => {
+    reads++;
+    return free;
+  });
+  await assert.rejects(ensureServer('mlx:grad-seedcoder8-1' as ModelRef), new RegExp(`base D \\(Seed Coder 8B\\) is not served now: only ${Math.floor(free)} GB of memory free, it needs ${need}`));
+  free = need;
+  await ensureServer('mlx:grad-seedcoder8-1' as ModelRef);
+  assert.equal(spawned.length, 1);
+  // a running server is not checked again
+  const before = reads;
+  await ensureServer('mlx:grad-seedcoder8-1' as ModelRef);
+  assert.equal(reads, before);
+
+  free = 0;
+  reads = 0;
+  // base A's graduate, the race's LoRA and the base alone: no memory read at all
+  await ensureServer(GRAD_1);
+  await ensureServer('mlx:lora-0000000f' as ModelRef);
+  assert.equal(reads, 0);
+  assert.equal(await roomFor('mlx:base-b' as ModelRef), null);
 });

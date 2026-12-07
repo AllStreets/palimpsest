@@ -577,9 +577,32 @@ export function unseenTasks<T extends { id: string }>(rows: readonly T[], child:
 }
 
 /**
+ * At most `room` of the arenas' tasks, taken round-robin (Dec 7): each arena's first task, then each
+ * one's second, and so on, so every arena with a task is in the screen; on Dec 6 the arenas were taken
+ * whole in id order and ember had 29 of the 30. Each arena's own order is kept (race first, then
+ * breeding, by id), and so is the arenas' order; an arena left with no task is left out.
+ */
+export function spreadTasks<T>(arenas: ReadonlyArray<{ arena: string; tasks: readonly T[] }>, room: number): Array<{ arena: string; tasks: T[] }> {
+  const taken = arenas.map(() => 0);
+  let left = Math.max(0, Math.floor(room));
+  for (let depth = 0; left > 0; depth++) {
+    let any = false;
+    for (let i = 0; i < arenas.length && left > 0; i++) {
+      if (depth < arenas[i].tasks.length) {
+        taken[i]++;
+        left--;
+        any = true;
+      }
+    }
+    if (!any) break;
+  }
+  return arenas.map((a, i) => ({ arena: a.arena, tasks: a.tasks.slice(0, taken[i]) })).filter((a) => a.tasks.length > 0);
+}
+
+/**
  * The real screen: the child and its parent, served in turn by the graduates' server behind the
  * heavy gate (a train of kind `eval`, as a sealed race holds it), race the planted arenas' race and
- * breeding tasks (race first, then breeding, by id, at most `BREED.screenTasks`) in one Beagle voyage
+ * breeding tasks (race first, then breeding, by id, at most `BREED.screenTasks` spread round-robin over the arenas, `spreadTasks`) in one Beagle voyage
  * per arena and task set, generation 0, so a parent's runs are reused. The stop file, the switch, a
  * heavy train or the gate stop it; Beagle keeps the runs done, so the next night goes on from them.
  * Every call is charged `train` to the city under the child's LoRA. The sealed split is never read.
@@ -597,17 +620,15 @@ export const beagleScreen: Screener = async (child, parent, now) => {
   const arenas = screenArenas();
   if (arenas.some((a) => !b.arenas.arenaIds().includes(a))) await registerArenas();
   const db = b.store.open();
-  const plan: Array<{ arena: string; tasks: Array<{ id: string; input: string; truth: string | null }> }> = [];
-  let room: number = BREED.screenTasks;
+  const each: Array<{ arena: string; tasks: Array<{ id: string; input: string; truth: string | null }> }> = [];
   for (const a of arenas) {
-    if (room <= 0 || !b.arenas.arenaIds().includes(a)) continue;
+    if (!b.arenas.arenaIds().includes(a)) continue;
     const rows = db
       .prepare("SELECT id, input, truth FROM tasks WHERE arena = ? AND split IN ('race', 'breeding') ORDER BY CASE split WHEN 'race' THEN 0 ELSE 1 END, id")
       .all(b.arenas.dataOf(a)) as Array<{ id: string; input: string; truth: string | null }>;
-    const tasks = unseenTasks(rows, child, parent).slice(0, room);
-    room -= tasks.length;
-    if (tasks.length) plan.push({ arena: a, tasks });
+    each.push({ arena: a, tasks: unseenTasks(rows, child, parent) });
   }
+  const plan = spreadTasks(each, BREED.screenTasks);
   if (!plan.length) return refused('No planted race or breeding task to screen on');
 
   const t0 = Date.now();

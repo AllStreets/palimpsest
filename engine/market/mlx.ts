@@ -26,18 +26,23 @@
  * with the one it was started with. Qwen's `<tool_call>` tags and Mistral's
  * `[TOOL_CALLS]` (Devstral, Dec 3) in the text
  * are read as tool calls when the server leaves them unparsed. Credits are
- * local by seconds (Phase 2 ruling 1) at the base's size, `LORA.gb`; the
- * caller charges them and leases the local pool (`poolOfModel` is `local`).
+ * local by seconds (Phase 2 ruling 1) at the size of the base the model
+ * is served over (`gbOf`, Dec 7: A's 4.3 GB as always, B's 8.3 GB for a
+ * graduate of B); the caller charges them and leases the local pool
+ * (`poolOfModel` is `local`). A graduate of a base larger than A is served
+ * only with room for it (`roomFor`): a heavy base needs `GATE.minFreeGB`
+ * free, as its train and its race do, another its size and
+ * `MLX_SERVE_MARGIN_GB`; nothing is unloaded for a market job.
  */
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { baseSpec, type BaseId } from '../../shared/bases.js';
+import { BASES, baseSpec, type BaseId } from '../../shared/bases.js';
 import { localCredits } from '../../shared/credits.js';
 import { AUDIT_CAPS, AUDIT_LOCAL_RESULT, isGraduateWorker } from '../../shared/market-rules.js';
-import { LORA } from '../../shared/school-rules.js';
+import { GATE, LORA } from '../../shared/school-rules.js';
 import type { ModelRef } from '../../shared/types.js';
 import { AUDIT_PERSONA, auditPrompt, checkCommands } from '../audit/schema.js';
 import { openDb } from '../db.js';
@@ -64,8 +69,10 @@ export const SERVE_CODE = `import sys; sys.path.insert(0, ${JSON.stringify(TRAIN
 export const MLX_IDLE_MS = 10 * 60_000;
 /** How long a server may take to load the base and the adapter before the call fails. */
 export const MLX_READY_MS = 3 * 60_000;
-/** The size the local credit rate uses: the 4-bit base every graduate is served over. */
+/** Base A's size, the local credit rate of a model served over A (`gbOf` gives each model its own base's). */
 export const MLX_GB = LORA.gb;
+/** The memory a graduate of a non-heavy base larger than A needs free beyond its base's size: the server's context and its reply. */
+export const MLX_SERVE_MARGIN_GB = 4;
 /** Tokens a reply may run to (mlx_lm.server's own default is far too short to write a file). */
 export const MLX_MAX_TOKENS = 4096;
 /** Single plan, review, judge and complete calls. */
@@ -124,17 +131,50 @@ export interface ServedAdapter {
   base: string;
 }
 
-/** The LoRA a graduate was made from, from its `graduates` row; null when no graduate is this model. */
-function graduateLora(model: ModelRef): string | null {
+/** The `graduates` row of `model`: the LoRA it was made from and its base's repo; null when no graduate is this model. */
+function graduateRow(model: ModelRef): { loraId: string; base: string | null } | null {
   for (const row of openDb().prepare('SELECT json FROM graduates').all() as Array<{ json: string }>) {
     try {
-      const g = JSON.parse(row.json) as { model?: unknown; loraId?: unknown };
-      if (g.model === model && typeof g.loraId === 'string') return g.loraId;
+      const g = JSON.parse(row.json) as { model?: unknown; loraId?: unknown; base?: unknown };
+      if (g.model === model && typeof g.loraId === 'string') return { loraId: g.loraId, base: typeof g.base === 'string' ? g.base : null };
     } catch {
       // a row that cannot be read names nothing
     }
   }
   return null;
+}
+
+/** The LoRA a graduate was made from, from its `graduates` row; null when no graduate is this model. */
+function graduateLora(model: ModelRef): string | null {
+  return graduateRow(model)?.loraId ?? null;
+}
+
+/** The base LoRA `id`'s record names (lora.ts `baseIdOf`, read here without loading lora.ts), or null when there is no record. */
+function loraBase(id: string): BaseId | null {
+  try {
+    const r = JSON.parse(readFileSync(join(paths().school, 'ctl', 'lora', `${id}.json`), 'utf8')) as { baseId?: unknown };
+    return baseSpec(typeof r.baseId === 'string' ? r.baseId : 'a')?.id ?? 'a';
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The base `model` is served over: a base-alone model's own; else its LoRA's
+ * record's, the graduate's or the one `mlx:lora-<id>` names; else the base
+ * whose repo the graduate's row names; else A, as every model was before Dec 7.
+ */
+export function servedBaseOf(model: ModelRef): BaseId {
+  const alone = baseOfRef(model);
+  if (alone) return alone;
+  const row = LORA_REF.test(model) ? null : graduateRow(model);
+  const loraId = LORA_REF.exec(model)?.[1] ?? row?.loraId ?? null;
+  return (loraId ? loraBase(loraId) : null) ?? BASES.find((b) => b.repo === row?.base)?.id ?? 'a';
+}
+
+/** The size in GB the local credit rate of `model` uses: its own base's (`MLX_GB` for a model over A). */
+export function gbOf(model: ModelRef): number {
+  return baseSpec(servedBaseOf(model))?.gb ?? MLX_GB;
 }
 
 /**
@@ -468,6 +508,57 @@ export class SchoolOff extends Error {
   }
 }
 
+/** Thrown when a graduate of a base larger than A is asked for without the memory its base needs: unavailable, not broken. */
+export class NoRoom extends Error {
+  readonly unavailable = true;
+  constructor(why: string) {
+    super(why);
+    this.name = 'NoRoom';
+  }
+}
+
+/** Free memory in GB, as `vm_stat` gives it (rotation.ts `parseVmStat`), or null when it cannot be read. */
+type FreeMemory = () => Promise<number | null>;
+
+async function vmStatFreeGB(): Promise<number | null> {
+  try {
+    const r = await getRunner()('vm_stat', [], { timeoutMs: 5_000 });
+    // loaded on use, as lora.ts is: rotation.ts reaches back into the market
+    return r.code === 0 ? (await import('../school/rotation.js')).parseVmStat(r.stdout) : null;
+  } catch {
+    return null;
+  }
+}
+
+let freeMemory: FreeMemory = vmStatFreeGB;
+
+/** Replaces how the free memory is read before a graduate's server starts (tests), or `null` for `vm_stat`. */
+export function setServeMemory(fn: FreeMemory | null): void {
+  freeMemory = fn ?? vmStatFreeGB;
+}
+
+/**
+ * Whether there is room to start a server for `model` now: null when there
+ * is, else why not. Base A's graduates, and a graduation race's models (its
+ * `mlx:lora-<id>` and base alone, which the race made room for), are never
+ * held back. A graduate of a heavy base needs `GATE.minFreeGB` free, as its
+ * train and its race do (rotation.ts `prepareHeavy`), but nothing is unloaded
+ * or stopped for it in the day: a market job only waits for the room. A
+ * graduate of another base larger than A needs its base's size and
+ * `MLX_SERVE_MARGIN_GB`.
+ */
+export async function roomFor(model: ModelRef): Promise<string | null> {
+  if (baseOfRef(model) || LORA_REF.test(model)) return null;
+  const spec = baseSpec(servedBaseOf(model));
+  const a = baseSpec('a')!;
+  if (!spec || (!spec.heavy && spec.gb <= a.gb)) return null;
+  const need = spec.heavy ? GATE.minFreeGB : Math.ceil(spec.gb + MLX_SERVE_MARGIN_GB);
+  const name = `base ${spec.id.toUpperCase()} (${spec.label})`;
+  const free = await freeMemory();
+  if (free === null) return `A graduate of ${name} is not served now: the free memory could not be read`;
+  return free >= need ? null : `A graduate of ${name} is not served now: only ${Math.floor(free)} GB of memory free, it needs ${need}`;
+}
+
 /** The heavy trains holding the machine now, oldest first. */
 const heavy: string[] = [];
 
@@ -515,6 +606,9 @@ function acquire(model: ModelRef, signal?: AbortSignal): Promise<Live> {
       l = null;
     }
     if (!l) {
+      // read after the server it replaces is stopped, so that server's memory counts as free
+      const why = await roomFor(model);
+      if (why) throw new NoRoom(why);
       l = await start(model, adapter);
       current = l;
     }
@@ -729,8 +823,9 @@ export function mlxTransport(model: ModelRef): ChatTransport {
 /* The provider                                                        */
 /* ------------------------------------------------------------------ */
 
-function usageOf(seconds: number): Usage {
-  return { weightedTokens: 0, seconds: Math.round(seconds * 1000) / 1000, usd: 0, credits: Math.round(localCredits(seconds, MLX_GB) * 1e6) / 1e6 };
+/** Seconds on the machine as usage, its credits at the size of the base it ran over (`gbOf`). */
+function usageOf(seconds: number, gb: number = MLX_GB): Usage {
+  return { weightedTokens: 0, seconds: Math.round(seconds * 1000) / 1000, usd: 0, credits: Math.round(localCredits(seconds, gb) * 1e6) / 1e6 };
 }
 
 /** One call with no tools: the reply's text and its seconds, stopped by the signal or after `maxMs`; a failure carries its seconds. */
@@ -741,11 +836,12 @@ async function once(model: ModelRef, messages: ChatMessage[], signal: AbortSigna
   const onAbort = () => ctl.abort(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });
   const timer = setTimeout(() => ctl.abort(new Error('the mlx call ran out of time')), Math.max(1, Math.min(maxMs, CALL_MAX_MS)));
+  const gb = gbOf(model);
   try {
     const reply = await withServer(model, ctl.signal, (url, sig) => post(url, { messages: toOpenAIMessages(messages), stream: false, max_tokens: MLX_MAX_TOKENS }, sig));
-    return { text: readReply(reply).text, usage: usageOf((Date.now() - started) / 1000) };
+    return { text: readReply(reply).text, usage: usageOf((Date.now() - started) / 1000, gb) };
   } catch (err) {
-    throw withSpent(err instanceof Error ? err : new Error(String(err)), usageOf((Date.now() - started) / 1000));
+    throw withSpent(err instanceof Error ? err : new Error(String(err)), usageOf((Date.now() - started) / 1000, gb));
   } finally {
     clearTimeout(timer);
     signal.removeEventListener('abort', onAbort);
@@ -799,6 +895,7 @@ export function mlxProvider(): Provider {
         i.log({ at: new Date().toISOString(), kind: 'engine', text: reason });
         return { summary: '', usage: usageOf(0), ended: 'crashed', reason, spendsAttempt: false };
       }
+      const gb = gbOf(model);
       let refused: string | null = null;
       // a graduate works in the form it was trained on: one JSON answer of edits, a second after failing tests (grad-work.ts)
       if (isGraduateWorker(i.agent)) {
@@ -812,11 +909,11 @@ export function mlxProvider(): Provider {
               const reply = await withServer(model, signal, (url, sig) => post(url, { messages, stream: false, max_tokens: MLX_MAX_TOKENS }, sig));
               return { text: readReply(reply).text, seconds: (Date.now() - started) / 1000 };
             } catch (err) {
-              if (err instanceof GraduatesDown) refused = err.message;
-              throw withSpent(err instanceof Error ? err : new Error(String(err)), usageOf((Date.now() - started) / 1000));
+              if (err instanceof GraduatesDown || err instanceof NoRoom) refused = err.message;
+              throw withSpent(err instanceof Error ? err : new Error(String(err)), usageOf((Date.now() - started) / 1000, gb));
             }
           },
-          { creditsFor: (s) => localCredits(s, MLX_GB) },
+          { creditsFor: (s) => localCredits(s, gb) },
         );
         if (refused !== null && r.ended === 'crashed') return { ...r, reason: refused, spendsAttempt: false as const };
         if (r.ended === 'crashed' && !getSettings().school.enabled) return { ...r, reason: SCHOOL_OFF, spendsAttempt: false as const };
@@ -828,7 +925,7 @@ export function mlxProvider(): Provider {
           try {
             yield* inner.chat(messages, tools, signal);
           } catch (err) {
-            if (err instanceof GraduatesDown) refused = err.message;
+            if (err instanceof GraduatesDown || err instanceof NoRoom) refused = err.message;
             throw err;
           }
         },
@@ -836,9 +933,9 @@ export function mlxProvider(): Provider {
       const r = await runToolLoop(transport, i, {
         maxTurns: i.caps.maxTurns,
         maxMs: i.caps.maxMinutes * 60_000,
-        creditsFor: (u) => localCredits(u.seconds, MLX_GB),
+        creditsFor: (u) => localCredits(u.seconds, gb),
       });
-      // a train took the machine between turns: unavailable, not the agent's failure
+      // a train took the machine between turns, or there was no room for its base: unavailable, not the agent's failure
       if (refused !== null && r.ended === 'crashed') return { ...r, reason: refused, spendsAttempt: false as const };
       // the school was turned off mid-run, its server stopped under the call: unavailable too, the firm's attempt kept
       if (r.ended === 'crashed' && !getSettings().school.enabled) return { ...r, reason: SCHOOL_OFF, spendsAttempt: false as const };
@@ -868,7 +965,7 @@ export function mlxProvider(): Provider {
         allowedCommands: commands,
         maxTurns: Math.min(i.caps.maxTurns, AUDIT_CAPS.local.maxTurns),
         maxMs: Math.min(i.caps.maxMinutes, AUDIT_CAPS.local.maxMinutes) * 60_000,
-        creditsFor: (u) => localCredits(u.seconds, MLX_GB),
+        creditsFor: (u) => localCredits(u.seconds, gbOf(model)),
         log: i.log,
         onProgress: i.onProgress,
         signal: i.signal,
