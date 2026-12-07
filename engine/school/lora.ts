@@ -75,6 +75,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { BASES, baseSpec, type BaseId } from '../../shared/bases.js';
 import { GATE, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
 import type { ArenaInfo, DataMix, Graduate, Interval, Repo, TrainState } from '../../shared/types.js';
 import { isTestCode } from '../audit/schema.js';
@@ -1293,15 +1294,42 @@ export function loraRuns(): LoraRun[] {
  * only when it is trained. A paused, training or failed LoRA is never
  * offered, whatever its `adapters.safetensors` holds: a half-trained adapter
  * is never evaluated (Review Focus 1) nor served (ruling 26).
+ *
+ * By its id, an adapter of any base is offered (Dec 7): the graduates'
+ * server and the sealed race serve each adapter over its own base
+ * (`base`). Without an id, the newest of base `base`'s first line (A's
+ * unless named; Stage 5): a bred child is offered only by its own id, once
+ * breeding.ts screened it.
  */
-export function trainedAdapter(id?: string): { id: string; path: string; file: string } | null {
-  // base A's alone (Stage 3): the graduates' server and the sealed race serve A's base, so another base's adapter is never offered.
-  // Without an id, the first line's newest (Stage 5): a bred child is offered only by its own id, once breeding.ts screened it.
-  const run = loraRuns().filter((r) => r.status === 'trained' && onBase(r, 'a') && (id === undefined ? !r.bred : r.id === id)).at(-1);
+export function trainedAdapter(id?: string, base: BaseId = 'a'): { id: string; path: string; file: string; base: BaseId } | null {
+  const run = loraRuns().filter((r) => r.status === 'trained' && (id === undefined ? onBase(r, base) && !r.bred : r.id === id)).at(-1);
   if (!run) return null;
   const path = adapterDir(run.id);
   const file = join(path, ADAPTER_FILE);
-  return adapterIntact(file) ? { id: run.id, path, file } : null;
+  return adapterIntact(file) ? { id: run.id, path, file, base: baseIdOf(run) } : null;
+}
+
+/** The base a run trains on, as shared/bases.ts names it: A for a record from before Stage 3, or one naming no known base. */
+export function baseIdOf(run: Pick<LoraRun, 'baseId'>): BaseId {
+  return baseSpec(run.baseId ?? 'a')?.id ?? 'a';
+}
+
+/** Where base `id`'s weights live: A where it always lived (`loraBaseDir()`), the others in `school/lora/bases/<id>` (bases.ts `baseDir`). */
+export function baseFolder(id: BaseId): string {
+  return id === 'a' ? loraBaseDir() : join(paths().school, 'lora', 'bases', id);
+}
+
+/** Whether base `id` may be served: A as `baseReady()`; another when its config and its manifest are there (bases.ts `baseOnDisk`). */
+export function baseReadyOf(id: BaseId): boolean {
+  if (id === 'a') return baseReady();
+  const dir = baseFolder(id);
+  if (!existsSync(join(dir, 'config.json'))) return false;
+  try {
+    const m = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) as { id?: unknown; repo?: unknown };
+    return !!m && m.id === id && typeof m.repo === 'string';
+  } catch {
+    return false;
+  }
 }
 
 /** Whether `run` trains on base `id`: a record from before Stage 3 has no baseId and is base A's. */
@@ -2374,14 +2402,23 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   if (against !== null) {
     const opp = against === loraId ? null : trainedAdapter(against);
     if (!opp || !adapterFinite(opp.file)) throw new EvaluationRefused(`${against}, the parent it races, is not a trained adapter with finite weights, so nothing is raced and no sealed use is spent`);
+    if (opp.base !== trained.base) throw new EvaluationRefused(`${against}, the parent it races, is on another base, so nothing is raced and no sealed use is spent`);
   }
   const oppId = against ?? BASE_GENOME;
   const oppWord = against === null ? 'base' : 'parent';
-  if (!baseReady()) throw new EvaluationRefused('The base model is not downloaded');
+  // each adapter races over its own base (Dec 7): base A as always, another base from its own folder
+  const baseId = trained.base;
+  if (!baseReadyOf(baseId)) throw new EvaluationRefused(baseId === 'a' ? 'The base model is not downloaded' : `Base ${baseId.toUpperCase()} (${baseSpec(baseId)?.label ?? baseId}) is not on disk`);
   scoringArenas(run);
   const g = await readGate('heavy', now);
   if (!g.ok) throw new EvaluationRefused(g.reason ?? 'the gate closed');
   canStart();
+  // a heavy base (B, C) is raced only once there is room for it, as its train is (rotation.ts `prepareHeavy`)
+  if (baseSpec(baseId)?.heavy) {
+    const why = await (await import('./rotation.js')).prepareHeavy();
+    if (why) throw new EvaluationRefused(`Base ${baseId.toUpperCase()} is not raced now: ${why}`);
+    canStart();
+  }
 
   const b = await loadBeagle();
   const usable = scoringArenas(run);
@@ -2429,7 +2466,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   const unhold = holdTrain(train, (reason) => ctl.abort(reason));
   const unregister = registerAbort(() => ctl.abort(TURNED_OFF_REASON));
   // the base alone is served only when the base is what it races
-  const releaseBase = against === null ? mlx.serveBase() : () => {};
+  const releaseBase = against === null ? mlx.serveBase(baseId) : () => {};
   const restore = oneRunAtATime(b);
   const creditsBefore = trainCredits(loraId);
   const inner = schoolDriver({ voyageId: loraId, designer: getSettings().school.designer, signal: ctl.signal, now: clock, kind: 'train' });
@@ -2546,7 +2583,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
       racing = { arena: a.id, known: new Set(sealedVoyagesOf(a.id)), voyage: null, seen: new Set() };
       let r: Awaited<ReturnType<typeof b.race.sealedRace>>;
       try {
-        r = await b.race.sealedRace(a.id, [raceGenome(loraId, `mlx:${loraId}`, tools), against === null ? raceGenome(BASE_GENOME, mlx.MLX_BASE, tools) : raceGenome(against, `mlx:${against}`, tools)], { signal: ctl.signal, seed: 1 });
+        r = await b.race.sealedRace(a.id, [raceGenome(loraId, `mlx:${loraId}`, tools), against === null ? raceGenome(BASE_GENOME, mlx.baseRef(baseId), tools) : raceGenome(against, `mlx:${against}`, tools)], { signal: ctl.signal, seed: 1 });
       } finally {
         unspent = null;
         // the last runs of the race, read before the next one begins
@@ -2703,44 +2740,66 @@ export async function graduate(loraId: string, now: number = Date.now(), o: { ag
 }
 
 /**
- * The tick's graduation: the newest trained adapter that has not graduated
- * and has not been scored to the end yet is raced once against its base
- * (`graduate`). A race that stopped may be run again on a later night; a
- * scored one never is. Null when nothing graduated; a refusal is logged.
+ * The first line's LoRAs that are due a sealed race, the one to race first
+ * first: of each base on disk (A as before, whatever its files), the newest
+ * trained adapter that is not bred, has not graduated, has no finished race
+ * and is not held; then the newest by the end of its train (Dec 7: on Dec 6
+ * base B's 14B adapter was never raced, as only A's newest was read).
  */
-/**
- * The first line's LoRA the tick would race tonight (`graduateDue`), or null when there is none: the
- * newest trained adapter that is not bred, has not graduated, has no finished race and is not held.
- * Stage 5's breeding races a screened child only when this is null, so a night races at most once.
- */
-export function firstLineDue(): string | null {
-  const t = trainedAdapter();
-  if (!t || graduates().some((g) => g.loraId === t.id)) return null;
-  const run = runById(t.id);
-  if (!run || (run.evaluations ?? []).some((e) => e.status !== 'stopped') || run.evaluationHeld) return null;
-  return t.id;
+export function dueAdapters(): string[] {
+  const done = new Set(graduates().map((g) => g.loraId));
+  const due: Array<{ id: string; end: string; order: number }> = [];
+  BASES.forEach((b, order) => {
+    if (b.id !== 'a' && !baseReadyOf(b.id)) return;
+    const t = trainedAdapter(undefined, b.id);
+    if (!t || done.has(t.id)) return;
+    const run = runById(t.id);
+    if (!run || (run.evaluations ?? []).some((e) => e.status !== 'stopped') || run.evaluationHeld) return;
+    due.push({ id: t.id, end: run.endedAt ?? run.createdAt, order });
+  });
+  return due.sort((x, y) => y.end.localeCompare(x.end) || x.order - y.order).map((d) => d.id);
 }
 
+/**
+ * The first line's LoRA the tick would race tonight (`graduateDue`), or null when there is none
+ * (`dueAdapters`' first). Stage 5's breeding races a screened child only when this is null, so a
+ * night races at most once.
+ */
+export function firstLineDue(): string | null {
+  return dueAdapters()[0] ?? null;
+}
+
+/** Said when a night races nothing, so a night with no race never passes in silence (Dec 7). */
+export const NO_RACE = 'palimpsest: no sealed race tonight: no adapter is due a race';
+
+/**
+ * The tick's graduation: the first adapter `dueAdapters` names is raced once
+ * against its own base (`graduate`), and at most one a night. A race that
+ * stopped may be run again on a later night; a scored one never is. One
+ * stopped too often is held (until he asks) and the next due is raced
+ * instead. Null when nothing graduated; a refusal, or nothing due, is logged.
+ */
 export async function graduateDue(now: number = Date.now()): Promise<Graduate | null> {
-  const t = trainedAdapter();
-  if (!t || graduates().some((g) => g.loraId === t.id)) return null;
-  const run = runById(t.id);
-  if (!run || (run.evaluations ?? []).some((e) => e.status !== 'stopped')) return null;
-  if (run.evaluationHeld) return null;
-  const asked = run.evaluationAskedAt ?? '';
-  const stops = countedStops(run.evaluations ?? [], asked);
-  if (stops >= EVAL_RETRIES) {
-    run.evaluationHeld = `Its sealed race stopped ${stops} times before it finished, so the Institute does not race it again on its own until he asks`;
-    writeRun(run);
-    return null;
+  for (const id of dueAdapters()) {
+    const run = runById(id);
+    if (!run) continue;
+    const asked = run.evaluationAskedAt ?? '';
+    const stops = countedStops(run.evaluations ?? [], asked);
+    if (stops >= EVAL_RETRIES) {
+      run.evaluationHeld = `Its sealed race stopped ${stops} times before it finished, so the Institute does not race it again on its own until he asks`;
+      writeRun(run);
+      continue;
+    }
+    try {
+      return await graduate(id, now);
+    } catch (err) {
+      if (!(err instanceof EvaluationRefused)) throw err;
+      console.error(`palimpsest: ${id} was not scored: ${err.message}`);
+      return null;
+    }
   }
-  try {
-    return await graduate(t.id, now);
-  } catch (err) {
-    if (!(err instanceof EvaluationRefused)) throw err;
-    console.error(`palimpsest: ${t.id} was not scored: ${err.message}`);
-    return null;
-  }
+  console.error(NO_RACE);
+  return null;
 }
 
 /** He asks for a held LoRA to be raced again (the school screen's route): the hold is lifted and the stops so far no longer count. */

@@ -20,9 +20,8 @@ import { createReadStream, existsSync, lstatSync, mkdirSync, readdirSync, readFi
 import { join } from 'node:path';
 
 import { BASES, baseSpec, type BaseId, type BaseSpec } from '../../shared/bases.js';
-import { paths } from '../home.js';
 import { query, record } from '../ledger.js';
-import { fetchModel, loraBaseDir, type DownloadResult } from './lora.js';
+import { baseFolder, fetchModel, type DownloadResult } from './lora.js';
 
 export interface BaseManifest {
   id: BaseId;
@@ -45,7 +44,7 @@ export const MANIFEST = 'manifest.json';
 
 /** Where base `id` lives on disk. */
 export function baseDir(id: BaseId): string {
-  return id === 'a' ? loraBaseDir() : join(paths().school, 'lora', 'bases', id);
+  return baseFolder(id);
 }
 
 /** The manifest of base `id`, or null when there is none (or it cannot be read). */

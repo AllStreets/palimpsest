@@ -469,6 +469,18 @@ test('the race step races the first line as before until breeding begins, and ra
   assert.equal(query({ kind: ['train.started', 'graduate.made'] }).length, 0);
 });
 
+test('a night with nothing to race says why in one line, never silently (Dec 7)', async () => {
+  const said: string[] = [];
+  const was = console.error;
+  console.error = (...a: unknown[]) => void said.push(a.map(String).join(' '));
+  try {
+    assert.equal(await raceNight(FIRST), null);
+  } finally {
+    console.error = was;
+  }
+  assert.equal(said.filter((s) => /no sealed race tonight/.test(s)).length, 1, said.join('\n'));
+});
+
 test('the tick reports before the gate and breeds after the LoRA, once the LoRA is settled', async () => {
   const order: string[] = [];
   const s = startSchool({

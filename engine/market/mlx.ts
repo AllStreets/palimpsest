@@ -17,7 +17,9 @@
  * names a trained LoRA directly, for graduation's own sealed race. The base
  * alone (`mlx:base`, no `--adapter-path`, the same fence) is served only
  * while a graduation's sealed race holds it (`serveBase`, Task 27), for the
- * base side of that race.
+ * base side of that race. Each adapter is served over its own base (Dec 7):
+ * A's folder for A's, `school/lora/bases/<id>` for another's, whose base
+ * alone is `mlx:base-<id>`.
  *
  * The transport is OpenAI's chat completions with tools, unstreamed. The
  * request never names a model or an adapter, so the server answers only
@@ -32,6 +34,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+import { baseSpec, type BaseId } from '../../shared/bases.js';
 import { localCredits } from '../../shared/credits.js';
 import { AUDIT_CAPS, AUDIT_LOCAL_RESULT, isGraduateWorker } from '../../shared/market-rules.js';
 import { LORA } from '../../shared/school-rules.js';
@@ -78,34 +81,47 @@ const LOOPBACK = '127.0.0.1';
 
 const LORA_REF = /^mlx:(lora-[0-9a-f]{8})$/;
 
-/** The base model alone, with no adapter: the other side of a graduation's sealed race (ruling 25). */
+/** Base A alone, with no adapter: the other side of a graduation's sealed race (ruling 25). */
 export const MLX_BASE = 'mlx:base' as ModelRef;
-/** What `adapterFor` names the base alone by. */
-const BASE_ID = 'base';
+/** Another base alone: `mlx:base-<id>` (Dec 7). */
+const BASE_REF = /^mlx:base-([a-z])$/;
 
-/** How many graduation races hold the base-alone server open now (`serveBase`). */
-let baseHolds = 0;
+/** The base-alone model of base `id`: `mlx:base` for A, as always; `mlx:base-<id>` for another. */
+export function baseRef(id: BaseId): ModelRef {
+  return id === 'a' ? MLX_BASE : (`mlx:base-${id}` as ModelRef);
+}
+
+/** The base a base-alone model names, or null when `model` is not one. */
+function baseOfRef(model: ModelRef): BaseId | null {
+  if (model === MLX_BASE) return 'a';
+  const id = BASE_REF.exec(model)?.[1];
+  return id && id !== 'a' && baseSpec(id) ? (id as BaseId) : null;
+}
+
+/** How many graduation races hold each base-alone server open now (`serveBase`). */
+const baseHolds = new Map<BaseId, number>();
 
 /**
- * A graduation's sealed race (Task 27) holds the base alone open to be
+ * A graduation's sealed race (Task 27) holds base `id` alone open to be
  * served until the returned function is called, once. Outside such a hold
- * `mlx:base` is refused: no firm's agent is ever the bare base.
+ * the base alone is refused: no firm's agent is ever a bare base.
  */
-export function serveBase(): () => void {
-  baseHolds++;
+export function serveBase(id: BaseId = 'a'): () => void {
+  baseHolds.set(id, (baseHolds.get(id) ?? 0) + 1);
   let given = false;
   return () => {
     if (given) return;
     given = true;
-    baseHolds = Math.max(0, baseHolds - 1);
+    baseHolds.set(id, Math.max(0, (baseHolds.get(id) ?? 0) - 1));
   };
 }
 
-/** What a model is served with: a trained adapter over the base, or (`path` null) the base alone. */
+/** What a model is served with: a trained adapter over its base, or (`path` null) the base alone; `base` is the base's folder. */
 export interface ServedAdapter {
   id: string;
   path: string | null;
   file: string | null;
+  base: string;
 }
 
 /** The LoRA a graduate was made from, from its `graduates` row; null when no graduate is this model. */
@@ -131,18 +147,20 @@ export async function adapterFor(model: ModelRef): Promise<ServedAdapter> {
   // turning the school off stops the graduates' server: nothing serves one again until it is on
   if (!getSettings().school.enabled) throw new SchoolOff();
   // loaded on use: lora.ts reaches back into the market through history.ts
-  const { baseReady, trainedAdapter } = await import('../school/lora.js');
+  const { baseFolder, baseReadyOf, trainedAdapter } = await import('../school/lora.js');
   if (!model.startsWith('mlx:')) throw new Error(`${model} is not an mlx model`);
-  if (model === MLX_BASE) {
-    if (baseHolds === 0) throw new Error("The base model alone is served only for a graduation's sealed race");
-    if (!baseReady()) throw new Error('The base model is not downloaded');
-    return { id: BASE_ID, path: null, file: null };
+  const alone = baseOfRef(model);
+  if (alone) {
+    if (!baseHolds.get(alone)) throw new Error("The base model alone is served only for a graduation's sealed race");
+    if (!baseReadyOf(alone)) throw new Error('The base model is not downloaded');
+    return { id: alone === 'a' ? 'base' : `base-${alone}`, path: null, file: null, base: baseFolder(alone) };
   }
   const loraId = LORA_REF.exec(model)?.[1] ?? graduateLora(model);
   const adapter = loraId ? trainedAdapter(loraId) : null;
   if (!adapter) throw new Error(`${model} has no trained adapter to serve`);
-  if (!baseReady()) throw new Error('The base model is not downloaded');
-  return adapter;
+  // each adapter over its own base (Dec 7): a graduate of base B is served over B's folder, never A's
+  if (!baseReadyOf(adapter.base)) throw new Error('The base model is not downloaded');
+  return { id: adapter.id, path: adapter.path, file: adapter.file, base: baseFolder(adapter.base) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -152,6 +170,8 @@ export async function adapterFor(model: ModelRef): Promise<ServedAdapter> {
 interface Live {
   model: ModelRef;
   adapterId: string;
+  /** The base's folder it serves (`--model`). */
+  base: string;
   port: number;
   url: string;
   child: Spawned;
@@ -371,11 +391,10 @@ async function ownsPort(l: Live): Promise<boolean> {
 }
 
 /** Starts the server for `model` over `adapter` under the trainer profile, on one loopback port, and waits until it answers. */
-async function start(model: ModelRef, adapter: { id: string; path: string | null }): Promise<Live> {
+async function start(model: ModelRef, adapter: { id: string; path: string | null; base: string }): Promise<Live> {
   const python = trainerPython();
   if (!python) throw new Error('The trainer is not set up on this Mac');
-  const { loraBaseDir } = await import('../school/lora.js');
-  const base = loraBaseDir();
+  const base = adapter.base;
   const port = await pickPort();
   if (!Number.isInteger(port) || port < 1 || port > 65535 || RESERVED_PORTS.has(port)) throw new Error(`the mlx server may not use port ${port}`);
   const school = paths().school;
@@ -395,7 +414,7 @@ async function start(model: ModelRef, adapter: { id: string; path: string | null
     env: { ...trainerEnv(), HOME: tmp, TMPDIR: tmp },
     clearEnv: true,
   });
-  const l: Live = { model, adapterId: adapter.id, port, url: `http://${LOOPBACK}:${port}`, child, inflight: 0, idle: null, exited: false, drained: [], calls: new AbortController(), tail };
+  const l: Live = { model, adapterId: adapter.id, base, port, url: `http://${LOOPBACK}:${port}`, child, inflight: 0, idle: null, exited: false, drained: [], calls: new AbortController(), tail };
   writePid(l, base);
   void (async () => {
     for await (const line of child.lines) {
@@ -483,7 +502,8 @@ function acquire(model: ModelRef, signal?: AbortSignal): Promise<Live> {
     if (heavy.length) throw new GraduatesDown(heavy[0]);
     const adapter = await adapterFor(model);
     let l = current && !current.exited ? current : null;
-    if (l && (l.model !== model || l.adapterId !== adapter.id)) {
+    // a server up on another base (or another adapter) is stopped and started again on this one's
+    if (l && (l.model !== model || l.adapterId !== adapter.id || l.base !== adapter.base)) {
       await stopLive(l, true);
       l = null;
     }

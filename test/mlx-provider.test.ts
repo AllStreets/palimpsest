@@ -422,3 +422,66 @@ test('credits are local by seconds', async () => {
   assert.equal(r.usage.credits, Math.round(localCredits(r.usage.seconds, MLX_GB) * 1e6) / 1e6);
   assert.equal(MLX_GB, 4.3);
 });
+
+// ---------------------------------------------------------------- Dec 7: an adapter on another base is served over its own base
+
+/** Base `id` whole on disk, as `downloadBaseOf` leaves it: its config and its manifest. */
+function otherBase(id: 'b' | 'c' | 'd'): string {
+  const dir = join(paths().school, 'lora', 'bases', id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'config.json'), '{"model_type":"qwen2"}\n');
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id, repo: `repo-${id}`, files: [] }));
+  return dir;
+}
+
+/** `lora()` on base `id`: the record carries its baseId and its base's repo. */
+function loraOn(id: string, baseId: 'b' | 'c' | 'd'): void {
+  lora(id, 'trained', '2026-11-12T03:00:00.000Z');
+  const file = join(paths().school, 'ctl', 'lora', `${id}.json`);
+  const run = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+  writeFileSync(file, JSON.stringify({ ...run, baseId, base: 'mlx-community/Qwen2.5-Coder-14B-Instruct-4bit' }));
+}
+
+test("a graduate of base B is served over B's own folder, and a server up on A is stopped and started again on B (Dec 7)", async () => {
+  const dirB = otherBase('b');
+  loraOn('lora-0000000e', 'b');
+  graduate('mlx:grad-qwen25c14-1', 'lora-0000000e');
+  m.replies = [{ json: completion({ content: 'on a' }) }, { json: completion({ content: 'on b' }) }];
+  await complete(GRAD_1);
+  assert.equal(flag(spawned[0].args, '--model'), loraBaseDir());
+  await complete('mlx:grad-qwen25c14-1');
+  assert.equal(spawned.length, 2);
+  assert.deepEqual(spawned[0].kills, ['SIGTERM'], "A's server went before B's came up");
+  assert.equal(flag(spawned[1].args, '--model'), dirB);
+  assert.equal(flag(spawned[1].args, '--adapter-path'), adapterDir('lora-0000000e'));
+  // the pid file names B's folder, so a stray B server is reaped by its own command line
+  assert.equal(JSON.parse(readFileSync(serverPidFile(), 'utf8')).base, dirB);
+});
+
+test("base B alone is served only while a race holds it, over B's folder with no adapter, and never when B is not on disk (Dec 7)", async () => {
+  const { serveBase, baseRef, MLX_BASE } = await import('../engine/market/mlx.js');
+  assert.equal(baseRef('a'), MLX_BASE, "base A's ref is unchanged");
+  assert.equal(baseRef('b'), 'mlx:base-b');
+  await assert.rejects(ensureServer('mlx:base-b' as ModelRef), /only for a graduation's sealed race/);
+  const release = serveBase('b');
+  try {
+    // a hold on B is not a hold on A
+    await assert.rejects(ensureServer(MLX_BASE), /only for a graduation's sealed race/);
+    await assert.rejects(ensureServer('mlx:base-b' as ModelRef), /base model is not downloaded/);
+    const dirB = otherBase('b');
+    await ensureServer('mlx:base-b' as ModelRef);
+    assert.equal(spawned.length, 1);
+    assert.equal(flag(spawned[0].args, '--model'), dirB);
+    assert.equal(flag(spawned[0].args, '--adapter-path'), undefined);
+  } finally {
+    release();
+  }
+  await assert.rejects(ensureServer('mlx:base-b' as ModelRef), /only for a graduation's sealed race/);
+});
+
+test('an adapter on base B is not served while B is not on disk, even with A ready (Dec 7)', async () => {
+  loraOn('lora-0000000e', 'b');
+  graduate('mlx:grad-qwen25c14-1', 'lora-0000000e');
+  await assert.rejects(ensureServer('mlx:grad-qwen25c14-1'), /base model is not downloaded/);
+  assert.equal(spawned.length, 0);
+});

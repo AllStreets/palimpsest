@@ -766,6 +766,155 @@ test("trainedAdapter without an id never offers a bred child, so the first line'
   assert.equal(firstLineDue(), LORA);
 });
 
+// ---------------------------------------------------------------- Dec 7: an adapter on any base races its own base
+
+const LORA_B = 'lora-0000000c';
+const REPO_B = 'mlx-community/Qwen2.5-Coder-14B-Instruct-4bit';
+
+/** Base `id` whole on disk, as `downloadBaseOf` leaves it: its config and its manifest. */
+function otherBase(id: 'b' | 'c' | 'd'): string {
+  const dir = join(paths().school, 'lora', 'bases', id);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'config.json'), '{"model_type":"qwen2"}\n');
+  writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id, repo: REPO_B, files: [] }));
+  return dir;
+}
+
+/** Moves a LoRA's record onto base `baseId`, as trainLora writes a record of another base. */
+function onBaseB(id: string, baseId: 'b' | 'c' | 'd' = 'b'): void {
+  const file = join(paths().school, 'ctl', 'lora', `${id}.json`);
+  const run = JSON.parse(readFileSync(file, 'utf8')) as LoraRun;
+  writeFileSync(file, JSON.stringify({ ...run, baseId, base: REPO_B }, null, 2));
+}
+
+/** A finished race on a LoRA's record: it is not due again. */
+function raced(id: string): void {
+  const file = join(paths().school, 'ctl', 'lora', `${id}.json`);
+  const run = JSON.parse(readFileSync(file, 'utf8')) as LoraRun;
+  const ev = { at: new Date(NOW - HOUR).toISOString(), status: 'failed', reason: 'it did not beat its base', train: 'train-eval-x', arenas: [], sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null };
+  writeFileSync(file, JSON.stringify({ ...run, evaluations: [ev] }, null, 2));
+}
+
+let prepared = 0;
+function heavyDeps(freeGB: number): Promise<void> {
+  prepared = 0;
+  return import('../engine/school/rotation.js').then(({ setHeavyDeps }) =>
+    setHeavyDeps({ localLive: () => 0, loaded: async () => [], unload: async () => {}, freeMemoryGB: async () => freeGB, stopGraduates: async () => void prepared++ }),
+  );
+}
+
+async function noHeavyDeps(): Promise<void> {
+  (await import('../engine/school/rotation.js')).setHeavyDeps(null);
+}
+
+/** console.error's lines while `fn` runs. */
+async function errorsOf<T>(fn: () => Promise<T>): Promise<{ out: T; said: string[] }> {
+  const said: string[] = [];
+  const was = console.error;
+  console.error = (...a: unknown[]) => void said.push(a.map((x) => (x instanceof Error ? x.message : String(x))).join(' '));
+  try {
+    return { out: await fn(), said };
+  } finally {
+    console.error = was;
+  }
+}
+
+test("an adapter trained on base B races B alone, after the heavy base's preparation, and graduates as grad-qwen25c14-1 (Dec 7)", async () => {
+  const a = await fakeArena('arena-a');
+  otherBase('b');
+  trainedLora(LORA_B, { 'arena-a': a.sealedHash! });
+  onBaseB(LORA_B);
+  await heavyDeps(64);
+  try {
+    const { trainedAdapter, firstLineDue } = await import('../engine/school/lora.js');
+    assert.equal(trainedAdapter(LORA_B)?.id, LORA_B, 'by its id, an adapter of any base is offered');
+    assert.equal(firstLineDue(), LORA_B);
+    right = (model) => model === `mlx:${LORA_B}`;
+    const g = await graduateDue(NOW);
+    assert.ok(g, JSON.stringify(runOf(LORA_B).evaluations));
+    assert.equal(g.id, 'grad-qwen25c14-1');
+    assert.equal(g.base, REPO_B);
+    assert.deepEqual([...new Set(calls.map((c) => c.model))].sort(), ['mlx:base-b', `mlx:${LORA_B}`]);
+    assert.ok(!calls.some((c) => c.model === MLX_BASE), "A's base never stands in for B's");
+    assert.equal(prepared, 1, "a heavy base's race makes room first, as its train does");
+    assert.equal(arenaInfo('arena-a')!.sealedUses, 1);
+  } finally {
+    await noHeavyDeps();
+  }
+});
+
+test('a heavy base that cannot have its memory is not raced: a logged refusal, nothing spent (Dec 7)', async () => {
+  const a = await fakeArena('arena-a');
+  otherBase('b');
+  trainedLora(LORA_B, { 'arena-a': a.sealedHash! });
+  onBaseB(LORA_B);
+  await heavyDeps(6);
+  try {
+    await assert.rejects(evaluateAdapter(LORA_B, NOW), /only 6 GB of memory free/);
+    const { out, said } = await errorsOf(() => graduateDue(NOW));
+    assert.equal(out, null);
+    assert.ok(said.some((s) => s.includes(`${LORA_B} was not scored`) && /memory free/.test(s)), said.join('\n'));
+    assert.equal(calls.length, 0);
+    assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+    assert.deepEqual(runOf(LORA_B).evaluations, []);
+  } finally {
+    await noHeavyDeps();
+  }
+});
+
+test("an adapter whose base is not on disk is not offered, and base A's race needs no heavy preparation (Dec 7)", async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA_B, { 'arena-a': a.sealedHash! });
+  onBaseB(LORA_B);
+  const { firstLineDue } = await import('../engine/school/lora.js');
+  assert.equal(firstLineDue(), null, "B's folder is not there");
+  await heavyDeps(1);
+  try {
+    trainedLora(LORA, { 'arena-a': a.sealedHash! }, new Date(NOW - 5 * HOUR).toISOString());
+    right = (model) => model === ADAPTER;
+    const g = await graduateDue(NOW);
+    assert.equal(g?.id, 'grad-qwen25c7-1');
+    assert.equal(prepared, 0);
+    assert.deepEqual([...new Set(calls.map((c) => c.model))].sort(), [ADAPTER, MLX_BASE].sort());
+  } finally {
+    await noHeavyDeps();
+  }
+});
+
+test("every base's newest adapter is due, the newest by train end races first, and a night races one (Dec 7)", async () => {
+  const a = await fakeArena('arena-a');
+  otherBase('b');
+  await heavyDeps(64);
+  try {
+    const { firstLineDue } = await import('../engine/school/lora.js');
+    // A's adapter already raced to the end: B's, older, is still due and is not hidden by it
+    trainedLora(LORA_B, { 'arena-a': a.sealedHash! }, new Date(NOW - 6 * HOUR).toISOString());
+    onBaseB(LORA_B);
+    trainedLora(LORA, { 'arena-a': a.sealedHash! }, new Date(NOW - 2 * HOUR).toISOString());
+    raced(LORA);
+    assert.equal(firstLineDue(), LORA_B);
+
+    // both due: A's ended later, so A's races tonight, and only it
+    trainedLora(LORA_2, { 'arena-a': a.sealedHash! }, new Date(NOW - 1 * HOUR).toISOString());
+    assert.equal(firstLineDue(), LORA_2);
+    right = () => false;
+    assert.equal(await graduateDue(NOW), null);
+    assert.equal(runOf(LORA_2).evaluations!.length, 1);
+    assert.deepEqual(runOf(LORA_B).evaluations, [], 'one sealed race a night');
+    assert.equal((await sealedVoyages()).length, 1);
+    // the next night B's is the one due
+    assert.equal(firstLineDue(), LORA_B);
+  } finally {
+    await noHeavyDeps();
+  }
+});
+
+test('a night with no adapter due says so in one line (Dec 7)', async () => {
+  const { out, said } = await errorsOf(() => graduateDue(NOW));
+  assert.equal(out, null);
+  assert.equal(said.filter((s) => /no adapter is due a race/.test(s)).length, 1, said.join('\n'));
+});
+
 test("the screen races child and parent on the planted race and breeding tasks only, pairs them, and reuses the parent's runs (Stage 5)", async () => {
   const a = await fakeArena('arena-a');
   trainedLora(LORA, { 'arena-a': a.sealedHash! });

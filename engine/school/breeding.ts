@@ -51,6 +51,7 @@ import {
   graduateDue,
   GRADUATE_INSTRUCTIONS,
   LORA_SCALE,
+  NO_RACE,
   loraRuns,
   mergeLoras,
   mixOfRun,
@@ -68,7 +69,7 @@ import { pairedCi } from './stats.js';
 import { nightOf, registerAbort, TURNED_OFF_REASON } from './tick.js';
 import { holdTrain, liveTrains, readGate } from './trainer.js';
 
-/** The bases a child may be bred on: the graduates' server serves base A's adapters alone (lora.ts `trainedAdapter`). */
+/** The bases a child may be bred on: base A alone for now (a first-line adapter of any base is raced, lora.ts `dueAdapters`). */
 export const BREEDABLE: readonly BaseId[] = ['a'];
 
 type Method = 'linear' | 'ties' | 'dare';
@@ -889,10 +890,16 @@ export async function raceNight(now: number = Date.now()): Promise<Graduate | nu
     })
     .sort((a, b) => b.screen!.diff - a.screen!.diff || b.screen!.lo - a.screen!.lo);
   const g = candidates[0];
-  if (!g) return null;
+  if (!g) {
+    console.error(`${NO_RACE}, and no screened child waits for one`);
+    return null;
+  }
   const run = runs.get(g.adapter!.loraId!)!;
   const parent = runOf(getGenome(g.screen?.parent ?? g.parents[0]));
-  if (!parent) return null;
+  if (!parent) {
+    console.error(`palimpsest: ${g.name} was not raced: its parent has no adapter record`);
+    return null;
+  }
   try {
     const grad = await graduate(run.id, now, { against: parent.id });
     const after = loraRuns().find((r) => r.id === run.id);

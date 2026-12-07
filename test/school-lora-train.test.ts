@@ -400,7 +400,7 @@ test('the argv carries --max-seq-length 8192, the ruling\'s flags, the trainer p
   // no validation loss was read (a trainer from before Dec 3): the last checkpoint is served, and says so
   assert.deepEqual(r.lora?.adapter, { step: 270, valLoss: null, chosen: 'last' });
   assert.equal(r.lora?.best, null);
-  assert.deepEqual(trainedAdapter(), { id: run.id, path: dir, file: join(dir, 'adapters.safetensors') });
+  assert.deepEqual(trainedAdapter(), { id: run.id, path: dir, file: join(dir, 'adapters.safetensors'), base: 'a' });
   // a trained adapter is not trained again
   const again = await trainLora(NIGHT + 60_000);
   assert.equal(again.status, 'trained');
