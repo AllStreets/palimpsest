@@ -549,25 +549,34 @@ test('a graduate of a heavy base is served only with GATE.minFreeGB free, and a 
   gradOn('mlx:grad-qwen25c14-1' as ModelRef, 'lora-0000000e', 'b');
   let free: number | null = 12;
   setServeMemory(async () => free);
-  // A's graduate keeps its server up: the refusal of B's must not have stopped anything it did not have to
+  // A's graduate keeps its server up: the refusal of B's stops nothing (the room is read before any stop)
   m.replies = [{ json: completion({ content: 'on a' }) }];
   await complete(GRAD_1);
   assert.equal(spawned.length, 1);
-  await assert.rejects(ensureServer('mlx:grad-qwen25c14-1' as ModelRef), (err: Error) => err instanceof NoRoom && /only 12 GB of memory free, it needs 20/.test(err.message) && !/--|—/.test(err.message));
+  // 12 GB free and A's 4.3 GB counted as freed by stopping its server: 16, short of 20
+  await assert.rejects(ensureServer('mlx:grad-qwen25c14-1' as ModelRef), (err: Error) => err instanceof NoRoom && /only 16 GB of memory free, it needs 20/.test(err.message) && !/--|—/.test(err.message));
   assert.equal(spawned.length, 1, 'no server for B');
+  assert.deepEqual(spawned[0].kills, [], "A's server was sent no signal");
+  assert.equal(serverState()?.model, GRAD_1, "A's server is still the one running");
   assert.ok(!m.runs.some((r) => r.join(' ').includes('ollama')), 'nothing unloaded');
 
   const w = await mlxProvider().work({ ...workInput('run-room'), agent: { id: 'grad-b', firmId: 'firm-1', name: 'Bo', model: 'mlx:grad-qwen25c14-1', instructions: '', maxTurns: 25 } as unknown as Agent });
   assert.equal(w.ended, 'crashed');
   assert.equal(w.spendsAttempt, false, 'the firm keeps its attempt');
-  assert.match(w.reason ?? '', /base B \(Qwen2\.5 Coder 14B\) is not served now: only 12 GB/);
+  assert.match(w.reason ?? '', /base B \(Qwen2\.5 Coder 14B\) is not served now: only 16 GB/);
+  assert.deepEqual(spawned[0].kills, [], "a refused market job stops nothing either");
+  assert.equal(serverState()?.model, GRAD_1);
 
   free = null;
   assert.match((await roomFor('mlx:grad-qwen25c14-1' as ModelRef)) ?? '', /free memory could not be read/);
   free = 20;
   assert.equal(await roomFor('mlx:grad-qwen25c14-1' as ModelRef), null);
+  // 16 read with A's server up: A's 4.3 GB counted as freed makes the 20, so A's server goes and B's comes up
+  free = 16;
   await ensureServer('mlx:grad-qwen25c14-1' as ModelRef);
   assert.equal(spawned.length, 2);
+  assert.deepEqual(spawned[0].kills, ['SIGTERM'], "A's server is stopped only once B's may start");
+  assert.equal(serverState()?.model, 'mlx:grad-qwen25c14-1');
 });
 
 test("a graduate of a non-heavy base larger than A needs its base's size and the margin free; A's graduates and a race's models are never held back (Dec 7)", async () => {

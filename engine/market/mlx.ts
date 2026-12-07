@@ -545,16 +545,19 @@ export function setServeMemory(fn: FreeMemory | null): void {
  * train and its race do (rotation.ts `prepareHeavy`), but nothing is unloaded
  * or stopped for it in the day: a market job only waits for the room. A
  * graduate of another base larger than A needs its base's size and
- * `MLX_SERVE_MARGIN_GB`.
+ * `MLX_SERVE_MARGIN_GB`. `freedGB` is the memory of a running server that
+ * would be stopped to make way, counted as free: the check is made before
+ * anything is stopped, so a refusal leaves the running server alone.
  */
-export async function roomFor(model: ModelRef): Promise<string | null> {
+export async function roomFor(model: ModelRef, freedGB = 0): Promise<string | null> {
   if (baseOfRef(model) || LORA_REF.test(model)) return null;
   const spec = baseSpec(servedBaseOf(model));
   const a = baseSpec('a')!;
   if (!spec || (!spec.heavy && spec.gb <= a.gb)) return null;
   const need = spec.heavy ? GATE.minFreeGB : Math.ceil(spec.gb + MLX_SERVE_MARGIN_GB);
   const name = `base ${spec.id.toUpperCase()} (${spec.label})`;
-  const free = await freeMemory();
+  const read = await freeMemory();
+  const free = read === null ? null : read + Math.max(0, freedGB);
   if (free === null) return `A graduate of ${name} is not served now: the free memory could not be read`;
   return free >= need ? null : `A graduate of ${name} is not served now: only ${Math.floor(free)} GB of memory free, it needs ${need}`;
 }
@@ -600,15 +603,18 @@ function acquire(model: ModelRef, signal?: AbortSignal): Promise<Live> {
     if (heavy.length) throw new GraduatesDown(heavy[0]);
     const adapter = await adapterFor(model);
     let l = current && !current.exited ? current : null;
+    const replaced = l && (l.model !== model || l.adapterId !== adapter.id || l.base !== adapter.base) ? l : null;
+    if (!l || replaced) {
+      // the room is read before anything is stopped, the server it would replace counted as free: a refusal stops nothing
+      const why = await roomFor(model, replaced ? gbOf(replaced.model) : 0);
+      if (why) throw new NoRoom(why);
+    }
     // a server up on another base (or another adapter) is stopped and started again on this one's
-    if (l && (l.model !== model || l.adapterId !== adapter.id || l.base !== adapter.base)) {
-      await stopLive(l, true);
+    if (replaced) {
+      await stopLive(replaced, true);
       l = null;
     }
     if (!l) {
-      // read after the server it replaces is stopped, so that server's memory counts as free
-      const why = await roomFor(model);
-      if (why) throw new NoRoom(why);
       l = await start(model, adapter);
       current = l;
     }
