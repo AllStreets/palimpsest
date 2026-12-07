@@ -2776,10 +2776,12 @@ export const NO_RACE = 'palimpsest: no sealed race tonight: no adapter is due a 
  * The tick's graduation: the first adapter `dueAdapters` names is raced once
  * against its own base (`graduate`), and at most one a night. A race that
  * stopped may be run again on a later night; a scored one never is. One
- * stopped too often is held (until he asks) and the next due is raced
- * instead. Null when nothing graduated; a refusal, or nothing due, is logged.
+ * stopped too often is held (until he asks), and one refused tonight is
+ * logged, and the next due is raced instead (a refusal races and spends
+ * nothing). Null when nothing graduated; nothing due is logged too.
  */
 export async function graduateDue(now: number = Date.now()): Promise<Graduate | null> {
+  let refused = 0;
   for (const id of dueAdapters()) {
     const run = runById(id);
     if (!run) continue;
@@ -2794,11 +2796,12 @@ export async function graduateDue(now: number = Date.now()): Promise<Graduate | 
       return await graduate(id, now);
     } catch (err) {
       if (!(err instanceof EvaluationRefused)) throw err;
+      // a refusal raced nothing and spent nothing: the next due is tried, so a newest refused every night never starves the rest
       console.error(`palimpsest: ${id} was not scored: ${err.message}`);
-      return null;
+      refused++;
     }
   }
-  console.error(NO_RACE);
+  if (refused === 0) console.error(NO_RACE);
   return null;
 }
 

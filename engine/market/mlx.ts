@@ -308,7 +308,14 @@ async function isOurServer(pid: number, base: string): Promise<boolean> {
   if (!Number.isInteger(pid) || pid <= 1) return false;
   try {
     const r = await getRunner()('/bin/ps', ['-o', 'command=', '-p', String(pid)], { timeoutMs: 5_000 });
-    return r.code === 0 && r.stdout.includes('mlx_lm.server') && r.stdout.includes(`--model ${base}`);
+    if (r.code !== 0 || !r.stdout.includes('mlx_lm.server')) return false;
+    // exactly the recorded base: base A's folder (`lora/base`) is a prefix of another's (`lora/bases/b`)
+    const flag = `--model ${base}`;
+    for (let at = r.stdout.indexOf(flag); at >= 0; at = r.stdout.indexOf(flag, at + 1)) {
+      const next = r.stdout[at + flag.length];
+      if (next === undefined || /\s/.test(next)) return true;
+    }
+    return false;
   } catch {
     return false;
   }

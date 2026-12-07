@@ -909,6 +909,28 @@ test("every base's newest adapter is due, the newest by train end races first, a
   }
 });
 
+test("a newest adapter refused tonight never starves an older one of another base: the refusal is logged and the next due is raced, one race a night (Dec 7)", async () => {
+  const a = await fakeArena('arena-a');
+  otherBase('b');
+  // B's is the newest, but its heavy base cannot have its memory tonight
+  trainedLora(LORA, { 'arena-a': a.sealedHash! }, new Date(NOW - 6 * HOUR).toISOString());
+  trainedLora(LORA_B, { 'arena-a': a.sealedHash! }, new Date(NOW - 1 * HOUR).toISOString());
+  onBaseB(LORA_B);
+  await heavyDeps(6);
+  try {
+    const { firstLineDue } = await import('../engine/school/lora.js');
+    assert.equal(firstLineDue(), LORA_B);
+    right = (model) => model === ADAPTER;
+    const { out, said } = await errorsOf(() => graduateDue(NOW));
+    assert.equal(out?.id, 'grad-qwen25c7-1');
+    assert.ok(said.some((s) => s.includes(`${LORA_B} was not scored`) && /memory free/.test(s)), said.join('\n'));
+    assert.deepEqual(runOf(LORA_B).evaluations, []);
+    assert.equal((await sealedVoyages()).length, 1, 'one sealed race a night');
+  } finally {
+    await noHeavyDeps();
+  }
+});
+
 test('a night with no adapter due says so in one line (Dec 7)', async () => {
   const { out, said } = await errorsOf(() => graduateDue(NOW));
   assert.equal(out, null);

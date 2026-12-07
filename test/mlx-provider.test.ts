@@ -485,3 +485,25 @@ test('an adapter on base B is not served while B is not on disk, even with A rea
   await assert.rejects(ensureServer('mlx:grad-qwen25c14-1'), /base model is not downloaded/);
   assert.equal(spawned.length, 0);
 });
+
+test("a stray server is ours only when its --model is exactly the recorded base, never a folder it is a prefix of (Dec 7)", async () => {
+  const write = (pid: number, base: string) => {
+    mkdirSync(join(serverPidFile(), '..'), { recursive: true });
+    writeFileSync(serverPidFile(), JSON.stringify({ pid, port: 50123, model: GRAD_1, adapterId: LORA_1, base, at: '2026-11-12T03:00:00.000Z' }));
+  };
+  const dirB = join(paths().school, 'lora', 'bases', 'b');
+  assert.ok(dirB.startsWith(loraBaseDir()), "A's folder is a prefix of B's");
+  // the file names A's folder, the pid now runs a server over B's: not the one recorded
+  write(7101, loraBaseDir());
+  m.ps.set(7101, `/venv/bin/python -m mlx_lm.server --model ${dirB} --adapter-path ${adapterDir(LORA_1)} --port 50123`);
+  assert.equal(await reapStrayServer(), false);
+  assert.deepEqual(m.kills, []);
+  // the recorded base, whether more flags follow or it ends the line
+  write(7102, dirB);
+  m.ps.set(7102, `/venv/bin/python -m mlx_lm.server --model ${dirB} --port 50123`);
+  assert.equal(await reapStrayServer(), true);
+  write(7103, dirB);
+  m.ps.set(7103, `/venv/bin/python -m mlx_lm.server --model ${dirB}`);
+  assert.equal(await reapStrayServer(), true);
+  assert.deepEqual((m.kills as Array<{ pid: number }>).map((k) => k.pid), [7102, 7103]);
+});
