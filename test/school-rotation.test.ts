@@ -13,7 +13,7 @@ import { paths } from '../engine/home.js';
 import { baseDir, writeManifest } from '../engine/school/bases.js';
 import { generationZero, listGenomes } from '../engine/school/genomes.js';
 import { loraArgs, loraBaseDir, type LoraTrainResult } from '../engine/school/lora.js';
-import { baseStates, nightBase, nightBases, parseVmStat, prepareHeavy, ROTATION_FROM, setHeavyDeps, setNightTrainer, trainNight, type BaseState } from '../engine/school/rotation.js';
+import { baseStates, nightBase, nightBases, nightLine, parseVmStat, prepareHeavy, ROTATION_FROM, setHeavyDeps, setNightTrainer, trainNight, type BaseState } from '../engine/school/rotation.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import type { BaseId } from '../shared/bases.js';
 import { LORA } from '../shared/school-rules.js';
@@ -154,9 +154,44 @@ test('the night after a base diverged the rotation moves on to a base that never
   assert.deepEqual(nightBases(n, state(DEC7)), ['c', 'd'], 'D is next in line if C cannot train');
   // once C has its LoRA, D gets its one retry
   assert.equal(nightBase(n, state({ ...DEC7, c: { onDisk: true, latest: 'trained' } })), 'd');
-  // a failure after the retry sits it out: the night falls back to A, as a night with nothing to train always did
-  assert.deepEqual(nightBases(n, state({ ...DEC7, c: { onDisk: true, latest: 'trained' }, d: { onDisk: true, failures: [failed(true), failed(true)] } })), []);
-  assert.equal(nightBase(n, state({ ...DEC7, c: { onDisk: true, latest: 'trained' }, d: { onDisk: true, failures: [failed(true), failed(false)] } })), 'a');
+});
+
+/** D's failures: the strike on Dec 6, the failed retry on Dec 8, on data `h`. */
+const SAT = { onDisk: true, failures: [{ diverged: true, at: '2026-12-06T03:00:00.000Z', dataHash: 'h0' }, { diverged: false, at: '2026-12-08T03:00:00.000Z', dataHash: 'h' }], newest: '2026-12-08T03:00:00.000Z' };
+
+test('a base whose retry failed sits out at the end of the line, on new data only, until every base before it has had a turn since (Dec 7)', () => {
+  const n = '2026-12-09';
+  // C still waits for its first LoRA: D may go only after it, and only on data it has not failed on
+  assert.deepEqual(nightLine(n, state({ ...DEC7, d: SAT })), [
+    { id: 'c', notOn: null },
+    { id: 'd', notOn: 'h' },
+  ]);
+  // C made a LoRA after D's last failure (it failed once, so it is still in line): D's turn is back on any data
+  assert.deepEqual(nightLine(n, state({ ...DEC7, c: { onDisk: true, failures: [failed(false)], newest: '2026-12-08T04:00:00.000Z' }, d: SAT })), [
+    { id: 'c', notOn: null },
+    { id: 'd', notOn: null },
+  ]);
+  // C's LoRA before D's failure is not a turn since it
+  assert.deepEqual(nightLine(n, state({ ...DEC7, c: { onDisk: true, failures: [failed(false)], newest: '2026-12-07T04:00:00.000Z' }, d: SAT }))[1], { id: 'd', notOn: 'h' });
+  // with nothing else waiting it has its turn back at once, rather than the night going to nothing
+  assert.deepEqual(nightLine(n, state({ ...DEC7, c: { onDisk: true, latest: 'trained' }, d: SAT })), [{ id: 'd', notOn: null }]);
+  assert.equal(nightBase(n, state({ ...DEC7, c: { onDisk: true, latest: 'trained' }, d: SAT })), 'd');
+});
+
+test('a base that sat out is offered the night on new data, and trainNight passes the data it may not train on', async () => {
+  await onDisk('c');
+  await onDisk('d');
+  const runs = join(paths().school, 'ctl', 'lora');
+  const put = (id: string, o: object) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, base: 'x', baseId: 'd', status: 'failed', ...o }));
+  put('lora-000000d1', { diverged: { step: 141, loss: 'nan', good: 0 }, dataHash: 'h0', createdAt: '2026-12-06T03:00:00.000Z' });
+  put('lora-000000d2', { diverged: { step: 90, loss: 'nan', good: 0 }, dataHash: 'h1', createdAt: '2026-12-08T03:00:00.000Z' });
+  const seen: Array<{ base: string | null; notOn?: string }> = [];
+  setNightTrainer(async (now, o) => {
+    seen.push({ base: o?.base?.id ?? null, ...(o?.notOn ? { notOn: o.notOn } : {}) });
+    return { status: 'refused', reason: 'test', lora: null, train: null };
+  });
+  await trainNight(NEXT);
+  assert.deepEqual(seen, [{ base: 'c' }, { base: 'd', notOn: 'h1' }]);
 });
 
 test('an ordinary failure is tried again the next night as before, until the failures reach the cap', () => {
@@ -164,7 +199,7 @@ test('an ordinary failure is tried again the next night as before, until the fai
   const s = (f: Array<{ diverged: boolean }>) => state({ ...DEC7, d: { onDisk: true, failures: f } });
   assert.equal(nightBase(n, s([failed(false)])), 'd', 'one ordinary failure: D before C, as before');
   assert.deepEqual(nightBases(n, s([failed(false), failed(false)])), ['c', 'd'], 'two reach the cap: D waits behind C, then has one retry');
-  assert.deepEqual(nightBases(n, s([failed(false), failed(false), failed(false)])), ['c'], 'the retry failed too: D sits out');
+  assert.deepEqual(nightBases(n, s([failed(false), failed(false), failed(false)])), ['c', 'd'], 'the retry failed too: D sits out at the end of the line');
   // with nothing failed the order is the rotation's, as it was
   assert.deepEqual(nightBases(n, state({ a: { onDisk: true, latest: 'trained' }, b: { onDisk: true }, c: { onDisk: true }, d: { onDisk: true } })), ['b', 'd', 'c']);
 });
@@ -179,8 +214,17 @@ test('baseStates counts a base\'s own failures since its last LoRA that did not 
   put('lora-000000b2', { baseId: 'b', status: 'trained', createdAt: '2026-12-05T00:00:00.000Z' });
   const st = baseStates();
   assert.equal(st.d.latest, null);
-  assert.deepEqual(st.d.failures, [failed(false), failed(true)], 'a bred child\'s failure is not the base\'s');
+  assert.deepEqual(
+    st.d.failures,
+    [
+      { diverged: false, at: '2026-12-05T00:00:00.000Z', dataHash: null },
+      { diverged: true, at: '2026-12-06T00:00:00.000Z', dataHash: null },
+    ],
+    'a bred child\'s failure is not the base\'s',
+  );
+  assert.equal(st.d.newest, '2026-12-06T00:00:00.000Z', 'nor is its LoRA the base\'s newest');
   assert.deepEqual(st.b.failures, [], 'a failure before a trained LoRA no longer counts');
+  assert.equal(st.b.newest, '2026-12-05T00:00:00.000Z');
   assert.deepEqual(st.a.failures, []);
 });
 

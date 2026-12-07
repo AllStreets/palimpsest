@@ -843,11 +843,12 @@ function usablePath(): string {
 }
 
 /** Stores what a build found, so the school's screen reads the same count the trainer checked. */
-export function recordUsable(data: LoraData, now: number): LoraUsable {
+export function recordUsable(data: LoraData, now: number, tooLong = 0): LoraUsable {
   const rec: LoraUsable = {
-    usable: data.examples.length,
+    // examples a base's own tokenizer found over its maxSeq (Dec 7) are left out, counted with the changes too long
+    usable: data.examples.length - tooLong,
     verified: data.verified,
-    skipped: { ...data.skipped },
+    skipped: { ...data.skipped, 'too-long': data.skipped['too-long'] + tooLong },
     kinds: { ...data.kinds },
     split: { ...data.split },
     duplicates: data.duplicates,
@@ -1417,6 +1418,78 @@ export function setLoraDataBuilder(fn: DataBuilder | null): void {
   dataBuilder = fn ?? buildLoraData;
 }
 
+/**
+ * The tokens each line of each file is in base `model`'s own tokenizer and chat template, as mlx-lm
+ * makes them for a train (null for a line it could not read), in file and line order, counting only
+ * lines that are not blank.
+ */
+export type TokenCounter = (o: { model: string; files: string[] }) => Promise<Array<Array<number | null>>>;
+
+/** How long the count may take before the train is refused for it. */
+const COUNT_MS = 10 * 60_000;
+
+/**
+ * `school.py`'s `count_tokens`, in the trainer's sandbox and environment as a train runs, but
+ * outside the gate and the ledger: it loads the tokenizer alone, never the weights. Throws with
+ * the trainer's own words when it cannot answer.
+ */
+export async function countTokens(o: { model: string; files: string[] }): Promise<Array<Array<number | null>>> {
+  const python = trainerPython();
+  if (!python) throw new Error('the trainer is not set up on this Mac');
+  const school = paths().school;
+  const tmp = join(school, 'tmp');
+  mkdirSync(tmp, { recursive: true });
+  const argv = wrap([python, join(TRAINER_DIR, 'school.py')], 'trainer', { school, tmp });
+  const child = getSpawner()(argv[0], argv.slice(1), {
+    cwd: tmp,
+    env: { ...trainerEnv(), HOME: tmp, TMPDIR: tmp },
+    clearEnv: true,
+    stdin: `${JSON.stringify({ id: 1, cmd: 'count_tokens', model: o.model, files: o.files })}\n`,
+    maxMs: COUNT_MS,
+  });
+  let reply: { ok?: unknown; error?: unknown; counts?: unknown } | null = null;
+  for await (const l of child.lines) {
+    if (l.stream !== 'stdout') continue;
+    try {
+      const d = JSON.parse(l.line) as { id?: unknown; ok?: unknown };
+      if (d && d.id === 1 && typeof d.ok === 'boolean') reply = d;
+    } catch {
+      // a line that is not JSON is not the answer
+    }
+  }
+  const done = await child.done;
+  if (!reply) throw new Error(done.timedOut ? 'the count took too long' : done.error ? `the trainer could not start: ${done.error}` : `the trainer exited ${done.code} without an answer`);
+  if (reply.ok !== true) throw new Error(typeof reply.error === 'string' ? reply.error : 'the trainer refused the count');
+  const counts = reply.counts;
+  const isCount = (n: unknown) => n === null || (Number.isInteger(n) && (n as number) >= 0);
+  if (!Array.isArray(counts) || counts.length !== o.files.length || !counts.every((c) => Array.isArray(c) && c.every(isCount))) throw new Error('the count was not one list of numbers per file');
+  return counts as Array<Array<number | null>>;
+}
+
+let tokenCounter: TokenCounter = countTokens;
+
+/** Installs the token counter for tests, or `null` for `countTokens`. */
+export function setTokenCounter(fn: TokenCounter | null): void {
+  tokenCounter = fn ?? countTokens;
+}
+
+/**
+ * Keeps the lines of `from` whose count is known and at most `maxSeq` (Dec 7): mlx-lm cuts a longer
+ * example at `maxSeq`, and one whose prompt alone reaches it is left with no answer token, so its
+ * loss is 0/0 and every weight is NaN after that step (lora-f5ea2277 on Seed Coder, step 141).
+ * Returns how many were kept.
+ */
+function keepCounted(from: string, to: string, counts: Array<number | null>, maxSeq: number): number {
+  const lines = readFileSync(from, 'utf8').split('\n').filter((l) => l.trim());
+  if (counts.length !== lines.length) throw new Error(`the count has ${counts.length} lines, the file ${lines.length}`);
+  const kept = lines.filter((_, i) => counts[i] !== null && (counts[i] as number) <= maxSeq);
+  writeFileSync(to, kept.map((l) => `${l}\n`).join(''));
+  return kept.length;
+}
+
+/** The fewest validation examples a train starts with: LORA.min's 10% (the newest tenth is held for validation). */
+export const VALID_MIN = Math.ceil(LORA.min / 10);
+
 export interface LoraTrainResult {
   /** `refused`: no base or too few examples; `waiting`: the gate or the switch said no, nothing started. */
   status: 'refused' | 'waiting' | 'paused' | 'trained' | 'failed';
@@ -1592,7 +1665,7 @@ function startChild(c: ChildTrain, now: number, other: LoraBase | null): { run: 
  * `optimizerReset: true`. It is `trained` only when every step is saved and
  * the trainer answered ok; a trained LoRA is not trained again.
  */
-export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; child?: ChildTrain; seed?: number } = {}): Promise<LoraTrainResult> {
+export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; child?: ChildTrain; seed?: number; notOn?: string } = {}): Promise<LoraTrainResult> {
   const answer = (status: LoraTrainResult['status'], reason: string | null, lora: LoraRun | null = null, train: TrainState | null = null): LoraTrainResult => ({ status, reason, lora, train });
   // base A unless rotation.ts names another (Stage 3); A's path is as it was
   const other = o.base && o.base.id !== 'a' ? o.base : null;
@@ -1652,12 +1725,45 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
         data = { ...data, path: join(fit, 'train.jsonl'), validPath: join(fit, 'valid.jsonl') };
         if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes fit ${other.maxSeq} tokens`);
       }
+      // Every example counted in this base's own tokenizer (Dec 7): the byte estimate above is not its tokenizer,
+      // and an example over its maxSeq is left out, never cut short (cut, its answer can vanish and the loss is 0/0).
+      if (n >= LORA.min) {
+        const maxSeq = other?.maxSeq ?? LORA.maxSeq;
+        let counts: Array<Array<number | null>>;
+        try {
+          counts = await tokenCounter({ model: other?.dir ?? loraBaseDir(), files: [data.path, data.validPath] });
+        } catch (err) {
+          return answer('refused', `The examples could not be counted in the base's own tokenizer: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        const fit = join(paths().school, 'tmp', `tokens-${baseId}`);
+        mkdirSync(fit, { recursive: true });
+        const before = readLines(data.path).length + readLines(data.validPath).length;
+        let train: number;
+        let valid: number;
+        try {
+          train = keepCounted(data.path, join(fit, 'train.jsonl'), counts[0], maxSeq);
+          valid = keepCounted(data.validPath, join(fit, 'valid.jsonl'), counts[1], maxSeq);
+        } catch (err) {
+          return answer('refused', `The examples could not be counted in the base's own tokenizer: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        const dropped = before - (train + valid);
+        if (dropped > 0) {
+          n -= dropped;
+          data = { ...data, path: join(fit, 'train.jsonl'), validPath: join(fit, 'valid.jsonl') };
+          // the school's screen counts them with the changes too long to train on
+          recordUsable(data, now, dropped);
+          if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes fit ${maxSeq} tokens in the base's own tokenizer`);
+          if (valid < VALID_MIN) return answer('refused', `${valid} of ${VALID_MIN} validation examples fit ${maxSeq} tokens in the base's own tokenizer`);
+        }
+      }
       // LORA.min also keeps valid.jsonl (the newest 10%) at 10 or more, never under the batch mlx-lm needs
       if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes`);
       // and it counts verified changes alone (Stage 6): passes never make a thin set trainable
       const verifiedN = mixOfLines([...readLines(data.path), ...readLines(data.validPath)], readManifest(builtManifestPath())).verified;
       if (verifiedN < LORA.min) return answer('refused', `${verifiedN} of ${LORA.min} verified changes, beside ${n - verifiedN} local passes`);
       const dataHash = dataHashOf(data);
+      // a base the rotation sat out (rotation.ts, Dec 7) trains early only on data other than what it last failed on
+      if (o.notOn && o.notOn === dataHash) return answer('refused', 'Its LoRA failed after its retry, and its data has not changed since');
       const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash && onBase(r, baseId) && !r.bred);
       if (failures.length >= LORA_FAIL_CAP) {
         const last = failures.at(-1)!;

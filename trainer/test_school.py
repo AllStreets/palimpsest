@@ -899,6 +899,56 @@ class LoraValidation(unittest.TestCase):
         self.assertEqual(losses[-1]["peak_memory"], 9.3)
 
 
+class CountTokens(unittest.TestCase):
+    """Each example counted in the base's own chat template (Dec 7), with a fake tokenizer: nothing is loaded."""
+
+    class Tok:
+        def __init__(self):
+            self.calls = []
+
+        def apply_chat_template(self, messages, tools=None, return_dict=True):
+            self.calls.append((tools, return_dict))
+            # one token per character of content, plus two per message for the template's markers
+            return [0] * sum(len(m["content"]) + 2 for m in messages)
+
+    def setUp(self):
+        self.school = school_module()
+        self.tmp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, name, lines):
+        path = os.path.join(self.tmp.name, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("".join(l + "\n" for l in lines))
+        return path
+
+    def test_counts_each_line_in_order_and_skips_blank_lines(self):
+        chat = lambda s: json.dumps({"messages": [{"role": "user", "content": s}, {"role": "assistant", "content": "ok"}]})
+        train = self.write("train.jsonl", [chat("abc"), "", chat("a" * 10), "not json", json.dumps({"x": 1})])
+        valid = self.write("valid.jsonl", [chat("")])
+        tok = self.Tok()
+        got = self.school.count_tokens({"model": self.tmp.name, "files": [train, valid]}, load=lambda m: tok)
+        self.assertEqual(got, {"counts": [[9, 16, None, None], [6]]})
+        self.assertTrue(all(rd is False for _, rd in tok.calls), "token ids, never a dict")
+
+    def test_tools_reach_the_template(self):
+        line = json.dumps({"messages": [{"role": "user", "content": "x"}], "tools": [{"name": "t"}]})
+        path = self.write("t.jsonl", [line])
+        tok = self.Tok()
+        self.school.count_tokens({"model": self.tmp.name, "files": [path]}, load=lambda m: tok)
+        self.assertEqual(tok.calls[0][0], [{"name": "t"}])
+
+    def test_refuses_relative_paths_and_odd_requests(self):
+        for bad in ({"model": "rel", "files": ["/x"]}, {"model": "/m", "files": []}, {"model": "/m", "files": ["rel"]}, {"model": "/m", "files": ["/a"] * 5}):
+            with self.assertRaises(ValueError):
+                self.school.count_tokens(bad, load=lambda m: self.Tok())
+
+    def test_is_a_command(self):
+        self.assertIs(self.school.COMMANDS["count_tokens"], self.school.count_tokens)
+
+
 class LoraParameters(unittest.TestCase):
     """A bred child's rank, scale and dropout reach mlx-lm (Stage 5); nothing else does."""
 

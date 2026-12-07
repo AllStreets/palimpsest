@@ -446,7 +446,49 @@ def merge_adapters(request):
     return breed.merge(request, stopping=stopping, progress=lambda step, of: progress(rid, step, of))
 
 
-COMMANDS = {"ping": ping, "sleep": sleep, "train_net": train_net, "predict_net": predict_net, "lora_train": lora_train, "download_base": download_base, "merge_adapters": merge_adapters}
+def load_tokenizer(model):
+    """The base's own tokenizer and chat template, as mlx-lm loads them for a train: no weights are read."""
+    from pathlib import Path
+
+    from mlx_lm.utils import load_tokenizer as mlx_load_tokenizer
+
+    return mlx_load_tokenizer(Path(model))
+
+
+def count_tokens(request, load=None):
+    """The tokens each chat example of `files` is in base `model`'s tokenizer and chat template (Dec 7).
+
+    Counted as mlx-lm's ChatDataset makes a train's examples (`apply_chat_template` over the
+    messages and any tools), so the engine can leave out an example over the base's
+    --max-seq-length rather than have mlx-lm cut it: cut, a prompt that fills the length leaves
+    no answer token, the loss is 0/0 and the weights are NaN after that step. Answers
+    {"counts": [[n, ...], ...]}, one list per file in order, one count per line that is not
+    blank, null for a line that is not a chat example. Reads the files named, writes nothing."""
+    model = request.get("model")
+    files = request.get("files")
+    if not isinstance(model, str) or not os.path.isabs(model):
+        raise ValueError("model is an absolute path")
+    if not isinstance(files, list) or not files or len(files) > 4 or not all(isinstance(f, str) and os.path.isabs(f) for f in files):
+        raise ValueError("files is a list of one to four absolute paths")
+    tokenizer = (load or load_tokenizer)(model)
+    counts = []
+    for path in files:
+        per = []
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                try:
+                    d = json.loads(line)
+                    ids = tokenizer.apply_chat_template(d["messages"], tools=d.get("tools"), return_dict=False)
+                    per.append(len(ids))
+                except Exception:  # an example the template cannot read is never trained on
+                    per.append(None)
+        counts.append(per)
+    return {"counts": counts}
+
+
+COMMANDS = {"ping": ping, "sleep": sleep, "train_net": train_net, "predict_net": predict_net, "lora_train": lora_train, "download_base": download_base, "merge_adapters": merge_adapters, "count_tokens": count_tokens}
 
 
 def answer(line):

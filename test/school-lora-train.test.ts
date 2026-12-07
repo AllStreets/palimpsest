@@ -22,8 +22,12 @@ import {
   loraBaseDir,
   LORA_FAIL_CAP,
   loraRuns,
+  countTokens,
+  readUsable,
   setEgressStarter,
   setLoraDataBuilder,
+  setTokenCounter,
+  VALID_MIN,
   stopDownload,
   trainedAdapter,
   trainLora,
@@ -96,6 +100,21 @@ const fakeSpawner: Spawner = (cmd, args, opts): Spawned => {
   };
   return { pid: 4242, lines, kill: (sig = 'SIGTERM') => f.kills.push(sig), done };
 };
+
+/** What the token counter was asked, in order. */
+let counted: Array<{ model: string; files: string[] }>;
+/** A line holding this is 9000 tokens in the fake tokenizer; any other is 40. */
+const LONG = 'LONG-IN-ITS-OWN-TOKENIZER';
+/** The base's own tokenizer, faked: no Python and no tokenizer file. */
+async function fakeCounter(o: { model: string; files: string[] }): Promise<Array<Array<number | null>>> {
+  counted.push({ model: o.model, files: [...o.files] });
+  return o.files.map((f) =>
+    readFileSync(f, 'utf8')
+      .split('\n')
+      .filter((l) => l.trim())
+      .map((l) => (l.includes(LONG) ? 9000 : 40)),
+  );
+}
 
 function ok(): GateState {
   return { kind: 'heavy', ok: true, reason: null, power: 'ac', powerMode: 0, idleMin: 60, inWindow: true, trainNowUntil: null, freeGB: 300, thermal: 'nominal' };
@@ -211,6 +230,8 @@ beforeEach(() => {
   setSpawner(fakeSpawner);
   setGate(async (kind) => ({ ...ok(), kind }));
   setLoraDataBuilder(fakeData);
+  counted = [];
+  setTokenCounter(fakeCounter);
   setEgressStarter(async () => fakeEgress());
   school({ enabled: true });
 });
@@ -222,6 +243,7 @@ afterEach(async () => {
   await flush();
   setGate(null);
   setLoraDataBuilder(null);
+  setTokenCounter(null);
   setEgressStarter(null);
   setSpawner(realSpawner);
   for (const [k, v] of Object.entries(saved)) {
@@ -1163,4 +1185,144 @@ test('Stage 6: LORA.min counts verified changes alone, so 40 verified beside 60 
   assert.equal(r.reason, `40 of ${LORA.min} verified changes, beside 60 local passes`);
   assert.equal(seen, 9);
   assert.equal(loraRuns().length, 0);
+});
+
+/** fakeData with the lines `long` picks (train first, then valid, by index) made long in the base's own tokenizer. */
+function longData(long: { train?: (i: number) => boolean; valid?: (i: number) => boolean }, what = LONG): void {
+  setLoraDataBuilder(async (now, o) => {
+    const d = await fakeData(now, o);
+    const mark = (file: string, pick?: (i: number) => boolean) => {
+      if (!pick) return;
+      const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+      writeFileSync(file, lines.map((l, i) => (pick(i) ? l.replace('Reply with JSON only.', `Reply with JSON only. ${what}`) : l)).join('\n') + '\n');
+    };
+    mark(d.path, long.train);
+    mark(d.validPath, long.valid);
+    return d;
+  });
+}
+
+test('an example over the base\'s maxSeq in its own tokenizer is left out before the train, and counted as too long (Dec 7)', async () => {
+  // lora-f5ea2277 on Seed Coder: four prompts were over 8192 in its tokenizer though the byte estimate fit them; cut at 8192 they had no answer token and the loss went 0/0 at step 141
+  baseReady();
+  longData({ train: (i) => i % 50 === 0, valid: (i) => i === 3 });
+  const p = trainLora(NIGHT);
+  await flush();
+  assert.equal(spawned.length, 1, 'the train starts on what fits');
+  assert.deepEqual(counted, [{ model: loraBaseDir(), files: counted[0].files }], 'counted once, in this base\'s own folder');
+  assert.equal(counted[0].files.length, 2);
+  const run = loraRuns()[0];
+  const data = (f: string) => readFileSync(join(paths().school, 'lora', 'adapters', run.id, 'data', f), 'utf8').split('\n').filter(Boolean);
+  assert.equal(data('train.jsonl').length, 225 - 5);
+  assert.equal(data('valid.jsonl').length, 25 - 1);
+  assert.ok([...data('train.jsonl'), ...data('valid.jsonl')].every((l) => !l.includes(LONG)), 'nothing over 8192 is trained on');
+  assert.equal(run.examples, 244);
+  const usable = readUsable()!;
+  assert.equal(usable.usable, 244);
+  assert.equal(usable.skipped['too-long'], 6, 'the six count with the changes too long to train on');
+  finish(spawned[0], run.iters, run.iters);
+  await p;
+});
+
+test('nothing over the length leaves the data as it was built (Dec 7)', async () => {
+  baseReady();
+  const p = trainLora(NIGHT);
+  await flush();
+  const run = loraRuns()[0];
+  assert.equal(run.examples, 250);
+  assert.equal(readUsable()!.skipped['too-long'], 0);
+  finish(spawned[0], run.iters, run.iters);
+  await p;
+});
+
+test('a base that trains shorter is counted against its own maxSeq (Dec 7)', async () => {
+  baseReady();
+  const cDir = join(paths().school, 'lora', 'bases', 'c');
+  mkdirSync(cDir, { recursive: true });
+  writeFileSync(join(cDir, 'config.json'), '{}');
+  const C = { id: 'c', dir: cDir, repo: 'mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit', maxSeq: 4096, gb: 15.1 };
+  // 5000 tokens: inside A's 8192, over C's 4096
+  const prior = fakeCounter;
+  setTokenCounter(async (o) => (await prior(o)).map((c, fi) => c.map((n, i) => (fi === 0 && i < 7 ? 5000 : n))));
+  const p = trainLora(NIGHT, { base: C });
+  await flush();
+  assert.equal(counted[0].model, cDir);
+  const run = loraRuns()[0];
+  assert.equal(run.examples, 243);
+  finish(spawned[0], run.iters, run.iters);
+  await p;
+});
+
+test('when what fits leaves fewer than the minimum, or too few to validate on, the train is refused as before (Dec 7)', async () => {
+  baseReady();
+  examples = 105;
+  longData({ train: (i) => i < 6 });
+  let r = await trainLora(NIGHT);
+  assert.equal(r.status, 'refused');
+  assert.equal(r.reason, `99 of ${LORA.min} verified changes fit 8192 tokens in the base's own tokenizer`);
+  examples = 250;
+  longData({ valid: (i) => i < 16 });
+  r = await trainLora(NIGHT);
+  assert.equal(r.status, 'refused');
+  assert.equal(r.reason, `9 of ${VALID_MIN} validation examples fit 8192 tokens in the base's own tokenizer`);
+  assert.equal(spawned.length, 0);
+  assert.deepEqual(loraRuns(), []);
+});
+
+test('a base the rotation sat out is refused on the data it last failed on, and trains on other data (Dec 7)', async () => {
+  baseReady();
+  const p = trainLora(NIGHT);
+  await flush();
+  const run = loraRuns()[0];
+  finish(spawned[0], 10, 0, { ok: false });
+  assert.equal((await p).status, 'failed');
+  const r = await trainLora(NIGHT, { notOn: run.dataHash! });
+  assert.equal(r.status, 'refused');
+  assert.equal(r.reason, 'Its LoRA failed after its retry, and its data has not changed since');
+  assert.equal(spawned.length, 1);
+  const q = trainLora(NIGHT, { notOn: 'another' });
+  await flush();
+  assert.equal(spawned.length, 2, 'other data trains');
+  spawned[1].end(1);
+  await q;
+});
+
+test('a count that fails refuses the night rather than train blind (Dec 7)', async () => {
+  baseReady();
+  setTokenCounter(async () => {
+    throw new Error('the trainer exited 1 without an answer');
+  });
+  const r = await trainLora(NIGHT);
+  assert.equal(r.status, 'refused');
+  assert.equal(r.reason, "The examples could not be counted in the base's own tokenizer: the trainer exited 1 without an answer");
+  setTokenCounter(async () => [[1, 2], [3]]);
+  assert.match((await trainLora(NIGHT)).reason ?? '', /the count has 2 lines, the file 225/);
+  assert.equal(spawned.length, 0);
+  assert.deepEqual(loraRuns(), []);
+});
+
+test('countTokens asks school.py\'s count_tokens in the trainer\'s sandbox and reads its answer (Dec 7)', async () => {
+  const p = countTokens({ model: '/m', files: ['/a/train.jsonl', '/a/valid.jsonl'] });
+  await flush();
+  assert.equal(spawned.length, 1);
+  const req = JSON.parse(String(spawned[0].opts.stdin).trim());
+  assert.deepEqual(req, { id: 1, cmd: 'count_tokens', model: '/m', files: ['/a/train.jsonl', '/a/valid.jsonl'] });
+  assert.equal(spawned[0].opts.env?.HF_HUB_OFFLINE, '1');
+  assert.equal(spawned[0].opts.clearEnv, true);
+  spawned[0].push('not json');
+  spawned[0].push(JSON.stringify({ id: 1, ok: true, counts: [[10, null], [7]] }));
+  spawned[0].end(0);
+  assert.deepEqual(await p, [[10, null], [7]]);
+
+  const q = countTokens({ model: '/m', files: ['/a'] });
+  await flush();
+  spawned[1].push(JSON.stringify({ id: 1, ok: false, error: 'OSError: no tokenizer' }));
+  spawned[1].end(0);
+  await assert.rejects(q, /OSError: no tokenizer/);
+
+  const s = countTokens({ model: '/m', files: ['/a'] });
+  await flush();
+  spawned[2].push(JSON.stringify({ id: 1, ok: true, counts: [[-1]] }));
+  spawned[2].end(0);
+  await assert.rejects(s, /one list of numbers per file/);
 });
