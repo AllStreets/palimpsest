@@ -1216,6 +1216,11 @@ export interface DataMix {
   crossFrom: Record<string, number>;
   /** The arena tasks whose passes are in the data: a screen leaves them out. */
   tasks: string[];
+  /**
+   * Exploring examples (Dec 8): drawn from verified changes, their learned turn the first read_file
+   * call rather than an answer; never counted in `verified`. Absent when there are none.
+   */
+  explore?: number;
   /** The passes found before the share capped them, when the set was built. */
   available?: { self: number; cross: number };
   /** The share of the set the passes were allowed, when the set was built. */

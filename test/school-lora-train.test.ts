@@ -178,7 +178,7 @@ async function fakeData(now: number, o: { check?: boolean } = {}): Promise<LoraD
   writeFileSync(join(dir, 'valid.jsonl'), all.slice(all.length - nValid).map(line).join(''));
   const skipped = { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0, ...skips };
   const verified = all.length + Object.values(skipped).reduce((a, b) => a + b, 0);
-  return { examples: all, skipped, verified, kinds: { source: all.length, tests: 0 }, split: { changes: 0, parts: 0 }, duplicates: 0, path: join(dir, 'train.jsonl'), validPath: join(dir, 'valid.jsonl'), failed: {} };
+  return { examples: all, skipped, verified, kinds: { source: all.length, tests: 0, explore: 0 }, split: { changes: 0, parts: 0 }, duplicates: 0, path: join(dir, 'train.jsonl'), validPath: join(dir, 'valid.jsonl'), failed: {} };
 }
 
 function fakeEgress(): Egress {
@@ -1002,7 +1002,7 @@ test('the school view counts the examples trainLora would use, from the same bui
   assert.equal(l.verified, 97);
   assert.equal(l.skipped['no-edit'], 50);
   assert.equal(l.skipped['not-unique'], 22);
-  assert.deepEqual(l.mix, { source: 25, tests: 0, splitChanges: 0, parts: 0, duplicates: 0 }, 'what the examples are, from the same build');
+  assert.deepEqual(l.mix, { source: 25, tests: 0, explore: 0, splitChanges: 0, parts: 0, duplicates: 0 }, 'what the examples are, from the same build');
   assert.equal(l.readAt, new Date(now).toISOString());
   assert.equal(l.stale, true, 'no connected repo has 97 verified changes now, so the stored count is older than the history');
 });
@@ -1184,6 +1184,24 @@ test('Stage 6: LORA.min counts verified changes alone, so 40 verified beside 60 
   assert.equal(r.status, 'refused');
   assert.equal(r.reason, `40 of ${LORA.min} verified changes, beside 60 local passes`);
   assert.equal(seen, 9);
+  assert.equal(loraRuns().length, 0);
+});
+
+test('Dec 8: exploring examples are never counted as verified changes: 40 answers beside 60 first steps is not trained', async () => {
+  baseReady();
+  examples = LORA.min;
+  setLoraDataBuilder(async (now, o) => {
+    const d = await fakeData(now, o);
+    // 60 of the training lines learn a read_file call instead of an answer
+    const lines = readFileSync(d.path, 'utf8').split('\n').filter(Boolean);
+    const out = lines.map((l, i) => (i < 60 ? l.replace('{\\"action\\":\\"answer\\",\\"answer\\":{\\"edits\\":[]}}', '{\\"action\\":\\"read_file\\",\\"args\\":{\\"file\\":\\"src/a.ts\\"}}') : l));
+    assert.equal(out.filter((l) => l.includes('read_file')).length, 60);
+    writeFileSync(d.path, out.map((l) => `${l}\n`).join(''));
+    return d;
+  });
+  const r = await trainLora(NIGHT);
+  assert.equal(r.status, 'refused');
+  assert.equal(r.reason, `40 of ${LORA.min} verified changes, beside 60 first steps to find the file`);
   assert.equal(loraRuns().length, 0);
 });
 

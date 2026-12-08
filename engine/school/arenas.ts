@@ -2144,10 +2144,18 @@ export function showTask(input: unknown, layout: string | null = null): string {
       ? [`A change to ${i.repo} added or changed these tests, and they fail on the code before it. Change the source so they pass.`, '', 'The tests it added or changed:', String(i.tests ?? '')]
       : [
           `The test suite of ${i.repo} has started to fail: one line of its source has been broken. The tests are right; the broken line is in a source file, not in a test.`,
-          ...(files.length ? ['', `The broken line is in ${files.join(', ')}.`] : layout ? ['', `The task does not name the file. The repository, two levels deep:\n${layout}`] : []),
+          ...(files.length ? ['', `The broken line is in ${files.join(', ')}.`] : layout ? ['', layoutNote(layout)] : []),
         ];
   parts.push('', `The test command: ${i.test ?? ''}`, '', 'These tests fail:', failing, '', 'The output:', String(i.output ?? ''), '', TASK_ASK);
   return noLocalPaths(parts.join('\n'));
+}
+
+/**
+ * How a task that names no file is told the repository's layout (`layoutOf`): in a race (`showTask`) and in a
+ * LoRA's exploring examples (lora.ts, Dec 8) in the same words, so what it trained on and what it is shown agree.
+ */
+export function layoutNote(layout: string): string {
+  return `The task does not name the file. The repository, two levels deep:\n${layout}`;
 }
 
 /** Folders a layout never shows, at either level: installed dependencies, git's own and build output. */

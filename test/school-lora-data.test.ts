@@ -18,7 +18,8 @@ import { paths } from '../engine/home.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { getRepo } from '../engine/repos.js';
 import { verifiedChanges } from '../engine/school/history.js';
-import { applyEdits, applyScopedEdits, newJournal } from '../engine/school/arenas.js';
+import { applyEdits, applyScopedEdits, layoutNote, layoutOf, newJournal } from '../engine/school/arenas.js';
+import { isExploreLine, mixOfLines, readManifest } from '../engine/school/distil.js';
 import { marketPrompt } from '../engine/market/grad-work.js';
 import { buildLoraData, editPrompt, loraExamplesOf, editSystem, estimateTokens, hunksToEdits, partRequest, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
@@ -156,6 +157,8 @@ function applyAll(text: string, edits: Array<{ find: string; replace: string }>)
 }
 
 const shaOf = (e: LoraExample) => e.sha;
+/** The examples that answer (Dec 8: not the exploring examples drawn beside them). */
+const answering = (e: LoraExample) => e.kind !== 'explore';
 const readJsonl = (p: string) => readFileSync(p, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { messages: Array<{ role: string; content: string }> });
 
 beforeEach(() => {
@@ -222,12 +225,13 @@ test('each verified change is an example and a sealed one is skipped as sealed',
   sealTask('arena-x:1', 'other', { ref: `commit:${w.prSide}`, sha: w.prSide, commits: [w.prSide] });
   sealTask('arena-x:2', w.sealedCommit, { ref: `commit:${w.sealedCommit}`, sha: w.sealedCommit, commits: [w.sealedCommit] });
   const got = await buildLoraData(NOW);
-  const shas = got.examples.map(shaOf);
+  const shas = got.examples.filter(answering).map(shaOf);
+  assert.ok(!got.examples.some((e) => e.sha === w.prMerge || e.sha === w.sealedCommit), 'nothing of a sealed change, exploring examples included');
   assert.ok(!shas.includes(w.prMerge), "the PR whose inner commit is sealed is not an example");
   assert.ok(!shas.includes(w.sealedCommit), 'the sealed commit is not an example');
   assert.equal(got.skipped.sealed, 2);
   assert.deepEqual(shas, [w.util, w.util, w.link, ...w.small], 'every other verified change is an example, oldest first; util added a test, so it is a test example too');
-  assert.deepEqual(got.examples.filter((e) => e.sha === w.util).map((e) => e.kind), ['source', 'tests'], "a change's source example comes before its test example");
+  assert.deepEqual(got.examples.filter((e) => e.sha === w.util).map((e) => e.kind), ['explore', 'source', 'tests'], "a change's source example comes before its test example, its exploring example (Dec 8) before both");
 
   const util = got.examples.find((e) => e.sha === w.util && e.kind === 'source')!;
   assert.equal(util.ref, `commit:${w.util}`);
@@ -251,7 +255,7 @@ test('each verified change is an example and a sealed one is skipped as sealed',
   assert.ok(answer.answer.edits.every((e) => e.file === 'src/util.ts'), 'only source is edited, never the test');
   assert.equal(applyAll(UTIL, answer.answer.edits), UTIL_AFTER);
 
-  const link = got.examples.find((e) => e.sha === w.link)!;
+  const link = got.examples.find((e) => e.sha === w.link && e.kind === 'source')!;
   const text = link.messages.map((m) => m.content).join('\n');
   assert.ok(!text.includes('alias.ts'), 'a symlinked file is never read nor edited');
   assert.match(text, /src\/s\.ts/);
@@ -293,15 +297,17 @@ test('an example over LORA.maxSeq tokens is skipped', async () => {
 test('the latest 10% go to valid.jsonl', async () => {
   const w = world();
   const got = await buildLoraData(NOW);
-  assert.equal(got.examples.length, 15, "13 changes' source examples and util's test example");
+  assert.equal(got.examples.filter(answering).length, 15, "13 changes' source examples and util's test example");
+  assert.equal(got.examples.length, 29, 'and an exploring example beside each whole source example (Dec 8)');
   const train = readJsonl(got.path);
   const valid = readJsonl(got.validPath);
-  assert.equal(valid.length, 2, 'one in ten, rounded, is held for validation');
-  assert.equal(train.length, 13);
+  assert.equal(valid.filter((m) => m.messages.at(-1)!.content.startsWith('{"action":"answer"')).length, 2, 'one in ten answers, rounded, is held for validation');
+  assert.equal(valid.length, 4, 'with their exploring examples');
+  assert.equal(train.length, 25);
   const last = got.examples.at(-1)!;
   assert.equal(last.sha, w.small[9], 'the newest change');
-  assert.deepEqual(valid[1], { messages: last.messages });
-  assert.deepEqual(train, got.examples.slice(0, 13).map((e) => ({ messages: e.messages })));
+  assert.deepEqual(valid[3], { messages: last.messages });
+  assert.deepEqual(train, got.examples.slice(0, 25).map((e) => ({ messages: e.messages })));
 });
 
 test('the data stays under paths().school', async () => {
@@ -363,7 +369,7 @@ test('a change that creates a source file is an example whose answer creates it 
   assert.ok(!shas.includes(removes), 'the change that removes a file is not');
   assert.equal(got.skipped['not-unique'], 1);
 
-  const ex = got.examples.find((e) => e.sha === creates)!;
+  const ex = got.examples.find((e) => e.sha === creates && e.kind === 'source')!;
   const reads = ex.messages.filter((m) => m.role === 'assistant' && m.content.includes('"read_file"')).map((m) => JSON.parse(m.content).args.file);
   assert.deepEqual(reads, ['src/util.ts'], 'only the file that was there is read');
   const answer = JSON.parse(ex.messages.at(-1)!.content) as { answer: { edits: Array<{ file: string; find: string; replace: string }> } };
@@ -456,7 +462,7 @@ test('a change with source and tests is a source example and a test example; the
   assert.deepEqual(answerOf(tests), [{ file: 'test/util.test.ts', find: '', replace: UTIL_TEST }]);
   assert.match(tests.messages[0].content, /add or extend tests/i);
   assert.ok(answerOf(got.examples.find((e) => e.sha === w.util && e.kind === 'source')!).every((e) => e.file === 'src/util.ts'), 'the source example still never writes a test');
-  assert.deepEqual(got.kinds, { source: 14, tests: 1 });
+  assert.deepEqual(got.kinds, { source: 14, tests: 1, explore: 14 });
 });
 
 test('a test a graduate could never write (a hidden path, a name no new file takes) gives no test example', async () => {
@@ -523,10 +529,10 @@ test('a big file beside the change is left out: data never shown no longer drops
     withBig = commit(work, 65, { 'src/big.ts': BIG.replace('big0002', 'big0002b'), 'src/p.ts': 'export const p = 5;\n' }, 'Rename a big one and p');
   });
   const got = await buildLoraData(NOW);
-  const data = got.examples.filter((e) => e.sha === withData);
+  const data = got.examples.filter((e) => e.sha === withData && answering(e));
   assert.equal(data.length, 1);
   assert.equal(data[0].part, undefined, 'the change is whole: the catalog is not source and is never shown');
-  const big = got.examples.filter((e) => e.sha === withBig);
+  const big = got.examples.filter((e) => e.sha === withBig && answering(e));
   assert.equal(big.length, 1);
   assert.deepEqual(big[0].part, ['src/p.ts'], 'the big file is left out and the part names what it holds');
   assert.ok(!big[0].messages.some((m) => m.content.includes('big0002')), 'nothing of the big file is shown');
@@ -539,7 +545,7 @@ test('the same change in a fork trains once, and the build is the same bytes eac
   openDb().prepare('INSERT OR REPLACE INTO repos (full_name, json) VALUES (?, ?)').run(fork.fullName, JSON.stringify(fork));
   gitAt(tempDir, ago(0), 'clone', '-q', '--bare', join(tempDir, 'github', 'acme__widgets.git'), mirrorDir(fork.fullName));
   const got = await buildLoraData(NOW);
-  assert.equal(got.examples.length, 15, 'one copy of each');
+  assert.equal(got.examples.filter(answering).length, 15, 'one copy of each');
   assert.equal(got.duplicates, 15, "the fork's copies are dropped");
   const first = [readFileSync(got.path, 'utf8'), readFileSync(got.validPath, 'utf8')];
   const again = await buildLoraData(NOW);
@@ -549,12 +555,15 @@ test('the same change in a fork trains once, and the build is the same bytes eac
   assert.deepEqual(readUsable(), rec);
   assert.equal(rec.verified, 32, "both repos' 16 verified changes were looked at");
   assert.deepEqual(rec.skipped, { sealed: 0, secret: 0, 'too-large': 2, 'too-long': 2, 'not-unique': 0, 'no-edit': 0 }, 'set aside counts changes that gave no example; a copy dropped is not one');
-  assert.deepEqual({ usable: rec.usable, kinds: rec.kinds, split: rec.split, duplicates: rec.duplicates }, { usable: 15, kinds: { source: 14, tests: 1 }, split: { changes: 0, parts: 0 }, duplicates: 15 });
+  assert.deepEqual({ usable: rec.usable, kinds: rec.kinds, split: rec.split, duplicates: rec.duplicates }, { usable: 29, kinds: { source: 14, tests: 1, explore: 14 }, split: { changes: 0, parts: 0 }, duplicates: 15 });
 });
 
 // ---------------------------------------------------------------- Stage 6: no pass, no change
 
-/** The world's set as the builder wrote it before local passes existed (Dec 5, 9cafb93): its train and valid files' sha256 and its examples' refs in order. */
+/**
+ * The world's set as the builder wrote it before local passes existed (Dec 5, 9cafb93): its train and valid files' sha256 and its examples' refs in order.
+ * Since Dec 8 the files also hold exploring examples; their answers alone are still these very bytes.
+ */
 const GOLD = {
   train: 'b3b268da5b3e58de0ae474e42d2e270bd41764a190b8b625e510d26553505984',
   valid: '023f9bf13cf47cb26e13b0c5cc1582aa828aaf2e95b9f1ec9e1fb65eac4d16db',
@@ -562,6 +571,8 @@ const GOLD = {
 };
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+/** A data file's bytes without its exploring examples (Dec 8): the answers alone, as the file was before them. */
+const answerSha = (path: string) => sha(readFileSync(path, 'utf8').split('\n').filter((l) => l && !isExploreLine(l)).map((l) => `${l}\n`).join(''));
 
 test('Stage 6: with no local pass the set is the very same bytes, examples and order it was before passes existed', async () => {
   const w = world();
@@ -569,9 +580,9 @@ test('Stage 6: with no local pass the set is the very same bytes, examples and o
   sealTask('arena-x:4', w.util, { ref: `commit:${w.util}`, sha: w.util, commits: [w.util] }, 'breeding');
   const got = await buildLoraData(NOW);
   const before = readFileSync(got.path, 'utf8');
-  const order = sha(got.examples.map((e) => `${e.repo} ${e.ref} ${e.kind} ${(e.part ?? []).join(',')}`).join('\n'));
-  assert.deepEqual({ train: sha(readFileSync(got.path, 'utf8')), valid: sha(readFileSync(got.validPath, 'utf8')), order }, GOLD);
-  assert.deepEqual(got.mix, { verified: got.examples.length, self: 0, cross: 0, crossFrom: {}, tasks: [], available: { self: 0, cross: 0 }, selfShare: 0.3 });
+  const order = sha(got.examples.filter(answering).map((e) => `${e.repo} ${e.ref} ${e.kind} ${(e.part ?? []).join(',')}`).join('\n'));
+  assert.deepEqual({ train: answerSha(got.path), valid: answerSha(got.validPath), order }, GOLD);
+  assert.deepEqual(got.mix, { verified: got.examples.filter(answering).length, explore: got.examples.length - got.examples.filter(answering).length, self: 0, cross: 0, crossFrom: {}, tasks: [], available: { self: 0, cross: 0 }, selfShare: 0.3 });
 
   // An unreadable Beagle store and a manifest that cannot be written change nothing either.
   mkdirSync(join(paths().school, 'beagle'), { recursive: true });
@@ -579,7 +590,7 @@ test('Stage 6: with no local pass the set is the very same bytes, examples and o
   rmSync(join(paths().school, 'lora', 'mix.json'), { force: true });
   mkdirSync(join(paths().school, 'lora', 'mix.json', 'in-the-way'), { recursive: true });
   const broken = await buildLoraData(NOW);
-  assert.deepEqual({ train: sha(readFileSync(broken.path, 'utf8')), valid: sha(readFileSync(broken.validPath, 'utf8')) }, { train: GOLD.train, valid: GOLD.valid });
+  assert.deepEqual({ train: answerSha(broken.path), valid: answerSha(broken.validPath) }, { train: GOLD.train, valid: GOLD.valid });
   assert.deepEqual(broken.examples, got.examples);
   rmSync(join(paths().school, 'lora', 'mix.json'), { recursive: true, force: true });
   rmSync(join(paths().school, 'beagle', 'beagle.db'), { force: true });
@@ -595,8 +606,8 @@ test('Stage 6: with no local pass the set is the very same bytes, examples and o
   putRun({ arena: 'arena-p', task: 'arena-p:b1', genome: 'lora-0000000a', voyageStatus: 'sealed', generation: -1 });
   putRun({ arena: 'arena-p', task: 'arena-p:b1', genome: 'lora-0000000a', score: 0.5 });
   const again = await buildLoraData(NOW);
-  assert.equal(sha(readFileSync(again.path, 'utf8')), GOLD.train);
-  assert.equal(sha(readFileSync(again.validPath, 'utf8')), GOLD.valid);
+  assert.equal(answerSha(again.path), GOLD.train);
+  assert.equal(answerSha(again.validPath), GOLD.valid);
   assert.deepEqual(again.examples, got.examples);
   assert.equal(again.mix?.self, 0);
   assert.deepEqual({ claude: again.passesLeft?.['not-adapter'], raced: again.passesLeft?.['not-breeding'] }, { claude: 2, raced: 1 });
@@ -604,8 +615,92 @@ test('Stage 6: with no local pass the set is the very same bytes, examples and o
   // One pass that may train goes after the verified training lines; valid.jsonl is untouched.
   putRun({ arena: 'arena-p', task: 'arena-p:b1', genome: 'lora-0000000a' });
   const mixed = await buildLoraData(NOW);
-  assert.equal(sha(readFileSync(mixed.validPath, 'utf8')), GOLD.valid);
+  assert.equal(answerSha(mixed.validPath), GOLD.valid);
   assert.ok(readFileSync(mixed.path, 'utf8').startsWith(before), 'the verified lines are first and unchanged');
   assert.equal(readFileSync(mixed.path, 'utf8').split('\n').filter(Boolean).length, before.split('\n').filter(Boolean).length + 1);
   assert.deepEqual({ self: mixed.mix?.self, cross: mixed.mix?.cross, tasks: mixed.mix?.tasks }, { self: 1, cross: 0, tasks: ['arena-p:b1'] });
+});
+
+// ---------------------------------------------------------------- Dec 8: exploring examples
+
+/** The repo two levels deep at `rev`, as an arena shows a task that names no file. */
+function layoutAtRev(rev: string): string {
+  const r = spawnSync('git', ['-C', mirrorDir(FULL), 'ls-tree', '-r', '-z', '--name-only', rev], { encoding: 'utf8' });
+  assert.equal(r.status, 0);
+  return layoutOf(r.stdout.split('\0').filter(Boolean));
+}
+
+test('Dec 8: a whole source example is also an exploring example, its prompt with the repo layout at the parent and its learned turn the read_file call of its first file', async () => {
+  const w = world();
+  const got = await buildLoraData(NOW);
+  const mine = got.examples.filter((e) => e.sha === w.util);
+  assert.deepEqual(mine.map((e) => e.kind), ['explore', 'source', 'tests'], 'the exploring example comes just before the source example it is drawn from');
+  const [ex, src] = mine;
+  const layout = layoutAtRev(`${w.util}^`);
+  assert.match(layout, /^src\/$/m);
+  assert.match(layout, /^README\.md$/m);
+  const user = src.messages[1].content;
+  const tests = user.slice(user.indexOf('The tests it added or changed:\n') + 'The tests it added or changed:\n'.length, user.lastIndexOf(`\n\n${TRAIN_ASK}`));
+  const prompt = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'Make b answer two\n\nThe callers want two.', tests, layout, reads: [] });
+  assert.deepEqual(ex.messages.slice(0, -1), prompt, 'the prompt is the shared builder, with the layout and no file shown');
+  assert.ok(prompt[1].content.includes(`${layoutNote(layout)}\n\n${TRAIN_ASK}`), "the layout is told in the arena's own words, just before the ask");
+  assert.equal(ex.messages.length, 3);
+  // its learned turn is the exact bytes of the source example's first call, as a race feeds a model's call back
+  assert.deepEqual(ex.messages[2], src.messages[2]);
+  assert.equal(ex.messages[2].content, '{"action":"read_file","args":{"file":"src/util.ts"}}');
+  assert.equal(ex.ref, src.ref);
+  assert.equal(ex.part, undefined);
+  assert.ok(ex.tokens === estimateTokens(ex.messages) && ex.tokens <= LORA.maxSeq);
+  assert.ok(!user.includes(layoutNote(layout)), 'the source example itself is as it was: no layout');
+  assert.deepEqual(got.kinds, { source: 14, tests: 1, explore: 14 });
+});
+
+test('Dec 8: no exploring example for a part, a change that only creates files or a sealed change; a fork copy drops its exploring example too', async () => {
+  const A = med('a');
+  const B = med('b');
+  const C = med('c');
+  let three = '';
+  let adds = '';
+  const w = world((work) => {
+    adds = commit(work, 69, { 'src/ma.ts': A, 'src/mb.ts': B, 'src/mc.ts': C }, 'Add the medium files');
+    three = commit(work, 68, { 'src/ma.ts': A.replace('a005', 'a005x'), 'src/mb.ts': B.replace('b006', 'b006x'), 'src/mc.ts': C.replace('c007', 'c007x') }, 'Rename one constant in each');
+  });
+  sealTask('arena-x:3', w.sealedCommit, { ref: `commit:${w.sealedCommit}`, sha: w.sealedCommit, commits: [w.sealedCommit] }, 'race');
+  const fork = { ...getRepo(FULL)!, fullName: 'acme/gadgets', slot: 1 };
+  openDb().prepare('INSERT OR REPLACE INTO repos (full_name, json) VALUES (?, ?)').run(fork.fullName, JSON.stringify(fork));
+  gitAt(tempDir, ago(0), 'clone', '-q', '--bare', join(tempDir, 'github', 'acme__widgets.git'), mirrorDir(fork.fullName));
+  const got = await buildLoraData(NOW);
+  const explore = got.examples.filter((e) => e.kind === 'explore');
+  assert.ok(explore.length > 0);
+  assert.ok(!explore.some((e) => e.sha === three || e.sha === adds || e.sha === w.sealedCommit));
+  explore.forEach((e) => {
+    const next = got.examples[got.examples.indexOf(e) + 1];
+    assert.deepEqual([next.kind, next.repo, next.ref], ['source', e.repo, e.ref], 'each stands just before its own source example');
+  });
+  assert.equal(new Set(explore.map((e) => e.sha)).size, explore.length, "one per change: the other copy's is dropped with its source example");
+  assert.equal(got.duplicates, got.examples.filter((e) => e.kind !== 'explore').length, 'a copy dropped counts once, by its answer');
+  for (const e of explore) {
+    const file = (JSON.parse(e.messages.at(-1)!.content) as { args: { file: string } }).args.file;
+    const r = spawnSync('git', ['-C', mirrorDir(FULL), 'cat-file', '-e', `${e.sha}^:${file}`]);
+    assert.equal(r.status, 0, `${file} is there before ${e.ref}`);
+  }
+});
+
+test("Dec 8: the held-out answers are the same as without exploring examples, each exploring example in its source example's file; the mix counts them apart from verified changes", async () => {
+  const w = world();
+  const got = await buildLoraData(NOW);
+  const train = readJsonl(got.path);
+  const valid = readJsonl(got.validPath);
+  const isExplore = (m: { messages: Array<{ content: string }> }) => !m.messages.at(-1)!.content.startsWith('{"action":"answer"');
+  assert.equal(valid.filter((m) => !isExplore(m)).length, 2, 'one in ten answers, rounded');
+  assert.deepEqual(valid, got.examples.filter((e) => e.sha === w.small[8] || e.sha === w.small[9]).map((e) => ({ messages: e.messages })), 'with the exploring examples of those two');
+  assert.equal(valid.length, 4);
+  assert.equal(train.length + valid.length, got.examples.length);
+  assert.equal(got.mix?.verified, 15);
+  assert.equal(got.mix?.explore, 14);
+  const lines = [...readFileSync(got.path, 'utf8').split('\n'), ...readFileSync(got.validPath, 'utf8').split('\n')].filter(Boolean);
+  const m = mixOfLines(lines, readManifest(join(paths().school, 'lora', 'mix.json')));
+  assert.equal(m.verified, 15, 'the trainer counts verified changes without them');
+  assert.equal(m.explore, 14);
+  assert.equal(lines.filter(isExploreLine).length, 14);
 });

@@ -32,6 +32,19 @@
  * it became, then each test file it changed as it was, and answered with
  * the test edits, applicable by the market's `applyScopedEdits`.
  *
+ * A whole source example also gives one `explore` example (Dec 8): the
+ * same system and user turns with the repository two levels deep at the
+ * change's parent (`layoutOf` over `git ls-tree`, told in the words a race
+ * tells a task that names no file, `layoutNote`) and no file shown, its
+ * learned last turn the source example's first read_file call, byte for
+ * byte, on a path git lists at that parent. With `--mask-prompt` every
+ * example taught only an answer with its file already shown, so on Dec 8
+ * lora-169dbe1d made no tool call in any of 72 sealed and screen runs and
+ * answered into files that do not exist. A part (its request names its
+ * files) and a change that only creates files give none. It sits just
+ * before its source example, in the same file (train or valid), and is
+ * dropped with it as a copy; it is never counted as a verified change.
+ *
  * Big changes are split, not dropped (Dec 5). Only the files an example
  * shows are sized: a file over LORA.maxFileBytes is left out of it, and a
  * data file or lockfile never shown is no reason at all. A kind of example
@@ -94,7 +107,7 @@ import { SECRET_PATHS, wrap } from '../market/sandbox.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { ENGINE_GIT_FLAGS } from '../market/worktree.js';
 import { listRepos } from '../repos.js';
-import { arenaInfo, creationRefused, listArenas, protectedReason, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
+import { arenaInfo, creationRefused, layoutNote, layoutOf, listArenas, protectedReason, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { answerKey, builtManifestPath, copyManifest, lineKey, localPasses, mergedMix, mixOfLines, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
@@ -111,8 +124,11 @@ export interface ChatMessage {
   content: string;
 }
 
-/** What an example's answer writes (Dec 5): the change's source, or its tests (a graduate's test-only lane). */
-export type LoraKind = 'source' | 'tests';
+/**
+ * What an example's learned turn is: the change's source edits, or its tests (Dec 5, a graduate's
+ * test-only lane), or `explore` (Dec 8): the first read_file call a racer makes to find the file.
+ */
+export type LoraKind = 'source' | 'tests' | 'explore';
 
 export interface LoraExample {
   repo: string;
@@ -432,7 +448,29 @@ async function requestOf(repo: Repo, c: VerifiedChange): Promise<string> {
   return text || 'A change to the source.';
 }
 
+/**
+ * The repository at `sha` (Dec 8): its tracked files (`git ls-tree -r` in the mirror, as an arena's
+ * `repoLayout` reads its pinned commit) and their layout two levels deep (`layoutOf`); null when git
+ * cannot read it.
+ */
+async function treeAt(repo: Repo, sha: string): Promise<{ files: Set<string>; layout: string } | null> {
+  if (!SHA.test(sha)) return null;
+  const r = await mirrorGit(repo, ['ls-tree', '-r', '-z', '--name-only', sha]);
+  if (r.code !== 0) return null;
+  const files = r.stdout.split('\0').filter(Boolean);
+  return { files: new Set(files), layout: layoutOf(files) };
+}
+
 // ---------------------------------------------------------------- one change's examples
+
+/**
+ * A racer's read_file call as its turn holds it: the compact JSON Beagle's runner reads and keeps
+ * (`schoolDriver` hands back `JSON.stringify` of the parsed reply), the same text on every base,
+ * whose own chat template wraps it at a train and at a race alike.
+ */
+export function readCall(args: { file: string; from?: number; to?: number }): ChatMessage {
+  return { role: 'assistant', content: JSON.stringify({ action: 'read_file', args }) };
+}
 
 /** The read_file call and result turns for one file, as the arena's read_file answers. */
 export function readTurns(file: string, text: string): ChatMessage[] {
@@ -440,8 +478,7 @@ export function readTurns(file: string, text: string): ChatMessage[] {
   const out: ChatMessage[] = [];
   for (let from = 1; from <= lines.length; from += READ_LINES) {
     const to = Math.min(lines.length, from + READ_LINES - 1);
-    const args = from === 1 ? { file } : { file, from, to };
-    out.push({ role: 'assistant', content: JSON.stringify({ action: 'read_file', args }) });
+    out.push(readCall(from === 1 ? { file } : { file, from, to }));
     const result = { file, of: lines.length, lines: lines.slice(from - 1, to).map((l, i) => `${from + i}: ${l}`).join('\n') };
     out.push({ role: 'user', content: `Result of read_file: ${JSON.stringify(result)}` });
   }
@@ -481,6 +518,8 @@ export interface EditPromptInput {
   tests?: string;
   /** The paths the work may change (a market job's scope), when it is bounded by one. */
   scope?: readonly string[];
+  /** The repository two levels deep (`layoutOf`), told as an arena tells a task that names no file (`layoutNote`), just before the ask. */
+  layout?: string;
   /** The last line of the user turn (TRAIN_ASK by default). */
   ask?: string;
   /** The files shown before the answer, each as the arena's read_file turns. */
@@ -499,6 +538,7 @@ export function editPrompt(o: EditPromptInput): ChatMessage[] {
   const parts = [`A change to ${o.repo} was asked for:`, o.request];
   if (o.tests !== undefined) parts.push('', 'The tests it added or changed:', o.tests.length > MAX_TEST_DIFF ? o.tests.slice(0, MAX_TEST_DIFF) : o.tests);
   if (o.scope) parts.push('', 'The scope (the only paths you may change; new files may be made inside it):', ...(o.scope.length ? o.scope.map((g) => `- ${g}`) : ['- (none: nothing may be changed)']));
+  if (o.layout !== undefined) parts.push('', layoutNote(o.layout));
   parts.push('', o.ask ?? TRAIN_ASK);
   return [{ role: 'system', content: o.system }, { role: 'user', content: parts.join('\n') }, ...o.reads.flatMap((r) => readTurns(r.file, r.text))];
 }
@@ -719,6 +759,8 @@ async function examplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sy
 
   const request = await requestOf(repo, c);
   const examples: Array<{ kind: LoraKind; messages: ChatMessage[]; files: string[] | null }> = [];
+  /** The exploring example drawn from the whole source example (Dec 8), or null. */
+  let explore: ChatMessage[] | null = null;
 
   if (srcUnits.length) {
     let testsDiff: string | undefined;
@@ -747,6 +789,16 @@ async function examplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sy
       answerTurn(us),
     ];
     const packed = pack(srcUnits, srcFiles.length === sources.length, make);
+    // Dec 8: a whole source example also teaches the first step of finding its file (a part names its files)
+    const first = srcUnits.find((u) => u.read)?.read;
+    if (packed?.length === 1 && packed[0].files === null && first) {
+      const tree = await treeAt(repo, c.parent);
+      if (tree?.files.has(first.file)) {
+        const messages = [...editPrompt({ system, repo: repo.fullName, request, ...(testsDiff !== undefined ? { tests: testsDiff } : {}), layout: tree.layout, reads: [] }), readCall({ file: first.file })];
+        // never at the cost of the change: one that does not fit, or holds anything redact() would touch, is left out alone
+        if (estimateTokens(messages) <= LORA.maxSeq && messages.every((m) => redact(m.content) === m.content)) explore = messages;
+      }
+    }
     for (const p of packed ?? []) examples.push({ kind: 'source', ...p });
   }
 
@@ -777,6 +829,8 @@ async function examplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sy
   }
   // Anything redact() would touch keeps every example of the change out; redacting it would break the edits.
   if (examples.some((e) => e.messages.some((m) => redact(m.content) !== m.content))) return none('secret');
+  // the exploring example just before the source example it is drawn from, so the two stay side by side
+  if (explore) examples.unshift({ kind: 'explore', messages: explore, files: null });
   return {
     examples: examples.map((e) => ({
       repo: repo.fullName,
@@ -937,20 +991,34 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   examples.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.sha.localeCompare(b.sha) || a.repo.localeCompare(b.repo));
   // The same edits twice (a fork's copy of a commit, a cherry-pick) train once: the first in this order is kept.
   const answers = new Set<string>();
-  const found = examples.length;
-  examples = examples.filter((e) => {
-    const key = createHash('sha256').update(e.messages[e.messages.length - 1].content).digest('hex');
+  const keyOf = (e: LoraExample) => createHash('sha256').update(e.messages[e.messages.length - 1].content).digest('hex');
+  const answering = (e: LoraExample) => e.kind !== 'explore';
+  const found = examples.filter(answering).length;
+  examples = examples.filter((e, i, all) => {
+    if (e.kind === 'explore') {
+      // An exploring example stands or falls with the source example just after it (Dec 8): its learned
+      // turn, a read_file call, is no copy's mark, so a fork's copy of the change is known by that answer.
+      const next = all[i + 1];
+      return !!next && next.kind === 'source' && next.repo === e.repo && next.ref === e.ref && !answers.has(keyOf(next));
+    }
+    const key = keyOf(e);
     if (answers.has(key)) return false;
     answers.add(key);
     return true;
   });
-  const duplicates = found - examples.length;
-  const kinds: Record<LoraKind, number> = { source: 0, tests: 0 };
+  const nAnswers = examples.filter(answering).length;
+  const duplicates = found - nAnswers;
+  const kinds: Record<LoraKind, number> = { source: 0, tests: 0, explore: 0 };
   for (const e of examples) kinds[e.kind]++;
 
-  const nValid = examples.length ? Math.max(1, Math.round(examples.length * VALID_SHARE)) : 0;
-  const train = examples.slice(0, examples.length - nValid);
-  const valid = examples.slice(examples.length - nValid);
+  // The newest 10% of the answers are held for validation, as before exploring examples (Dec 8), and each
+  // exploring example goes to the file its source example goes to.
+  const nValid = nAnswers ? Math.max(1, Math.round(nAnswers * VALID_SHARE)) : 0;
+  let cut = examples.length;
+  for (let seen = 0; cut > 0 && seen < nValid; ) if (answering(examples[--cut])) seen++;
+  if (cut > 0 && examples[cut - 1].kind === 'explore') cut--;
+  const train = examples.slice(0, cut);
+  const valid = examples.slice(cut);
 
   // Stage 6: local passes (B, C) drawn beside the verified set, after its training lines; valid.jsonl stays the
   // newest verified changes, so a set with passes and one without are judged on the same held-out examples.
@@ -970,7 +1038,10 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
     return true;
   });
   const student = o.base ?? 'a';
-  const { kept, mix } = mixPasses({ student, verified: examples.length, passes: fresh, seed: o.seed ?? 0 });
+  // the passes' share is of the verified answers: exploring examples are never counted as verified changes
+  const drew = mixPasses({ student, verified: nAnswers, passes: fresh, seed: o.seed ?? 0 });
+  const kept = drew.kept;
+  const mix: DataMix = kinds.explore ? { ...drew.mix, explore: kinds.explore } : drew.mix;
   const drawn: LoraExample[] = kept.map((p) => ({
     repo: p.repo,
     ref: p.key,
@@ -1796,9 +1867,15 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       }
       // LORA.min also keeps valid.jsonl (the newest 10%) at 10 or more, never under the batch mlx-lm needs
       if (n < LORA.min) return answer('refused', `${n} of ${LORA.min} verified changes`);
-      // and it counts verified changes alone (Stage 6): passes never make a thin set trainable
-      const verifiedN = mixOfLines([...readLines(data.path), ...readLines(data.validPath)], readManifest(builtManifestPath())).verified;
-      if (verifiedN < LORA.min) return answer('refused', `${verifiedN} of ${LORA.min} verified changes, beside ${n - verifiedN} local passes`);
+      // and it counts verified changes alone (Stage 6): passes, and exploring examples (Dec 8), never make a thin set trainable
+      const counted = mixOfLines([...readLines(data.path), ...readLines(data.validPath)], readManifest(builtManifestPath()));
+      const verifiedN = counted.verified;
+      if (verifiedN < LORA.min) {
+        const passes = counted.self + counted.cross;
+        const explored = counted.explore ?? 0;
+        const beside = [...(passes || !explored ? [`${passes} local passes`] : []), ...(explored ? [`${explored} first steps to find the file`] : [])];
+        return answer('refused', `${verifiedN} of ${LORA.min} verified changes, beside ${beside.join(' and ')}`);
+      }
       const dataHash = dataHashOf(data);
       // a base the rotation sat out (rotation.ts, Dec 7) trains early only on data other than what it last failed on
       if (o.notOn && o.notOn === dataHash) return answer('refused', 'Its LoRA failed after its retry, and its data has not changed since');

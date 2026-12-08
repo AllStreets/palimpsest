@@ -269,11 +269,13 @@ export function loraSetAside(l: { examples: number; verified: number | null; ski
 
 /**
  * What the examples are (Dec 5): "212 source fixes and 30 test writing; 14 big changes split into 41 parts; 3 copies
- * dropped". Null before a build that counted them, and when there are none.
+ * dropped". Since Dec 8 the exploring examples too: "; 12 first steps to find the file". Null before a build
+ * that counted them, and when there are none.
  */
-export function loraMix(m: { source: number; tests: number; splitChanges: number; parts: number; duplicates: number } | null | undefined): string | null {
+export function loraMix(m: { source: number; tests: number; explore?: number; splitChanges: number; parts: number; duplicates: number } | null | undefined): string | null {
   if (!m || m.source + m.tests <= 0) return null;
   const parts = [`${m.source === 1 ? '1 source fix' : `${m.source} source fixes`} and ${m.tests} test writing`];
+  if (m.explore) parts.push(`${m.explore === 1 ? '1 first step' : `${m.explore} first steps`} to find the file`);
   if (m.splitChanges > 0) parts.push(`${plural(m.splitChanges, 'big change')} split into ${plural(m.parts, 'part')}`);
   if (m.duplicates > 0) parts.push(`${m.duplicates} ${m.duplicates === 1 ? 'copy' : 'copies'} dropped`);
   return parts.join('; ');

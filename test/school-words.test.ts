@@ -137,6 +137,10 @@ test('the LoRA says what its examples are: source fixes and test writing, the bi
   assert.equal(loraMix({ source: 368, tests: 134, splitChanges: 78, parts: 165, duplicates: 4 }), '368 source fixes and 134 test writing; 78 big changes split into 165 parts; 4 copies dropped');
   assert.equal(loraMix({ source: 1, tests: 0, splitChanges: 1, parts: 2, duplicates: 1 }), '1 source fix and 0 test writing; 1 big change split into 2 parts; 1 copy dropped');
   assert.equal(loraMix({ source: 20, tests: 3, splitChanges: 0, parts: 0, duplicates: 0 }), '20 source fixes and 3 test writing');
+  // Dec 8: the exploring examples, a first step to find the file, are said apart; none says nothing
+  assert.equal(loraMix({ source: 20, tests: 3, explore: 12, splitChanges: 0, parts: 0, duplicates: 0 }), '20 source fixes and 3 test writing; 12 first steps to find the file');
+  assert.equal(loraMix({ source: 20, tests: 3, explore: 1, splitChanges: 2, parts: 5, duplicates: 0 }), '20 source fixes and 3 test writing; 1 first step to find the file; 2 big changes split into 5 parts');
+  assert.equal(loraMix({ source: 20, tests: 3, explore: 0, splitChanges: 0, parts: 0, duplicates: 0 }), '20 source fixes and 3 test writing');
   assert.equal(loraMix(null), null, 'a build before the count says nothing');
   assert.equal(loraMix(undefined), null);
   assert.equal(loraMix({ source: 0, tests: 0, splitChanges: 0, parts: 0, duplicates: 0 }), null);

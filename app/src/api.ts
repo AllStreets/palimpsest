@@ -94,7 +94,7 @@ export interface SchoolView {
     verified: number | null;
     skipped: Record<'sealed' | 'secret' | 'too-large' | 'too-long' | 'not-unique' | 'no-edit', number>;
     /** What the examples are (Dec 5): by kind, the changes split into parts and those parts, and the copies dropped; null or absent before a build that counted them. */
-    mix?: { source: number; tests: number; splitChanges: number; parts: number; duplicates: number } | null;
+    mix?: { source: number; tests: number; explore?: number; splitChanges: number; parts: number; duplicates: number } | null;
     /** Where the examples came from (Stage 6): verified changes and local passes; null or absent before a build that counted them. */
     sources?: DataMix | null;
     readAt: string | null;

@@ -89,6 +89,23 @@ function isAnswer(text: string): boolean {
   }
 }
 
+/**
+ * Whether a training line is an exploring example (lora.ts, Dec 8): its learned last turn is a tool
+ * call (`{"action":"read_file",...}`), not an answer. Read from the line itself, so a copy of a set
+ * (a shorter base's fit, a mutant's gene) counts them the same way.
+ */
+export function isExploreLine(line: string): boolean {
+  try {
+    const m = (JSON.parse(line) as { messages?: Array<{ role?: unknown; content?: unknown }> }).messages;
+    const last = Array.isArray(m) ? m[m.length - 1] : undefined;
+    if (last?.role !== 'assistant' || typeof last.content !== 'string') return false;
+    const j = JSON.parse(last.content) as { action?: unknown };
+    return typeof j?.action === 'string' && j.action !== 'answer';
+  } catch {
+    return false;
+  }
+}
+
 /** Whether a model is a school adapter served here, never Claude's or any other. */
 const localAdapter = (model: unknown): model is string => typeof model === 'string' && model.startsWith('mlx:');
 
@@ -454,19 +471,22 @@ export function readManifest(file: string): MixManifest {
 
 /**
  * The mix of a set's lines (train and valid) by its manifest: a line it names is a pass, every
- * other line verified. A copy that kept fewer lines (a shorter base's fit, a mutant's gene)
- * counts only what it kept.
+ * other line verified, but an exploring example (`isExploreLine`, Dec 8) is counted as `explore`
+ * and never as a verified change. A copy that kept fewer lines (a shorter base's fit, a mutant's
+ * gene) counts only what it kept.
  */
 export function mixOfLines(lines: readonly string[], manifest: MixManifest): DataMix {
   const passes: PassLine[] = [];
   let verified = 0;
+  let explore = 0;
   for (const l of lines) {
     const p = manifest.lines[lineKey(l)];
     if (p) passes.push(p);
+    else if (isExploreLine(l)) explore++;
     else verified++;
   }
   const out = mixFromLines(verified, passes);
-  return { ...out, ...(manifest.mix.available ? { available: { ...manifest.mix.available } } : {}), ...(manifest.mix.selfShare !== undefined ? { selfShare: manifest.mix.selfShare } : {}) };
+  return { ...out, ...(explore ? { explore } : {}), ...(manifest.mix.available ? { available: { ...manifest.mix.available } } : {}), ...(manifest.mix.selfShare !== undefined ? { selfShare: manifest.mix.selfShare } : {}) };
 }
 
 /** Writes a manifest for the lines `kept` of `from` to `file` (a copy of a set), and answers the copy's mix. */
@@ -488,15 +508,17 @@ export function mergedMix(parents: ReadonlyArray<DataMix | null | undefined>): D
   let verified = 0;
   let self = 0;
   let cross = 0;
+  let explore = 0;
   for (const p of parents) {
     if (!p) continue;
     verified += p.verified;
     self += p.self;
     cross += p.cross;
+    explore += p.explore ?? 0;
     for (const [b, n] of Object.entries(p.crossFrom)) crossFrom[b] = (crossFrom[b] ?? 0) + n;
     for (const t of p.tasks) tasks.add(t);
   }
-  return { verified, self, cross, crossFrom, tasks: [...tasks].sort(), merged: true };
+  return { verified, self, cross, crossFrom, tasks: [...tasks].sort(), ...(explore ? { explore } : {}), merged: true };
 }
 
 /** The recipe's data mix gene as shares (the spec's 1.3 `dataMix`), or null when the set is all verified. */
