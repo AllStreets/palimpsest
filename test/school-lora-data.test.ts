@@ -18,10 +18,12 @@ import { paths } from '../engine/home.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { getRepo } from '../engine/repos.js';
 import { verifiedChanges } from '../engine/school/history.js';
-import { applyEdits, applyScopedEdits, layoutNote, layoutOf, newJournal } from '../engine/school/arenas.js';
+import { applyEdits, applyScopedEdits, ARENA_TOOLS, layoutNote, layoutOf, newJournal, raceTurnSchema, toBeagleArena } from '../engine/school/arenas.js';
+import { closeBeagle, loadBeagle } from '../engine/school/beagle.js';
+import { askForSchema } from '../engine/market/provider.js';
 import { isExploreLine, mixOfLines, readManifest } from '../engine/school/distil.js';
 import { marketPrompt } from '../engine/market/grad-work.js';
-import { buildLoraData, editPrompt, loraExamplesOf, editSystem, estimateTokens, hunksToEdits, partRequest, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
+import { buildLoraData, editPrompt, loraExamplesOf, editSystem, estimateTokens, hunksToEdits, partRequest, raceGenome, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { LORA } from '../shared/school-rules.js';
@@ -269,7 +271,7 @@ test("an example's prompt is editPrompt's, the builder a graduate's market work 
   const user = util.messages[1].content;
   const tests = user.slice(user.indexOf('The tests it added or changed:\n') + 'The tests it added or changed:\n'.length, user.lastIndexOf(`\n\n${TRAIN_ASK}`));
   assert.match(tests, /^--- \/dev\/null\n\+\+\+ b\/test\/util\.test\.ts/);
-  const prompt = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'Make b answer two\n\nThe callers want two.', tests, reads: [{ file: 'src/util.ts', text: UTIL }] });
+  const prompt = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'Make b answer two\n\nThe callers want two.', tests, race: true, reads: [{ file: 'src/util.ts', text: UTIL }] });
   assert.deepEqual(util.messages.slice(0, -1), prompt, 'everything before the answer is the shared builder');
   // A source-fix market prompt shares its system turn and its read turns.
   const market = marketPrompt({ repo: FULL, title: 't', body: 'b', acceptance: [], scope: ['src/util.ts'] }, [{ file: 'src/util.ts', text: UTIL }]);
@@ -562,11 +564,13 @@ test('the same change in a fork trains once, and the build is the same bytes eac
 
 /**
  * The world's set as the builder wrote it before local passes existed (Dec 5, 9cafb93): its train and valid files' sha256 and its examples' refs in order.
- * Since Dec 8 the files also hold exploring examples; their answers alone are still these very bytes.
+ * Since Dec 8 the files also hold exploring examples, and each race-shaped example's last user turn asks for the
+ * race's schema as the mlx provider asks in a race: the answers alone are these bytes (b3b268da… and 023f9bf1… before
+ * the schema line), the order is unchanged.
  */
 const GOLD = {
-  train: 'b3b268da5b3e58de0ae474e42d2e270bd41764a190b8b625e510d26553505984',
-  valid: '023f9bf13cf47cb26e13b0c5cc1582aa828aaf2e95b9f1ec9e1fb65eac4d16db',
+  train: 'c23a3d54c29ee4f2259763a02caec4ad6e59cce08918c1bc1993f340a7a854b0',
+  valid: 'a4bbe2209fbbe2c30ea9cf1244f9be44c40933d270e4f8035fb5001183dcaaff',
   order: 'e1b3e7c93c4176e9c99b952e39f1545872b9fcd82d2b7d82adda273e67d29e51',
 };
 
@@ -641,7 +645,7 @@ test('Dec 8: a whole source example is also an exploring example, its prompt wit
   assert.match(layout, /^README\.md$/m);
   const user = src.messages[1].content;
   const tests = user.slice(user.indexOf('The tests it added or changed:\n') + 'The tests it added or changed:\n'.length, user.lastIndexOf(`\n\n${TRAIN_ASK}`));
-  const prompt = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'Make b answer two\n\nThe callers want two.', tests, layout, reads: [] });
+  const prompt = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'Make b answer two\n\nThe callers want two.', tests, layout, race: true, reads: [] });
   assert.deepEqual(ex.messages.slice(0, -1), prompt, 'the prompt is the shared builder, with the layout and no file shown');
   assert.ok(prompt[1].content.includes(`${layoutNote(layout)}\n\n${TRAIN_ASK}`), "the layout is told in the arena's own words, just before the ask");
   assert.equal(ex.messages.length, 3);
@@ -703,4 +707,44 @@ test("Dec 8: the held-out answers are the same as without exploring examples, ea
   assert.equal(m.verified, 15, 'the trainer counts verified changes without them');
   assert.equal(m.explore, 14);
   assert.equal(lines.filter(isExploreLine).length, 14);
+});
+
+test("Dec 8: the schema Beagle asks of a race's every turn is raceTurnSchema, and the mlx provider's words for it are askForSchema", async () => {
+  const b = await loadBeagle();
+  try {
+    const arena = toBeagleArena({ id: 'arena-q', repo: FULL, kind: 'planted' });
+    const tools = arena.tools.map((t) => t.name);
+    const asked: string[] = [];
+    let n = 0;
+    b.models.setDriver(async (_p, _name, _turns, o) => {
+      asked.push(JSON.stringify(o.schema));
+      n++;
+      return { text: n === 1 ? '{"action":"read_file","args":{"file":"src/a.ts"}}' : '{"action":"answer","answer":{"edits":[]}}', usd: 0, ms: 1 };
+    });
+    await b.runner.run(raceGenome('lora-0000000q', 'mlx:lora-0000000q', tools), { id: 'arena-q:1', input: { kind: 'planted', repo: FULL, failing: [] } }, arena);
+    assert.equal(n, 2);
+    assert.deepEqual(asked, [JSON.stringify(raceTurnSchema(tools)), JSON.stringify(raceTurnSchema(tools))], 'the same schema at every turn, key for key');
+  } finally {
+    closeBeagle();
+    delete process.env.BEAGLE_HOME;
+  }
+  assert.equal(askForSchema('Turn.', { a: 1 }), 'Turn.\n\nAnswer only with a JSON object matching this JSON schema: {"a":1}');
+});
+
+test("Dec 8: the turn before every race-shaped example's learned turn asks for the race's schema, as the mlx provider asks in a race; a test example and the turns before it do not", async () => {
+  const w = world();
+  const got = await buildLoraData(NOW);
+  const ask = (text: string) => askForSchema(text, raceTurnSchema(ARENA_TOOLS));
+  const suffix = ask('');
+  const [explore, src, tests] = got.examples.filter((e) => e.sha === w.util);
+  for (const e of [explore, src]) {
+    const users = e.messages.filter((m) => m.role === 'user');
+    assert.ok(users.at(-1)!.content.endsWith(suffix), `${e.kind}: its last user turn asks for the schema`);
+    assert.ok(users.slice(0, -1).every((m) => !m.content.includes(suffix.trim())), `${e.kind}: no earlier turn does`);
+    assert.equal(e.messages.at(-2)!.role, 'user');
+  }
+  assert.equal(src.messages.at(-2)!.content, ask(src.messages.at(-2)!.content.slice(0, -suffix.length)));
+  assert.ok(!tests.messages.some((m) => m.content.includes(suffix.trim())), "a test example is a graduate's market job, where nothing asks for the schema");
+  for (const e of got.examples.filter((x) => x.kind !== 'tests')) assert.ok(e.messages.at(-2)!.content.endsWith(suffix));
+  assert.ok(got.examples.every((e) => e.tokens === estimateTokens(e.messages) && e.tokens <= LORA.maxSeq));
 });

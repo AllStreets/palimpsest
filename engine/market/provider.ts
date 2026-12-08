@@ -152,6 +152,15 @@ export function withSpent<E>(err: E, usage: Usage): E {
   return err;
 }
 
+/**
+ * A school call's last turn with its shape asked for in words: what the mlx and Anthropic providers send
+ * when Beagle names a schema (every race turn), and what a LoRA's race-shaped examples end their prompt
+ * with (lora.ts, Dec 8), so a train and a race ask alike.
+ */
+export function askForSchema(content: string, schema: object): string {
+  return `${content}\n\nAnswer only with a JSON object matching this JSON schema: ${JSON.stringify(schema)}`;
+}
+
 /** What a failed call had spent before it failed, or null when it says nothing (it spent nothing it knows of). */
 export function spentOn(err: unknown): Usage | null {
   return err && typeof err === 'object' ? ((err as { [SPENT]?: Usage })[SPENT] ?? null) : null;

@@ -40,7 +40,8 @@ import type { DataMix, Run } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { paths } from '../home.js';
 import { redact } from '../market/jobs.js';
-import { arenaInfo, racedRefs, toBeagleArena } from './arenas.js';
+import { arenaInfo, raceTurnSchema, racedRefs, toBeagleArena } from './arenas.js';
+import { askForSchema } from '../market/provider.js';
 import { estimateTokens, graduates, loraRuns, type ChatMessage } from './lora.js';
 
 /** One local pass, as a training chat. */
@@ -254,6 +255,9 @@ export function arenaPasses(raced: Set<string> = racedKeys()): PassScan {
       if (s.kind !== 'model') continue;
       messages.push({ role: 'user', content: String(s.input ?? '') }, { role: 'assistant', content: String(s.output ?? '') });
     }
+    // Beagle keeps each turn as it holds it; the mlx provider sent the last one asking for the turn's schema (Dec 8)
+    const ask = messages.length - 2;
+    if (ask > 0 && messages[ask].role === 'user') messages[ask] = { role: 'user', content: askForSchema(messages[ask].content, raceTurnSchema(g.tools as string[])) };
     const why = unfit(messages);
     if (why) {
       left[why]++;

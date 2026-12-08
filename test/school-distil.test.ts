@@ -11,6 +11,8 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
+import { askForSchema } from '../engine/market/provider.js';
+import { ARENA_TOOLS, raceTurnSchema } from '../engine/school/arenas.js';
 import { unseenTasks } from '../engine/school/breeding.js';
 import { arenaPasses, dataMixShares, lineKey, localPasses, marketPasses, mergedMix, mixOfLines, mixPasses, passesDir, readManifest, selfShareFor, writeMarketPass, type Pass } from '../engine/school/distil.js';
 import { familyTree, recipeWithMix } from '../engine/school/genomes.js';
@@ -98,7 +100,8 @@ test("an arena pass is the run as it ran: Beagle's system turn rebuilt, then eac
     { role: 'system', content: t.system },
     { role: 'user', content: t.user },
     { role: 'assistant', content: t.read },
-    { role: 'user', content: t.result },
+    // the last turn as the mlx provider sent it in the race (Dec 8): with the turn's schema asked for
+    { role: 'user', content: askForSchema(t.result, raceTurnSchema(ARENA_TOOLS)) },
     { role: 'assistant', content: t.reply },
   ]);
   assert.equal(t.system, editSystem('acme/widgets'), 'a raced adapter is held as a verified example is asked');

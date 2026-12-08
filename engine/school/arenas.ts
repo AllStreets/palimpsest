@@ -2243,6 +2243,24 @@ export function repoLayout(id: string): string | null {
   return out;
 }
 
+/** The shape of an arena's answer: find-and-replace edits (a fresh object each time, so no caller can change another's). */
+function arenaAnswer(): object {
+  return {
+    type: 'object',
+    required: ['edits'],
+    properties: { edits: { type: 'array', items: { type: 'object', required: ['file', 'find', 'replace'], properties: { file: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' } } } } },
+  };
+}
+
+/**
+ * The schema Beagle's runner names for every turn of a racer with `tools` (its `turnSchema`), key for key,
+ * which the mlx provider asks for in words (`askForSchema`) on the turn's last message. A LoRA's race-shaped
+ * examples ask for it the same way (lora.ts, Dec 8); a test checks it against what Beagle sends.
+ */
+export function raceTurnSchema(tools: readonly string[]): object {
+  return { type: 'object', required: ['action'], properties: { action: { enum: [...tools, 'answer'] }, args: { type: 'object' }, answer: arenaAnswer() } };
+}
+
 /**
  * A built arena as a Beagle arena (ruling 21): `id` and `data` the arena id
  * (Beagle reads its tasks from its store through `data`), kind `fixtest`,
@@ -2256,11 +2274,7 @@ export function toBeagleArena(info: Pick<ArenaInfo, 'id' | 'repo' | 'kind'>): Be
     name: `${info.repo}: ${info.kind === 'past' ? 'past changes' : 'planted bugs'}`,
     describe: ARENA_DESCRIBE,
     kind: 'fixtest',
-    answer: {
-      type: 'object',
-      required: ['edits'],
-      properties: { edits: { type: 'array', items: { type: 'object', required: ['file', 'find', 'replace'], properties: { file: { type: 'string' }, find: { type: 'string' }, replace: { type: 'string' } } } } },
-    },
+    answer: arenaAnswer(),
     grade: (answer, truth) => gradeAnswer(info, answer, truth as PlantedTruth | PastTruth),
     graderTimeoutMs: CHECK_MS,
     maxTurns: ARENA_MAX_TURNS,

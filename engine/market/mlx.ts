@@ -53,7 +53,7 @@ import { TRAINER_DIR, trainerEnv, trainerPython } from '../school/trainer-env.js
 import { planPrompt, reviewPrompt, systemPrompt } from './claude.js';
 import { parseAnswer, planAnswer, PLAN_JSON, reviewAnswer, REVIEW_JSON } from './ollama.js';
 import type { AuditInput, AuditResult, CompleteInput, CompleteResult, JudgeInput, PlanInput, Provider, ReviewInput, Usage } from './provider.js';
-import { withSpent } from './provider.js';
+import { askForSchema, withSpent } from './provider.js';
 import { wrap } from './sandbox.js';
 import { auditLoopTools, runLoop, runToolLoop, type ChatChunk, type ChatMessage, type ChatTransport, type ToolCall, type ToolSpec } from './toolloop.js';
 
@@ -870,7 +870,7 @@ export function mlxProvider(): Provider {
       const model = mlxRef(i.model);
       const turns = i.turns.map((t, n) => ({
         role: t.role,
-        content: n === i.turns.length - 1 && i.schema ? `${t.content}\n\nAnswer only with a JSON object matching this JSON schema: ${JSON.stringify(i.schema)}` : t.content,
+        content: n === i.turns.length - 1 && i.schema ? askForSchema(t.content, i.schema) : t.content,
       }));
       const messages: ChatMessage[] = [
         { role: 'system', content: i.system },

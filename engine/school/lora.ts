@@ -102,12 +102,13 @@ import { agent as storedAgent } from '../market/firms.js';
 import { mirrorDir, mirrorReadEnv } from '../mirror.js';
 import { refusedHosts, startEgress, type Egress } from '../market/egress.js';
 import { redact } from '../market/jobs.js';
+import { askForSchema } from '../market/provider.js';
 import type { RunLogLine } from '../market/provider.js';
 import { SECRET_PATHS, wrap } from '../market/sandbox.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { ENGINE_GIT_FLAGS } from '../market/worktree.js';
 import { listRepos } from '../repos.js';
-import { arenaInfo, creationRefused, layoutNote, layoutOf, listArenas, protectedReason, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
+import { arenaInfo, creationRefused, layoutNote, layoutOf, listArenas, protectedReason, raceTurnSchema, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { answerKey, builtManifestPath, copyManifest, lineKey, localPasses, mergedMix, mixOfLines, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
@@ -524,6 +525,11 @@ export interface EditPromptInput {
   ask?: string;
   /** The files shown before the answer, each as the arena's read_file turns. */
   reads: Array<{ file: string; text: string }>;
+  /**
+   * Asked as a race asks (Dec 8): the last user turn ends with the race's turn schema in the mlx provider's
+   * words (`askForSchema` over `raceTurnSchema` of every arena tool), as every racer's turn is sent.
+   */
+  race?: boolean;
 }
 
 /**
@@ -540,7 +546,17 @@ export function editPrompt(o: EditPromptInput): ChatMessage[] {
   if (o.scope) parts.push('', 'The scope (the only paths you may change; new files may be made inside it):', ...(o.scope.length ? o.scope.map((g) => `- ${g}`) : ['- (none: nothing may be changed)']));
   if (o.layout !== undefined) parts.push('', layoutNote(o.layout));
   parts.push('', o.ask ?? TRAIN_ASK);
-  return [{ role: 'system', content: o.system }, { role: 'user', content: parts.join('\n') }, ...o.reads.flatMap((r) => readTurns(r.file, r.text))];
+  const out: ChatMessage[] = [{ role: 'system', content: o.system }, { role: 'user', content: parts.join('\n') }, ...o.reads.flatMap((r) => readTurns(r.file, r.text))];
+  if (o.race) {
+    const last = out[out.length - 1];
+    out[out.length - 1] = { ...last, content: askForSchema(last.content, raceSchema(o.repo)) };
+  }
+  return out;
+}
+
+/** The schema a race names for every turn of a racer with every arena tool (`raceTurnSchema`), as `editSystem` lists those tools. */
+function raceSchema(repo: string): object {
+  return raceTurnSchema(toBeagleArena({ id: 'lora', repo, kind: 'past' }).tools.map((t) => t.name));
 }
 
 /**
@@ -785,6 +801,7 @@ async function examplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sy
         request: part ? partRequest(request, us.map((u) => u.file)) : request,
         ...(!part && testsDiff !== undefined ? { tests: testsDiff } : {}),
         reads: us.flatMap((u) => (u.read ? [u.read] : [])),
+        race: true,
       }),
       answerTurn(us),
     ];
@@ -794,7 +811,7 @@ async function examplesOf(repo: Repo, c: VerifiedChange, sealed: Set<string>, sy
     if (packed?.length === 1 && packed[0].files === null && first) {
       const tree = await treeAt(repo, c.parent);
       if (tree?.files.has(first.file)) {
-        const messages = [...editPrompt({ system, repo: repo.fullName, request, ...(testsDiff !== undefined ? { tests: testsDiff } : {}), layout: tree.layout, reads: [] }), readCall({ file: first.file })];
+        const messages = [...editPrompt({ system, repo: repo.fullName, request, ...(testsDiff !== undefined ? { tests: testsDiff } : {}), layout: tree.layout, reads: [], race: true }), readCall({ file: first.file })];
         // never at the cost of the change: one that does not fit, or holds anything redact() would touch, is left out alone
         if (estimateTokens(messages) <= LORA.maxSeq && messages.every((m) => redact(m.content) === m.content)) explore = messages;
       }

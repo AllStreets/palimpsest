@@ -109,7 +109,9 @@ test("a source-fix job is asked with lora's training prompt word for word, the j
   const reads = [{ file: 'src/a.js', text: SRC }];
   const fix = { ...job('r'), title: 'Make a() return 2', body: 'a() should return 2.', acceptance: ['a() is 2'], scope: ['src/a.js'] };
   const got = marketPrompt(fix, reads);
-  const plain = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'x', reads });
+  // a source fix asks for the race's schema on its last turn, as its training examples do (Dec 8)
+  const plain = editPrompt({ system: editSystem(FULL), repo: FULL, request: 'x', reads, race: true });
+  assert.match(got.at(-1)!.content, /\n\nAnswer only with a JSON object matching this JSON schema: \{"type":"object","required":\["action"\]/);
   assert.equal(got[0].content, plain[0].content, 'the same system turn as a training example');
   assert.equal(got[0].content, editSystem(FULL));
   assert.match(got[0].content, /You may not change the tests\./);

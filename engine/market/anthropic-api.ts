@@ -34,6 +34,7 @@ import { acquire, charge, unattended, type Lease } from './budget.js';
 import { planPrompt, reviewPrompt, systemPrompt } from './claude.js';
 import { cleanImages, judgeAnswer, judgeText, parseAnswer, planAnswer, PLAN_JSON, reviewAnswer, REVIEW_JSON } from './ollama.js';
 import type { AuditInput, AuditResult, CompleteInput, CompleteResult, JudgeInput, PlanInput, Provider, ReviewInput, Usage } from './provider.js';
+import { askForSchema } from './provider.js';
 import { auditLoopTools, LoopCap, runLoop, runToolLoop, type ChatChunk, type ChatMessage, type ChatTransport, type ChatUsage, type ToolSpec } from './toolloop.js';
 
 export const KEY_SERVICE = 'Palimpsest Anthropic API key';
@@ -549,7 +550,7 @@ export function anthropicProvider(o: AnthropicOptions = {}): Provider {
       const last = i.turns.length - 1;
       const messages = i.turns.map((t, n) => ({
         role: t.role,
-        content: [{ type: 'text', text: n === last && i.schema ? `${t.content}\n\nAnswer only with a JSON object matching this JSON schema: ${JSON.stringify(i.schema)}` : t.content }],
+        content: [{ type: 'text', text: n === last && i.schema ? askForSchema(t.content, i.schema) : t.content }],
       }));
       const body = { model: apiModel(i.model), max_tokens: CALL_MAX_TOKENS, stream: true, system: i.system, messages };
       const res = await call(i.model, body, { kind: 'school', runId: i.runId, firmId: null }, ctl.signal);

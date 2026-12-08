@@ -80,11 +80,12 @@ export function testsJob(job: Pick<Job, 'scope'>): boolean {
  * A graduate's market prompt: lora.ts `editPrompt` with the job as the
  * request, its scope, and the files shown. A source fix is asked with the
  * training system turn and ask word for word; a test job with the same turn
- * but TESTS_DESCRIBE as its task paragraph, and TESTS_ASK.
+ * but TESTS_DESCRIBE as its task paragraph, and TESTS_ASK. A source fix's
+ * last turn asks for the race's schema, as its training examples' does (Dec 8).
  */
 export function marketPrompt(job: Pick<Job, 'repo' | 'title' | 'body' | 'acceptance' | 'scope'>, reads: Array<{ file: string; text: string }>): ChatMessage[] {
   if (testsJob(job)) return testsPrompt({ repo: job.repo, request: marketRequest(job), scope: job.scope, reads });
-  return editPrompt({ system: editSystem(job.repo), repo: job.repo, request: marketRequest(job), scope: job.scope, ask: TRAIN_ASK, reads });
+  return editPrompt({ system: editSystem(job.repo), repo: job.repo, request: marketRequest(job), scope: job.scope, ask: TRAIN_ASK, reads, race: true });
 }
 
 /** The edits a reply answers with (`{"action":"answer","answer":{"edits":[...]}}`, or `{"edits":[...]}` alone), or why there are none. */
