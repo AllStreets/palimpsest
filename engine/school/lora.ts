@@ -111,7 +111,7 @@ import { listRepos } from '../repos.js';
 import { arenaInfo, creationRefused, layoutNote, layoutOf, listArenas, protectedReason, raceTurnSchema, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
-import { answerKey, builtManifestPath, copyManifest, lineKey, localPasses, mergedMix, mixOfLines, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
+import { answerKey, builtManifestPath, copyManifest, isExploreLine, lineKey, localPasses, mergedMix, mixOfLines, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
 import { checksNeverFinish, isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
 import { ci, pairedCi } from './stats.js';
 import { registerAbort, TURNED_OFF_REASON } from './tick.js';
@@ -916,8 +916,9 @@ function usablePath(): string {
 /** Stores what a build found, so the school's screen reads the same count the trainer checked. */
 export function recordUsable(data: LoraData, now: number, tooLong = 0): LoraUsable {
   const rec: LoraUsable = {
-    // examples a base's own tokenizer found over its maxSeq (Dec 7) are left out, counted with the changes too long
-    usable: data.examples.length - tooLong,
+    // examples a base's own tokenizer found over its maxSeq (Dec 7) are left out, counted with the changes too long;
+    // exploring examples (Dec 8) are never usable examples on their own, and `tooLong` counts answers alone
+    usable: data.examples.length - (data.kinds.explore ?? 0) - tooLong,
     verified: data.verified,
     skipped: { ...data.skipped, 'too-long': data.skipped['too-long'] + tooLong },
     kinds: { ...data.kinds },
@@ -1603,16 +1604,33 @@ export function setTokenCounter(fn: TokenCounter | null): void {
  * Keeps the lines of `from` whose count is known and at most `maxSeq` (Dec 7): mlx-lm cuts a longer
  * example at `maxSeq`, and one whose prompt alone reaches it is left with no answer token, so its
  * loss is 0/0 and every weight is NaN after that step (lora-f5ea2277 on Seed Coder, step 141).
- * Returns how many were kept.
+ * An exploring example goes with its answer (`keepPaired`). Returns how many answers were kept.
  */
 function keepCounted(from: string, to: string, counts: Array<number | null>, maxSeq: number): number {
   const lines = readFileSync(from, 'utf8').split('\n').filter((l) => l.trim());
   if (counts.length !== lines.length) throw new Error(`the count has ${counts.length} lines, the file ${lines.length}`);
-  const kept = lines.filter((_, i) => counts[i] !== null && (counts[i] as number) <= maxSeq);
-  writeFileSync(to, kept.map((l) => `${l}\n`).join(''));
-  return kept.length;
+  return keepPaired(lines, (_, i) => counts[i] !== null && (counts[i] as number) <= maxSeq, to);
 }
 
+/**
+ * Writes to `to` the lines `fits` keeps (Dec 8), an exploring example only while the answer just after it,
+ * the source example it was drawn from (buildLoraData keeps the two side by side), is kept too: an answer
+ * left out takes its exploring example with it. Returns how many answers were kept, exploring examples
+ * never counted.
+ */
+function keepPaired(lines: string[], fits: (line: string, i: number) => boolean, to: string): number {
+  const explore = lines.map(isExploreLine);
+  const ok = lines.map((l, i) => fits(l, i));
+  for (let i = lines.length - 1; i >= 0; i--) if (explore[i] && !(i + 1 < lines.length && !explore[i + 1] && ok[i + 1])) ok[i] = false;
+  const kept = lines.filter((_, i) => ok[i]);
+  writeFileSync(to, kept.map((l) => `${l}\n`).join(''));
+  return lines.filter((_, i) => ok[i] && !explore[i]).length;
+}
+
+/** The answers of a data file: its lines that are not exploring examples (Dec 8). */
+function answerLines(file: string): number {
+  return readLines(file).filter((l) => !isExploreLine(l)).length;
+}
 /** The fewest validation examples a train starts with: LORA.min's 10% (the newest tenth is held for validation). */
 export const VALID_MIN = Math.ceil(LORA.min / 10);
 
@@ -1657,20 +1675,16 @@ function dataLines(dir: string): string[] {
   return ['train.jsonl', 'valid.jsonl'].flatMap((f) => readFileSync(join(dir, 'data', f), 'utf8').split('\n').filter((l) => l.trim()));
 }
 
-/** Keeps the lines of a chat jsonl whose estimated tokens fit `maxSeq`; returns how many were kept. */
+/** Keeps the lines of a chat jsonl whose estimated tokens fit `maxSeq`, an exploring example with its answer (`keepPaired`); returns how many answers were kept. */
 function fitLines(from: string, to: string, maxSeq: number): number {
-  const kept = readFileSync(from, 'utf8')
-    .split('\n')
-    .filter((l) => l.trim())
-    .filter((l) => {
-      try {
-        return estimateTokens((JSON.parse(l) as { messages: ChatMessage[] }).messages) <= maxSeq;
-      } catch {
-        return false;
-      }
-    });
-  writeFileSync(to, kept.map((l) => `${l}\n`).join(''));
-  return kept.length;
+  const fits = (l: string) => {
+    try {
+      return estimateTokens((JSON.parse(l) as { messages: ChatMessage[] }).messages) <= maxSeq;
+    } catch {
+      return false;
+    }
+  };
+  return keepPaired(readLines(from), fits, to);
 }
 
 /** mlx-lm's LoRA scale (its default, which every adapter here was trained at). */
@@ -1863,7 +1877,8 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
         }
         const fit = join(paths().school, 'tmp', `tokens-${baseId}`);
         mkdirSync(fit, { recursive: true });
-        const before = readLines(data.path).length + readLines(data.validPath).length;
+        // answers alone (Dec 8): an exploring example left out with its answer is not another change too long
+        const before = answerLines(data.path) + answerLines(data.validPath);
         let train: number;
         let valid: number;
         try {

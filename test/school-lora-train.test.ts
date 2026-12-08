@@ -1271,6 +1271,92 @@ test('a base that trains shorter is counted against its own maxSeq (Dec 7)', asy
   await p;
 });
 
+/**
+ * fakeData with an exploring example (Dec 8) just before each answer `explore` picks (train first, then valid,
+ * by the answer's index), as buildLoraData writes one, and the answers `long` picks made long.
+ */
+function exploreData(explore: { train?: (i: number) => boolean; valid?: (i: number) => boolean }, long: { train?: (i: number) => boolean; valid?: (i: number) => boolean } = {}, after?: (d: LoraData) => void): void {
+  setLoraDataBuilder(async (now, o) => {
+    const d = await fakeData(now, o);
+    let added = 0;
+    const rewrite = (file: string, pick?: (i: number) => boolean, longPick?: (i: number) => boolean) => {
+      const lines = readFileSync(file, 'utf8').split('\n').filter(Boolean);
+      const out: string[] = [];
+      lines.forEach((l, i) => {
+        if (pick?.(i)) {
+          out.push(JSON.stringify({ messages: [{ role: 'system', content: 'Reply with JSON only.' }, { role: 'user', content: `find ${i}` }, { role: 'assistant', content: '{"action":"read_file","args":{"file":"src/a.ts"}}' }] }));
+          added++;
+        }
+        out.push(longPick?.(i) ? l.replace('Reply with JSON only.', `Reply with JSON only. ${LONG}`) : l);
+      });
+      writeFileSync(file, out.map((x) => `${x}\n`).join(''));
+    };
+    rewrite(d.path, explore.train, long.train);
+    rewrite(d.validPath, explore.valid, long.valid);
+    const extra: LoraExample[] = Array.from({ length: added }, () => ({ ...d.examples[0], kind: 'explore' }));
+    after?.(d);
+    return { ...d, examples: [...d.examples, ...extra], kinds: { ...d.kinds, explore: added } };
+  });
+}
+
+test('Dec 8: exploring examples never count toward the minimum, the validation minimum or the usable count', async () => {
+  baseReady();
+  examples = 99;
+  exploreData({ train: (i) => i < 30 });
+  let r = await trainLora(NIGHT);
+  assert.equal(r.reason, `99 of ${LORA.min} verified changes`, 'the 30 exploring examples are not verified changes');
+  assert.equal(readUsable()!.usable, 99);
+  examples = 250;
+  // nine validation answers fit, beside their exploring examples
+  exploreData({ valid: () => true }, { valid: (i) => i < 16 });
+  r = await trainLora(NIGHT);
+  assert.equal(r.reason, `9 of ${VALID_MIN} validation examples fit 8192 tokens in the base's own tokenizer`);
+  assert.equal(spawned.length, 0);
+});
+
+test('Dec 8: an answer too long in the base\'s tokenizer takes its exploring example out with it, counted once as too long', async () => {
+  baseReady();
+  examples = 250;
+  exploreData({ train: (i) => i < 20 }, { train: (i) => i < 5 });
+  const p = trainLora(NIGHT);
+  await flush();
+  assert.equal(spawned.length, 1);
+  const run = loraRuns()[0];
+  const lines = readFileSync(join(paths().school, 'lora', 'adapters', run.id, 'data', 'train.jsonl'), 'utf8').split('\n').filter(Boolean);
+  assert.equal(lines.length, 225 + 20 - 5 - 5, 'the five long answers and their five exploring examples are left out');
+  assert.equal(lines.filter((l) => l.includes('read_file')).length, 15);
+  assert.ok(!lines.includes(lines.find((l) => l.includes('"find 0"')) ?? '\0'));
+  assert.equal(run.examples, 245, 'answers alone');
+  const usable = readUsable()!;
+  assert.equal(usable.usable, 245);
+  assert.equal(usable.skipped['too-long'], 5, 'an exploring example dropped with its answer is not counted again');
+  finish(spawned[0], run.iters, run.iters);
+  await p;
+});
+
+test('Dec 8: a base that trains shorter drops an exploring example with its answer too', async () => {
+  baseReady();
+  const cDir = join(paths().school, 'lora', 'bases', 'c');
+  mkdirSync(cDir, { recursive: true });
+  writeFileSync(join(cDir, 'config.json'), '{"model_type":"mistral3"}\n');
+  const C = { id: 'c', dir: cDir, repo: 'mlx-community/Devstral-Small-2-24B-Instruct-2512-4bit', maxSeq: 4096, gb: 15.1 };
+  examples = 250;
+  exploreData({ train: (i) => i < 10 }, {}, (d) => {
+    // the first three answers estimate over 4096 tokens; their exploring examples are short
+    const lines = readFileSync(d.path, 'utf8').split('\n').filter(Boolean);
+    let seen = 0;
+    writeFileSync(d.path, lines.map((l) => (l.includes('read_file') || seen++ >= 3 ? l : l.replace('Reply with JSON only.', `Reply with JSON only. ${'x'.repeat(13_000)}`))).map((l) => `${l}\n`).join(''));
+  });
+  const p = trainLora(NIGHT, { base: C });
+  await flush();
+  const run = loraRuns()[0];
+  const lines = readFileSync(join(paths().school, 'lora', 'adapters', run.id, 'data', 'train.jsonl'), 'utf8').split('\n').filter(Boolean);
+  assert.equal(lines.filter((l) => l.includes('read_file')).length, 7, 'the three long answers took their exploring examples');
+  assert.equal(run.examples, 247);
+  finish(spawned[0], run.iters, run.iters);
+  await p;
+});
+
 test('when what fits leaves fewer than the minimum, or too few to validate on, the train is refused as before (Dec 7)', async () => {
   baseReady();
   examples = 105;

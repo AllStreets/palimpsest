@@ -557,7 +557,7 @@ test('the same change in a fork trains once, and the build is the same bytes eac
   assert.deepEqual(readUsable(), rec);
   assert.equal(rec.verified, 32, "both repos' 16 verified changes were looked at");
   assert.deepEqual(rec.skipped, { sealed: 0, secret: 0, 'too-large': 2, 'too-long': 2, 'not-unique': 0, 'no-edit': 0 }, 'set aside counts changes that gave no example; a copy dropped is not one');
-  assert.deepEqual({ usable: rec.usable, kinds: rec.kinds, split: rec.split, duplicates: rec.duplicates }, { usable: 29, kinds: { source: 14, tests: 1, explore: 14 }, split: { changes: 0, parts: 0 }, duplicates: 15 });
+  assert.deepEqual({ usable: rec.usable, kinds: rec.kinds, split: rec.split, duplicates: rec.duplicates }, { usable: 15, kinds: { source: 14, tests: 1, explore: 14 }, split: { changes: 0, parts: 0 }, duplicates: 15 });
 });
 
 // ---------------------------------------------------------------- Stage 6: no pass, no change
