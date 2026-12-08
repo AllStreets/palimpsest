@@ -2201,8 +2201,8 @@ export function layoutOf(files: readonly string[]): string {
   return out;
 }
 
-/** Each arena's layout at its pinned commit, read once: every racer of a race is shown the same words. */
-const layouts = new Map<string, string | null>();
+/** Each arena's layout at its pinned commit, once read: every racer of a race is shown the same words. */
+const layouts = new Map<string, string>();
 
 /** A planted task that names no file (`namesFile` false, or built before Dec 5): the tasks shown a layout. */
 function namesNoFile(input: unknown): boolean {
@@ -2214,13 +2214,14 @@ function namesNoFile(input: unknown): boolean {
  * The repository of arena `id` two levels deep at the arena's pinned commit
  * (`layoutOf` over `git ls-tree -r` in the mirror), or null when it cannot
  * be read. Only the commit's tracked files: nothing the install or a build
- * left in the arena base. Read once per arena and commit and kept.
+ * left in the arena base. Kept per arena and commit once read; a failed read is tried again.
  */
 export function repoLayout(id: string): string | null {
   const info = arenaInfo(id);
   if (!info || !SHA.test(info.sha)) return null;
   const key = `${id}\n${info.sha}`;
-  if (layouts.has(key)) return layouts.get(key)!;
+  const kept = layouts.get(key);
+  if (kept !== undefined) return kept;
   let out: string | null = null;
   try {
     const r = spawnSync('git', [...ENGINE_GIT_FLAGS, '-C', mirrorDir(info.repo), 'ls-tree', '-r', '-z', '--name-only', info.sha], { env: mirrorReadEnv(), encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
@@ -2228,7 +2229,9 @@ export function repoLayout(id: string): string | null {
   } catch {
     // no layout: the task is shown as before
   }
-  layouts.set(key, out);
+  // only a layout read is kept: one git could not read is read again next time, so a passing failure never
+  // leaves the arena without one for the engine's life (a parent screened without it, every child with it)
+  if (out !== null) layouts.set(key, out);
   return out;
 }
 

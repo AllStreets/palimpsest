@@ -58,6 +58,7 @@ import {
   oneRunAtATime,
   raceGenome,
   raceSettled,
+  overBound,
   raceWatch,
   trainLora,
   EvaluationRefused,
@@ -422,7 +423,11 @@ export function adoptRuns(now: number): GenomeV2[] {
     const id = g.adapter?.loraId;
     const run = id ? runs.get(id) : undefined;
     if (!run || g.status === 'retired' || g.status === 'failed') continue;
-    if (run.status === 'failed') {
+    // a run recorded trained before the Dec 8 guard whose best validation loss is over its bound fails its
+    // genome as a diverged train would, its record left as it is: it is never screened, raced or bred from
+    const over = run.status === 'trained' && g.status !== 'graduated' ? overBound(run) : null;
+    if (over) console.error(`palimpsest: ${g.name} fails without a screen or race: ${run.id} ${over}`);
+    if (run.status === 'failed' || over) {
       const u = updateGenome(g.id, 'genome.trained', { status: 'failed' });
       if (u) out.push(u);
     } else if (run.status === 'trained' && (g.status === 'planned' || g.status === 'training')) {
@@ -432,7 +437,7 @@ export function adoptRuns(now: number): GenomeV2[] {
   }
   const held = new Set(genomes.map((g) => g.adapter?.loraId).filter(Boolean));
   for (const run of runs.values()) {
-    if (run.bred || run.status !== 'trained' || held.has(run.id)) continue;
+    if (run.bred || run.status !== 'trained' || held.has(run.id) || overBound(run)) continue;
     const spec = baseSpec(run.baseId ?? 'a');
     if (!spec) continue;
     const zero = genomes.find((g) => g.base.id === spec.id && g.generation === 0);
@@ -813,6 +818,12 @@ async function runStep(step: PlanStep, now: number): Promise<StepOutcome> {
     const parentGenome = getGenome(g.parents[0]);
     const parent = runOf(parentGenome);
     if (!child || child.status !== 'trained' || !parent || parent.status !== 'trained') return 'failed';
+    // a child or parent over its validation-loss bound (Dec 8) spends no screen
+    const over = overBound(child) ? `${child.id} ${overBound(child)}` : overBound(parent) ? `its parent ${parent.id} ${overBound(parent)}` : null;
+    if (over) {
+      console.error(`palimpsest: ${g.name} was not screened: ${over}`);
+      return 'failed';
+    }
     const r = await deps.screen(child, parent, now);
     if (r.status === 'stopped') return 'waiting';
     if (r.status === 'refused') {
@@ -908,7 +919,7 @@ export async function raceNight(now: number = Date.now()): Promise<Graduate | nu
     .filter((g) => g.status === 'screened' && g.screen?.passed && BREEDABLE.includes(g.base.id) && g.adapter?.loraId)
     .filter((g) => {
       const run = runs.get(g.adapter!.loraId!);
-      if (!run || run.status !== 'trained' || run.evaluationHeld) return false;
+      if (!run || run.status !== 'trained' || run.evaluationHeld || overBound(run)) return false;
       const evs = run.evaluations ?? [];
       return !raceSettled(run) && countedStops(evs) < EVAL_RETRIES;
     })

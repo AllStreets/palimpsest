@@ -378,6 +378,27 @@ test('the next night screens the mutant against its parent, then the Brief says 
   assert.doesNotMatch(item.text, /—|--/);
 });
 
+test('a child whose LoRA was recorded trained with its best validation loss over twice its parent\'s is failed, never screened (Dec 8)', async () => {
+  root('lora-0000a001');
+  putRun('lora-0000a001', { best: { step: 300, valLoss: 0.667 } });
+  await breedNight(LATE);
+  // the mutant's train ends as lora-10b91996's did, before the guard: trained, its best 6.77
+  const mutantRun = loraRuns().find((r) => r.bred?.genome === trains[0].genome)!;
+  putRun(mutantRun.id, { ...mutantRun, best: { step: 450, valLoss: 6.769 } });
+  const errs: string[] = [];
+  const orig = console.error;
+  console.error = (...a: unknown[]) => void errs.push(a.map(String).join(' '));
+  try {
+    await breedNight(LATE + 24 * 60 * MIN);
+  } finally {
+    console.error = orig;
+  }
+  assert.deepEqual(screens, [], 'no screen is spent on it');
+  assert.equal(getGenome(trains[0].genome)?.status, 'failed');
+  assert.ok(errs.some((e) => /best validation loss was 6\.77 at step 450, over the bound of 1\.33/.test(e)), errs.join('\n'));
+  assert.equal(loraRuns().find((r) => r.id === mutantRun.id)?.status, 'trained', 'its record is left as it is');
+});
+
 test('a child that does not beat its parent is reported so, and retired', async () => {
   root('lora-0000a001');
   await breedNight(LATE);

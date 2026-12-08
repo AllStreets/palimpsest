@@ -8,7 +8,7 @@
  * the network or Beagle's real home.
  */
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -899,6 +899,25 @@ test("a task that names no file is shown the repository two levels deep at the a
   // the layout is shown, never stored: the task's input, and so the sealed hash, are as built
   assert.doesNotMatch(JSON.stringify(hidden.input), /two levels deep/);
   assert.equal(arenaInfoOf(info.id)?.sealedHash, info.sealedHash);
+});
+
+test('a layout git could not read is read again next time, never kept as none (Dec 8)', async () => {
+  const repo = tinyRepo();
+  const info = await buildPlanted(repo, NOW);
+  assert.equal(info.status, 'ready', info.reason ?? '');
+  const { toBeagleArena } = await import('../engine/school/arenas.js');
+  const { mirrorDir } = await import('../engine/mirror.js');
+  const hidden = arenaTasks(info.id).find((t) => !namesFile(t.id));
+  assert.ok(hidden);
+  const mirror = mirrorDir(repo.fullName);
+  renameSync(mirror, `${mirror}.away`);
+  const arena = toBeagleArena(info);
+  try {
+    assert.doesNotMatch(arena.show(hidden.input), /two levels deep/, 'git failed: the task is shown as before');
+  } finally {
+    renameSync(`${mirror}.away`, mirror);
+  }
+  assert.match(arena.show(hidden.input), /The repository, two levels deep:\nsrc\//, 'read again once git can');
 });
 
 test('a bug caught only by a flaky test is never kept: each kept bug fails the same tests twice', async () => {

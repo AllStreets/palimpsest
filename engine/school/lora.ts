@@ -1281,6 +1281,19 @@ function valLossBound(run: LoraRun): { bound: number; parent: number | null } {
   return { bound: VAL_LOSS_CEILING, parent: null };
 }
 
+/**
+ * Why a LoRA recorded trained is not one (Dec 8): its best validation loss is over `valLossBound`, or
+ * null. A train that ends so is failed as diverged; one recorded trained before that guard (lora-10b91996)
+ * keeps its record as it is, and this is read wherever an adapter is offered, screened or raced instead.
+ */
+export function overBound(run: LoraRun): string | null {
+  const best = run.best;
+  if (!best || typeof best.valLoss !== 'number' || !Number.isFinite(best.valLoss)) return null;
+  const { bound, parent } = valLossBound(run);
+  if (best.valLoss <= bound) return null;
+  return `its best validation loss was ${best.valLoss.toFixed(2)} at step ${best.step}, over the bound of ${bound.toFixed(2)}${parent !== null ? ` (twice its parent's best, ${parent.toFixed(2)})` : ''}; the train made the model worse, not better`;
+}
+
 /** A loss as school.py writes it: a number, or "nan", "inf" or "-inf" (JSON has no NaN). */
 function lossOf(x: unknown): { finite: true; loss: number } | { finite: false; loss: string } | null {
   if (typeof x === 'number') return Number.isFinite(x) ? { finite: true, loss: x } : { finite: false, loss: String(x) };
@@ -1327,7 +1340,8 @@ export function loraRuns(): LoraRun[] {
  * breeding.ts screened it.
  */
 export function trainedAdapter(id?: string, base: BaseId = 'a'): { id: string; path: string; file: string; base: BaseId } | null {
-  const run = loraRuns().filter((r) => r.status === 'trained' && (id === undefined ? onBase(r, base) && !r.bred : r.id === id)).at(-1);
+  // a run recorded trained before the Dec 8 guard with its best validation loss over the bound is never offered (`overBound`)
+  const run = loraRuns().filter((r) => r.status === 'trained' && (id === undefined ? onBase(r, base) && !r.bred : r.id === id) && !overBound(r)).at(-1);
   if (!run) return null;
   const path = adapterDir(run.id);
   const file = join(path, ADAPTER_FILE);
@@ -1992,14 +2006,13 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       run.status = 'paused';
       run.reason = state.reason;
       run.pauses.push({ at: state.endedAt ?? new Date().toISOString(), train: state.id, reason: state.reason, done: state.steps?.done ?? run.saved, saved: run.saved, lost: state.steps?.lost ?? 0 });
-    } else if (state.status === 'done' && got?.ok === true && run.saved >= run.iters && run.best && run.best.valLoss > valLossBound(run).bound) {
+    } else if (state.status === 'done' && got?.ok === true && run.saved >= run.iters && run.best && overBound(run)) {
       // finished, but its best validation loss is far above sane (Dec 8): failed as diverged, so the rotation
       // strikes it, breeding fails its genome, and no screen or sealed race is spent on it
-      const { bound, parent } = valLossBound(run);
       const best = run.best;
       run.status = 'failed';
-      run.diverged = { step: best.step, loss: String(best.valLoss), good: run.good, bound };
-      run.reason = `diverged: its best validation loss was ${best.valLoss.toFixed(2)} at step ${best.step}, over the bound of ${bound.toFixed(2)}${parent !== null ? ` (twice its parent's best, ${parent.toFixed(2)})` : ''}; the train made the model worse, not better`;
+      run.diverged = { step: best.step, loss: String(best.valLoss), good: run.good, bound: valLossBound(run).bound };
+      run.reason = `diverged: ${overBound(run)}`;
     } else if (state.status === 'done' && got?.ok === true && run.saved >= run.iters) {
       run.status = 'trained';
       serveBest(run, dir);
@@ -2566,6 +2579,8 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   canStart();
   const run = runById(loraId);
   const trained = run ? trainedAdapter(loraId) : null;
+  const over = run?.status === 'trained' ? overBound(run) : null;
+  if (over) throw new EvaluationRefused(`${loraId} is not raced and no sealed use is spent: ${over}`);
   if (!run || !trained) throw new EvaluationRefused(`${loraId} is not a trained adapter, so it is not scored`);
   if (!adapterFinite(trained.file)) throw new EvaluationRefused(`${loraId}'s weights are not finite numbers (its train diverged), so it is not raced and no sealed use is spent`);
   // a bred child races its parent adapter (Stage 5), which must be as servable as the child

@@ -1146,6 +1146,42 @@ test('an inconclusive adapter is due again once an arena it may be scored on and
   assert.equal(arenaInfo('arena-c')!.sealedUses, 1);
 });
 
+/** Sets a LoRA record's best validation loss, as a train before the Dec 8 guard left it (status trained). */
+function bestOf(id: string, valLoss: number): void {
+  const file = join(paths().school, 'ctl', 'lora', `${id}.json`);
+  const run = JSON.parse(readFileSync(file, 'utf8')) as LoraRun;
+  run.best = { step: 450, valLoss };
+  writeFileSync(file, JSON.stringify(run, null, 2));
+}
+
+test('a LoRA recorded trained before the guard with its best validation loss over the bound is never due, served or raced, and nothing is spent (Dec 8)', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  bestOf(LORA, 6.769);
+  const { firstLineDue, trainedAdapter } = await import('../engine/school/lora.js');
+  assert.equal(firstLineDue(), null);
+  assert.equal(trainedAdapter(LORA), null, 'never offered to be served or raced');
+  await assert.rejects(evaluateAdapter(LORA, NOW), /its best validation loss was 6\.77 at step 450, over the bound of 3\.00/);
+  const { said } = await errorsOf(() => graduateDue(NOW));
+  assert.ok(said.some((s) => /no adapter is due a race/.test(s)), said.join('\n'));
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+  assert.equal((await sealedVoyages()).length, 0);
+  assert.equal(runOf(LORA).status, 'trained', 'its record on disk is left as it is');
+});
+
+test("lora-10b91996's case: a bred child recorded trained at over twice its parent's best is not raced against its parent (Dec 8)", async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  bestOf(LORA, 0.667);
+  bredLora(LORA_2, LORA, { 'arena-a': a.sealedHash! });
+  bestOf(LORA_2, 1.5);
+  await assert.rejects(evaluateAdapter(LORA_2, NOW, { against: LORA }), /over the bound of 1\.33 \(twice its parent's best, 0\.67\)/);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+  // the parent, under its bound, is raced as before
+  right = (model) => model === ADAPTER;
+  assert.equal((await evaluateAdapter(LORA, NOW)).status, 'passed');
+});
+
 test('a race where only some tasks are solved is scored as before, even when the interval spans zero (Dec 8)', async () => {
   const a = await fakeArena('arena-a');
   trainedLora(LORA, { 'arena-a': a.sealedHash! });
