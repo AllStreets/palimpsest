@@ -2333,8 +2333,12 @@ export function countedStops(evs: LoraEvaluation[], asked = ''): number {
 /** One sealed race of an adapter against its base: what it raced, what it cost and what came of it. */
 export interface LoraEvaluation {
   at: string;
-  /** `passed`: the paired interval sits above zero; `failed`: it does not; `stopped`: the race did not finish. */
-  status: 'passed' | 'failed' | 'stopped';
+  /**
+   * `passed`: the paired interval sits above zero; `failed`: it does not; `stopped`: the race did not finish;
+   * `inconclusive` (Dec 8): neither side solved any sealed task, so the exam could not tell them apart. An
+   * inconclusive race is neither a win nor a loss: the adapter may race again, on an arena it has not raced.
+   */
+  status: 'passed' | 'failed' | 'stopped' | 'inconclusive';
   reason: string | null;
   /** The train (kind `eval`) the race held. */
   train: string;
@@ -2409,7 +2413,35 @@ function scoringArenas(run: LoraRun): ArenaInfo[] {
   if (usable.length === 0) {
     throw new EvaluationRefused(`sealed set spent: ${usesLine(eligible)}; no adapter is scored on a spent split until he rebuilds the arena`);
   }
-  return usable;
+  // an arena whose sealed split could not tell it from its rival (Dec 8) is never raced again by it: the same
+  // tasks would spend another sealed use for the same 0 against 0, night after night
+  const told = untold(run);
+  const fresh = usable.filter((a) => !told.has(`${a.id}\n${a.sealedHash}`));
+  if (fresh.length === 0) {
+    throw new EvaluationRefused(`Neither it nor its rival solved any sealed task of ${usable.map((a) => a.id).join(', ')}, so the exam could not tell them apart there; it is not raced on those tasks again and waits for an arena it has not raced`);
+  }
+  return fresh;
+}
+
+/** Each arena and sealed hash an inconclusive race of `run` was scored on (Dec 8), as `id\nhash`. */
+function untold(run: LoraRun): Set<string> {
+  return new Set((run.evaluations ?? []).filter((e) => e.status === 'inconclusive').flatMap((e) => e.arenas.filter((a) => a.tasks > 0).map((a) => `${a.id}\n${a.hash}`)));
+}
+
+/**
+ * Whether `run`'s sealed races are over (Dec 8): it has a scored one (passed or failed), or an inconclusive
+ * one and no arena it may be scored on that it has not raced. A stopped race settles nothing.
+ */
+export function raceSettled(run: LoraRun): boolean {
+  const evs = run.evaluations ?? [];
+  if (evs.some((e) => e.status === 'passed' || e.status === 'failed')) return true;
+  if (!evs.some((e) => e.status === 'inconclusive')) return false;
+  try {
+    scoringArenas(run);
+    return false;
+  } catch {
+    return true;
+  }
 }
 
 /** Where the concurrency a sealed race set aside is kept until it is put back: `<school>/ctl/beagle-concurrency.json`. */
@@ -2779,10 +2811,14 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
     ev.baseSealed = ci(theirs, 1);
     ev.vsBase = pairedCi(mine, theirs, 1);
     const won = ev.vsBase.lo > 0;
-    ev.status = won ? 'passed' : 'failed';
+    // 0 against 0 on every task (Dec 8): the exam said nothing about either, so it is no loss
+    const blank = mine.every((x) => x === 0) && theirs.every((x) => x === 0);
+    ev.status = won ? 'passed' : blank ? 'inconclusive' : 'failed';
     ev.reason = won
       ? null
-      : `The adapter did not beat its ${oppWord} on the sealed tasks: the paired difference was ${two(ev.vsBase.diff)} [${two(ev.vsBase.lo)}, ${two(ev.vsBase.hi)}] over ${mine.length} sealed tasks (adapter ${two(ev.sealed.value)} against ${oppWord} ${two(ev.baseSealed.value)}), and it graduates only when the whole interval is above zero`;
+      : blank
+        ? `Neither the adapter nor its ${oppWord} solved any sealed task; the exam could not tell them apart (0 of ${mine.length} each), so this race counts neither for nor against it, and it may race again on an arena it has not raced`
+        : `The adapter did not beat its ${oppWord} on the sealed tasks: the paired difference was ${two(ev.vsBase.diff)} [${two(ev.vsBase.lo)}, ${two(ev.vsBase.hi)}] over ${mine.length} sealed tasks (adapter ${two(ev.sealed.value)} against ${oppWord} ${two(ev.baseSealed.value)}), and it graduates only when the whole interval is above zero`;
   }
   ev.credits = Math.round((trainCredits(loraId) - creditsBefore) * 1e6) / 1e6;
 
@@ -2880,7 +2916,7 @@ export async function graduate(loraId: string, now: number = Date.now(), o: { ag
 /**
  * The first line's LoRAs that are due a sealed race, the one to race first
  * first: of each base on disk (A as before, whatever its files), the newest
- * trained adapter that is not bred, has not graduated, has no finished race
+ * trained adapter that is not bred, has not graduated, has no settled race (`raceSettled`: an inconclusive one leaves it due while an arena it has not raced stands)
  * and is not held; then the newest by the end of its train (Dec 7: on Dec 6
  * base B's 14B adapter was never raced, as only A's newest was read).
  */
@@ -2892,7 +2928,7 @@ export function dueAdapters(): string[] {
     const t = trainedAdapter(undefined, b.id);
     if (!t || done.has(t.id)) return;
     const run = runById(t.id);
-    if (!run || (run.evaluations ?? []).some((e) => e.status !== 'stopped') || run.evaluationHeld) return;
+    if (!run || raceSettled(run) || run.evaluationHeld) return;
     due.push({ id: t.id, end: run.endedAt ?? run.createdAt, order });
   });
   return due.sort((x, y) => y.end.localeCompare(x.end) || x.order - y.order).map((d) => d.id);

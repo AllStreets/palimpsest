@@ -327,7 +327,7 @@ export interface LatestLora {
   best: { step: number; valLoss: number } | null;
   lastLoss: { step: number; loss: number } | null;
   /** Its last sealed race against its base, or null before any. */
-  evaluation: { loraId: string; at: string; status: 'passed' | 'failed' | 'stopped'; reason: string | null; vsBase: { diff: number; lo: number; hi: number } | null; tasks: number; graduate: string | null; against?: string } | null;
+  evaluation: { loraId: string; at: string; status: 'passed' | 'failed' | 'stopped' | 'inconclusive'; reason: string | null; vsBase: { diff: number; lo: number; hi: number } | null; tasks: number; graduate: string | null; against?: string } | null;
 }
 
 /** The newest LoRA on base A, its progress and its last race; null before any. */

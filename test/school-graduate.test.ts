@@ -1078,3 +1078,59 @@ test('a screen that makes no progress stops with the same plain reason, and a sc
   assert.equal(ds.at(-1)!.tasks.done, 14);
   assert.ok(ds.every((d) => d.tasks.of === 14));
 });
+
+// ---------------------------------------------------------------- a 0 against 0 race is inconclusive (Dec 8)
+
+test('a race where neither the adapter nor its base solves any sealed task is inconclusive, not lost, and is not run again on the same arena (Dec 8)', async () => {
+  // lora-169dbe1d: 0.00 against 0.00 over 12 sealed tasks, recorded as "did not beat its base"
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  right = () => false;
+  const { firstLineDue } = await import('../engine/school/lora.js');
+  assert.equal(firstLineDue(), LORA);
+
+  assert.equal(await graduate(LORA, NOW), null);
+  const ev = runOf(LORA).evaluations!.at(-1)!;
+  assert.equal(ev.status, 'inconclusive');
+  assert.match(ev.reason ?? '', /^Neither the adapter nor its base solved any sealed task; the exam could not tell them apart/);
+  assert.doesNotMatch(ev.reason ?? '', /did not beat/);
+  assert.deepEqual(ev.vsBase, { diff: 0, lo: 0, hi: 0 });
+  assert.equal(ev.arenas[0].tasks, 3);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 1, 'the race spent its use');
+
+  // it may race again, but never on the arena that could not tell them apart: nothing is due, nothing more is spent
+  assert.equal(firstLineDue(), null);
+  assert.equal(await graduateDue(NOW + 24 * HOUR), null);
+  await assert.rejects(evaluateAdapter(LORA, NOW + 25 * HOUR), /could not tell them apart/);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 1);
+  assert.equal((await sealedVoyages()).length, 1);
+  assert.deepEqual(schoolDiffs(), []);
+});
+
+test('an inconclusive adapter is due again once an arena it may be scored on and has not raced stands, and races that arena alone (Dec 8)', async () => {
+  const a = await fakeArena('arena-a');
+  const c = await fakeArena('arena-c', { status: 'paused' });
+  trainedLora(LORA, { 'arena-a': a.sealedHash!, 'arena-c': c.sealedHash! });
+  right = () => false;
+  const { firstLineDue } = await import('../engine/school/lora.js');
+  assert.equal((await evaluateAdapter(LORA, NOW)).status, 'inconclusive');
+  assert.equal(firstLineDue(), null);
+  // arena-c, held out of its data, stands ready now
+  openDb().prepare('UPDATE arenas SET json = ? WHERE id = ?').run(JSON.stringify({ ...arenaInfo('arena-c')!, status: 'ready' }), 'arena-c');
+  assert.equal(firstLineDue(), LORA);
+  right = (model) => model === ADAPTER;
+  const g = await graduate(LORA, NOW + 24 * HOUR);
+  assert.ok(g);
+  assert.deepEqual(g.arenas, ['arena-c']);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 1, 'the arena that could not tell them apart is not raced again');
+  assert.equal(arenaInfo('arena-c')!.sealedUses, 1);
+});
+
+test('a race where only some tasks are solved is scored as before, even when the interval spans zero (Dec 8)', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  right = (model, q) => model !== ADAPTER && q === 's1';
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'failed');
+  assert.match(ev.reason ?? '', /did not beat its base/);
+});

@@ -57,6 +57,7 @@ import {
   mixOfRun,
   oneRunAtATime,
   raceGenome,
+  raceSettled,
   raceWatch,
   trainLora,
   EvaluationRefused,
@@ -907,7 +908,7 @@ export async function raceNight(now: number = Date.now()): Promise<Graduate | nu
       const run = runs.get(g.adapter!.loraId!);
       if (!run || run.status !== 'trained' || run.evaluationHeld) return false;
       const evs = run.evaluations ?? [];
-      return !evs.some((e) => e.status !== 'stopped') && countedStops(evs) < EVAL_RETRIES;
+      return !raceSettled(run) && countedStops(evs) < EVAL_RETRIES;
     })
     .sort((a, b) => b.screen!.diff - a.screen!.diff || b.screen!.lo - a.screen!.lo);
   const g = candidates[0];

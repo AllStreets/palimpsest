@@ -150,12 +150,18 @@ test('the latest result says how the last race ended, failures and stops as plai
   const passed = latestRows(view({ latest: latest({ evaluation: { loraId: 'lora-1a2b3c4d', at: T0, status: 'passed', reason: null, vsBase: { diff: 0.12, lo: 0.04, hi: 0.2 }, tasks: 12, graduate: 'grad-1' } }) }));
   assert.equal(passed[0].title, 'Sealed race won');
   assert.equal(passed[0].tone, 'ok');
+  // 0 against 0 on every sealed task (Dec 8): neither won nor lost
+  const blank = latestRows(view({ latest: latest({ evaluation: { loraId: 'lora-1a2b3c4d', at: T0, status: 'inconclusive', reason: 'Neither the adapter nor its base solved any sealed task; the exam could not tell them apart (0 of 12 each), so this race counts neither for nor against it, and it may race again on an arena it has not raced', vsBase: { diff: 0, lo: 0, hi: 0 }, tasks: 12, graduate: null } }) }));
+  assert.equal(blank[0].title, 'Sealed race inconclusive');
+  assert.equal(blank[0].tone, 'warn');
+  assert.deepEqual(blank[0].reads[0], { v: '0.00', k: 'against its base, 0.00 to 0.00', tone: 'warn' });
+  assert.match(blank[0].line, /^Neither the adapter nor its base solved any sealed task; the exam could not tell them apart/);
   // a failed LoRA train is a result too
   const diverged = latestRows(view({ latest: latest({ status: 'failed', reason: 'diverged: the training loss was nan at step 120' }) }));
   assert.equal(diverged[0].title, 'LoRA train failed');
   assert.equal(diverged[0].line, 'Diverged: the training loss was nan at step 120.');
   assert.deepEqual(latestRows(view()), []);
-  const said = [...failed, ...stopped, ...passed, ...diverged].flatMap((r) => [r.title, r.line, ...r.reads.flatMap((x) => [x.v, x.k ?? ""])]);
+  const said = [...failed, ...stopped, ...passed, ...blank, ...diverged].flatMap((r) => [r.title, r.line, ...r.reads.flatMap((x) => [x.v, x.k ?? ""])]);
   assertVoice([...said, ...exportedStrings(liveWords)], 'school-live');
 });
 

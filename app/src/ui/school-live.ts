@@ -162,7 +162,7 @@ const sentence = (s: string): string => {
   return /[.!?]$/.test(up) ? up : `${up}.`;
 };
 
-const RACE_TITLE = { passed: 'Sealed race won', failed: 'Sealed race lost', stopped: 'Sealed race stopped' } as const;
+const RACE_TITLE = { passed: 'Sealed race won', failed: 'Sealed race lost', stopped: 'Sealed race stopped', inconclusive: 'Sealed race inconclusive' } as const;
 
 /** The latest result: the newest LoRA's last sealed race, or its failed train; honest about losses and stops. */
 export function latestRows(v: SchoolView): ResultRow[] {
@@ -172,7 +172,8 @@ export function latestRows(v: SchoolView): ResultRow[] {
   if (ev) {
     const tone: Tone = ev.status === 'passed' ? 'ok' : ev.status === 'failed' ? 'fail' : 'warn';
     const reads: Readout[] = [];
-    if (ev.vsBase) reads.push({ v: two(ev.vsBase.diff), k: `against its ${rivalWord(ev)}, ${two(ev.vsBase.lo)} to ${two(ev.vsBase.hi)}`, tone: ev.status === 'passed' ? 'ok' : 'fail' });
+    // an inconclusive race (Dec 8) is 0 against 0: its difference is shown, but neither as a win nor a loss
+    if (ev.vsBase) reads.push({ v: two(ev.vsBase.diff), k: `against its ${rivalWord(ev)}, ${two(ev.vsBase.lo)} to ${two(ev.vsBase.hi)}`, tone: ev.status === 'passed' ? 'ok' : ev.status === 'inconclusive' ? 'warn' : 'fail' });
     if (ev.tasks > 0) reads.push({ v: String(ev.tasks), k: 'sealed tasks scored' });
     const line = ev.reason ? sentence(ev.reason) : `${ev.loraId} beat its ${rivalWord(ev)} on the sealed race${ev.graduate ? ' and graduated' : ''}.`;
     return [{ title: RACE_TITLE[ev.status], tone, at: ev.at, lora: ev.loraId, reads, line }];
