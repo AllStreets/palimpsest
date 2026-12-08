@@ -1209,7 +1209,7 @@ export interface LoraRun {
    * `good`, the step of the last finite checkpoint, kept as the engine's
    * good copy (0 when there is none). Such a LoRA is failed, never raced.
    */
-  diverged?: { step: number; loss: string | null; good: number } | null;
+  diverged?: { step: number; loss: string | null; good: number; bound?: number } | null;
   /**
    * A bred child (Stage 5, breeding.ts): the genome it holds, how it was made and from which
    * parents' LoRA runs. A bred run is never the first line's: the rotation, the first line's
@@ -1255,6 +1255,30 @@ export interface ChildTrain {
   /** Warm start from the parent's adapter (only when rank and layers are the parent's). */
   warm: boolean;
   seed: number;
+}
+
+/**
+ * The highest best validation loss a finished LoRA may have and still count as trained (Dec 8).
+ * Every healthy LoRA so far, on every base, has had a best between 0.49 and 0.67, and its first
+ * checkpoint at step 50 was already under 0.67: an instruct coder model reads its own repo's code
+ * at well under 1.5 nats a token before any training. A best over 3.0 (a perplexity over 20) is
+ * worse than the untrained base by a wide margin, so the train broke the model rather than taught
+ * it: lora-10b91996, a mutant of A at lr 3e-5, started at 7.89 and ended with a best of 6.77 against
+ * its parent's 0.667, and was recorded trained. The guard before caught only a loss that was NaN.
+ */
+export const VAL_LOSS_CEILING = 3.0;
+
+/**
+ * The bound a LoRA's best validation loss is held to: VAL_LOSS_CEILING, or for a bred child whose
+ * first parent has a best, twice that parent's best when lower. The child trains on its parent's own
+ * data and validation split (often warm from its adapter), so the two losses are read on the same
+ * examples, and a child at over twice its parent's loss did not learn what its parent did.
+ */
+function valLossBound(run: LoraRun): { bound: number; parent: number | null } {
+  const parentId = run.bred?.parents[0];
+  const parent = parentId ? (loraRuns().find((r) => r.id === parentId)?.best?.valLoss ?? null) : null;
+  if (typeof parent === 'number' && Number.isFinite(parent) && parent > 0 && 2 * parent < VAL_LOSS_CEILING) return { bound: 2 * parent, parent };
+  return { bound: VAL_LOSS_CEILING, parent: null };
 }
 
 /** A loss as school.py writes it: a number, or "nan", "inf" or "-inf" (JSON has no NaN). */
@@ -1968,6 +1992,14 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       run.status = 'paused';
       run.reason = state.reason;
       run.pauses.push({ at: state.endedAt ?? new Date().toISOString(), train: state.id, reason: state.reason, done: state.steps?.done ?? run.saved, saved: run.saved, lost: state.steps?.lost ?? 0 });
+    } else if (state.status === 'done' && got?.ok === true && run.saved >= run.iters && run.best && run.best.valLoss > valLossBound(run).bound) {
+      // finished, but its best validation loss is far above sane (Dec 8): failed as diverged, so the rotation
+      // strikes it, breeding fails its genome, and no screen or sealed race is spent on it
+      const { bound, parent } = valLossBound(run);
+      const best = run.best;
+      run.status = 'failed';
+      run.diverged = { step: best.step, loss: String(best.valLoss), good: run.good, bound };
+      run.reason = `diverged: its best validation loss was ${best.valLoss.toFixed(2)} at step ${best.step}, over the bound of ${bound.toFixed(2)}${parent !== null ? ` (twice its parent's best, ${parent.toFixed(2)})` : ''}; the train made the model worse, not better`;
     } else if (state.status === 'done' && got?.ok === true && run.saved >= run.iters) {
       run.status = 'trained';
       serveBest(run, dir);

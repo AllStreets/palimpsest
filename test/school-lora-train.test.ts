@@ -1326,3 +1326,68 @@ test('countTokens asks school.py\'s count_tokens in the trainer\'s sandbox and r
   spawned[2].end(0);
   await assert.rejects(s, /one list of numbers per file/);
 });
+
+// ---------------------------------------------------------------- a loss far above sane is diverged (Dec 8)
+
+test('a LoRA whose best validation loss is over 3.0 is failed as diverged, never served or raced (Dec 8)', async () => {
+  // lora-10b91996: its validation loss went from 7.89 at step 50 to a best of 6.77, and it was recorded trained
+  baseReady();
+  examples = LORA.min; // 270 steps
+  const p = trainLora(NIGHT);
+  await flush();
+  const f = spawned[0];
+  const run = loraRuns()[0];
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  await save(f, dir, 50, safetensors(16, 1), 7.886);
+  await save(f, dir, 100, safetensors(16, 2), 6.769);
+  writeFileSync(join(dir, 'adapters.safetensors'), safetensors(16, 3));
+  f.push(JSON.stringify({ id: 1, val_loss: 6.9, iteration: 270 }));
+  finish(f, 270, 270);
+  const r = await p;
+  assert.equal(r.status, 'failed');
+  assert.match(r.reason ?? '', /^diverged: its best validation loss was 6\.77 at step 100, over the bound of 3\.00/);
+  const after = loraRuns()[0];
+  assert.equal(after.status, 'failed');
+  assert.deepEqual(after.diverged, { step: 100, loss: '6.769', good: 270, bound: 3 });
+  assert.equal(trainedAdapter(), null, 'a diverged LoRA is never offered to be served or raced');
+});
+
+test('a bred child whose best validation loss is over twice its parent\'s is failed as diverged (Dec 8)', async () => {
+  baseReady();
+  examples = LORA.min;
+  const pp = trainLora(NIGHT);
+  await flush();
+  const parent = loraRuns()[0];
+  const pdir = join(paths().school, 'lora', 'adapters', parent.id);
+  await save(spawned[0], pdir, 50, safetensors(16, 1), 0.667);
+  writeFileSync(join(pdir, 'adapters.safetensors'), safetensors(16, 1));
+  finish(spawned[0], 270, 270);
+  assert.equal((await pp).status, 'trained');
+  const child = { genome: 'g-00000000000000d8', parentLora: parent.id, lr: 3e-5, layers: 16, rank: 8, epochs: 1, testsShare: null, warm: true, seed: 1 };
+  const p = trainLora(NIGHT + 1000, { child });
+  await flush();
+  const run = loraRuns().find((r) => r.bred?.genome === child.genome)!;
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  // 1.5 is under 3.0, but over 1.334, twice its parent's 0.667
+  await save(spawned[1], dir, 50, safetensors(16, 2), 1.5);
+  finish(spawned[1], 90, 90);
+  const r = await p;
+  assert.equal(r.status, 'failed');
+  assert.match(r.reason ?? '', /^diverged: its best validation loss was 1\.50 at step 50, over the bound of 1\.33 \(twice its parent's best, 0\.67\)/);
+  assert.equal(loraRuns().find((x) => x.id === run.id)?.diverged?.bound, 1.334);
+  assert.equal(trainedAdapter(run.id), null);
+  assert.equal(trainedAdapter()?.id, parent.id, 'the parent is untouched');
+});
+
+test('a LoRA whose best validation loss is under the bound is trained as before (Dec 8)', async () => {
+  baseReady();
+  examples = LORA.min;
+  const p = trainLora(NIGHT);
+  await flush();
+  const run = loraRuns()[0];
+  const dir = join(paths().school, 'lora', 'adapters', run.id);
+  await save(spawned[0], dir, 50, safetensors(16, 1), 2.9);
+  finish(spawned[0], 270, 270);
+  assert.equal((await p).status, 'trained');
+  assert.equal(loraRuns()[0].diverged ?? null, null);
+});
