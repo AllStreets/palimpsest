@@ -40,7 +40,7 @@ import { emit } from '../events.js';
 import { paths } from '../home.js';
 import { query, record } from '../ledger.js';
 import { getSettings } from '../settings.js';
-import { listArenas, registerArenas } from './arenas.js';
+import { listArenas, registerArenas, TASK_SHOW } from './arenas.js';
 import { breed, genomeIdOf, getGenome, listGenomes, recipeWithMix, updateGenome, type GenomeBirth } from './genomes.js';
 import {
   countedStops,
@@ -685,7 +685,9 @@ export const beagleScreen: Screener = async (child, parent, now) => {
         stop = reasonOf(ctl.signal);
         break;
       }
-      const key = `${p.arena}:${createHash('sha256').update(p.tasks.map((t) => t.id).join('\n')).digest('hex').slice(0, 12)}`;
+      // keyed by how tasks are shown too (Dec 8): a parent's runs from before a task that names no file showed the
+      // repo layout were shown other words, and a child is never paired against them
+      const key = `${p.arena}:${createHash('sha256').update(`${TASK_SHOW}\n${p.tasks.map((t) => t.id).join('\n')}`).digest('hex').slice(0, 12)}`;
       let voyage = screenVoyages()[key];
       if (!voyage) {
         voyage = b.race.startVoyage(p.arena, { concurrency: 1, population: 2, generations: 1, raceTasks: p.tasks.length, localAgents: true, localOnly: true, seed: 1 }).id;

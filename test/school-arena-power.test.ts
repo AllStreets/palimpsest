@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { failingTests, namesFile, scoreOf, showTask, suiteCounts, TASK_ASK, type PlantedInput } from '../engine/school/arenas.js';
+import { failingTests, layoutOf, namesFile, scoreOf, showTask, suiteCounts, TASK_ASK, type PlantedInput } from '../engine/school/arenas.js';
 import { RACE_INSTRUCTIONS, TRAIN_ASK } from '../engine/school/lora.js';
 
 /** Vitest 2 (GAM3's), as it prints with no terminal: the failing files, `×` lines without the file, then a FAIL line per failure. */
@@ -127,6 +127,32 @@ test('a planted task says the tests are right, names the file only when it carri
   const past = showTask({ kind: 'past', repo: 'AllStreets/ember', test: 'npm test', tests: '+test', failing: ['a'], output: 'x' });
   assert.ok(past.endsWith(TASK_ASK));
   assert.equal(TASK_ASK, TRAIN_ASK, "a task ends with the training's own last line");
+});
+
+test('a planted task that names no file shows the repository two levels deep, and one that names its file does not (Dec 8)', () => {
+  // on Dec 8 the base guessed ./src in a repo whose code is under engine/ and app/src/, and gave up
+  const base: PlantedInput = { kind: 'planted', repo: 'AllStreets/palimpsest', test: 'npm test', failing: ['a'], output: 'x' };
+  const layout = layoutOf(['engine/school/lora.ts', 'engine/db.ts', 'app/src/city/campus/life.ts', 'package.json', 'README.md']);
+  const plain = showTask(base, layout);
+  assert.match(plain, /The task does not name the file\. The repository, two levels deep:\napp\/\n  src\/\nengine\/\n  school\/\n  db\.ts\nREADME\.md\npackage\.json\n/);
+  assert.ok(plain.endsWith(`\n\n${TASK_ASK}`));
+  assert.equal(showTask(base, layout), plain, 'the same every time');
+  // a task that names its file is shown as before, whatever layout is at hand
+  assert.equal(showTask({ ...base, files: ['engine/db.ts'] }, layout), showTask({ ...base, files: ['engine/db.ts'] }));
+  assert.doesNotMatch(showTask({ ...base, files: ['engine/db.ts'] }, layout), /two levels deep/);
+});
+
+test('the layout leaves out installed and built folders and hidden entries, and is capped (Dec 8)', () => {
+  const files = ['node_modules/x/index.js', '.git/HEAD', '.github/workflows/ci.yml', 'dist/app.js', 'build/out.js', 'src/a.ts', 'src/node_modules/y.js', 'src/dist/z.js', 'src/.hidden'];
+  assert.equal(layoutOf(files), 'src/\n  a.ts');
+  // order is by name, folders first in each level, whatever order git listed them in
+  assert.equal(layoutOf(['b.txt', 'a/z.ts', 'a/b/c.ts', 'A.md']), layoutOf(['a/b/c.ts', 'A.md', 'b.txt', 'a/z.ts']));
+  const many = Array.from({ length: 60 }, (_, i) => `lib/f${String(i).padStart(2, '0')}.ts`);
+  const big = layoutOf([...many, ...Array.from({ length: 80 }, (_, i) => `top${String(i).padStart(2, '0')}.md`)]);
+  assert.match(big, / {2}\(and 45 more\)/);
+  assert.match(big, /\(and \d+ more\)$/);
+  assert.ok(big.length <= 2000, `${big.length} characters`);
+  assert.equal(layoutOf([]), '');
 });
 
 test('namesFile names the file on about half the tasks, the same way for the same id every time', () => {

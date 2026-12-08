@@ -880,6 +880,27 @@ test('a build since Dec 5 names the bug\'s file on half its tasks (by namesFile)
   if (named) assert.match(showTask(named.input), /The broken line is in src\/math\.js\./);
 });
 
+test("a task that names no file is shown the repository two levels deep at the arena's pinned commit, the same for every racer, and its sealed hash is unchanged (Dec 8)", async () => {
+  const repo = tinyRepo();
+  const info = await buildPlanted(repo, NOW);
+  assert.equal(info.status, 'ready', info.reason ?? '');
+  const { toBeagleArena } = await import('../engine/school/arenas.js');
+  const arena = toBeagleArena(info);
+  const tasks = arenaTasks(info.id);
+  const hidden = tasks.find((t) => !namesFile(t.id));
+  const named = tasks.find((t) => namesFile(t.id));
+  assert.ok(hidden, 'a task that names no file');
+  const shown = arena.show(hidden.input);
+  assert.match(shown, /The repository, two levels deep:\nsrc\/\n {2}math\.js\ntest\/\n {2}math\.test\.js\n/);
+  // untracked files (installed.txt from the install) are not of the commit
+  assert.doesNotMatch(shown, /installed\.txt|node_modules/);
+  assert.equal(arena.show(hidden.input), shown, 'the base and the adapter are shown the same words');
+  if (named) assert.doesNotMatch(arena.show(named.input), /two levels deep/);
+  // the layout is shown, never stored: the task's input, and so the sealed hash, are as built
+  assert.doesNotMatch(JSON.stringify(hidden.input), /two levels deep/);
+  assert.equal(arenaInfoOf(info.id)?.sealedHash, info.sealedHash);
+});
+
 test('a bug caught only by a flaky test is never kept: each kept bug fails the same tests twice', async () => {
   const counter = join(tempDir, 'flaky-runs');
   makeRepo(checks({ test: 'node --test test/math.test.js' }), {

@@ -961,6 +961,26 @@ test("the screen races child and parent on the planted race and breeding tasks o
   assert.equal(liveTrains().length, 0);
 });
 
+test("a parent's screen runs from before tasks showed the repo layout are not reused, so a child is never paired against runs shown other words (Dec 8)", async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  bredLora(LORA_2, LORA, { 'arena-a': a.sealedHash! });
+  const { beagleScreen } = await import('../engine/school/breeding.js');
+  const { createHash } = await import('node:crypto');
+  right = () => false;
+  assert.equal((await beagleScreen(runOf(LORA_2), runOf(LORA), NOW)).status, 'done');
+  // the screen's voyage as a build before Dec 8 kept it: keyed by its tasks alone
+  const file = join(paths().school, 'ctl', 'screens.json');
+  const voyage = Object.values(JSON.parse(readFileSync(file, 'utf8')) as Record<string, string>)[0];
+  const ids = ['r1', 'r2', 'r3', 'b1', 'b2', 'b3', 'b4'].map((q) => `arena-a:${q}`);
+  writeFileSync(file, JSON.stringify({ [`arena-a:${createHash('sha256').update(ids.join('\n')).digest('hex').slice(0, 12)}`]: voyage }));
+  const parentCalls = calls.filter((c) => c.model === `mlx:${LORA}`).length;
+  const LORA_3 = 'lora-0000000c';
+  bredLora(LORA_3, LORA, { 'arena-a': a.sealedHash! });
+  assert.equal((await beagleScreen(runOf(LORA_3), runOf(LORA), NOW + 1000)).status, 'done');
+  assert.ok(calls.filter((c) => c.model === `mlx:${LORA}`).length > parentCalls, 'the parent races the tasks again as they are shown now');
+});
+
 // ---------------------------------------------------------------- a race that hangs (Dec 5)
 
 /** Every call refused as a limit, and Beagle told to wait ten minutes before it tries again: the Dec 4 hang. */

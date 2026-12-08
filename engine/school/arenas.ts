@@ -65,6 +65,7 @@
  * What a build has tried lives in `<school>/arenas/<id>/state.json`; its
  * log in `<school>/arenas/<id>/log.jsonl`.
  */
+import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, constants, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -2107,6 +2108,13 @@ export const ARENA_DESCRIBE =
 export const TASK_ASK = 'Make the change to the source.';
 
 /**
+ * Which way `showTask` shows a task: a screen's voyages are kept by it (breeding.ts), so runs shown one way
+ * are never paired with runs shown another. `repo-layout` since Dec 8 (a planted task that names no file
+ * shows the repository two levels deep); the shows before had no name.
+ */
+export const TASK_SHOW = 'repo-layout';
+
+/**
  * Whether a planted task of a build since Dec 5 names the file its bug is
  * in (`PlantedInput.files`): half of them, by a hash of the task id, so the
  * same id always lands the same way and the arena has two levels, one a
@@ -2121,9 +2129,13 @@ export function namesFile(taskId: string): boolean {
  * past change, the tests it added; for an easier planted bug, its file),
  * never the fix or a path of this Mac. Since Dec 5 a planted task says the
  * tests are right (a racer may not change them), and every task ends with
- * TASK_ASK, as the training examples do.
+ * TASK_ASK, as the training examples do. Since Dec 8 a planted task that
+ * names no file is shown `layout` (`repoLayout`), the repository two levels
+ * deep: on Dec 8 a base asked for a bug in a large repo guessed ./src, which
+ * does not exist there, and gave up. The layout is shown, never stored in the
+ * task's input, so the sealed hash (over ids, inputs and truths) is unchanged.
  */
-export function showTask(input: unknown): string {
+export function showTask(input: unknown, layout: string | null = null): string {
   const i = (input ?? {}) as Partial<PlantedInput> & Partial<PastInput>;
   const failing = Array.isArray(i.failing) && i.failing.length ? i.failing.map((n) => `- ${n}`).join('\n') : '(the test runner named none: the suite as a whole fails)';
   const files = Array.isArray(i.files) ? i.files.filter((f): f is string => typeof f === 'string' && f !== '') : [];
@@ -2132,10 +2144,92 @@ export function showTask(input: unknown): string {
       ? [`A change to ${i.repo} added or changed these tests, and they fail on the code before it. Change the source so they pass.`, '', 'The tests it added or changed:', String(i.tests ?? '')]
       : [
           `The test suite of ${i.repo} has started to fail: one line of its source has been broken. The tests are right; the broken line is in a source file, not in a test.`,
-          ...(files.length ? ['', `The broken line is in ${files.join(', ')}.`] : []),
+          ...(files.length ? ['', `The broken line is in ${files.join(', ')}.`] : layout ? ['', `The task does not name the file. The repository, two levels deep:\n${layout}`] : []),
         ];
   parts.push('', `The test command: ${i.test ?? ''}`, '', 'These tests fail:', failing, '', 'The output:', String(i.output ?? ''), '', TASK_ASK);
   return noLocalPaths(parts.join('\n'));
+}
+
+/** Folders a layout never shows, at either level: installed dependencies, git's own and build output. */
+const LAYOUT_SKIP = new Set(['node_modules', '.git', 'dist', 'build', 'out', 'target', 'coverage', '__pycache__', '.venv', 'venv', '.next', 'bower_components']);
+/** The most top-level entries, entries in one folder, and characters a layout shows (Dec 8). */
+const LAYOUT_TOP = 40;
+const LAYOUT_EACH = 15;
+const LAYOUT_CHARS = 2000;
+
+/**
+ * A repository's files (paths relative to its root, as `git ls-tree -r`
+ * lists them) as its top two levels: each top-level folder with a slash and
+ * its entries indented under it, then the top-level files. Folders come
+ * first at each level and each level is sorted by name, so the same files
+ * always give the same words. Hidden entries and LAYOUT_SKIP folders are
+ * left out; each level and the whole are capped, with what was left out counted.
+ */
+export function layoutOf(files: readonly string[]): string {
+  type Level = { dirs: Map<string, { dirs: Set<string>; files: Set<string> }>; files: Set<string> };
+  const top: Level = { dirs: new Map(), files: new Set() };
+  const shown = (name: string) => name !== '' && !name.startsWith('.') && !LAYOUT_SKIP.has(name);
+  for (const f of files) {
+    const parts = f.split('/');
+    if (!parts.every(shown)) continue;
+    if (parts.length === 1) {
+      top.files.add(parts[0]);
+      continue;
+    }
+    const d = top.dirs.get(parts[0]) ?? { dirs: new Set<string>(), files: new Set<string>() };
+    top.dirs.set(parts[0], d);
+    if (parts.length === 2) d.files.add(parts[1]);
+    else d.dirs.add(parts[1]);
+  }
+  const byName = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+  const more = (n: number, indent: string) => (n > 0 ? [`${indent}(and ${n} more)`] : []);
+  const entries: string[][] = [
+    ...[...top.dirs.keys()].sort(byName).map((name) => {
+      const d = top.dirs.get(name)!;
+      const inner = [...[...d.dirs].sort(byName).map((x) => `${x}/`), ...[...d.files].sort(byName)];
+      return [`${name}/`, ...inner.slice(0, LAYOUT_EACH).map((x) => `  ${x}`), ...more(inner.length - LAYOUT_EACH, '  ')];
+    }),
+    ...[...top.files].sort(byName).map((name) => [name]),
+  ];
+  const lines = [...entries.slice(0, LAYOUT_TOP).flat(), ...more(entries.length - LAYOUT_TOP, '')];
+  let out = lines.join('\n');
+  if (out.length > LAYOUT_CHARS) {
+    const cut = '(and more not shown)';
+    while (lines.length && lines.join('\n').length + cut.length + 1 > LAYOUT_CHARS) lines.pop();
+    out = [...lines, cut].join('\n');
+  }
+  return out;
+}
+
+/** Each arena's layout at its pinned commit, read once: every racer of a race is shown the same words. */
+const layouts = new Map<string, string | null>();
+
+/** A planted task that names no file (`namesFile` false, or built before Dec 5): the tasks shown a layout. */
+function namesNoFile(input: unknown): boolean {
+  const i = (input ?? {}) as Partial<PlantedInput>;
+  return i.kind === 'planted' && !(Array.isArray(i.files) && i.files.some((f) => typeof f === 'string' && f !== ''));
+}
+
+/**
+ * The repository of arena `id` two levels deep at the arena's pinned commit
+ * (`layoutOf` over `git ls-tree -r` in the mirror), or null when it cannot
+ * be read. Only the commit's tracked files: nothing the install or a build
+ * left in the arena base. Read once per arena and commit and kept.
+ */
+export function repoLayout(id: string): string | null {
+  const info = arenaInfo(id);
+  if (!info || !SHA.test(info.sha)) return null;
+  const key = `${id}\n${info.sha}`;
+  if (layouts.has(key)) return layouts.get(key)!;
+  let out: string | null = null;
+  try {
+    const r = spawnSync('git', [...ENGINE_GIT_FLAGS, '-C', mirrorDir(info.repo), 'ls-tree', '-r', '-z', '--name-only', info.sha], { env: mirrorReadEnv(), encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+    if (r.status === 0 && typeof r.stdout === 'string') out = layoutOf(r.stdout.split('\0').filter(Boolean)) || null;
+  } catch {
+    // no layout: the task is shown as before
+  }
+  layouts.set(key, out);
+  return out;
 }
 
 /**
@@ -2160,7 +2254,8 @@ export function toBeagleArena(info: Pick<ArenaInfo, 'id' | 'repo' | 'kind'>): Be
     graderTimeoutMs: CHECK_MS,
     maxTurns: ARENA_MAX_TURNS,
     tools: toolsOf(info),
-    show: showTask,
+    // a planted task that names no file is shown the repo two levels deep at the pinned commit (Dec 8), read once for every racer
+    show: (input) => showTask(input, namesNoFile(input) ? repoLayout(info.id) : null),
     brief: (input) => {
       const f = (input as { failing?: unknown })?.failing;
       return Array.isArray(f) && f.length ? f.join('; ') : 'the suite fails';
