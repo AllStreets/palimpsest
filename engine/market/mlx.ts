@@ -77,6 +77,10 @@ export const MLX_SERVE_MARGIN_GB = 4;
 export const MLX_MAX_TOKENS = 4096;
 /** Single plan, review, judge and complete calls. */
 export const CALL_MAX_MS = 5 * 60_000;
+/** What a call that ran past its time fails with: the model's own slowness, never the machine's fault. */
+export const CALL_TIMEOUT = 'the mlx call ran out of time';
+/** True for a call that failed only because it ran out of time. */
+export const ranOutOfTime = (err: unknown): boolean => err instanceof Error && err.message === CALL_TIMEOUT;
 /** Ports the server may never take: the engine's API, the UI's dev server, Ollama. */
 const RESERVED_PORTS = new Set([4770, 4771, 11434]);
 const MAX_BODY_BYTES = 8 * 1024 * 1024;
@@ -841,7 +845,7 @@ async function once(model: ModelRef, messages: ChatMessage[], signal: AbortSigna
   const ctl = new AbortController();
   const onAbort = () => ctl.abort(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });
-  const timer = setTimeout(() => ctl.abort(new Error('the mlx call ran out of time')), Math.max(1, Math.min(maxMs, CALL_MAX_MS)));
+  const timer = setTimeout(() => ctl.abort(new Error(CALL_TIMEOUT)), Math.max(1, Math.min(maxMs, CALL_MAX_MS)));
   const gb = gbOf(model);
   try {
     const reply = await withServer(model, ctl.signal, (url, sig) => post(url, { messages: toOpenAIMessages(messages), stream: false, max_tokens: MLX_MAX_TOKENS }, sig));

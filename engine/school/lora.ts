@@ -2779,8 +2779,10 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
       emit('race.call', { lora, train: { id: train.id, kind: train.kind } });
       return reply;
     } catch (err) {
-      // a call the machine could not answer (a heavy train took it, the server failed) is never scored as the model's miss
-      if (!(err instanceof b.models.LimitError) && !ctl.signal.aborted) ctl.abort(err instanceof Error ? err.message : String(err));
+      // a call the machine could not answer (a heavy train took it, the server failed) is never scored as the model's miss;
+      // a call that ran out of time is: the racer wrote past the time a call has (Dec 9: Devstral, writing a whole file from nothing,
+      // ran one call past five minutes and its race was stopped unscored), and Beagle scores that one task a no-answer and goes on
+      if (!(err instanceof b.models.LimitError) && !mlx.ranOutOfTime(err) && !ctl.signal.aborted) ctl.abort(err instanceof Error ? err.message : String(err));
       throw err;
     }
   };

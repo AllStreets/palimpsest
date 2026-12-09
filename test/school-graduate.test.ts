@@ -636,6 +636,36 @@ test('an abort before any call spends nothing', async () => {
   assert.deepEqual(schoolDiffs(), []);
 });
 
+test('a call that runs out of time is the racer\'s miss on that task, not a stop: the race goes on and is scored (Dec 9)', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  right = (model) => model === ADAPTER;
+  // the adapter writes a whole file on s1 and never finishes it in time
+  before = async (i) => {
+    if (i.model === ADAPTER && /Task s1\b/.test(i.turns.map((t) => t.content).join('\n'))) throw new Error('the mlx call ran out of time');
+  };
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'failed');
+  assert.doesNotMatch(ev.reason ?? '', /stopped/);
+  assert.ok(ev.sealed, 'scored');
+  assert.equal(ev.arenas[0].tasks, SEALED.length);
+  const b = await loadBeagle();
+  const rows = b.store.open().prepare('SELECT task, status, score FROM runs WHERE genome = ? ORDER BY task').all(LORA) as { task: string; status: string; score: number }[];
+  assert.deepEqual(rows.map((r) => [r.status, r.score]), [['no-answer', 0], ['done', 1], ['done', 1]]);
+});
+
+test('a call the machine could not answer still stops the race unscored', async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  right = (model) => model === ADAPTER;
+  before = async (_i, n) => {
+    if (n === 2) throw new Error('the mlx server failed to start');
+  };
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'stopped');
+  assert.match(ev.reason ?? '', /^the mlx server failed to start\. The sealed race stopped before it finished/);
+});
+
 test('an adapter whose weights went NaN in training is refused before any call: nothing raced, nothing spent', async () => {
   const a = await fakeArena('arena-a');
   trainedLora(LORA, { 'arena-a': a.sealedHash! });
