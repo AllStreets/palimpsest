@@ -1053,7 +1053,7 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
   if (liveTrains().some((t) => t.kind === 'eval')) return refused(repo, RACE_REFUSAL, now, kind);
   const why = refusal(repo);
   if (why) return refused(repo, why, now, kind);
-  if (live) return refused(repo, `An arena is already being built (${live.repo})`, now, kind);
+  if (live) return refused(repo, live.id.startsWith('lessons-') ? `Lessons for the LoRA are being planted (${live.repo}); build the arena once they end` : `An arena is already being built (${live.repo})`, now, kind);
   // one train at a time (the school's rule): a build waits for the nets, a LoRA or a voyage, as they wait for it
   if (liveTrains().length > 0) return refused(repo, BUSY_REFUSAL, now, kind);
 

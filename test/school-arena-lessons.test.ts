@@ -235,7 +235,7 @@ test('Dec 10: its train is held from before the first gate read: a build or a tr
   assert.equal(r.status, 'done', r.reason ?? '');
   assert.deepEqual(seen, [['arena']], 'the lessons\' train is live while the gate is read');
   assert.equal(built!.status, 'failed');
-  assert.match(built!.reason ?? '', /already|train is already running/);
+  assert.match(built!.reason ?? '', /Lessons for the LoRA are being planted|train is already running/);
   assert.ok(lessonsOf(id).length > 0);
   assert.deepEqual(liveTrains(), []);
 });
