@@ -45,6 +45,17 @@
  * before its source example, in the same file (train or valid), and is
  * dropped with it as a copy; it is never counted as a verified change.
  *
+ * A `lesson` (Dec 10) is a planted bug of a built arena graded apart from
+ * every split (arenas.ts `plantLessons`), asked exactly as a race asks a
+ * task that names no file (`lessonPrompt`: the racer's system turn, the
+ * task as `showTask` shows it with the repository's layout, and the mlx
+ * provider's schema line), its learned turn the read_file call on the bug's
+ * file. The exploring examples' prompt was a commit's request, so on Dec 9
+ * lora-b030972b, trained on 126 of them, made no read_file call in 30
+ * sealed runs. Lessons go to train.jsonl only, after the verified training
+ * lines; each stands alone, is never counted as a verified change, and is
+ * left out when it is over LORA.maxSeq or holds anything redact() would change.
+ *
  * Big changes are split, not dropped (Dec 5). Only the files an example
  * shows are sized: a file over LORA.maxFileBytes is left out of it, and a
  * data file or lockfile never shown is no reason at all. A kind of example
@@ -108,10 +119,10 @@ import { SECRET_PATHS, wrap } from '../market/sandbox.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { ENGINE_GIT_FLAGS } from '../market/worktree.js';
 import { listRepos } from '../repos.js';
-import { arenaInfo, creationRefused, layoutNote, layoutOf, listArenas, protectedReason, raceTurnSchema, racedRefs, registerArenas, scopeRefusal, toBeagleArena, type ArenaEdit } from './arenas.js';
+import { arenaInfo, creationRefused, layoutNote, layoutOf, lessonsOf, listArenas, protectedReason, raceTurnSchema, racedRefs, registerArenas, repoLayout, scopeRefusal, showTask, toBeagleArena, type ArenaEdit, type PlantedInput } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
-import { answerKey, builtManifestPath, copyManifest, isExploreLine, lineKey, localPasses, mergedMix, mixOfLines, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
+import { answerKey, builtManifestPath, copyManifest, isExploreLine, isLessonLine, lineKey, localPasses, mergedMix, mixOfLines, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
 import { checksNeverFinish, isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
 import { ci, pairedCi } from './stats.js';
 import { registerAbort, TURNED_OFF_REASON } from './tick.js';
@@ -127,9 +138,10 @@ export interface ChatMessage {
 
 /**
  * What an example's learned turn is: the change's source edits, or its tests (Dec 5, a graduate's
- * test-only lane), or `explore` (Dec 8): the first read_file call a racer makes to find the file.
+ * test-only lane), or `explore` (Dec 8): the first read_file call a racer makes to find the file, or
+ * `lesson` (Dec 10): that call on a planted bug asked exactly as a race asks it.
  */
-export type LoraKind = 'source' | 'tests' | 'explore';
+export type LoraKind = 'source' | 'tests' | 'explore' | 'lesson';
 
 export interface LoraExample {
   repo: string;
@@ -560,6 +572,50 @@ function raceSchema(repo: string): object {
 }
 
 /**
+ * A lesson's prompt (Dec 10): what a race sends a racer on a planted task of arena `arena` that names no
+ * file, byte for byte. The system turn is Beagle's for a genome with every arena tool and no instructions
+ * (`editSystem`, as `raceGenome` races), the user turn the task as the arena shows it (`showTask` with
+ * the repository two levels deep at the arena's commit, `repoLayout`) and the schema line the mlx
+ * provider appends to a race turn's last message (`askForSchema` over `raceTurnSchema`).
+ */
+export function lessonPrompt(arena: string, input: PlantedInput): ChatMessage[] {
+  const shown = showTask(input, input.files?.length ? null : repoLayout(arena));
+  return [
+    { role: 'system', content: editSystem(input.repo) },
+    { role: 'user', content: askForSchema(shown, raceSchema(input.repo)) },
+  ];
+}
+
+/**
+ * The lessons of every built planted arena of `repos` (`lessonsOf`) as examples, oldest first: each
+ * `lessonPrompt` and the read_file call on its bug's file. One over LORA.maxSeq, one holding anything
+ * redact() would change, and the very same example twice are left out.
+ */
+function lessonExamples(repos: ReadonlySet<string>): LoraExample[] {
+  const out: LoraExample[] = [];
+  const seen = new Set<string>();
+  let lessons: ReturnType<typeof lessonsOf>;
+  try {
+    lessons = lessonsOf();
+  } catch (err) {
+    // the lessons never stop the verified set from building
+    console.error('palimpsest: the lessons could not be read; the LoRA data is built without them:', err);
+    return out;
+  }
+  for (const l of lessons) {
+    if (!repos.has(l.repo)) continue;
+    const messages = [...lessonPrompt(l.arena, l.input), readCall({ file: l.file })];
+    const tokens = estimateTokens(messages);
+    if (tokens > LORA.maxSeq || messages.some((m) => redact(m.content) !== m.content)) continue;
+    const key = createHash('sha256').update(JSON.stringify(messages)).digest('hex');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ repo: l.repo, ref: `lesson:${l.arena}:${l.key}`, sha: '', at: l.at, kind: 'lesson', tokens, messages });
+  }
+  return out;
+}
+
+/**
  * The task paragraph of a test example's system turn and of a graduate's
  * test-only market job (Dec 5), in place of the arena's (ARENA_DESCRIBE,
  * which says the tests may not be changed); the rest of the turn is the
@@ -917,8 +973,8 @@ function usablePath(): string {
 export function recordUsable(data: LoraData, now: number, tooLong = 0): LoraUsable {
   const rec: LoraUsable = {
     // examples a base's own tokenizer found over its maxSeq (Dec 7) are left out, counted with the changes too long;
-    // exploring examples (Dec 8) are never usable examples on their own, and `tooLong` counts answers alone
-    usable: data.examples.length - (data.kinds.explore ?? 0) - tooLong,
+    // exploring examples (Dec 8) and lessons (Dec 10) are never usable examples on their own, and `tooLong` counts answers alone
+    usable: data.examples.length - (data.kinds.explore ?? 0) - (data.kinds.lesson ?? 0) - tooLong,
     verified: data.verified,
     skipped: { ...data.skipped, 'too-long': data.skipped['too-long'] + tooLong },
     kinds: { ...data.kinds },
@@ -965,6 +1021,8 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   let verified = 0;
   const failed: Record<string, string> = {};
   let examples: LoraExample[] = [];
+  /** The connected repos the build read: their arenas' lessons (Dec 10) are drawn too. */
+  const connected = new Set<string>();
   // no race or sealed task's change is in any adapter's data (Dec 5): a voyage's overlap check keeps to the sealed split
   const sealed = racedRefs();
   // One clock for the whole build (Dec 3): every repo's checks read the gate at the time it is, and share one
@@ -975,6 +1033,7 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   const hung: string[] = [];
   for (const repo of listRepos()) {
     if (!repo.connected) continue;
+    connected.add(repo.fullName);
     let check = o.check === true;
     if (check && checksNeverFinish(repo.fullName, now)) {
       check = false;
@@ -1026,7 +1085,7 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   });
   const nAnswers = examples.filter(answering).length;
   const duplicates = found - nAnswers;
-  const kinds: Record<LoraKind, number> = { source: 0, tests: 0, explore: 0 };
+  const kinds: Record<LoraKind, number> = { source: 0, tests: 0, explore: 0, lesson: 0 };
   for (const e of examples) kinds[e.kind]++;
 
   // The newest 10% of the answers are held for validation, as before exploring examples (Dec 8), and each
@@ -1037,6 +1096,10 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   if (cut > 0 && examples[cut - 1].kind === 'explore') cut--;
   const train = examples.slice(0, cut);
   const valid = examples.slice(cut);
+  // Lessons (Dec 10) train after the verified training lines and are never held for validation: valid.jsonl
+  // stays the newest answers, so a set with lessons and one without are judged on the same held-out examples.
+  const lessons = lessonExamples(connected);
+  kinds.lesson = lessons.length;
 
   // Stage 6: local passes (B, C) drawn beside the verified set, after its training lines; valid.jsonl stays the
   // newest verified changes, so a set with passes and one without are judged on the same held-out examples.
@@ -1059,7 +1122,7 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   // the passes' share is of the verified answers: exploring examples are never counted as verified changes
   const drew = mixPasses({ student, verified: nAnswers, passes: fresh, seed: o.seed ?? 0 });
   const kept = drew.kept;
-  const mix: DataMix = kinds.explore ? { ...drew.mix, explore: kinds.explore } : drew.mix;
+  const mix: DataMix = { ...drew.mix, ...(kinds.explore ? { explore: kinds.explore } : {}), ...(kinds.lesson ? { lesson: kinds.lesson } : {}) };
   const drawn: LoraExample[] = kept.map((p) => ({
     repo: p.repo,
     ref: p.key,
@@ -1078,7 +1141,7 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
   const validPath = join(dir, 'valid.jsonl');
   const line = (e: LoraExample) => JSON.stringify({ messages: e.messages });
   const jsonl = (list: LoraExample[]) => list.map((e) => `${line(e)}\n`).join('');
-  writeAtomic(path, jsonl([...train, ...drawn]));
+  writeAtomic(path, jsonl([...train, ...lessons, ...drawn]));
   writeAtomic(validPath, jsonl(valid));
   const lines: Record<string, PassLine> = {};
   kept.forEach((p, i) => {
@@ -1091,7 +1154,7 @@ export async function buildLoraData(now: number, o: { check?: boolean; signal?: 
     // never fails the build: a set with no manifest reads as all verified
     console.error('palimpsest: the LoRA data mix could not be written:', err);
   }
-  return { examples: [...train, ...drawn, ...valid], skipped, verified, kinds, split, duplicates, mix, passesLeft: { ...scan.left }, path, validPath, failed };
+  return { examples: [...train, ...lessons, ...drawn, ...valid], skipped, verified, kinds, split, duplicates, mix, passesLeft: { ...scan.left }, path, validPath, failed };
 }
 
 // ---------------------------------------------------------------- training (ruling 24)
@@ -1620,16 +1683,18 @@ function keepCounted(from: string, to: string, counts: Array<number | null>, max
  */
 function keepPaired(lines: string[], fits: (line: string, i: number) => boolean, to: string): number {
   const explore = lines.map(isExploreLine);
+  // a lesson (Dec 10) stands alone: kept while it fits, never an answer, and never an answer's exploring example
+  const lesson = lines.map(isLessonLine);
   const ok = lines.map((l, i) => fits(l, i));
-  for (let i = lines.length - 1; i >= 0; i--) if (explore[i] && !(i + 1 < lines.length && !explore[i + 1] && ok[i + 1])) ok[i] = false;
+  for (let i = lines.length - 1; i >= 0; i--) if (explore[i] && !(i + 1 < lines.length && !explore[i + 1] && !lesson[i + 1] && ok[i + 1])) ok[i] = false;
   const kept = lines.filter((_, i) => ok[i]);
   writeFileSync(to, kept.map((l) => `${l}\n`).join(''));
-  return lines.filter((_, i) => ok[i] && !explore[i]).length;
+  return lines.filter((_, i) => ok[i] && !explore[i] && !lesson[i]).length;
 }
 
-/** The answers of a data file: its lines that are not exploring examples (Dec 8). */
+/** The answers of a data file: its lines that are not exploring examples (Dec 8) or lessons (Dec 10). */
 function answerLines(file: string): number {
-  return readLines(file).filter((l) => !isExploreLine(l)).length;
+  return readLines(file).filter((l) => !isExploreLine(l) && !isLessonLine(l)).length;
 }
 /** The fewest validation examples a train starts with: LORA.min's 10% (the newest tenth is held for validation). */
 export const VALID_MIN = Math.ceil(LORA.min / 10);
@@ -1888,6 +1953,11 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
           return answer('refused', `The examples could not be counted in the base's own tokenizer: ${err instanceof Error ? err.message : String(err)}`);
         }
         const dropped = before - (train + valid);
+        // a lesson (Dec 10) stands alone, so one can be left out with no answer beside it: any line left out trains on what fits
+        const lessonsIn = (f: string) => readLines(f).filter(isLessonLine).length;
+        if (dropped === 0 && lessonsIn(join(fit, 'train.jsonl')) + lessonsIn(join(fit, 'valid.jsonl')) < lessonsIn(data.path) + lessonsIn(data.validPath)) {
+          data = { ...data, path: join(fit, 'train.jsonl'), validPath: join(fit, 'valid.jsonl') };
+        }
         if (dropped > 0) {
           n -= dropped;
           data = { ...data, path: join(fit, 'train.jsonl'), validPath: join(fit, 'valid.jsonl') };
@@ -1905,7 +1975,12 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       if (verifiedN < LORA.min) {
         const passes = counted.self + counted.cross;
         const explored = counted.explore ?? 0;
-        const beside = [...(passes || !explored ? [`${passes} local passes`] : []), ...(explored ? [`${explored} first steps to find the file`] : [])];
+        const lessoned = counted.lesson ?? 0;
+        const beside = [
+          ...(passes || (!explored && !lessoned) ? [`${passes} local passes`] : []),
+          ...(explored ? [`${explored} first steps to find the file`] : []),
+          ...(lessoned ? [`${lessoned} ${lessoned === 1 ? 'lesson' : 'lessons'} on a planted bug`] : []),
+        ];
         return answer('refused', `${verifiedN} of ${LORA.min} verified changes, beside ${beside.join(' and ')}`);
       }
       const dataHash = dataHashOf(data);

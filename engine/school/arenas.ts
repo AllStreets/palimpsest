@@ -73,7 +73,7 @@ import { isAbsolute, join, normalize, sep } from 'node:path';
 
 import { localCredits } from '../../shared/credits.js';
 import { denied, globRegex, poolOfModel } from '../../shared/market-rules.js';
-import { ARENA, arenaRefusal, BUSY_REFUSAL, GATE, RACE_REFUSAL } from '../../shared/school-rules.js';
+import { ARENA, arenaRefusal, BUSY_REFUSAL, GATE, LESSONS, RACE_REFUSAL } from '../../shared/school-rules.js';
 import type { ArenaInfo, ModelRef, Repo, TrainState } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { getRunner } from '../exec.js';
@@ -1345,6 +1345,263 @@ export async function resumeArenas(now: number): Promise<ArenaInfo[]> {
   return out;
 }
 
+// ---------------------------------------------------------------- lessons (Dec 10)
+
+/**
+ * A lesson (Dec 10): a planted bug graded like a build's, kept apart from every split, whose only use is a
+ * LoRA example (lora.ts `lessonExamples`) that asks exactly as a race asks a task naming no file and
+ * learns the first read_file call on the bug's file. On Dec 9 lora-b030972b, trained on 126 exploring
+ * examples whose prompt was a commit's request, scored 0 of 30 with no read_file call at all.
+ */
+export interface Lesson {
+  arena: string;
+  repo: string;
+  /** The candidate's key in the arena's lesson state. */
+  key: string;
+  /** The file the broken line is in: what the learned read_file call reads. */
+  file: string;
+  /** What a race would show for it: a planted task that names no file. */
+  input: PlantedInput;
+  /** When it was graded. */
+  at: string;
+}
+
+interface LessonState {
+  arena: string;
+  /** The arena's pinned commit the lessons were planted at. */
+  sha: string;
+  candidates: Array<Candidate & { at?: string }>;
+}
+
+const LESSON_CAPS_DEFAULT = { ...LESSONS };
+let lessonCaps: { perArena: number; tries: number; nightMs: number } = { ...LESSONS };
+
+/** Replaces the lesson caps (tests); null restores LESSONS. */
+export function setLessonCaps(o: { perArena: number; tries: number; nightMs: number } | null): void {
+  lessonCaps = { ...(o ?? LESSON_CAPS_DEFAULT) };
+}
+
+const lessonFile = (id: string) => join(arenaDir(id), 'lessons.json');
+/** The lessons' own grading root: never the build's, and never one a race's scratch sweep or a repair takes. */
+const lessonRunId = (id: string) => `arena-${id}-lesson`;
+
+function readLessons(id: string): LessonState | null {
+  try {
+    const s = JSON.parse(readFileSync(lessonFile(id), 'utf8')) as LessonState;
+    return s && Array.isArray(s.candidates) && typeof s.sha === 'string' ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLessons(s: LessonState): void {
+  mkdirSync(arenaDir(s.arena), { recursive: true });
+  writeFileSync(lessonFile(s.arena), JSON.stringify(s));
+}
+
+/** Every lesson candidate of an arena, tried or not (empty before any was planted). */
+export function lessonCandidatesOf(id: string): Candidate[] {
+  return readLessons(id)?.candidates ?? [];
+}
+
+/**
+ * What no lesson of `repo` may hold, from every task of every arena of the repo, of any split: the line
+ * any task's bug is on (`file` and `line`), and any file a sealed task's bug or fix is in, so a sealed
+ * race never scores a first read the adapter was taught on that very file.
+ */
+function lessonBars(repo: string): { lines: Set<string>; files: Set<string> } {
+  const lines = new Set<string>();
+  const files = new Set<string>();
+  const rows = openDb().prepare('SELECT t.split AS split, t.json AS json FROM arena_tasks t JOIN arenas a ON a.id = t.arena WHERE a.repo = ?').all(repo) as Array<{ split: string; json: string }>;
+  for (const r of rows) {
+    try {
+      const truth = (JSON.parse(r.json) as { truth?: Partial<PlantedTruth> & Partial<PastTruth> }).truth;
+      if (truth?.kind === 'planted' && typeof truth.file === 'string') {
+        lines.add(`${truth.file}\n${truth.line}`);
+        if (r.split === 'sealed') files.add(truth.file);
+      }
+      if (truth?.kind === 'past' && r.split === 'sealed' && Array.isArray(truth.sourceFiles)) for (const f of truth.sourceFiles) files.add(f);
+    } catch {
+      // a row that does not parse bars nothing more
+    }
+  }
+  return { lines, files };
+}
+
+const barred = (bars: { lines: Set<string>; files: Set<string> }, m: Mutant) => bars.lines.has(`${m.file}\n${m.line}`) || bars.files.has(m.file);
+
+/** The planted arenas lessons are drawn from: built (ready or spent) at a commit their build state still holds. */
+function lessonArenas(): ArenaInfo[] {
+  return listArenas().filter((a) => a.kind === 'planted' && (a.status === 'ready' || a.status === 'spent') && SHA.test(a.sha));
+}
+
+/**
+ * The kept lessons of one arena or of every planted arena, each read again against `lessonBars` (a later
+ * build's task on its line, or a file sealed since, takes it out), oldest first.
+ */
+export function lessonsOf(id?: string): Lesson[] {
+  const out: Lesson[] = [];
+  const bars = new Map<string, ReturnType<typeof lessonBars>>();
+  for (const a of lessonArenas()) {
+    if (id !== undefined && a.id !== id) continue;
+    const s = readLessons(a.id);
+    if (!s || s.sha !== a.sha) continue;
+    if (!bars.has(a.repo)) bars.set(a.repo, lessonBars(a.repo));
+    const bar = bars.get(a.repo)!;
+    // the test command as the arena's own tasks show it (a race shows what the build stored), else the repo's
+    const shown = (openDb().prepare('SELECT json FROM arena_tasks WHERE arena = ? ORDER BY id LIMIT 1').get(a.id) as { json: string } | undefined)?.json;
+    let test = getRepo(a.repo)?.checks?.test ?? '';
+    try {
+      const t = shown ? (JSON.parse(shown) as { input?: { test?: unknown } }).input?.test : undefined;
+      if (typeof t === 'string') test = t;
+    } catch {
+      // the repo's command
+    }
+    for (const c of s.candidates) {
+      if (c.state !== 'kept' || barred(bar, c.mutant)) continue;
+      out.push({ arena: a.id, repo: a.repo, key: c.key, file: c.mutant.file, input: { kind: 'planted', repo: a.repo, test, failing: c.failing, output: c.output }, at: c.at ?? a.builtAt });
+    }
+  }
+  return out.sort((x, y) => x.at.localeCompare(y.at) || x.arena.localeCompare(y.arena) || x.key.localeCompare(y.key));
+}
+
+export interface PlantLessonsResult {
+  /**
+   * `done`: every arena had what it could, or the night's time for lessons is spent; `waiting`: the gate or a
+   * train stopped it, to go on at a later tick; `refused`: nothing may be planted now; `failed`: it broke.
+   */
+  status: 'done' | 'waiting' | 'refused' | 'failed';
+  reason: string | null;
+  /** Lessons kept by this call. */
+  planted: number;
+}
+
+/**
+ * Plants and grades lessons (Dec 10) for each built planted arena whose repo still qualifies
+ * (`refusal`), as a build grades a bug: a fresh clone of the arena base, the bug planted, the repo's
+ * test command under the tool profile with no network, cut at the arena's mutant cap. Its candidates
+ * come from `plant` over the base, never a key the build planted, never a line any task of the repo
+ * holds and never a file a sealed task is in (`lessonBars`); each is graded once, in the lessons' own
+ * root, and kept when the suite fails. At most `LESSONS.perArena` kept per arena from
+ * `LESSONS.tries` tried, and `LESSONS.nightMs` of grading a call. Nothing here touches `arena_tasks`,
+ * Beagle's store or any sealed hash: lessons live in `<school>/arenas/<id>/lessons.json`.
+ *
+ * Run by the school's tick, behind the heavy gate (read before each grade and every GATE.pollMs while
+ * one runs), holding a train of kind `arena`, so it waits for every other train as a build does.
+ */
+export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}): Promise<PlantLessonsResult> {
+  const out: PlantLessonsResult = { status: 'done', reason: null, planted: 0 };
+  if (!getSettings().school.enabled) return { ...out, status: 'refused', reason: 'The Institute is off' };
+  if (live) return { ...out, status: 'waiting', reason: `An arena is being built (${live.repo})` };
+  if (liveTrains().length > 0) return { ...out, status: 'waiting', reason: BUSY_REFUSAL };
+  const work: Array<{ info: ArenaInfo; repo: Repo; state: BuildState }> = [];
+  for (const a of lessonArenas()) {
+    const repo = getRepo(a.repo);
+    const state = readState(a.id);
+    if (!repo || refusal(repo) || !state || state.sha !== a.sha || !state.candidates || !existsSync(arenaBase(a.id))) continue;
+    const s = readLessons(a.id);
+    const ok = s && s.sha === a.sha;
+    if (ok && (s.candidates.filter((c) => c.state === 'kept').length >= lessonCaps.perArena || !s.candidates.some((c) => c.state === 'untried'))) continue;
+    work.push({ info: a, repo, state });
+  }
+  if (!work.length) return out;
+
+  const started = Date.now();
+  const at = () => now + (Date.now() - started);
+  const first = await readGate('heavy', at());
+  if (!first.ok) return { ...out, status: 'waiting', reason: first.reason ?? 'the gate closed' };
+  const ctl = new AbortController();
+  const train: TrainState = { id: `train-arena-${randomUUID().slice(0, 8)}`, kind: 'arena', status: 'running', reason: null, startedAt: new Date(now).toISOString(), endedAt: null, seconds: 0, steps: null, credits: 0 };
+  const unhold = holdTrain(train, (reason) => ctl.abort(reason));
+  const unregister = registerAbort(() => ctl.abort(TURNED_OFF_REASON));
+  const onOuter = () => ctl.abort(o.signal?.reason ?? 'stopped');
+  o.signal?.addEventListener('abort', onOuter, { once: true });
+  const signal = ctl.signal;
+  const checkGate = async () => {
+    if (signal.aborted) return;
+    try {
+      const g = await readGate('heavy', at());
+      if (!g.ok && !signal.aborted) ctl.abort(g.reason ?? 'the gate closed');
+    } catch (err) {
+      if (!signal.aborted) ctl.abort(`the gate could not be read: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const gateTimer = setInterval(() => void checkGate(), gatePollMs);
+  gateTimer.unref?.();
+  const stopReason = () => (typeof signal.reason === 'string' ? signal.reason : TURNED_OFF_REASON);
+  let giveBack: () => void = () => {};
+  try {
+    giveBack = await takeMachine('lessons for the LoRA');
+    for (const { info, repo, state } of work) {
+      const rootId = lessonRunId(info.id);
+      await clearRoot(rootId);
+      const bars = lessonBars(info.repo);
+      let s = readLessons(info.id);
+      if (!s || s.sha !== info.sha) {
+        // fresh candidates: planted over the base as a build plants, past every key the build tried
+        const keys = new Set(state.candidates!.map((c) => c.key));
+        const max = Math.max(state.candidates!.length, state.mutants ?? ARENA.mutants) + 5 * lessonCaps.tries;
+        const pool = (await plant(info.id, info.sha, repo.checks?.test ?? '', max)).filter((c) => !keys.has(c.key) && !barred(bars, c.mutant));
+        s = { arena: info.id, sha: info.sha, candidates: pool.slice(0, lessonCaps.tries) };
+        writeLessons(s);
+      }
+      const log = (line: RunLogLine) => {
+        try {
+          appendFileSync(join(arenaDir(info.id), 'lessons.log.jsonl'), `${JSON.stringify(line)}\n`);
+        } catch {
+          // best effort
+        }
+      };
+      try {
+        for (const c of s.candidates) {
+          if (c.state !== 'untried') continue;
+          if (s.candidates.filter((x) => x.state === 'kept').length >= lessonCaps.perArena) break;
+          if (signal.aborted) return { ...out, status: 'waiting', reason: stopReason() };
+          // the rest waits for the next night, never a later tick of this one
+          if (Date.now() - started >= lessonCaps.nightMs) return { ...out, reason: "the night's time for lessons is spent" };
+          const g0 = await readGate('heavy', at());
+          if (!g0.ok) return { ...out, status: 'waiting', reason: g0.reason ?? 'the gate closed' };
+          // a line a task took since the pool was planted is never graded
+          if (barred(bars, c.mutant)) {
+            c.state = 'skipped';
+            writeLessons(s);
+            continue;
+          }
+          const g = await grade(info.id, repo, plantIn(c.mutant), mutantCapMs(state.headMs), signal, log, rootId);
+          if (g.aborted) return { ...out, status: 'waiting', reason: stopReason() };
+          c.state = g.skipped ? 'skipped' : g.failed ? 'kept' : 'dropped';
+          c.failing = c.state === 'kept' ? failingTests(g.raw ?? g.output) : [];
+          c.output = c.state === 'kept' ? g.output : '';
+          c.at = new Date(at()).toISOString();
+          if (c.state === 'kept') out.planted++;
+          writeLessons(s);
+        }
+      } finally {
+        await clearRoot(rootId);
+      }
+    }
+    return out;
+  } catch (err) {
+    return { ...out, status: 'failed', reason: `The lessons failed: ${(err as Error).message}` };
+  } finally {
+    const seconds = Math.round(((Date.now() - started) / 1000) * 1000) / 1000;
+    charge({
+      runId: `lessons-${train.id}`,
+      firmId: null,
+      model: ARENA_BUILD_MODEL,
+      kind: 'school',
+      usage: { weightedTokens: 0, seconds, usd: 0, credits: localCredits(seconds, 0) },
+      unattended: unattended(now),
+      at: at(),
+    });
+    giveBack();
+    clearInterval(gateTimer);
+    o.signal?.removeEventListener('abort', onOuter);
+    unregister();
+    unhold();
+  }
+}
+
 /** The repos an arena could be built from now (connected, market on, with a test command). */
 export function arenaRepos(): Repo[] {
   return listRepos().filter((r) => refusal(r) === null);
@@ -2124,6 +2381,9 @@ export function namesFile(taskId: string): boolean {
   return createHash('sha1').update(`${taskId}:names-file`).digest()[0] % 2 === 0;
 }
 
+/** How a planted task's words open (`showTask`): a LoRA lesson's line is known by it (distil.ts `isLessonLine`). */
+export const PLANTED_OPENS = 'The test suite of ';
+
 /**
  * What a task shows a racer: the failing tests and how they fail (and for a
  * past change, the tests it added; for an easier planted bug, its file),
@@ -2143,7 +2403,7 @@ export function showTask(input: unknown, layout: string | null = null): string {
     i.kind === 'past'
       ? [`A change to ${i.repo} added or changed these tests, and they fail on the code before it. Change the source so they pass.`, '', 'The tests it added or changed:', String(i.tests ?? '')]
       : [
-          `The test suite of ${i.repo} has started to fail: one line of its source has been broken. The tests are right; the broken line is in a source file, not in a test.`,
+          `${PLANTED_OPENS}${i.repo} has started to fail: one line of its source has been broken. The tests are right; the broken line is in a source file, not in a test.`,
           ...(files.length ? ['', `The broken line is in ${files.join(', ')}.`] : layout ? ['', layoutNote(layout)] : []),
         ];
   parts.push('', `The test command: ${i.test ?? ''}`, '', 'These tests fail:', failing, '', 'The output:', String(i.output ?? ''), '', TASK_ASK);

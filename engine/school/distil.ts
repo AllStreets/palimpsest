@@ -40,7 +40,7 @@ import type { DataMix, Run } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { paths } from '../home.js';
 import { redact } from '../market/jobs.js';
-import { arenaInfo, raceTurnSchema, racedRefs, toBeagleArena } from './arenas.js';
+import { arenaInfo, PLANTED_OPENS, raceTurnSchema, racedRefs, toBeagleArena } from './arenas.js';
 import { askForSchema } from '../market/provider.js';
 import { estimateTokens, graduates, loraRuns, type ChatMessage } from './lora.js';
 
@@ -90,21 +90,37 @@ function isAnswer(text: string): boolean {
   }
 }
 
-/**
- * Whether a training line is an exploring example (lora.ts, Dec 8): its learned last turn is a tool
- * call (`{"action":"read_file",...}`), not an answer. Read from the line itself, so a copy of a set
- * (a shorter base's fit, a mutant's gene) counts them the same way.
- */
-export function isExploreLine(line: string): boolean {
+/** A training line's messages when its learned last turn is a tool call (`{"action":"read_file",...}`), not an answer; else null. */
+function toolCallLine(line: string): Array<{ role?: unknown; content?: unknown }> | null {
   try {
     const m = (JSON.parse(line) as { messages?: Array<{ role?: unknown; content?: unknown }> }).messages;
     const last = Array.isArray(m) ? m[m.length - 1] : undefined;
-    if (last?.role !== 'assistant' || typeof last.content !== 'string') return false;
+    if (!Array.isArray(m) || last?.role !== 'assistant' || typeof last.content !== 'string') return null;
     const j = JSON.parse(last.content) as { action?: unknown };
-    return typeof j?.action === 'string' && j.action !== 'answer';
+    return typeof j?.action === 'string' && j.action !== 'answer' ? m : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+/**
+ * Whether a training line is a lesson (lora.ts, Dec 10): its learned last turn is a tool call and its
+ * task is a planted bug asked as a race asks it (its user turn opens as `showTask` opens a planted task).
+ * It stands alone: no answer is drawn beside it.
+ */
+export function isLessonLine(line: string): boolean {
+  const m = toolCallLine(line);
+  const user = m?.find((x) => x.role === 'user');
+  return typeof user?.content === 'string' && user.content.startsWith(PLANTED_OPENS);
+}
+
+/**
+ * Whether a training line is an exploring example (lora.ts, Dec 8): its learned last turn is a tool
+ * call (`{"action":"read_file",...}`), not an answer, and it is no lesson (`isLessonLine`). Read from
+ * the line itself, so a copy of a set (a shorter base's fit, a mutant's gene) counts them the same way.
+ */
+export function isExploreLine(line: string): boolean {
+  return toolCallLine(line) !== null && !isLessonLine(line);
 }
 
 /** Whether a model is a school adapter served here, never Claude's or any other. */
@@ -476,21 +492,23 @@ export function readManifest(file: string): MixManifest {
 /**
  * The mix of a set's lines (train and valid) by its manifest: a line it names is a pass, every
  * other line verified, but an exploring example (`isExploreLine`, Dec 8) is counted as `explore`
- * and never as a verified change. A copy that kept fewer lines (a shorter base's fit, a mutant's
+ * and a lesson (`isLessonLine`, Dec 10) as `lesson`, never as a verified change. A copy that kept fewer lines (a shorter base's fit, a mutant's
  * gene) counts only what it kept.
  */
 export function mixOfLines(lines: readonly string[], manifest: MixManifest): DataMix {
   const passes: PassLine[] = [];
   let verified = 0;
   let explore = 0;
+  let lesson = 0;
   for (const l of lines) {
     const p = manifest.lines[lineKey(l)];
     if (p) passes.push(p);
+    else if (isLessonLine(l)) lesson++;
     else if (isExploreLine(l)) explore++;
     else verified++;
   }
   const out = mixFromLines(verified, passes);
-  return { ...out, ...(explore ? { explore } : {}), ...(manifest.mix.available ? { available: { ...manifest.mix.available } } : {}), ...(manifest.mix.selfShare !== undefined ? { selfShare: manifest.mix.selfShare } : {}) };
+  return { ...out, ...(explore ? { explore } : {}), ...(lesson ? { lesson } : {}), ...(manifest.mix.available ? { available: { ...manifest.mix.available } } : {}), ...(manifest.mix.selfShare !== undefined ? { selfShare: manifest.mix.selfShare } : {}) };
 }
 
 /** Writes a manifest for the lines `kept` of `from` to `file` (a copy of a set), and answers the copy's mix. */
@@ -513,16 +531,18 @@ export function mergedMix(parents: ReadonlyArray<DataMix | null | undefined>): D
   let self = 0;
   let cross = 0;
   let explore = 0;
+  let lesson = 0;
   for (const p of parents) {
     if (!p) continue;
     verified += p.verified;
     self += p.self;
     cross += p.cross;
     explore += p.explore ?? 0;
+    lesson += p.lesson ?? 0;
     for (const [b, n] of Object.entries(p.crossFrom)) crossFrom[b] = (crossFrom[b] ?? 0) + n;
     for (const t of p.tasks) tasks.add(t);
   }
-  return { verified, self, cross, crossFrom, tasks: [...tasks].sort(), ...(explore ? { explore } : {}), merged: true };
+  return { verified, self, cross, crossFrom, tasks: [...tasks].sort(), ...(explore ? { explore } : {}), ...(lesson ? { lesson } : {}), merged: true };
 }
 
 /** The recipe's data mix gene as shares (the spec's 1.3 `dataMix`), or null when the set is all verified. */

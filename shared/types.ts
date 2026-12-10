@@ -1221,6 +1221,11 @@ export interface DataMix {
    * call rather than an answer; never counted in `verified`. Absent when there are none.
    */
   explore?: number;
+  /**
+   * Lessons (Dec 10): planted bugs graded apart from every split, asked as a race asks and learning the
+   * first read_file call on the bug's file; never counted in `verified`. Absent when there are none.
+   */
+  lesson?: number;
   /** The passes found before the share capped them, when the set was built. */
   available?: { self: number; cross: number };
   /** The share of the set the passes were allowed, when the set was built. */

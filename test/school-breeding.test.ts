@@ -636,3 +636,42 @@ test('the screen takes its tasks round-robin over the arenas, each arena in its 
   assert.deepEqual(spreadTasks([{ arena: 'a', tasks: ['1'] }], 0), []);
   assert.deepEqual(spreadTasks([], 30), []);
 });
+
+test("Dec 10: the night's lessons are planted after the sealed race and before the LoRA, so its data has them; a gate that stops them tries again at a later tick", async () => {
+  const order: string[] = [];
+  let lessonStatus = 'waiting';
+  const s = startSchool({
+    intervalMs: 3_600_000,
+    gate: async (kind) => ({ kind, ok: true, reason: null, power: 'ac', powerMode: 0, idleMin: 60, inWindow: true, trainNowUntil: null, freeGB: 300, thermal: 'nominal' }),
+    labels: () => ({}) as never,
+    ask: () => [],
+    act: async () => 0,
+    mine: async () => undefined,
+    resume: async () => void order.push('resume'),
+    graduate: async () => void order.push('graduate'),
+    lessons: async () => {
+      order.push('lessons');
+      return { status: lessonStatus };
+    },
+    lora: async () => {
+      order.push('lora');
+      return { status: 'waiting' };
+    },
+    breed: async () => ({ status: 'done' }),
+    report: async () => undefined,
+    sail: async () => undefined,
+  });
+  try {
+    await s.tick(FIRST);
+    assert.deepEqual(order, ['resume', 'graduate', 'lessons', 'lora']);
+    order.length = 0;
+    lessonStatus = 'done';
+    await s.tick(FIRST + 10 * MIN);
+    assert.deepEqual(order, ['resume', 'lessons', 'lora'], 'a stopped planting goes on at the next tick');
+    order.length = 0;
+    await s.tick(FIRST + 20 * MIN);
+    assert.deepEqual(order, ['resume', 'lora'], 'once a night');
+  } finally {
+    s.stop();
+  }
+});

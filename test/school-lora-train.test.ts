@@ -178,7 +178,7 @@ async function fakeData(now: number, o: { check?: boolean } = {}): Promise<LoraD
   writeFileSync(join(dir, 'valid.jsonl'), all.slice(all.length - nValid).map(line).join(''));
   const skipped = { sealed: 0, secret: 0, 'too-large': 0, 'too-long': 0, 'not-unique': 0, 'no-edit': 0, ...skips };
   const verified = all.length + Object.values(skipped).reduce((a, b) => a + b, 0);
-  return { examples: all, skipped, verified, kinds: { source: all.length, tests: 0, explore: 0 }, split: { changes: 0, parts: 0 }, duplicates: 0, path: join(dir, 'train.jsonl'), validPath: join(dir, 'valid.jsonl'), failed: {} };
+  return { examples: all, skipped, verified, kinds: { source: all.length, tests: 0, explore: 0, lesson: 0 }, split: { changes: 0, parts: 0 }, duplicates: 0, path: join(dir, 'train.jsonl'), validPath: join(dir, 'valid.jsonl'), failed: {} };
 }
 
 function fakeEgress(): Egress {
@@ -1002,7 +1002,7 @@ test('the school view counts the examples trainLora would use, from the same bui
   assert.equal(l.verified, 97);
   assert.equal(l.skipped['no-edit'], 50);
   assert.equal(l.skipped['not-unique'], 22);
-  assert.deepEqual(l.mix, { source: 25, tests: 0, explore: 0, splitChanges: 0, parts: 0, duplicates: 0 }, 'what the examples are, from the same build');
+  assert.deepEqual(l.mix, { source: 25, tests: 0, explore: 0, lesson: 0, splitChanges: 0, parts: 0, duplicates: 0 }, 'what the examples are, from the same build');
   assert.equal(l.readAt, new Date(now).toISOString());
   assert.equal(l.stale, true, 'no connected repo has 97 verified changes now, so the stored count is older than the history');
 });
@@ -1494,4 +1494,33 @@ test('a LoRA whose best validation loss is under the bound is trained as before 
   finish(spawned[0], 270, 270);
   assert.equal((await p).status, 'trained');
   assert.equal(loraRuns()[0].diverged ?? null, null);
+});
+
+test("Dec 10: lessons stand alone: kept at the end of the set with no answer after them, never counted as answers, and one too long in the base's tokenizer is left out without counting as a change too long", async () => {
+  baseReady();
+  examples = 250;
+  setLoraDataBuilder(async (now, o) => {
+    const d = await fakeData(now, o);
+    const lesson = (i: number, long: boolean) =>
+      JSON.stringify({ messages: [{ role: 'system', content: `Reply with JSON only.${long ? ` ${LONG}` : ''}` }, { role: 'user', content: `The test suite of acme/widgets has started to fail: lesson ${i}` }, { role: 'assistant', content: '{"action":"read_file","args":{"file":"src/a.ts"}}' }] });
+    const lines = readFileSync(d.path, 'utf8').split('\n').filter(Boolean);
+    // ten lessons after the last training answer (none follows them), two of them long
+    writeFileSync(d.path, [...lines, ...Array.from({ length: 10 }, (_, i) => lesson(i, i < 2))].map((l) => `${l}\n`).join(''));
+    const extra: LoraExample[] = Array.from({ length: 10 }, () => ({ ...d.examples[0], kind: 'lesson' }));
+    return { ...d, examples: [...d.examples, ...extra], kinds: { ...d.kinds, lesson: 10 } };
+  });
+  const p = trainLora(NIGHT);
+  await flush();
+  assert.equal(spawned.length, 1);
+  const run = loraRuns()[0];
+  const lines = readFileSync(join(paths().school, 'lora', 'adapters', run.id, 'data', 'train.jsonl'), 'utf8').split('\n').filter(Boolean);
+  assert.equal(lines.filter((l) => l.includes('lesson ')).length, 8, 'the eight that fit are kept, with no answer after them');
+  assert.equal(lines.length, 225 + 8);
+  assert.equal(run.examples, 250, 'answers alone');
+  const usable = readUsable()!;
+  assert.equal(usable.usable, 250);
+  assert.equal(usable.skipped['too-long'], 0, 'a lesson left out is no change too long');
+  assert.equal(run.mix?.lesson, 8);
+  finish(spawned[0], run.iters, run.iters);
+  await p;
 });

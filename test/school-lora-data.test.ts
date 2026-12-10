@@ -21,9 +21,11 @@ import { verifiedChanges } from '../engine/school/history.js';
 import { applyEdits, applyScopedEdits, ARENA_TOOLS, layoutNote, layoutOf, newJournal, raceTurnSchema, toBeagleArena } from '../engine/school/arenas.js';
 import { closeBeagle, loadBeagle } from '../engine/school/beagle.js';
 import { askForSchema } from '../engine/market/provider.js';
-import { isExploreLine, mixOfLines, readManifest } from '../engine/school/distil.js';
+import { isExploreLine, isLessonLine, mixOfLines, readManifest } from '../engine/school/distil.js';
+import { lessonsOf } from '../engine/school/arenas.js';
+import { redact } from '../engine/market/jobs.js';
 import { marketPrompt } from '../engine/market/grad-work.js';
-import { buildLoraData, editPrompt, loraExamplesOf, editSystem, estimateTokens, hunksToEdits, partRequest, raceGenome, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
+import { buildLoraData, editPrompt, loraExamplesOf, editSystem, estimateTokens, hunksToEdits, partRequest, raceGenome, readCall, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { LORA } from '../shared/school-rules.js';
@@ -464,7 +466,7 @@ test('a change with source and tests is a source example and a test example; the
   assert.deepEqual(answerOf(tests), [{ file: 'test/util.test.ts', find: '', replace: UTIL_TEST }]);
   assert.match(tests.messages[0].content, /add or extend tests/i);
   assert.ok(answerOf(got.examples.find((e) => e.sha === w.util && e.kind === 'source')!).every((e) => e.file === 'src/util.ts'), 'the source example still never writes a test');
-  assert.deepEqual(got.kinds, { source: 14, tests: 1, explore: 14 });
+  assert.deepEqual(got.kinds, { source: 14, tests: 1, explore: 14, lesson: 0 });
 });
 
 test('a test a graduate could never write (a hidden path, a name no new file takes) gives no test example', async () => {
@@ -557,7 +559,7 @@ test('the same change in a fork trains once, and the build is the same bytes eac
   assert.deepEqual(readUsable(), rec);
   assert.equal(rec.verified, 32, "both repos' 16 verified changes were looked at");
   assert.deepEqual(rec.skipped, { sealed: 0, secret: 0, 'too-large': 2, 'too-long': 2, 'not-unique': 0, 'no-edit': 0 }, 'set aside counts changes that gave no example; a copy dropped is not one');
-  assert.deepEqual({ usable: rec.usable, kinds: rec.kinds, split: rec.split, duplicates: rec.duplicates }, { usable: 15, kinds: { source: 14, tests: 1, explore: 14 }, split: { changes: 0, parts: 0 }, duplicates: 15 });
+  assert.deepEqual({ usable: rec.usable, kinds: rec.kinds, split: rec.split, duplicates: rec.duplicates }, { usable: 15, kinds: { source: 14, tests: 1, explore: 14, lesson: 0 }, split: { changes: 0, parts: 0 }, duplicates: 15 });
 });
 
 // ---------------------------------------------------------------- Stage 6: no pass, no change
@@ -656,7 +658,7 @@ test('Dec 8: a whole source example is also an exploring example, its prompt wit
   assert.equal(ex.part, undefined);
   assert.ok(ex.tokens === estimateTokens(ex.messages) && ex.tokens <= LORA.maxSeq);
   assert.ok(!user.includes(layoutNote(layout)), 'the source example itself is as it was: no layout');
-  assert.deepEqual(got.kinds, { source: 14, tests: 1, explore: 14 });
+  assert.deepEqual(got.kinds, { source: 14, tests: 1, explore: 14, lesson: 0 });
 });
 
 test('Dec 8: no exploring example for a part, a change that only creates files or a sealed change; a fork copy drops its exploring example too', async () => {
@@ -747,4 +749,99 @@ test("Dec 8: the turn before every race-shaped example's learned turn asks for t
   assert.ok(!tests.messages.some((m) => m.content.includes(suffix.trim())), "a test example is a graduate's market job, where nothing asks for the schema");
   for (const e of got.examples.filter((x) => x.kind !== 'tests')) assert.ok(e.messages.at(-2)!.content.endsWith(suffix));
   assert.ok(got.examples.every((e) => e.tokens === estimateTokens(e.messages) && e.tokens <= LORA.maxSeq));
+});
+
+/**
+ * A planted arena of the world's repo built at its head, with lessons (Dec 10) kept in its lesson state as
+ * plantLessons writes them. Each lesson is `{ key, file, line, output }`.
+ */
+function lessonArena(lessons: Array<{ key: string; file: string; line: number; output?: string }>, o: { id?: string; status?: string } = {}): string {
+  const id = o.id ?? 'planted-acme-widgets-a1b2c3';
+  const sha = gitAt(mirrorDir(FULL), ago(0), 'rev-parse', 'refs/heads/main');
+  const info = { id, repo: FULL, kind: 'planted', sha, tasks: { breeding: 0, race: 0, sealed: 0 }, candidates: 0, kept: 0, sealedUses: 0, sealedHash: null, builtAt: ago(2), status: o.status ?? 'ready', reason: null };
+  openDb().prepare('INSERT OR REPLACE INTO arenas (id, repo, json) VALUES (?, ?, ?)').run(id, FULL, JSON.stringify(info));
+  const dir = join(paths().school, 'arenas', id);
+  mkdirSync(dir, { recursive: true });
+  const candidates = lessons.map((l) => ({
+    key: l.key,
+    mutant: { file: l.file, line: l.line, original: '  return 1;', mutated: '  return 0;' },
+    state: 'kept',
+    failing: ['b is 2'],
+    output: l.output ?? "not ok 1 - b is 2\n  ---\n  location: 'test/util.test.ts:1:1'\n  ...\n# fail 1",
+    at: ago(1),
+  }));
+  writeFileSync(join(dir, 'lessons.json'), JSON.stringify({ arena: id, sha, candidates }));
+  return id;
+}
+
+test("Dec 10: a lesson is asked exactly as a race asks a task that names no file, token for token, and learns the first read_file call on the bug's file", async () => {
+  world();
+  const id = lessonArena([{ key: 'l1', file: 'src/util.ts', line: 5 }]);
+  const got = await buildLoraData(NOW);
+  const lessons = got.examples.filter((e) => e.kind === 'lesson');
+  assert.equal(lessons.length, 1);
+  const lesson = lessons[0];
+  assert.deepEqual(lesson.messages.at(-1), readCall({ file: 'src/util.ts' }), 'its learned turn is the read_file call a racer must make');
+  assert.ok(lesson.messages[1].content.includes(layoutNote('')), 'it names no file and is shown the layout');
+
+  // what the race sends: Beagle's runner on the same task, with the turn's last message asked for the schema as the mlx provider asks
+  const input = lessonsOf(id)[0].input;
+  const b = await loadBeagle();
+  let sent: Array<{ role: string; content: string }> | null = null;
+  try {
+    const arena = toBeagleArena({ id, repo: FULL, kind: 'planted' });
+    const tools = arena.tools.map((t) => t.name);
+    b.models.setDriver(async (_p, _name, turns, o) => {
+      if (!sent) sent = turns.map((t, i) => ({ role: t.role, content: i === turns.length - 1 && o.schema ? askForSchema(t.content, o.schema) : t.content }));
+      return { text: '{"action":"answer","answer":{"edits":[]}}', usd: 0, ms: 1 };
+    });
+    await b.runner.run(raceGenome('lora-0000000q', 'mlx:lora-0000000q', tools), { id: `${id}:l1`, input }, arena);
+  } finally {
+    closeBeagle();
+    delete process.env.BEAGLE_HOME;
+  }
+  assert.ok(sent, 'the race asked');
+  assert.deepEqual(lesson.messages.slice(0, -1), sent, 'the prompt is the race\'s, byte for byte');
+  assert.equal(lesson.tokens, estimateTokens(lesson.messages));
+});
+
+test('Dec 10: lessons are counted apart: never verified changes, never usable answers, never held for validation, and the mix names them', async () => {
+  world();
+  lessonArena([
+    { key: 'l1', file: 'src/util.ts', line: 5 },
+    { key: 'l2', file: 'src/p.ts', line: 1, output: 'not ok 1 - p is 1' },
+  ]);
+  const got = await buildLoraData(NOW);
+  assert.equal(got.kinds.lesson, 2);
+  assert.equal(got.mix?.lesson, 2);
+  assert.equal(got.mix?.verified, 15, 'the verified changes are as before');
+  assert.equal(got.mix?.explore, 14);
+  const train = readFileSync(got.path, 'utf8').split('\n').filter(Boolean);
+  const valid = readFileSync(got.validPath, 'utf8').split('\n').filter(Boolean);
+  assert.equal(train.filter(isLessonLine).length, 2, 'both in train.jsonl');
+  assert.equal(valid.filter(isLessonLine).length, 0, 'valid.jsonl stays the newest answers and their exploring examples');
+  assert.equal(train.filter(isLessonLine).filter(isExploreLine).length, 0, 'a lesson is no exploring example: it stands alone');
+  const m = mixOfLines([...train, ...valid], readManifest(join(paths().school, 'lora', 'mix.json')));
+  assert.equal(m.lesson, 2);
+  assert.equal(m.explore, 14);
+  assert.equal(m.verified, 15);
+  const usable = recordUsable(got, NOW);
+  assert.equal(usable.usable, got.examples.length - 14 - 2, 'answers alone');
+  assert.equal(usable.kinds?.lesson, 2);
+});
+
+test('Dec 10: a lesson whose words redact() would change, one over the length, or one of an arena not ready is left out; the same lesson twice trains once', async () => {
+  world();
+  const token = `ghp_${'aB3'.repeat(12)}`;
+  lessonArena([
+    { key: 'l1', file: 'src/util.ts', line: 5 },
+    { key: 'l2', file: 'src/util.ts', line: 5 },
+    { key: 'l3', file: 'src/p.ts', line: 1, output: `not ok 1 - leaked ${token}` },
+    { key: 'l4', file: 'src/q.ts', line: 1, output: 'x '.repeat(LORA.maxSeq * 3) },
+  ]);
+  lessonArena([{ key: 'l5', file: 'src/s.ts', line: 1 }], { id: 'planted-acme-widgets-zzzzzz', status: 'failed' });
+  const got = await buildLoraData(NOW);
+  const lessons = got.examples.filter((e) => e.kind === 'lesson');
+  assert.equal(lessons.length, 1, 'l1 alone: l2 is the same example, l3 holds a token, l4 is too long, l5 is of a failed arena');
+  assert.ok(lessons[0].messages.every((m) => redact(m.content) === m.content));
 });

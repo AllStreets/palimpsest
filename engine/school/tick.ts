@@ -32,7 +32,11 @@
  *   LoRA waits for the next night, a gate or a pause is tried again at a
  *   later tick. Then, at most once a night and with no train live, a
  *   trained adapter is raced against its base on the sealed tasks and
- *   graduates if it wins (`graduateDue`, ruling 25). Last it sails a voyage
+ *   graduates if it wins (`graduateDue`, ruling 25). Between the two, at
+ *   most once a night, the built planted arenas' lessons are planted and
+ *   graded behind the heavy gate (`plantLessons`, Dec 10), so the night's
+ *   LoRA data has them; a gate that stops them tries again at a later tick.
+ *   Last it sails a voyage
  *   (`sailDue`, voyages.ts): the unfinished one first, behind the heavy
  *   gate. A sailing voyage holds a train, so the nets and the voyage never
  *   run at once. The voyage comes last (Dec 2) because it sails until the
@@ -147,6 +151,8 @@ export interface SchoolOptions {
   sail?: (now: number) => Promise<unknown>;
   /** Trains or resumes the LoRA (behind the heavy gate) once the base model is downloaded; defaults to `trainLora`. */
   lora?: (now: number) => Promise<{ status: string }>;
+  /** Plants and grades the night's lessons (Dec 10) before the LoRA, answering `waiting` when the gate or the night's time stopped them; defaults to arenas.ts `plantLessons`. */
+  lessons?: (now: number) => Promise<{ status: string }>;
   /** Scores a trained adapter against its base on a sealed race and graduates it if it wins (ruling 25); defaults to `graduateDue`. */
   graduate?: (now: number) => Promise<unknown>;
   /** Mines his repos' history for durability rows (offline, cached, bounded) before the labels are counted; defaults to `mineHistory`. */
@@ -207,6 +213,7 @@ export function startSchool(o: SchoolOptions = {}): School {
   const lora = o.lora ?? (async (now: number) => (await import('./rotation.js')).trainNight(now));
   // breeding.ts races the first line's adapter as lora.ts's graduateDue did, and from Stage 5's first night a screened child when none is due
   const graduate = o.graduate ?? (async (now: number) => (await import('./breeding.js')).raceNight(now));
+  const lessons = o.lessons ?? (async (now: number) => (await import('./arenas.js')).plantLessons(now));
   const breedStep = o.breed ?? (async (now: number) => (await import('./breeding.js')).breedNight(now));
   const report = o.report ?? (async (now: number) => (await import('./breeding.js')).reportDue(now));
   const mine = o.mine ?? (async (now: number) => (await import('./history-rows.js')).mineHistory(now));
@@ -314,6 +321,19 @@ export function startSchool(o: SchoolOptions = {}): School {
           await graduate(later());
         } catch (err) {
           console.error('palimpsest: the school could not score its adapter:', err);
+        }
+      }
+      // Then the lessons (Dec 10), once a night and before the LoRA, whose data is built from them: a planted bug of
+      // each built arena graded apart from every split. A gate, a train or the night's time that stops them is tried
+      // again at a later tick; the LoRA does not wait for them.
+      const lessonKey = `${night}\nlessons`;
+      if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && liveTrains().length === 0 && !tried.has(lessonKey)) {
+        try {
+          const r = await lessons(later());
+          if (r.status !== 'waiting') tried.add(lessonKey);
+        } catch (err) {
+          tried.add(lessonKey);
+          console.error('palimpsest: the school could not plant its lessons:', err);
         }
       }
       // Then the LoRA (ruling 24), once he has downloaded the base and nothing else holds a train. A refusal
