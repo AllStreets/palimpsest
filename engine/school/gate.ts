@@ -36,6 +36,12 @@ export type Thermal = GateState['thermal'];
 export const PROBE_CACHE_MS = 10_000;
 /** How long a probe that could not be read stands before it is tried again. */
 export const PROBE_FAIL_CACHE_MS = 1_000;
+/**
+ * How long a probe's last good reading stands in for a failed read: one ioreg or pmset that times out under a heavy
+ * train is not the Mac changing (Dec 10: one failed idle read paused a sealed eval mid-race; Dec 6 the power source,
+ * a voyage). A probe that keeps failing past this still fails the gate.
+ */
+export const PROBE_LAST_GOOD_MS = 120_000;
 const PROBE_TIMEOUT_MS = 5_000;
 
 // ---------------------------------------------------------------- parsing
@@ -126,10 +132,13 @@ type Probe = 'batt' | 'g' | 'therm' | 'idle' | 'df';
 
 /** Each probe's reading by when it was asked, held while it is still being read so concurrent gates share one call. */
 const cache = new Map<Probe, { at: number; reading: Promise<string | null>; text?: string | null }>();
+/** Each probe's last good output and when it was read, for a failed read to fall back on within PROBE_LAST_GOOD_MS. */
+const lastGood = new Map<Probe, { at: number; text: string }>();
 
 /** Forgets every cached reading (tests, and "Train now" which must read the power afresh). */
 export function resetGateCache(): void {
   cache.clear();
+  lastGood.clear();
 }
 
 function command(p: Probe): [string, string[]] {
@@ -145,7 +154,8 @@ function command(p: Probe): [string, string[]] {
 /**
  * One probe's output, or null when it could not be read. Cached on the wall
  * clock, since it reads the real Mac: a reading in flight is shared, a good
- * one stands PROBE_CACHE_MS and a failed one PROBE_FAIL_CACHE_MS.
+ * one stands PROBE_CACHE_MS and a failed one PROBE_FAIL_CACHE_MS. A failed read answers the probe's last good
+ * reading when that is at most PROBE_LAST_GOOD_MS old, and null only past it.
  */
 function read(p: Probe): Promise<string | null> {
   const t = Date.now();
@@ -165,7 +175,12 @@ function read(p: Probe): Promise<string | null> {
       text = null;
     }
     entry.text = text;
-    return text;
+    if (text !== null) {
+      lastGood.set(p, { at: t, text });
+      return text;
+    }
+    const good = lastGood.get(p);
+    return good && t >= good.at && t - good.at <= PROBE_LAST_GOOD_MS ? good.text : null;
   })();
   cache.set(p, entry);
   return entry.reading;

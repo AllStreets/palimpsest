@@ -366,6 +366,39 @@ test('a failed probe read stands 1 s, not 10: the next gate a second later reads
   }
 });
 
+test('a failed probe read after a good one answers the good reading for 2 minutes, then fails the gate (Dec 10: one failed idle read paused a sealed eval)', async () => {
+  resetGateCache();
+  const realNow = Date.now;
+  const t0 = realNow();
+  const idleFails: Runner = async (cmd, args) => {
+    if (cmd.endsWith('ioreg')) {
+      calls.push('ioreg failed');
+      return { stdout: '', stderr: 'ioreg: timed out', code: 1 };
+    }
+    return fakeMac(cmd, args);
+  };
+  try {
+    Date.now = () => t0;
+    assert.equal((await gateNow('heavy', NIGHT)).ok, true);
+    setRunner(idleFails);
+    Date.now = () => t0 + 30_000;
+    const soon = await gateNow('heavy', NIGHT);
+    assert.ok(calls.includes('ioreg failed'), 'the idle time was read again');
+    assert.equal(soon.ok, true, `one failed read closed the gate: ${soon.reason}`);
+    assert.equal(soon.idleMin, 60);
+    Date.now = () => t0 + 119_000;
+    assert.equal((await gateNow('heavy', NIGHT)).ok, true, 'still within 2 minutes of the good reading');
+    Date.now = () => t0 + 121_000;
+    assert.equal((await gateNow('heavy', NIGHT)).reason, 'could not read the idle time', 'past 2 minutes a failing probe fails the gate');
+    // a good read again is a fresh last good reading
+    setRunner(fakeMac);
+    Date.now = () => t0 + 123_000;
+    assert.equal((await gateNow('heavy', NIGHT)).ok, true);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
 test('parseIdle reads the HIDIdleTime of the IOHIDSystem entry, not the first one printed', () => {
   const minutes = (m: number) => BigInt(m * 60) * 1_000_000_000n;
   const text = [
