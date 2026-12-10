@@ -73,9 +73,9 @@ const stateFile = (id: string) => join(paths().school, 'arenas', id, 'state.json
 /**
  * A built arena whose build is made to have planted only in src/math.js (its state and tasks of
  * src/words.js taken out), as a build that tried a share of a big repo's bugs leaves the rest
- * unplanted. `sealWords` keeps one task of src/words.js, written to the sealed split.
+ * unplanted. `keepWords` keeps one task of src/words.js, written to that split.
  */
-async function arena(sealWords = false): Promise<{ id: string; repo: Repo }> {
+async function arena(keepWords: 'sealed' | 'race' | 'breeding' | null = null): Promise<{ id: string; repo: Repo }> {
   const repo = tinyRepo();
   const info = await buildPlanted(repo, NOW);
   assert.equal(info.status, 'ready', info.reason ?? '');
@@ -86,7 +86,7 @@ async function arena(sealWords = false): Promise<{ id: string; repo: Repo }> {
   assert.ok(words.length > 0, 'the build kept bugs in src/words.js');
   const db = openDb();
   for (const [i, t] of words.entries()) {
-    if (sealWords && i === 0) db.prepare("UPDATE arena_tasks SET split = 'sealed', json = ? WHERE id = ?").run(JSON.stringify({ ...t, split: 'sealed' }), t.id);
+    if (keepWords && i === 0) db.prepare('UPDATE arena_tasks SET split = ?, json = ? WHERE id = ?').run(keepWords, JSON.stringify({ ...t, split: keepWords }), t.id);
     else db.prepare('DELETE FROM arena_tasks WHERE id = ?').run(t.id);
   }
   spawns = [];
@@ -132,12 +132,13 @@ test('Dec 10: lessons are fresh planted bugs on lines no task holds, graded once
   const tried = lessonCandidatesOf(id);
   assert.ok(tried.length >= lessons.length);
 
-  // fresh: never a key the build planted, never a line any task's bug is on
+  // fresh: never a key the build planted, never in a file any task's bug is in, of any split
   const keys = new Set(built.map((c) => c.key));
-  const lines = new Set(arenaTasks(id).map((t) => `${(t.truth as PlantedTruth).file}\n${(t.truth as PlantedTruth).line}`));
+  const files = new Set(arenaTasks(id).map((t) => (t.truth as PlantedTruth).file));
+  assert.ok(files.has('src/math.js'));
   for (const c of tried) {
     assert.ok(!keys.has(c.key), `${c.key} was planted by the build`);
-    assert.ok(!lines.has(`${c.mutant.file}\n${c.mutant.line}`), `${c.mutant.file}:${c.mutant.line} is a task's line`);
+    assert.ok(!files.has(c.mutant.file), `${c.mutant.file} is a task's file`);
   }
   for (const l of lessons) {
     assert.equal(l.arena, id);
@@ -173,30 +174,39 @@ test('Dec 10: lessons are fresh planted bugs on lines no task holds, graded once
   assert.deepEqual(lessonsOf(id), lessons);
 });
 
-test('Dec 10: no lesson is in a file a sealed task\'s bug is in', async () => {
-  const { id } = await arena(true);
-  const sealed = arenaTasks(id, 'sealed').map((t) => (t.truth as PlantedTruth).file);
-  assert.ok(sealed.includes('src/words.js'));
-  await plantLessons(NOW);
-  assert.ok(lessonCandidatesOf(id).every((c) => !sealed.includes(c.mutant.file)), 'never planted in a sealed file');
-  assert.deepEqual(lessonsOf(id), []);
-});
+for (const split of ['sealed', 'race', 'breeding'] as const) {
+  test(`Dec 10: no lesson is in a file a ${split} task's bug is in; with no file left the result says so plainly`, async () => {
+    const { id } = await arena(split);
+    assert.ok(arenaTasks(id, split).some((t) => (t.truth as PlantedTruth).file === 'src/words.js'));
+    const r = await plantLessons(NOW);
+    assert.deepEqual(lessonCandidatesOf(id), [], 'every source file holds a task, so nothing is planted');
+    assert.deepEqual(lessonsOf(id), []);
+    assert.equal(r.planted, 0);
+    assert.equal(r.reason, `No lesson could be planted for ${FULL}: every file a bug could be planted in holds a task of its arenas`);
+    assert.equal(spawns.filter((c) => rootOf(c) === `arena-${id}-lesson`).length, 0);
+  });
+}
 
-test('Dec 10: a lesson whose line a task holds by the time it is read, or whose file is sealed since, is never read as a lesson', async () => {
+test('Dec 10: a lesson whose file a task holds by the time it is read, of any split, is never read as a lesson', async () => {
   const { id } = await arena();
   await plantLessons(NOW);
   const lessons = lessonsOf(id);
   assert.ok(lessons.length >= 1);
-  const one = lessonCandidatesOf(id).find((c) => c.key === lessons[0].key)!;
-  // a rebuild's task on the same line
+  assert.ok(lessons.every((l) => l.file === 'src/words.js'));
+  // a rebuild's breeding task in the same file, on another line
   openDb()
     .prepare('INSERT INTO arena_tasks (id, arena, split, ref, json) VALUES (?, ?, ?, ?, ?)')
-    .run(`${id}:zzz`, id, 'race', null, JSON.stringify({ id: `${id}:zzz`, arena: id, split: 'race', ref: null, input: {}, truth: { kind: 'planted', ...one.mutant, failing: [] } }));
-  assert.ok(!lessonsOf(id).some((l) => l.key === one.key));
+    .run(`${id}:zzz`, id, 'breeding', null, JSON.stringify({ id: `${id}:zzz`, arena: id, split: 'breeding', ref: null, input: {}, truth: { kind: 'planted', file: 'src/words.js', line: 999, original: 'x', mutated: 'y', failing: [] } }));
+  assert.deepEqual(lessonsOf(id), []);
+});
+
+test("Dec 10: a past task's source files, of any split, are barred too", async () => {
+  const { id } = await arena();
   openDb()
     .prepare('INSERT INTO arena_tasks (id, arena, split, ref, json) VALUES (?, ?, ?, ?, ?)')
-    .run(`${id}:yyy`, id, 'sealed', null, JSON.stringify({ id: `${id}:yyy`, arena: id, split: 'sealed', ref: null, input: {}, truth: { kind: 'planted', file: 'src/words.js', line: 999, original: 'x', mutated: 'y', failing: [] } }));
-  assert.deepEqual(lessonsOf(id).filter((l) => l.file === 'src/words.js'), []);
+    .run(`${id}:past`, id, 'race', 'abc', JSON.stringify({ id: `${id}:past`, arena: id, split: 'race', ref: 'abc', input: {}, truth: { kind: 'past', ref: 'commit:abc', sha: 'abc', parent: '', testFiles: [], sourceFiles: ['src/words.js'], failing: [], fix: '', commits: [] } }));
+  await plantLessons(NOW);
+  assert.deepEqual(lessonCandidatesOf(id), []);
 });
 
 test('Dec 10: at most the cap of lessons per arena, from at most the cap of tries', async () => {
@@ -205,6 +215,88 @@ test('Dec 10: at most the cap of lessons per arena, from at most the cap of trie
   await plantLessons(NOW);
   assert.equal(lessonsOf(id).length, 1);
   assert.ok(lessonCandidatesOf(id).length <= 3);
+});
+
+test('Dec 10: its train is held from before the first gate read: a build or a train that would start while the gate is read sees it and waits', async () => {
+  const { id, repo } = await arena();
+  const seen: string[][] = [];
+  let built: { status: string; reason: string | null } | null = null;
+  let first = true;
+  setGate(async () => {
+    if (first) {
+      first = false;
+      seen.push(liveTrains().map((t) => t.kind));
+      const b = await buildPlanted(repo, NOW);
+      built = { status: b.status, reason: b.reason };
+    }
+    return gateState(true);
+  });
+  const r = await plantLessons(NOW);
+  assert.equal(r.status, 'done', r.reason ?? '');
+  assert.deepEqual(seen, [['arena']], 'the lessons\' train is live while the gate is read');
+  assert.equal(built!.status, 'failed');
+  assert.match(built!.reason ?? '', /already|train is already running/);
+  assert.ok(lessonsOf(id).length > 0);
+  assert.deepEqual(liveTrains(), []);
+});
+
+test('Dec 10: a gate closed at the first read releases the train and the build slot', async () => {
+  const { repo } = await arena();
+  setGate(async () => gateState(false, 'on battery'));
+  const r = await plantLessons(NOW);
+  assert.equal(r.status, 'waiting');
+  assert.deepEqual(liveTrains(), []);
+  setGate(async () => gateState(true));
+  const b = await buildPlanted(repo, NOW);
+  assert.equal(b.status, 'ready', 'a build is not refused afterwards');
+});
+
+test("Dec 10: the night's time is the night's, not each call's: a stop and a retry the same night do not get it again, the next night does", async () => {
+  const { id } = await arena();
+  setLessonCaps({ perArena: 20, tries: 40, nightMs: 1 });
+  const r1 = await plantLessons(NOW);
+  const graded1 = lessonCandidatesOf(id).filter((c) => c.state !== 'untried').length;
+  assert.equal(graded1, 1, 'one grade spends the millisecond');
+  assert.equal(r1.reason, "the night's time for lessons is spent");
+  spawns = [];
+  const r2 = await plantLessons(NOW + 20 * 60_000);
+  assert.equal(r2.reason, "the night's time for lessons is spent");
+  assert.equal(spawns.length, 0, 'nothing graded again tonight');
+  await plantLessons(NOW + 24 * 3_600_000);
+  assert.equal(lessonCandidatesOf(id).filter((c) => c.state !== 'untried').length, 2, 'the next night grades one more');
+});
+
+test('Dec 10: an unreadable lessons file is never planted over', async () => {
+  const { id } = await arena();
+  const file = join(paths().school, 'arenas', id, 'lessons.json');
+  writeFileSync(file, '{not json');
+  const was = console.error;
+  const said: string[] = [];
+  console.error = (...a: unknown[]) => void said.push(a.map(String).join(' '));
+  try {
+    await plantLessons(NOW);
+  } finally {
+    console.error = was;
+  }
+  assert.equal(readFileSync(file, 'utf8'), '{not json');
+  assert.equal(spawns.length, 0);
+  assert.ok(said.some((l) => l.includes(id) && /could not be read/.test(l)), said.join('\n'));
+  assert.deepEqual(lessonsOf(id), []);
+});
+
+test('Dec 10: a pool that runs dry is said in the log', async () => {
+  const { id } = await arena();
+  const was = console.error;
+  const said: string[] = [];
+  console.error = (...a: unknown[]) => void said.push(a.map(String).join(' '));
+  try {
+    await plantLessons(NOW);
+  } finally {
+    console.error = was;
+  }
+  const kept = lessonsOf(id).length;
+  assert.ok(kept < 20);
+  assert.ok(said.some((l) => l.includes(id) && l.includes(`ran dry with ${kept} of 20 kept`)), said.join('\n'));
 });
 
 test('Dec 10: the gate closed plants nothing and says why; another train holding the machine is waited for', async () => {
@@ -247,7 +339,7 @@ test("Dec 10: the night's time for lessons spent stops the grading until the nex
   assert.equal(r.status, 'done', 'done for the night');
   assert.equal(r.reason, "the night's time for lessons is spent");
   assert.equal(r.planted, 0);
-  assert.ok(lessonCandidatesOf(id).length > 0, 'its candidates are planted, to grade another night');
-  assert.ok(lessonCandidatesOf(id).every((c) => c.state === 'untried'));
+  assert.ok(lessonCandidatesOf(id).every((c) => c.state === 'untried'), 'nothing graded');
+  assert.equal(spawns.length, 0);
   assert.deepEqual(liveTrains(), []);
 });

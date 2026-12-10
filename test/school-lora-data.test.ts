@@ -25,7 +25,7 @@ import { isExploreLine, isLessonLine, mixOfLines, readManifest } from '../engine
 import { lessonsOf } from '../engine/school/arenas.js';
 import { redact } from '../engine/market/jobs.js';
 import { marketPrompt } from '../engine/market/grad-work.js';
-import { buildLoraData, editPrompt, loraExamplesOf, editSystem, estimateTokens, hunksToEdits, partRequest, raceGenome, readCall, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
+import { buildLoraData, editPrompt, loraExamplesOf, editSystem, estimateTokens, hunksToEdits, lessonPrompt, partRequest, raceGenome, readCall, readUsable, recordUsable, secretPath, testsPrompt, TRAIN_ASK, type LoraExample } from '../engine/school/lora.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
 import { LORA } from '../shared/school-rules.js';
@@ -755,9 +755,9 @@ test("Dec 8: the turn before every race-shaped example's learned turn asks for t
  * A planted arena of the world's repo built at its head, with lessons (Dec 10) kept in its lesson state as
  * plantLessons writes them. Each lesson is `{ key, file, line, output }`.
  */
-function lessonArena(lessons: Array<{ key: string; file: string; line: number; output?: string }>, o: { id?: string; status?: string } = {}): string {
+function lessonArena(lessons: Array<{ key: string; file: string; line: number; output?: string }>, o: { id?: string; status?: string; sha?: string } = {}): string {
   const id = o.id ?? 'planted-acme-widgets-a1b2c3';
-  const sha = gitAt(mirrorDir(FULL), ago(0), 'rev-parse', 'refs/heads/main');
+  const sha = o.sha ?? gitAt(mirrorDir(FULL), ago(0), 'rev-parse', 'refs/heads/main');
   const info = { id, repo: FULL, kind: 'planted', sha, tasks: { breeding: 0, race: 0, sealed: 0 }, candidates: 0, kept: 0, sealedUses: 0, sealedHash: null, builtAt: ago(2), status: o.status ?? 'ready', reason: null };
   openDb().prepare('INSERT OR REPLACE INTO arenas (id, repo, json) VALUES (?, ?, ?)').run(id, FULL, JSON.stringify(info));
   const dir = join(paths().school, 'arenas', id);
@@ -844,4 +844,24 @@ test('Dec 10: a lesson whose words redact() would change, one over the length, o
   const lessons = got.examples.filter((e) => e.kind === 'lesson');
   assert.equal(lessons.length, 1, 'l1 alone: l2 is the same example, l3 holds a token, l4 is too long, l5 is of a failed arena');
   assert.ok(lessons[0].messages.every((m) => redact(m.content) === m.content));
+});
+
+test('Dec 10: a lesson whose repository layout cannot be read is left out: never trained without the layout a race shows', async () => {
+  world();
+  // a commit the mirror does not hold: git cannot list it, so there is no layout
+  lessonArena([{ key: 'l1', file: 'src/util.ts', line: 5 }], { sha: 'f'.repeat(40) });
+  assert.equal(lessonsOf().length, 1);
+  const got = await buildLoraData(NOW);
+  assert.equal(got.examples.filter((e) => e.kind === 'lesson').length, 0);
+  assert.equal(lessonPrompt('planted-acme-widgets-a1b2c3', lessonsOf()[0].input), null);
+});
+
+test('Dec 10: a lesson line is known by its opening and by the ask it ends with; one that opens the same but asks nothing of a race is no lesson', () => {
+  const line = (user: string) => JSON.stringify({ messages: [{ role: 'system', content: 's' }, { role: 'user', content: user }, { role: 'assistant', content: '{"action":"read_file","args":{"file":"src/a.ts"}}' }] });
+  const ask = askForSchema('The test suite of acme/widgets has started to fail.\n\nMake the change to the source.', raceTurnSchema(ARENA_TOOLS));
+  assert.equal(isLessonLine(line(ask)), true);
+  assert.equal(isExploreLine(line(ask)), false);
+  assert.equal(isLessonLine(line('The test suite of acme/widgets has started to fail.\n\nMake the change to the source.')), true, 'without the schema line too');
+  assert.equal(isLessonLine(line('The test suite of acme/widgets, and nothing asked')), false);
+  assert.equal(isExploreLine(line('The test suite of acme/widgets, and nothing asked')), true);
 });

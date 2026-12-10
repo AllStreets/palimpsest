@@ -40,7 +40,7 @@ import type { DataMix, Run } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { paths } from '../home.js';
 import { redact } from '../market/jobs.js';
-import { arenaInfo, PLANTED_OPENS, raceTurnSchema, racedRefs, toBeagleArena } from './arenas.js';
+import { arenaInfo, PLANTED_OPENS, raceTurnSchema, racedRefs, TASK_ASK, toBeagleArena } from './arenas.js';
 import { askForSchema } from '../market/provider.js';
 import { estimateTokens, graduates, loraRuns, type ChatMessage } from './lora.js';
 
@@ -105,14 +105,21 @@ function toolCallLine(line: string): Array<{ role?: unknown; content?: unknown }
 
 /**
  * Whether a training line is a lesson (lora.ts, Dec 10): its learned last turn is a tool call and its
- * task is a planted bug asked as a race asks it (its user turn opens as `showTask` opens a planted task).
+ * task is a planted bug asked as a race asks it (its user turn opens as `showTask` opens a planted task
+ * and ends with TASK_ASK, with or without the schema line).
  * It stands alone: no answer is drawn beside it.
  */
 export function isLessonLine(line: string): boolean {
   const m = toolCallLine(line);
   const user = m?.find((x) => x.role === 'user');
-  return typeof user?.content === 'string' && user.content.startsWith(PLANTED_OPENS);
+  if (typeof user?.content !== 'string' || !user.content.startsWith(PLANTED_OPENS)) return false;
+  // and it ends as a race's task ends: TASK_ASK, with or without the schema line the mlx provider appends
+  const at = user.content.indexOf(SCHEMA_ASK);
+  return (at < 0 ? user.content : user.content.slice(0, at)).endsWith(`\n${TASK_ASK}`);
 }
+
+/** The words `askForSchema` puts between a turn and its schema. */
+const SCHEMA_ASK = askForSchema('', {}).slice(0, -'{}'.length);
 
 /**
  * Whether a training line is an exploring example (lora.ts, Dec 8): its learned last turn is a tool

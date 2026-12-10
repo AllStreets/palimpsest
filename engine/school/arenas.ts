@@ -67,7 +67,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, chmodSync, constants, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, constants, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, normalize, sep } from 'node:path';
 
@@ -97,7 +97,7 @@ import { loadBeagle } from './beagle.js';
 import { isSourceFile, verifiedChanges, type VerifiedChange } from './history.js';
 import { isTestFile } from '../audit/schema.js';
 import { mutable, mutate, shuffled, type Mutant } from './mutants.js';
-import { registerAbort, TURNED_OFF_REASON } from './tick.js';
+import { nightOf, registerAbort, TURNED_OFF_REASON } from './tick.js';
 import { ENGINE_STOPPED_REASON, holdTrain, liveTrains, readGate, takeMachine } from './trainer.js';
 
 /** What a planted task shows the agent: which tests fail and how, never where the bug is. */
@@ -1371,6 +1371,8 @@ interface LessonState {
   /** The arena's pinned commit the lessons were planted at. */
   sha: string;
   candidates: Array<Candidate & { at?: string }>;
+  /** The grading time spent on this arena's lessons, by night (`nightOf`): only the current night is kept. */
+  spent?: Record<string, number>;
 }
 
 const LESSON_CAPS_DEFAULT = { ...LESSONS };
@@ -1385,29 +1387,46 @@ const lessonFile = (id: string) => join(arenaDir(id), 'lessons.json');
 /** The lessons' own grading root: never the build's, and never one a race's scratch sweep or a repair takes. */
 const lessonRunId = (id: string) => `arena-${id}-lesson`;
 
-function readLessons(id: string): LessonState | null {
+/** An arena's lesson state; null when it has none yet; `unreadable` when the file is there and cannot be read, never to be planted over. */
+function readLessons(id: string): LessonState | null | 'unreadable' {
+  let text: string;
   try {
-    const s = JSON.parse(readFileSync(lessonFile(id), 'utf8')) as LessonState;
-    return s && Array.isArray(s.candidates) && typeof s.sha === 'string' ? s : null;
+    text = readFileSync(lessonFile(id), 'utf8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? null : 'unreadable';
+  }
+  try {
+    const s = JSON.parse(text) as LessonState;
+    return s && Array.isArray(s.candidates) && typeof s.sha === 'string' ? s : 'unreadable';
   } catch {
-    return null;
+    return 'unreadable';
   }
 }
 
+/** The lesson state when it can be read, else null (none, or unreadable). */
+function lessonState(id: string): LessonState | null {
+  const s = readLessons(id);
+  return s === 'unreadable' ? null : s;
+}
+
+/** Written whole or not at all: a temp file renamed over the last. */
 function writeLessons(s: LessonState): void {
   mkdirSync(arenaDir(s.arena), { recursive: true });
-  writeFileSync(lessonFile(s.arena), JSON.stringify(s));
+  const tmp = `${lessonFile(s.arena)}.tmp`;
+  writeFileSync(tmp, JSON.stringify(s));
+  renameSync(tmp, lessonFile(s.arena));
 }
 
 /** Every lesson candidate of an arena, tried or not (empty before any was planted). */
 export function lessonCandidatesOf(id: string): Candidate[] {
-  return readLessons(id)?.candidates ?? [];
+  return lessonState(id)?.candidates ?? [];
 }
 
 /**
- * What no lesson of `repo` may hold, from every task of every arena of the repo, of any split: the line
- * any task's bug is on (`file` and `line`), and any file a sealed task's bug or fix is in, so a sealed
- * race never scores a first read the adapter was taught on that very file.
+ * What no lesson of `repo` may hold, from every task of every arena of the repo, of any split (sealed,
+ * race and breeding, which screens race on): the file any planted task's bug is in and every source file
+ * a past task's fix changed, so no race, screen or voyage scores a first read the adapter was taught on
+ * that very file; and the line of each planted bug.
  */
 function lessonBars(repo: string): { lines: Set<string>; files: Set<string> } {
   const lines = new Set<string>();
@@ -1418,9 +1437,9 @@ function lessonBars(repo: string): { lines: Set<string>; files: Set<string> } {
       const truth = (JSON.parse(r.json) as { truth?: Partial<PlantedTruth> & Partial<PastTruth> }).truth;
       if (truth?.kind === 'planted' && typeof truth.file === 'string') {
         lines.add(`${truth.file}\n${truth.line}`);
-        if (r.split === 'sealed') files.add(truth.file);
+        files.add(truth.file);
       }
-      if (truth?.kind === 'past' && r.split === 'sealed' && Array.isArray(truth.sourceFiles)) for (const f of truth.sourceFiles) files.add(f);
+      if (truth?.kind === 'past' && Array.isArray(truth.sourceFiles)) for (const f of truth.sourceFiles) if (typeof f === 'string') files.add(f);
     } catch {
       // a row that does not parse bars nothing more
     }
@@ -1444,7 +1463,7 @@ export function lessonsOf(id?: string): Lesson[] {
   const bars = new Map<string, ReturnType<typeof lessonBars>>();
   for (const a of lessonArenas()) {
     if (id !== undefined && a.id !== id) continue;
-    const s = readLessons(a.id);
+    const s = lessonState(a.id);
     if (!s || s.sha !== a.sha) continue;
     if (!bars.has(a.repo)) bars.set(a.repo, lessonBars(a.repo));
     const bar = bars.get(a.repo)!;
@@ -1480,10 +1499,11 @@ export interface PlantLessonsResult {
  * Plants and grades lessons (Dec 10) for each built planted arena whose repo still qualifies
  * (`refusal`), as a build grades a bug: a fresh clone of the arena base, the bug planted, the repo's
  * test command under the tool profile with no network, cut at the arena's mutant cap. Its candidates
- * come from `plant` over the base, never a key the build planted, never a line any task of the repo
- * holds and never a file a sealed task is in (`lessonBars`); each is graded once, in the lessons' own
- * root, and kept when the suite fails. At most `LESSONS.perArena` kept per arena from
- * `LESSONS.tries` tried, and `LESSONS.nightMs` of grading a call. Nothing here touches `arena_tasks`,
+ * come from `plant` over the base, never a key the build planted and never a file any task of the
+ * repo's arenas is in, of any split (`lessonBars`); each is graded once, in the lessons' own root, and
+ * kept when the suite fails. At most `LESSONS.perArena` kept per arena from `LESSONS.tries` tried, and
+ * `LESSONS.nightMs` of grading a night over every call (kept by night in each lessons.json). Its train
+ * and the build slot are taken before its first gate read, so nothing starts in between. Nothing here touches `arena_tasks`,
  * Beagle's store or any sealed hash: lessons live in `<school>/arenas/<id>/lessons.json`.
  *
  * Run by the school's tick, behind the heavy gate (read before each grade and every GATE.pollMs while
@@ -1494,22 +1514,32 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
   if (!getSettings().school.enabled) return { ...out, status: 'refused', reason: 'The Institute is off' };
   if (live) return { ...out, status: 'waiting', reason: `An arena is being built (${live.repo})` };
   if (liveTrains().length > 0) return { ...out, status: 'waiting', reason: BUSY_REFUSAL };
+  const night = nightOf(now);
   const work: Array<{ info: ArenaInfo; repo: Repo; state: BuildState }> = [];
+  /** The time already spent grading lessons tonight, over every arena. */
+  let spentBefore = 0;
   for (const a of lessonArenas()) {
+    const s = readLessons(a.id);
+    if (s === 'unreadable') {
+      // never planted over: what it holds may be lessons already graded
+      console.error(`palimpsest: the lessons of ${a.id} could not be read; none are planted for it until the file is fixed or removed`);
+      continue;
+    }
+    if (s) spentBefore += s.spent?.[night] ?? 0;
     const repo = getRepo(a.repo);
     const state = readState(a.id);
     if (!repo || refusal(repo) || !state || state.sha !== a.sha || !state.candidates || !existsSync(arenaBase(a.id))) continue;
-    const s = readLessons(a.id);
     const ok = s && s.sha === a.sha;
     if (ok && (s.candidates.filter((c) => c.state === 'kept').length >= lessonCaps.perArena || !s.candidates.some((c) => c.state === 'untried'))) continue;
     work.push({ info: a, repo, state });
   }
   if (!work.length) return out;
+  if (spentBefore >= lessonCaps.nightMs) return { ...out, reason: "the night's time for lessons is spent" };
 
+  // Held before the first await (the gate read): a build or a train that would start meanwhile sees it and waits.
+  live = { id: `lessons-${work[0].info.id}`, repo: work[0].info.repo };
   const started = Date.now();
   const at = () => now + (Date.now() - started);
-  const first = await readGate('heavy', at());
-  if (!first.ok) return { ...out, status: 'waiting', reason: first.reason ?? 'the gate closed' };
   const ctl = new AbortController();
   const train: TrainState = { id: `train-arena-${randomUUID().slice(0, 8)}`, kind: 'arena', status: 'running', reason: null, startedAt: new Date(now).toISOString(), endedAt: null, seconds: 0, steps: null, credits: 0 };
   const unhold = holdTrain(train, (reason) => ctl.abort(reason));
@@ -1526,24 +1556,40 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
       if (!signal.aborted) ctl.abort(`the gate could not be read: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
-  const gateTimer = setInterval(() => void checkGate(), gatePollMs);
-  gateTimer.unref?.();
+  let gateTimer: ReturnType<typeof setInterval> | null = null;
   const stopReason = () => (typeof signal.reason === 'string' ? signal.reason : TURNED_OFF_REASON);
   let giveBack: () => void = () => {};
+  let worked = false;
+  /** Grading time spent by this call. */
+  let spentNow = 0;
+  /** Repos whose every plantable file holds a task, so nothing could be planted for them. */
+  const barren: string[] = [];
   try {
+    const first = await readGate('heavy', at());
+    if (!first.ok) return { ...out, status: 'waiting', reason: first.reason ?? 'the gate closed' };
+    gateTimer = setInterval(() => void checkGate(), gatePollMs);
+    gateTimer.unref?.();
     giveBack = await takeMachine('lessons for the LoRA');
+    worked = true;
     for (const { info, repo, state } of work) {
       const rootId = lessonRunId(info.id);
       await clearRoot(rootId);
       const bars = lessonBars(info.repo);
-      let s = readLessons(info.id);
+      const read = readLessons(info.id);
+      if (read === 'unreadable') continue;
+      let s = read;
       if (!s || s.sha !== info.sha) {
         // fresh candidates: planted over the base as a build plants, past every key the build tried
         const keys = new Set(state.candidates!.map((c) => c.key));
         const max = Math.max(state.candidates!.length, state.mutants ?? ARENA.mutants) + 5 * lessonCaps.tries;
         const pool = (await plant(info.id, info.sha, repo.checks?.test ?? '', max)).filter((c) => !keys.has(c.key) && !barred(bars, c.mutant));
-        s = { arena: info.id, sha: info.sha, candidates: pool.slice(0, lessonCaps.tries) };
+        s = { arena: info.id, sha: info.sha, candidates: pool.slice(0, lessonCaps.tries), spent: {} };
         writeLessons(s);
+        if (!pool.length) {
+          barren.push(info.repo);
+          console.error(`palimpsest: no lesson could be planted for ${info.id}: every file a bug could be planted in holds a task of ${info.repo}'s arenas`);
+          continue;
+        }
       }
       const log = (line: RunLogLine) => {
         try {
@@ -1552,13 +1598,14 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
           // best effort
         }
       };
+      const kept = () => s!.candidates.filter((x) => x.state === 'kept').length;
       try {
         for (const c of s.candidates) {
           if (c.state !== 'untried') continue;
-          if (s.candidates.filter((x) => x.state === 'kept').length >= lessonCaps.perArena) break;
+          if (kept() >= lessonCaps.perArena) break;
           if (signal.aborted) return { ...out, status: 'waiting', reason: stopReason() };
-          // the rest waits for the next night, never a later tick of this one
-          if (Date.now() - started >= lessonCaps.nightMs) return { ...out, reason: "the night's time for lessons is spent" };
+          // the night's time over every call and arena: the rest waits for the next night, never a later tick of this one
+          if (spentBefore + spentNow >= lessonCaps.nightMs) return { ...out, reason: "the night's time for lessons is spent" };
           const g0 = await readGate('heavy', at());
           if (!g0.ok) return { ...out, status: 'waiting', reason: g0.reason ?? 'the gate closed' };
           // a line a task took since the pool was planted is never graded
@@ -1567,8 +1614,15 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
             writeLessons(s);
             continue;
           }
+          const t0 = Date.now();
           const g = await grade(info.id, repo, plantIn(c.mutant), mutantCapMs(state.headMs), signal, log, rootId);
-          if (g.aborted) return { ...out, status: 'waiting', reason: stopReason() };
+          const ms = Math.max(1, Date.now() - t0);
+          spentNow += ms;
+          s.spent = { [night]: (s.spent?.[night] ?? 0) + ms };
+          if (g.aborted) {
+            writeLessons(s);
+            return { ...out, status: 'waiting', reason: stopReason() };
+          }
           c.state = g.skipped ? 'skipped' : g.failed ? 'kept' : 'dropped';
           c.failing = c.state === 'kept' ? failingTests(g.raw ?? g.output) : [];
           c.output = c.state === 'kept' ? g.output : '';
@@ -1576,29 +1630,36 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
           if (c.state === 'kept') out.planted++;
           writeLessons(s);
         }
+        if (kept() < lessonCaps.perArena && !s.candidates.some((c) => c.state === 'untried')) {
+          console.error(`palimpsest: the lessons of ${info.id} ran dry with ${kept()} of ${lessonCaps.perArena} kept (${s.candidates.length} tried)`);
+        }
       } finally {
         await clearRoot(rootId);
       }
     }
+    if (barren.length && !out.planted) out.reason = `No lesson could be planted for ${[...new Set(barren)].join(', ')}: every file a bug could be planted in holds a task of its arenas`;
     return out;
   } catch (err) {
     return { ...out, status: 'failed', reason: `The lessons failed: ${(err as Error).message}` };
   } finally {
-    const seconds = Math.round(((Date.now() - started) / 1000) * 1000) / 1000;
-    charge({
-      runId: `lessons-${train.id}`,
-      firmId: null,
-      model: ARENA_BUILD_MODEL,
-      kind: 'school',
-      usage: { weightedTokens: 0, seconds, usd: 0, credits: localCredits(seconds, 0) },
-      unattended: unattended(now),
-      at: at(),
-    });
+    if (worked) {
+      const seconds = Math.round(((Date.now() - started) / 1000) * 1000) / 1000;
+      charge({
+        runId: `lessons-${train.id}`,
+        firmId: null,
+        model: ARENA_BUILD_MODEL,
+        kind: 'school',
+        usage: { weightedTokens: 0, seconds, usd: 0, credits: localCredits(seconds, 0) },
+        unattended: unattended(now),
+        at: at(),
+      });
+    }
     giveBack();
-    clearInterval(gateTimer);
+    if (gateTimer) clearInterval(gateTimer);
     o.signal?.removeEventListener('abort', onOuter);
     unregister();
     unhold();
+    live = null;
   }
 }
 

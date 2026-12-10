@@ -576,10 +576,14 @@ function raceSchema(repo: string): object {
  * file, byte for byte. The system turn is Beagle's for a genome with every arena tool and no instructions
  * (`editSystem`, as `raceGenome` races), the user turn the task as the arena shows it (`showTask` with
  * the repository two levels deep at the arena's commit, `repoLayout`) and the schema line the mlx
- * provider appends to a race turn's last message (`askForSchema` over `raceTurnSchema`).
+ * provider appends to a race turn's last message (`askForSchema` over `raceTurnSchema`). Null when the
+ * task names no file and the layout cannot be read.
  */
-export function lessonPrompt(arena: string, input: PlantedInput): ChatMessage[] {
-  const shown = showTask(input, input.files?.length ? null : repoLayout(arena));
+export function lessonPrompt(arena: string, input: PlantedInput): ChatMessage[] | null {
+  const layout = input.files?.length ? null : repoLayout(arena);
+  // a task that names no file is shown the layout in a race: never trained on without it
+  if (!input.files?.length && layout === null) return null;
+  const shown = showTask(input, layout);
   return [
     { role: 'system', content: editSystem(input.repo) },
     { role: 'user', content: askForSchema(shown, raceSchema(input.repo)) },
@@ -604,7 +608,9 @@ function lessonExamples(repos: ReadonlySet<string>): LoraExample[] {
   }
   for (const l of lessons) {
     if (!repos.has(l.repo)) continue;
-    const messages = [...lessonPrompt(l.arena, l.input), readCall({ file: l.file })];
+    const prompt = lessonPrompt(l.arena, l.input);
+    if (!prompt) continue;
+    const messages = [...prompt, readCall({ file: l.file })];
     const tokens = estimateTokens(messages);
     if (tokens > LORA.maxSeq || messages.some((m) => redact(m.content) !== m.content)) continue;
     const key = createHash('sha256').update(JSON.stringify(messages)).digest('hex');

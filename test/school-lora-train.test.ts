@@ -1502,7 +1502,7 @@ test("Dec 10: lessons stand alone: kept at the end of the set with no answer aft
   setLoraDataBuilder(async (now, o) => {
     const d = await fakeData(now, o);
     const lesson = (i: number, long: boolean) =>
-      JSON.stringify({ messages: [{ role: 'system', content: `Reply with JSON only.${long ? ` ${LONG}` : ''}` }, { role: 'user', content: `The test suite of acme/widgets has started to fail: lesson ${i}` }, { role: 'assistant', content: '{"action":"read_file","args":{"file":"src/a.ts"}}' }] });
+      JSON.stringify({ messages: [{ role: 'system', content: `Reply with JSON only.${long ? ` ${LONG}` : ''}` }, { role: 'user', content: `The test suite of acme/widgets has started to fail: lesson ${i}\n\nMake the change to the source.` }, { role: 'assistant', content: '{"action":"read_file","args":{"file":"src/a.ts"}}' }] });
     const lines = readFileSync(d.path, 'utf8').split('\n').filter(Boolean);
     // ten lessons after the last training answer (none follows them), two of them long
     writeFileSync(d.path, [...lines, ...Array.from({ length: 10 }, (_, i) => lesson(i, i < 2))].map((l) => `${l}\n`).join(''));
