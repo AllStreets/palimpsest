@@ -13,10 +13,10 @@ import { paths } from '../engine/home.js';
 import { baseDir, writeManifest } from '../engine/school/bases.js';
 import { generationZero, listGenomes } from '../engine/school/genomes.js';
 import { loraArgs, loraBaseDir, setLessonRefs, type LoraTrainResult } from '../engine/school/lora.js';
-import { baseStates, nightBase, nightBases, nightLine, parseVmStat, prepareHeavy, ROTATION_FROM, setHeavyDeps, setNightTrainer, trainNight, type BaseState } from '../engine/school/rotation.js';
+import { baseStates, lessonLine, nightBase, nightBases, nightLine, parseVmStat, prepareHeavy, ROTATION_FROM, setHeavyDeps, setNightTrainer, trainNight, type BaseState } from '../engine/school/rotation.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import type { BaseId } from '../shared/bases.js';
-import { LORA } from '../shared/school-rules.js';
+import { LESSONS_REBUILD_MIN, LORA } from '../shared/school-rules.js';
 import { setUp, tearDown } from './guild-fixtures.js';
 
 /** 03:00 local on 4 December 2026: the night of Dec 3 to 4, which trains A alone. */
@@ -238,30 +238,45 @@ test('a heavy base that must wait does not cost the night: the next base in line
   assert.deepEqual(calls, [{ now: NEXT, base: 'd' }], 'C waits for memory, so D has its retry');
 });
 
-test('Dec 12: with every base trained, lessons they have not seen rebuild D first (its explore-trained LoRA read a file in 8 of 8 sealed runs), then the others in rotation order', async () => {
+test('Dec 12: with every base trained and raced, ten or more lessons they have not seen rebuild D first (its explore-trained LoRA read a file in 8 of 8 sealed runs), then the others in rotation order', async () => {
   await onDisk('c');
   await onDisk('d');
   const runs = join(paths().school, 'ctl', 'lora');
-  const put = (id: string, o: object) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, base: 'x', status: 'trained', createdAt: '2026-12-09T00:00:00.000Z', ...o }));
+  const raced = [{ at: '2026-12-10T07:00:00.000Z', status: 'failed', reason: 'x', train: 'train-eval-x', arenas: [], sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null }];
+  const put = (id: string, o: object) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, base: 'x', status: 'trained', createdAt: '2026-12-09T00:00:00.000Z', evaluations: raced, ...o }));
+  put('lora-0000000a', { base: 'mlx-community/Qwen2.5-Coder-7B-Instruct-4bit', createdAt: '2026-12-01T00:00:00.000Z' });
   put('lora-000000c1', { baseId: 'c' });
   put('lora-000000d1', { baseId: 'd' });
+  const ten = Array.from({ length: LESSONS_REBUILD_MIN }, (_, i) => `lesson:planted-x:k${i}`);
   try {
     // no lessons: the line is empty and the night falls to A, as before
     setLessonRefs(() => []);
     await trainNight(NEXT);
     assert.deepEqual(calls.map((c) => c.base), [null]);
 
-    // lessons none of them saw: D first, then A and C in rotation order, each refusal passing the night on
+    // fewer than ten unseen: no rebuild
     calls = [];
-    setLessonRefs(() => ['lesson:planted-x:k1']);
+    setLessonRefs(() => ten.slice(1));
+    await trainNight(NEXT);
+    assert.deepEqual(calls.map((c) => c.base), [null], 'nine lessons are not enough');
+
+    // ten none of them saw: D first, then A and C in rotation order, each refusal passing the night on
+    calls = [];
+    setLessonRefs(() => ten);
     await trainNight(NEXT);
     assert.deepEqual(calls.map((c) => c.base), ['d', null, 'c']);
 
     // D built with them already: A and C
     calls = [];
-    put('lora-000000d1', { baseId: 'd', lessonsSeen: ['lesson:planted-x:k1'] });
+    put('lora-000000d1', { baseId: 'd', lessonsSeen: ten });
     await trainNight(NEXT);
     assert.deepEqual(calls.map((c) => c.base), [null, 'c']);
+
+    // C's newest unraced, and A's in its hold: neither is rebuilt, and the night falls to A as before
+    calls = [];
+    put('lora-000000c1', { baseId: 'c', evaluations: [] });
+    put('lora-0000000a', { base: 'mlx-community/Qwen2.5-Coder-7B-Instruct-4bit', createdAt: '2026-12-01T00:00:00.000Z', evaluations: [], evaluationHeld: 'held' });
+    assert.deepEqual(lessonLine(), []);
   } finally {
     setLessonRefs(null);
   }

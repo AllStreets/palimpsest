@@ -166,6 +166,11 @@ export const VOYAGE = { population: 8, generations: 4, concurrency: 1 } as const
 export function voyageQueued(v: Pick<VoyageView, 'status' | 'generation' | 'scores'>): boolean {
   return v.status === 'paused' && v.generation === 0 && (v.scores?.length ?? 0) === 0;
 }
+/**
+ * Kept lessons a base's newest LoRA has not seen before the night builds its data again (Dec 12): fewer
+ * would spend a night's train on a handful of new examples.
+ */
+export const LESSONS_REBUILD_MIN = 10;
 /** Sealed races an arena's sealed split allows before it is spent (ruling 25). */
 export const SEALED_USES = 10;
 /** A firm's commission of a voyage (ruling 22, Decision 15). */

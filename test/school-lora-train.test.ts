@@ -14,7 +14,7 @@ import { subscribe } from '../engine/events.js';
 import { paths } from '../engine/home.js';
 import { entries } from '../engine/ledger.js';
 import { hostAllowed, type Egress } from '../engine/market/egress.js';
-import type { LoraData, LoraExample, LoraSkip } from '../engine/school/lora.js';
+import type { LoraData, LoraExample, LoraRun, LoraSkip } from '../engine/school/lora.js';
 import {
   adapterIntact,
   downloadBase,
@@ -1526,48 +1526,70 @@ test("Dec 10: lessons stand alone: kept at the end of the set with no answer aft
   await p;
 });
 
-test("Dec 12: lessons planted since a base's trained LoRA built its data make the night build the data again; the same lessons never do", async () => {
+test("Dec 12: ten or more lessons a raced base's LoRA has not seen build its data again; it records only the lessons the data kept; never while its LoRA is unraced or held", async () => {
   baseReady();
   let refs: string[] = [];
   setLessonRefs(() => refs);
+  // the build draws every lesson standing; one whose ref ends in "long" is too long in the base's tokenizer
+  setLoraDataBuilder(async (now, o) => {
+    const d = await fakeData(now, o);
+    const lessons: LoraExample[] = refs.map((ref, i) => ({
+      repo: 'acme/widgets',
+      ref,
+      sha: '',
+      at: new Date(NIGHT).toISOString(),
+      kind: 'lesson',
+      tokens: 40,
+      messages: [
+        { role: 'system', content: `Reply with JSON only.${ref.endsWith('long') ? ` ${LONG}` : ''}` },
+        { role: 'user', content: `The test suite of acme/widgets has started to fail: lesson ${i}\n\nMake the change to the source.` },
+        { role: 'assistant', content: '{"action":"read_file","args":{"file":"src/a.ts"}}' },
+      ],
+    }));
+    const lines = readFileSync(d.path, 'utf8').split('\n').filter(Boolean);
+    writeFileSync(d.path, [...lines, ...lessons.map((e) => JSON.stringify({ messages: e.messages }))].map((l) => `${l}\n`).join(''));
+    return { ...d, examples: [...d.examples, ...lessons], kinds: { ...d.kinds, lesson: lessons.length } };
+  });
+  const raced = (id: string, o: Partial<LoraRun> = {}) => {
+    const file = join(paths().school, 'ctl', 'lora', `${id}.json`);
+    const rec = JSON.parse(readFileSync(file, 'utf8')) as LoraRun;
+    writeFileSync(file, JSON.stringify({ ...rec, evaluations: [{ at: new Date(NIGHT).toISOString(), status: 'failed', reason: 'x', train: 'train-eval-x', arenas: [], sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null }], ...o }));
+  };
   try {
     const first = trainLora(NIGHT);
     await flush();
     finish(spawned[0], 600, 600);
     assert.equal((await first).status, 'trained');
+    const id1 = loraRuns()[0].id;
     assert.deepEqual(loraRuns()[0].lessonsSeen, []);
 
-    // nothing new: the trained LoRA stands and nothing is built
+    // twelve lessons, two of them too long: while its LoRA is unraced nothing is built
+    refs = [...Array.from({ length: 10 }, (_, i) => `lesson:planted-a:k${i}`), 'lesson:planted-a:k10-long', 'lesson:planted-a:k11-long'];
     assert.equal((await trainLora(NIGHT + 86_400_000)).status, 'trained');
-    assert.equal(built.length, 1);
-    assert.equal(spawned.length, 1);
+    assert.equal(built.length, 1, 'an unraced LoRA is raced before its base is rebuilt');
 
-    // Dec 11's lessons, kept after the data was built on Dec 9: the next night builds the data again and trains
-    refs = ['lesson:planted-a:k1', 'lesson:planted-a:k2'];
-    const second = trainLora(NIGHT + 2 * 86_400_000);
+    // held: nothing either
+    raced(id1, { evaluationHeld: 'held' });
+    assert.equal((await trainLora(NIGHT + 2 * 86_400_000)).status, 'trained');
+    assert.equal(built.length, 1, 'a held LoRA is not rebuilt past');
+
+    // raced and settled: built again, and it saw only the ten the data kept
+    raced(id1, { evaluationHeld: null });
+    const second = trainLora(NIGHT + 3 * 86_400_000);
     await flush();
     assert.equal(built.length, 2, 'the data is built again');
     assert.equal(spawned.length, 2, 'a new LoRA trains');
-    const runs = loraRuns();
-    assert.equal(runs.length, 2);
-    assert.deepEqual(runs[1].lessonsSeen, refs);
+    const run2 = loraRuns()[1];
+    assert.deepEqual(run2.lessonsSeen, refs.slice(0, 10), 'the two the tokenizer dropped are not seen');
     finish(spawned[1], 600, 600);
     assert.equal((await second).status, 'trained');
+    raced(run2.id);
 
-    // the same lessons again: nothing is built
-    assert.equal((await trainLora(NIGHT + 3 * 86_400_000)).status, 'trained');
-    assert.equal(built.length, 2);
-
-    // a lesson no longer standing (a task took its line) is no new lesson either
-    refs = ['lesson:planted-a:k1'];
+    // the two dropped and eight new: ten unseen is the minimum, so it builds; nine would not
+    refs = [...refs, ...Array.from({ length: 7 }, (_, i) => `lesson:planted-a:n${i}`)];
     assert.equal((await trainLora(NIGHT + 4 * 86_400_000)).status, 'trained');
-    assert.equal(built.length, 2);
-
-    // a LoRA from before Dec 12 records none: its data held no lesson line, so every lesson standing is new to it
-    const file = join(paths().school, 'ctl', 'lora', `${runs[1].id}.json`);
-    const rec = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
-    delete rec.lessonsSeen;
-    writeFileSync(file, JSON.stringify(rec));
+    assert.equal(built.length, 2, 'nine unseen is under the minimum');
+    refs = [...refs, 'lesson:planted-a:n7'];
     const third = trainLora(NIGHT + 5 * 86_400_000);
     await flush();
     assert.equal(built.length, 3);

@@ -100,7 +100,7 @@ import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, re
 import { join } from 'node:path';
 
 import { BASES, baseSpec, type BaseId } from '../../shared/bases.js';
-import { GATE, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
+import { GATE, LESSONS_REBUILD_MIN, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
 import type { ArenaInfo, DataMix, Graduate, Interval, Repo, TrainState } from '../../shared/types.js';
 import { isTestCode } from '../audit/schema.js';
 import { openDb } from '../db.js';
@@ -1381,8 +1381,9 @@ export interface LoraRun {
    */
   mix?: DataMix;
   /**
-   * The lessons standing when its data was built (Dec 12), as `lesson:<arena>:<key>`: a first-line LoRA
-   * whose base has lessons planted since is built again (`lessonsUnseen`). Absent on a run from before.
+   * The lessons its data holds (Dec 12), as `lesson:<arena>:<key>`: those the build drew that the fit to the
+   * base's length and tokenizer kept. A first-line LoRA whose base has `LESSONS_REBUILD_MIN` kept lessons it
+   * has not seen is built again (`lessonRebuildDue`). Absent on a run from before.
    */
   lessonsSeen?: string[];
 }
@@ -1766,6 +1767,16 @@ export function lessonsUnseen(run: LoraRun): string[] {
 }
 
 /**
+ * Whether the night builds `run`'s base's data again for its lessons (Dec 12): at least LESSONS_REBUILD_MIN
+ * kept lessons it has not seen, and only once its race is settled, never while it is unraced, due or held,
+ * so a LoRA is always raced before its base trains past it.
+ */
+export function lessonRebuildDue(run: LoraRun): boolean {
+  if (run.status !== 'trained' || run.bred || run.evaluationHeld || !raceSettled(run)) return false;
+  return lessonsUnseen(run).length >= LESSONS_REBUILD_MIN;
+}
+
+/**
  * Another of the school's bases to train instead of A (Stage 3, rotation.ts): its folder, the longest
  * sequence it trains at (examples over it are left out of its copy of the data, never cut short),
  * its size for the local credits and its repo for the record.
@@ -1959,7 +1970,7 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       }
     }
     // a first-line LoRA whose base has lessons planted since its data was built is built again (Dec 12); a bred child never is
-    if (run?.status === 'trained' && (child || lessonsUnseen(run).length === 0)) return answer('trained', null, run);
+    if (run?.status === 'trained' && (child || !lessonRebuildDue(run))) return answer('trained', null, run);
     // nothing is built or started for a train the switch or the gate would refuse now
     if (!getSettings().school.enabled) return answer('waiting', 'the Institute is off', run);
     if (!trainerPython()) return answer('failed', 'The trainer is not set up on this Mac', run);
@@ -1975,8 +1986,6 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
     if (!run) {
       // the sealed splits the data is about to be built without: only these may ever score this adapter
       const sealedArenas = heldOutSplits();
-      // and the lessons standing as it is built (Dec 12): one planted later builds it again
-      const lessonsSeen = lessonRefs();
       // the passes are drawn by the genome's recipe seed (0 when it has none)
       let data = await dataBuilder(now, { check: true, base: baseId, seed: o.seed ?? 0 });
       let n = recordUsable(data, now).usable;
@@ -2044,6 +2053,9 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
         return answer('refused', `${verifiedN} of ${LORA.min} verified changes, beside ${beside.join(' and ')}`);
       }
       const dataHash = dataHashOf(data);
+      // the lessons its data holds (Dec 12): those drawn that the fit kept, never one it dropped
+      const kept = new Set([...readLines(data.path), ...readLines(data.validPath)]);
+      const lessonsSeen = data.examples.filter((e) => e.kind === 'lesson' && kept.has(JSON.stringify({ messages: e.messages }))).map((e) => e.ref);
       // a base the rotation sat out (rotation.ts, Dec 7) trains early only on data other than what it last failed on
       if (o.notOn && o.notOn === dataHash) return answer('refused', 'Its LoRA failed after its retry, and its data has not changed since');
       const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash && onBase(r, baseId) && !r.bred);

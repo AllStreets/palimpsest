@@ -43,7 +43,7 @@ import { liveWork } from '../market/budget.js';
 import { ollamaBase } from '../market/ollama.js';
 import { baseDir, baseOnDisk, recordBases } from './bases.js';
 import { attachLora, generationZero, seedGenerationZero, settleLora } from './genomes.js';
-import { baseReady, lessonsUnseen, LORA_FAIL_CAP, loraRuns, onBase, trainLora, type LoraRun, type LoraTrainResult } from './lora.js';
+import { baseReady, lessonRebuildDue, LORA_FAIL_CAP, loraRuns, onBase, trainLora, type LoraRun, type LoraTrainResult } from './lora.js';
 import { nightOf } from './tick.js';
 
 /** The first night (nightOf, local) the bases rotate; before it only A trains. */
@@ -137,16 +137,16 @@ export function baseStates(): Record<BaseId, BaseState> {
 export const LESSONS_FIRST: BaseId = 'd';
 
 /**
- * The bases on disk whose newest first-line LoRA is trained and has lessons standing that its data was
- * built without (lora.ts `lessonsUnseen`), `LESSONS_FIRST` first and then in rotation order: the line a
- * night tries when every base has a trained LoRA (Dec 12). Empty when none has a lesson to learn.
+ * The bases on disk whose newest first-line LoRA is due a rebuild for its lessons (lora.ts `lessonRebuildDue`:
+ * at least LESSONS_REBUILD_MIN it has not seen, its race settled and not held), `LESSONS_FIRST` first and then
+ * in rotation order: the line a night tries when every base has a trained LoRA (Dec 12). Empty when none is due.
  */
 export function lessonLine(): BaseId[] {
   const runs = loraRuns();
   const stale = ROTATION.filter((id) => {
     if (!(id === 'a' ? baseReady() : baseOnDisk(id))) return false;
     const latest = runs.filter((r) => onBase(r, id) && !r.bred && r.status !== 'failed').at(-1);
-    return latest?.status === 'trained' && lessonsUnseen(latest).length > 0;
+    return latest?.status === 'trained' && lessonRebuildDue(latest);
   });
   return [...stale.filter((id) => id === LESSONS_FIRST), ...stale.filter((id) => id !== LESSONS_FIRST)];
 }
