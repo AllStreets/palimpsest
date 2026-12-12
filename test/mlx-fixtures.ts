@@ -45,7 +45,7 @@ export interface Mlx {
    * The answers, in order. `hangUp` closes the connection with no reply, as mlx_lm.server does when its
    * handler raises; `first` runs just before (the child ending, a line written).
    */
-  replies: Array<{ json?: unknown; delayMs?: number; hangUp?: boolean; first?: () => void }>;
+  replies: Array<{ json?: unknown; delayMs?: number; hangUp?: boolean; cutOff?: boolean; first?: () => void }>;
   timers: Array<{ fn: () => void; ms: number; cleared: boolean }>;
   port: number;
   /** What `lsof` says listens on the port (default: the fake child). */
@@ -229,6 +229,13 @@ export async function installMlx(): Promise<Mlx> {
       }
       const t = setTimeout(() => {
         reply.first?.();
+        if (reply.cutOff) {
+          // the headers and part of the body, then the connection goes
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.write('{"choices":[');
+          setTimeout(() => req.socket.destroy(), 20);
+          return;
+        }
         if (reply.hangUp) {
           req.socket.destroy();
           return;

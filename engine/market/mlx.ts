@@ -693,7 +693,12 @@ async function callFailure(l: Live, err: unknown): Promise<Error> {
   const code = (e as { code?: unknown }).code;
   // only a failed connection: an answer the server gave (a status, a body) already says what it is
   if (typeof code !== 'string') return e;
-  if (!l.exited) await Promise.race([l.child.done, sleep(ENDED_WAIT_MS)]);
+  if (!l.exited) {
+    // an unref'd wait, so a call that failed as the engine stops never holds it open
+    let wait: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([l.child.done, new Promise<void>((r) => (wait = setTimeout(r, ENDED_WAIT_MS)).unref())]);
+    clearTimeout(wait);
+  }
   if (l.exited && l.ended) return new Error(`the mlx server for ${l.model} ended during the call (${endedWords(l.ended)})${lastLines(l)}`);
   return new Error(`the mlx server for ${l.model} closed the call without a reply (${code}: ${e.message}); it is still running${lastLines(l)}`);
 }
@@ -797,6 +802,8 @@ function post(url: string, body: object, signal: AbortSignal): Promise<OpenAIRep
           chunks.push(c);
         });
         res.on('error', (err) => finish(err));
+        // a reply whose connection closed before its end with no error said is a failed connection all the same
+        res.on('close', () => finish(Object.assign(new Error('the reply ended before it was whole'), { code: 'ECONNRESET' })));
         res.on('end', () => {
           if (settled) return;
           const text = Buffer.concat(chunks).toString('utf8');

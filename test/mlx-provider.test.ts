@@ -670,3 +670,12 @@ test('a server that ends during a call says how it ended: its exit code or signa
   m.replies.push({ hangUp: true, first: () => spawned[1].end(1) });
   await assert.rejects(complete(GRAD_1), /ended during the call \(exit code 1\)/);
 });
+
+test('a reply cut off part way through its body fails the call plainly and never leaves it waiting (Dec 12)', async () => {
+  m.replies = [{ cutOff: true }];
+  await assert.rejects(complete(GRAD_1), (e: Error) => {
+    assert.match(e.message, /the mlx server for mlx:grad-qwen25c7-1 closed the call without a reply/);
+    return true;
+  });
+  assert.ok(serverState(), 'the server still runs');
+});
