@@ -1530,10 +1530,11 @@ test("Dec 12: ten or more lessons a raced base's LoRA has not seen build its dat
   baseReady();
   let refs: string[] = [];
   setLessonRefs(() => refs);
-  // the build draws every lesson standing; one whose ref ends in "long" is too long in the base's tokenizer
+  // the build draws every lesson standing; one whose ref ends in "long" is too long in the base's tokenizer, and one
+  // ending in "gone" is dropped by lessonExamples before the data (over maxSeq, redacted, a copy)
   setLoraDataBuilder(async (now, o) => {
     const d = await fakeData(now, o);
-    const lessons: LoraExample[] = refs.map((ref, i) => ({
+    const lessons: LoraExample[] = refs.filter((ref) => !ref.endsWith('gone')).map((ref, i) => ({
       repo: 'acme/widgets',
       ref,
       sha: '',
@@ -1564,7 +1565,7 @@ test("Dec 12: ten or more lessons a raced base's LoRA has not seen build its dat
     assert.deepEqual(loraRuns()[0].lessonsSeen, []);
 
     // twelve lessons, two of them too long: while its LoRA is unraced nothing is built
-    refs = [...Array.from({ length: 10 }, (_, i) => `lesson:planted-a:k${i}`), 'lesson:planted-a:k10-long', 'lesson:planted-a:k11-long'];
+    refs = [...Array.from({ length: 10 }, (_, i) => `lesson:planted-a:k${i}`), 'lesson:planted-a:k10-long', 'lesson:planted-a:k11-long', 'lesson:planted-a:k12-gone'];
     assert.equal((await trainLora(NIGHT + 86_400_000)).status, 'trained');
     assert.equal(built.length, 1, 'an unraced LoRA is raced before its base is rebuilt');
 
@@ -1580,12 +1581,12 @@ test("Dec 12: ten or more lessons a raced base's LoRA has not seen build its dat
     assert.equal(built.length, 2, 'the data is built again');
     assert.equal(spawned.length, 2, 'a new LoRA trains');
     const run2 = loraRuns()[1];
-    assert.deepEqual(run2.lessonsSeen, refs.slice(0, 10), 'the two the tokenizer dropped are not seen');
+    assert.deepEqual(run2.lessonsSeen, refs.slice(0, 10), 'the two the tokenizer dropped and the one never drawn are not seen');
     finish(spawned[1], 600, 600);
     assert.equal((await second).status, 'trained');
     raced(run2.id);
 
-    assert.deepEqual(run2.lessonsDrawn, refs, 'it drew all twelve');
+    assert.deepEqual([...run2.lessonsDrawn!].sort(), [...refs].sort(), 'every lesson standing at the build counts as drawn, the one lessonExamples dropped too');
     // the two the fit drops were drawn: they never count again, so nine new lessons are under the minimum
     refs = [...refs, ...Array.from({ length: 9 }, (_, i) => `lesson:planted-a:n${i}`)];
     assert.equal((await trainLora(NIGHT + 4 * 86_400_000)).status, 'trained');

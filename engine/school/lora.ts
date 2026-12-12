@@ -2061,7 +2061,8 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       // the lessons its data holds (Dec 12): those drawn that the fit kept, never one it dropped
       const kept = new Set([...readLines(data.path), ...readLines(data.validPath)]);
       const lessonsSeen = data.examples.filter((e) => e.kind === 'lesson' && kept.has(JSON.stringify({ messages: e.messages }))).map((e) => e.ref);
-      const lessonsDrawn = data.examples.filter((e) => e.kind === 'lesson').map((e) => e.ref);
+      // every lesson standing when it was built, as well as those drawn: one lessonExamples dropped before the data (no prompt, too long, redacted, a copy) is never unseen again
+      const lessonsDrawn = [...new Set([...lessonRefs(), ...data.examples.filter((e) => e.kind === 'lesson').map((e) => e.ref)])];
       // a base the rotation sat out (rotation.ts, Dec 7) trains early only on data other than what it last failed on
       if (o.notOn && o.notOn === dataHash) return answer('refused', 'Its LoRA failed after its retry, and its data has not changed since');
       const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash && onBase(r, baseId) && !r.bred);
