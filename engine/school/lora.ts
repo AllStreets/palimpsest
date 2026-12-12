@@ -1386,6 +1386,11 @@ export interface LoraRun {
    * has not seen is built again (`lessonRebuildDue`). Absent on a run from before.
    */
   lessonsSeen?: string[];
+  /**
+   * The lessons its build drew (Dec 12), kept or not: one the base's fit always drops is never counted unseen
+   * again, so it cannot bring the base's data to be built night after night for a lesson it will never keep.
+   */
+  lessonsDrawn?: string[];
 }
 
 /** How a bred child's LoRA run was made (Stage 5). */
@@ -1749,7 +1754,7 @@ export function setLessonRefs(fn: (() => string[]) | null): void {
  * told apart, so it is left as it is.
  */
 export function lessonsUnseen(run: LoraRun): string[] {
-  let seen = run.lessonsSeen;
+  let seen = run.lessonsDrawn ?? run.lessonsSeen;
   if (!seen) {
     const lines = [join(adapterDir(run.id), 'data', 'train.jsonl'), join(adapterDir(run.id), 'data', 'valid.jsonl')].flatMap((f) => {
       try {
@@ -2056,6 +2061,7 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       // the lessons its data holds (Dec 12): those drawn that the fit kept, never one it dropped
       const kept = new Set([...readLines(data.path), ...readLines(data.validPath)]);
       const lessonsSeen = data.examples.filter((e) => e.kind === 'lesson' && kept.has(JSON.stringify({ messages: e.messages }))).map((e) => e.ref);
+      const lessonsDrawn = data.examples.filter((e) => e.kind === 'lesson').map((e) => e.ref);
       // a base the rotation sat out (rotation.ts, Dec 7) trains early only on data other than what it last failed on
       if (o.notOn && o.notOn === dataHash) return answer('refused', 'Its LoRA failed after its retry, and its data has not changed since');
       const failures = loraRuns().filter((r) => r.status === 'failed' && r.dataHash === dataHash && onBase(r, baseId) && !r.bred);
@@ -2095,6 +2101,7 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
         best: null,
         perf: [],
         lessonsSeen,
+        lessonsDrawn,
       };
       const dir = adapterDir(run.id);
       mkdirSync(join(dir, 'data'), { recursive: true });
@@ -2755,9 +2762,14 @@ function pendingPartials(run: LoraRun): LoraEvaluation[] {
   return evs.slice(from).filter((e) => e.status === 'partial');
 }
 
-/** The arenas of `run`'s pending partial races, with their paired scores (Dec 12). */
+/**
+ * The arenas of `run`'s pending partial races, with their paired scores (Dec 12): only those whose sealed
+ * split still stands as it was raced; an arena rebuilt since has other sealed tasks, so its old scores go.
+ */
 function pendingScores(run: LoraRun): Array<{ id: string; mine: number[]; theirs: number[] }> {
-  return pendingPartials(run).flatMap((e) => e.arenas.filter((a) => a.tasks > 0 && a.scores).map((a) => ({ id: a.id, mine: [...a.scores!.mine], theirs: [...a.scores!.theirs] })));
+  return pendingPartials(run).flatMap((e) =>
+    e.arenas.filter((a) => a.tasks > 0 && a.scores && a.hash !== null && arenaInfo(a.id)?.sealedHash === a.hash).map((a) => ({ id: a.id, mine: [...a.scores!.mine], theirs: [...a.scores!.theirs] })),
+  );
 }
 
 /**
@@ -2968,20 +2980,29 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
     if (!(err instanceof EvaluationRefused) || prior.length === 0) throw err;
     left = [];
   }
-  if (left.length === 0) {
+  /** Judges the partial races' arenas with no race tonight (Dec 12): nothing is left that it may race. */
+  const judgeNow = (why: string): LoraEvaluation => {
     const v = verdict(prior.flatMap((x) => x.mine), prior.flatMap((x) => x.theirs), [], oppWord);
     const judgedOn = [...new Set(prior.map((x) => x.id))];
     const ev: LoraEvaluation = { at: iso(now), ...v, train: `judged-${randomUUID().slice(0, 8)}`, arenas: [], credits: 0, graduate: null, judgedOn, ...(against !== null ? { against } : {}) };
-    if (ev.status === 'inconclusive') ev.reason = `${ev.reason}. Judged over ${judgedOn.join(', ')}, raced on earlier nights; no arena is left to race`;
+    if (ev.status !== 'passed') ev.reason = `${ev.reason}. Judged over ${judgedOn.join(', ')}, raced on earlier nights: ${why}`;
     keepEvaluation(loraId, ev);
     return structuredClone(ev);
-  }
+  };
+  if (left.length === 0) return judgeNow('no arena is left to race');
   // the night's time for sealed races (Dec 12): EVAL_BUDGET_MS, or the window less what the lessons and a LoRA train need
   const windowEndsAt = evalWindowEnd ? evalWindowEnd(now) : (await import('./breeding.js')).windowEnd(now);
   const budget = Math.min(evalBudgetMs, windowEndsAt - now - EVAL_RESERVE_MS);
   if (budget <= 0) {
     throw new EvaluationRefused(
       `No sealed race starts tonight: ${minutesOf(Math.max(0, windowEndsAt - now))} minutes are left of the window, and ${minutesOf(EVAL_RESERVE_MS)} are kept for the lessons and a LoRA train; it waits for the next night`,
+    );
+  }
+  // the first arena always races once it starts, so a night whose window cannot hold its own last race is refused (Dec 12)
+  const firstMs = lastArenaMs(left[0].id, baseId);
+  if (firstMs !== null && firstMs > budget) {
+    throw new EvaluationRefused(
+      `No sealed race starts tonight: ${left[0].id} took ${minutesOf(firstMs)} minutes when it was last raced, and ${minutesOf(budget)} are left for sealed races tonight before the lessons and a LoRA train; it waits for the next night`,
     );
   }
   const g = await readGate('heavy', now);
@@ -2999,7 +3020,11 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   if (usable.some((a) => !b.arenas.arenaIds().includes(a.id))) await registerArenas();
   const held = run.sealedArenas ?? {};
   const raced = usable.filter((a) => b.arenas.arenaIds().includes(a.id) && b.race.sealedHash(a.id) === held[a.id]);
-  if (raced.length === 0) throw new EvaluationRefused("No arena it may be scored on holds the same sealed split in Beagle's store");
+  if (raced.length === 0) {
+    // a partial race waiting on arenas it can no longer race is judged over what it raced (Dec 12), never refused every night
+    if (prior.length > 0) return judgeNow("no arena left to race holds the same sealed split in Beagle's store");
+    throw new EvaluationRefused("No arena it may be scored on holds the same sealed split in Beagle's store");
+  }
   canStart();
 
   const t0 = Date.now();

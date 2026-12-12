@@ -38,6 +38,7 @@ import { askEvaluation, concurrencyMarker, evaluateAdapter, EVAL_BUDGET_MS, EVAL
 import { buildPlanted } from '../engine/school/arenas.js';
 import { installRoster } from '../engine/school/roster.js';
 import { pairedCi } from '../engine/school/stats.js';
+import { latestLora } from '../engine/school/api.js';
 import { startSchool, TRAIN_ORDER } from '../engine/school/tick.js';
 import { holdTrain, liveTrains, setGate } from '../engine/school/trainer.js';
 import { SEALED_USES } from '../shared/school-rules.js';
@@ -1366,4 +1367,80 @@ test("the night's time for sealed races ends 140 minutes before the window does,
   const ev = await evaluateAdapter(LORA, NOW);
   assert.ok(ev.arenas.length >= 1);
   assert.equal(arenaInfo('arena-a')!.sealedUses, 1);
+});
+
+// ---------------------------------------------------------------- Dec 12: the re-review
+
+/** A partial race of LORA on arena-a (the night's time cut it before arena-c). */
+async function partialOnA(): Promise<{ a: ArenaInfo; c: ArenaInfo }> {
+  const a = await fakeArena('arena-a');
+  const c = await fakeArena('arena-c');
+  trainedLora(LORA, { 'arena-a': a.sealedHash!, 'arena-c': c.sealedHash! });
+  right = (model) => model === ADAPTER;
+  slowCalls(60);
+  setEvalBudget(600);
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'partial');
+  before = async () => {};
+  setEvalBudget(null);
+  return { a, c };
+}
+
+test("a night whose window cannot hold the first arena's own last race is refused before anything is spent (Dec 12)", async () => {
+  const a = await fakeArena('arena-a');
+  trainedLora(LORA, { 'arena-a': a.sealedHash! });
+  // another adapter of the same base raced arena-a for 40 minutes; 30 are left after the reserve
+  trainedLora(LORA_2, { 'arena-a': a.sealedHash! });
+  const runs = join(paths().school, 'ctl', 'lora');
+  const other = JSON.parse(readFileSync(join(runs, `${LORA_2}.json`), 'utf8')) as LoraRun;
+  other.evaluations = [{ at: new Date(NOW - 48 * HOUR).toISOString(), status: 'failed', reason: 'x', train: 'train-eval-old', arenas: [{ id: 'arena-a', hash: a.sealedHash, uses: 1, tasks: 3, ms: 40 * 60_000 }], sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null }];
+  writeFileSync(join(runs, `${LORA_2}.json`), JSON.stringify(other));
+  setEvalWindowEnd((now) => now + EVAL_RESERVE_MS + 30 * 60_000);
+  await assert.rejects(evaluateAdapter(LORA, NOW), /arena-a took 40 minutes when it was last raced, and 30 are left for sealed races tonight/);
+  assert.equal(calls.length, 0);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+  // with 50 left it races
+  setEvalWindowEnd((now) => now + EVAL_RESERVE_MS + 50 * 60_000);
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['arena-a']);
+});
+
+test("a partial race's scores on an arena rebuilt since are dropped: it is judged on arenas whose sealed tasks still stand (Dec 12)", async () => {
+  await partialOnA();
+  // arena-a is rebuilt: its sealed tasks are new, and the scores on the old ones are not this split's
+  await fakeArena('arena-a', { tag: 'rebuilt' });
+  const ev = await evaluateAdapter(LORA, NOW + 24 * HOUR);
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['arena-c']);
+  assert.equal(ev.sealed?.n, 3, 'arena-a\'s old scores are not pooled');
+  assert.equal(ev.judgedOn, undefined);
+});
+
+test("a partial race whose arenas left are not held in Beagle's store is judged over what it raced, never refused night after night (Dec 12)", async () => {
+  await partialOnA();
+  // arena-c's split in Beagle's store no longer matches the one its data held out
+  const b = await loadBeagle();
+  b.store.putTasks(b.arenas.dataOf('arena-c'), [{ id: 'arena-c:s9', input: { q: 's9', tag: 'moved' }, truth: { fix: 'right' }, split: 'sealed' }]);
+  assert.notEqual(b.race.sealedHash('arena-c'), arenaInfo('arena-c')!.sealedHash);
+  const ev = await evaluateAdapter(LORA, NOW + 24 * HOUR);
+  assert.deepEqual(ev.arenas, []);
+  assert.deepEqual(ev.judgedOn, ['arena-a']);
+  assert.equal(ev.status, 'passed');
+  assert.equal(ev.sealed?.n, 3);
+  assert.equal(arenaInfo('arena-c')!.sealedUses, 0);
+});
+
+test('a race judged with nothing left to race shows the tasks it was judged on, on the school screen and in its graduate (Dec 12)', async () => {
+  await partialOnA();
+  // arena-c is spent by other races: nothing is left to race, so it is judged over arena-a
+  const c = arenaInfo('arena-c')!;
+  openDb().prepare('UPDATE arenas SET json = ? WHERE id = ?').run(JSON.stringify({ ...c, sealedUses: SEALED_USES, status: 'spent' }), 'arena-c');
+  const g = await graduate(LORA, NOW + 24 * HOUR);
+  const ev = runOf(LORA).evaluations!.at(-1)!;
+  assert.deepEqual(ev.arenas, []);
+  assert.equal(ev.status, 'passed');
+  assert.ok(g);
+  assert.deepEqual(g.arenas, ['arena-a']);
+  assert.equal(g.sealed.n, 3);
+  const shown = latestLora()!.evaluation!;
+  assert.equal(shown.tasks, 3, 'the screen counts the tasks it was judged on');
 });

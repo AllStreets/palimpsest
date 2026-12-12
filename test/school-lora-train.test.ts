@@ -1585,11 +1585,12 @@ test("Dec 12: ten or more lessons a raced base's LoRA has not seen build its dat
     assert.equal((await second).status, 'trained');
     raced(run2.id);
 
-    // the two dropped and eight new: ten unseen is the minimum, so it builds; nine would not
-    refs = [...refs, ...Array.from({ length: 7 }, (_, i) => `lesson:planted-a:n${i}`)];
+    assert.deepEqual(run2.lessonsDrawn, refs, 'it drew all twelve');
+    // the two the fit drops were drawn: they never count again, so nine new lessons are under the minimum
+    refs = [...refs, ...Array.from({ length: 9 }, (_, i) => `lesson:planted-a:n${i}`)];
     assert.equal((await trainLora(NIGHT + 4 * 86_400_000)).status, 'trained');
-    assert.equal(built.length, 2, 'nine unseen is under the minimum');
-    refs = [...refs, 'lesson:planted-a:n7'];
+    assert.equal(built.length, 2, 'nine unseen is under the minimum; the two dropped are not unseen');
+    refs = [...refs, 'lesson:planted-a:n9'];
     const third = trainLora(NIGHT + 5 * 86_400_000);
     await flush();
     assert.equal(built.length, 3);

@@ -350,7 +350,7 @@ export function latestLora(): LatestLora | null {
     best: run.best ? { ...run.best } : null,
     lastLoss: run.lastLoss ? { ...run.lastLoss } : null,
     evaluation: ev
-      ? { loraId: ev.loraId, at: ev.at, status: ev.status, reason: ev.reason, vsBase: ev.vsBase ? { ...ev.vsBase } : null, tasks: ev.arenas.reduce((n, a) => n + a.tasks, 0), graduate: ev.graduate, ...(ev.against ? { against: ev.against } : {}) }
+      ? { loraId: ev.loraId, at: ev.at, status: ev.status, reason: ev.reason, vsBase: ev.vsBase ? { ...ev.vsBase } : null, tasks: ev.sealed ? ev.sealed.n : ev.arenas.reduce((n, a) => n + a.tasks, 0), graduate: ev.graduate, ...(ev.against ? { against: ev.against } : {}) }
       : null,
   };
 }
