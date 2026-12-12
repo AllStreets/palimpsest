@@ -34,7 +34,7 @@ import type { BeagleArena } from '../engine/school/beagle-api.js';
 import { closeBeagle, loadBeagle } from '../engine/school/beagle.js';
 import { campusOrigin, ensureCampus } from '../engine/school/campus.js';
 import { resetGateCache } from '../engine/school/gate.js';
-import { askEvaluation, concurrencyMarker, evaluateAdapter, setRaceStall, graduate, graduateDue, graduates, GRADUATE_INSTRUCTIONS, loraBaseDir, loraRuns, oneRunAtATime, restoreBeagleConcurrency, type LoraRun } from '../engine/school/lora.js';
+import { askEvaluation, concurrencyMarker, evaluateAdapter, EVAL_BUDGET_MS, setEvalBudget, setRaceStall, graduate, graduateDue, graduates, GRADUATE_INSTRUCTIONS, loraBaseDir, loraRuns, oneRunAtATime, restoreBeagleConcurrency, type LoraRun } from '../engine/school/lora.js';
 import { buildPlanted } from '../engine/school/arenas.js';
 import { installRoster } from '../engine/school/roster.js';
 import { pairedCi } from '../engine/school/stats.js';
@@ -212,6 +212,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   unsubscribe();
+  setEvalBudget(null);
   setGate(null);
   resetGateCache();
   try {
@@ -1219,4 +1220,65 @@ test('a race where only some tasks are solved is scored as before, even when the
   const ev = await evaluateAdapter(LORA, NOW);
   assert.equal(ev.status, 'failed');
   assert.match(ev.reason ?? '', /did not beat its base/);
+});
+
+// ---------------------------------------------------------------- Dec 12: one night's eval leaves room for the rest
+
+test('an adapter behind its base after an arena is scored failed on what it raced, and no further sealed use is spent on it (Dec 12)', async () => {
+  const a = await fakeArena('arena-a');
+  const c = await fakeArena('arena-c');
+  trainedLora(LORA, { 'arena-a': a.sealedHash!, 'arena-c': c.sealedHash! });
+  // Devstral's lora-00d58f2f on Dec 12: 0 against its base's 3 on ember, then two more arenas raced for 0 against 2 and 0.5
+  right = (model, q) => model !== ADAPTER && q === 's1';
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'failed');
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['arena-a']);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 1);
+  assert.equal(arenaInfo('arena-c')!.sealedUses, 0, 'arena-c is never raced');
+  assert.deepEqual((await sealedVoyages()).map((v) => v.arena), ['arena-a']);
+  assert.match(ev.reason ?? '', /did not beat its base/);
+  assert.match(ev.reason ?? '', /behind its base after arena-a/);
+  assert.match(ev.cut ?? '', /behind its base after arena-a/);
+  // a failed race settles it: the tick never races it again
+  assert.equal(await graduateDue(NOW + 24 * HOUR), null);
+  assert.equal(arenaInfo('arena-c')!.sealedUses, 0);
+  assert.deepEqual(schoolDiffs(), []);
+});
+
+test('an adapter level with or ahead of its base races every arena it may be scored on, as before (Dec 12)', async () => {
+  const a = await fakeArena('arena-a');
+  const c = await fakeArena('arena-c');
+  trainedLora(LORA, { 'arena-a': a.sealedHash!, 'arena-c': c.sealedHash! });
+  right = (model, q) => model === ADAPTER || q === 's1';
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['arena-a', 'arena-c']);
+  assert.equal(ev.cut, undefined);
+  assert.equal(ev.status, 'passed');
+});
+
+test("a night's sealed races stop starting new arenas once their time is spent, scored on the arenas raced, so the lessons and the LoRA have the window (Dec 12)", async () => {
+  assert.equal(EVAL_BUDGET_MS, 90 * 60_000);
+  const a = await fakeArena('arena-a');
+  const c = await fakeArena('arena-c');
+  trainedLora(LORA, { 'arena-a': a.sealedHash!, 'arena-c': c.sealedHash! });
+  right = (model) => model === ADAPTER;
+  setEvalBudget(0);
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'passed', 'scored on arena-a alone');
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['arena-a']);
+  assert.equal(arenaInfo('arena-c')!.sealedUses, 0);
+  assert.match(ev.cut ?? '', /time for sealed races \(0 minutes\) was spent after arena-a; arena-c was not raced/);
+  assert.deepEqual(schoolDiffs(), []);
+});
+
+test('a race cut by its time with neither side solving anything is inconclusive and races the arena it did not reach on a later night (Dec 12)', async () => {
+  const a = await fakeArena('arena-a');
+  const c = await fakeArena('arena-c');
+  trainedLora(LORA, { 'arena-a': a.sealedHash!, 'arena-c': c.sealedHash! });
+  setEvalBudget(0);
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'inconclusive');
+  assert.match(ev.reason ?? '', /arena-c was not raced/);
+  const again = await evaluateAdapter(LORA, NOW + 24 * HOUR);
+  assert.deepEqual(again.arenas.map((x) => x.id), ['arena-c']);
 });

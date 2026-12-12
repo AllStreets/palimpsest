@@ -2500,6 +2500,21 @@ export function setRaceStall(ms: number | null): void {
   raceStallMs = ms ?? RACE_STALL_MS;
 }
 
+/**
+ * How long a night's sealed races may go on starting new arenas (Dec 12): once this much time has
+ * passed since the evaluation began, no further arena's race begins, and the evaluation is scored on
+ * the arenas raced to the end. On Dec 12 one evaluation of Devstral's lora-00d58f2f raced three arenas
+ * one after another for 4 h 20 m (about 50, 80 and 120 minutes), the window's 01:00 to 05:25, and the
+ * night's lessons, LoRA and breeding never ran. An arena's race under way is never cut by it.
+ */
+export const EVAL_BUDGET_MS = 90 * 60_000;
+let evalBudgetMs = EVAL_BUDGET_MS;
+
+/** Sets the evaluation's time for starting arenas (tests), or puts back `EVAL_BUDGET_MS` with `null`. */
+export function setEvalBudget(ms: number | null): void {
+  evalBudgetMs = ms ?? EVAL_BUDGET_MS;
+}
+
 /** The plain words for a race the watch stopped. */
 export function raceStallReason(ms: number = raceStallMs): string {
   const span = ms >= 60_000 ? `${Math.round(ms / 60_000)} minutes` : `${Math.round(ms / 100) / 10} seconds`;
@@ -2561,6 +2576,12 @@ export interface LoraEvaluation {
   against?: string;
   /** `engine`: a stop the engine made itself (the race made no progress), which never counts against the adapter (Dec 5). */
   cause?: 'engine';
+  /**
+   * Why it raced fewer arenas than it might have (Dec 12): it was behind its rival after the arenas it
+   * raced, or the night's time for sealed races (`EVAL_BUDGET_MS`) was spent. It is scored on the
+   * arenas it raced to the end. Absent when it raced every one.
+   */
+  cut?: string;
 }
 
 /** An adapter that cannot be scored now, and why; nothing was raced or spent. */
@@ -2939,6 +2960,15 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   const usesOf = (id: string) => spent.find((x) => x.id === id)?.sealedUses ?? arenaInfo(id)?.sealedUses ?? 0;
   /** The arenas raced to the end so far, of those it may be scored on: the race's steps, shown live on the school screen. */
   let racedDone = 0;
+  /** Why it stopped short of the arenas it might have raced (Dec 12), scored on those it finished. */
+  let cut: string | null = null;
+  const budget = evalBudgetMs;
+  const sum = (xs: number[]): number => xs.reduce((n, x) => n + x, 0);
+  /** The arenas after `i` that this evaluation did not race, in words. */
+  const notRaced = (i: number): string => {
+    const rest = raced.slice(i).map((x) => x.id);
+    return `${rest.join(', ')} ${rest.length === 1 ? 'was' : 'were'} not raced`;
+  };
   const raced1 = (by = 1): void => {
     racedDone += by;
     train.steps = { done: racedDone, of: raced.length, lost: 0, optimizerReset: false };
@@ -2947,11 +2977,24 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   try {
     putTrain('train.started', train, { lora, arenas: [] });
     raced1(0);
-    for (const a of raced) {
+    for (const [i, a] of raced.entries()) {
       // read between races too: a stop that comes before an arena's race leaves its uses untouched
       if (checkNow()) {
         stop = reasonOf(ctl.signal);
         break;
+      }
+      const finished = arenas.map((x) => x.id);
+      if (finished.length > 0) {
+        // behind its rival over what it has raced (Dec 12): it cannot be shown to beat it by spending more sealed uses
+        if (mine.length > 0 && sum(mine) < sum(theirs)) {
+          cut = `It was behind its ${oppWord} after ${finished.join(', ')} (adapter ${two(sum(mine) / mine.length)} against ${oppWord} ${two(sum(theirs) / theirs.length)} a task), so ${notRaced(i)} and no further sealed use was spent on it`;
+          break;
+        }
+        // the night's time for sealed races (Dec 12): the rest of the window is the lessons' and the LoRA's
+        if (Date.now() - t0 >= budget) {
+          cut = `The night's time for sealed races (${Math.round(budget / 60_000)} minutes) was spent after ${finished.join(', ')}; ${notRaced(i)}, so the night keeps its time for the lessons and the LoRA`;
+          break;
+        }
       }
       const fresh = arenaInfo(a.id) ?? a;
       if (fresh.status === 'spent' || fresh.sealedUses >= SEALED_USES) continue;
@@ -3002,6 +3045,11 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
 
   const end = clock();
   const ev: LoraEvaluation = { at: iso(now), status: 'stopped', reason: null, train: train.id, arenas, sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null, ...(against !== null ? { against } : {}) };
+  if (cut !== null && stop === null) {
+    ev.cut = cut;
+    // its steps are the arenas it raced
+    train.steps = { done: racedDone, of: racedDone, lost: 0, optimizerReset: false };
+  }
   if (stop !== null) {
     ev.reason = spent.length
       ? `${stop}. The sealed race stopped before it finished, and the uses its races began are spent (${usesLine(spent)}); it is not scored`
@@ -3027,6 +3075,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
         ? `Neither the adapter nor its ${oppWord} solved any sealed task; the exam could not tell them apart (0 of ${mine.length} each), so this race counts neither for nor against it, and it may race again on an arena it has not raced`
         : `The adapter did not beat its ${oppWord} on the sealed tasks: the paired difference was ${two(ev.vsBase.diff)} [${two(ev.vsBase.lo)}, ${two(ev.vsBase.hi)}] over ${mine.length} sealed tasks (adapter ${two(ev.sealed.value)} against ${oppWord} ${two(ev.baseSealed.value)}), and it graduates only when the whole interval is above zero`;
   }
+  if (ev.cut && ev.status !== 'passed') ev.reason = `${ev.reason}. ${ev.cut}`;
   ev.credits = Math.round((trainCredits(loraId) - creditsBefore) * 1e6) / 1e6;
 
   train.status = ev.status === 'stopped' ? 'paused' : 'done';
