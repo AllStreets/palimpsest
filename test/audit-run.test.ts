@@ -1250,8 +1250,10 @@ test('while the audits are being stopped no queued audit starts', async () => {
   useScript({ audit: held.audit });
   makeRepo();
   makeRepo('acme/other');
-  queueAudit(getRepo(FULL) as Repo, 'demand');
-  queueAudit(getRepo('acme/other') as Repo, 'demand');
+  // queued a millisecond apart, so FULL is the oldest and starts first: queued in the same millisecond, the
+  // tie went to the random id, and half the time acme/other started and was the one killed
+  queueAudit(getRepo(FULL) as Repo, 'demand', clock);
+  queueAudit(getRepo('acme/other') as Repo, 'demand', clock + 1);
   const first = start();
   await until(() => held.started.length === 1);
   // A tick that is already past its live check when the shutdown begins must not start the second audit.
