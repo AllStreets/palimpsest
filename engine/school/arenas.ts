@@ -1535,6 +1535,10 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
   }
   if (!work.length) return out;
   if (spentBefore >= lessonCaps.nightMs) return { ...out, reason: "the night's time for lessons is spent" };
+  // The fastest suites first (Dec 12): on Dec 11 palimpsest's arena, the oldest, came first with a 314 s suite and took
+  // the whole night's time for 5 lessons, while ember's (0.4 s) and f1pixelcup's (3.4 s) would each have had their 20
+  // in minutes and got none. A suite never timed goes last.
+  work.sort((x, y) => (x.state.headMs ?? Infinity) - (y.state.headMs ?? Infinity) || x.info.id.localeCompare(y.info.id));
 
   // Held before the first await (the gate read): a build or a train that would start meanwhile sees it and waits.
   live = { id: `lessons-${work[0].info.id}`, repo: work[0].info.repo };

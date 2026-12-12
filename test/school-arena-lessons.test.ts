@@ -7,7 +7,7 @@
  * guarded. Nothing reaches a real repo, GitHub, the network or Beagle's real home.
  */
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -15,7 +15,7 @@ import { openDb } from '../engine/db.js';
 import { realSpawner, setSpawner, type Spawner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { getRepo } from '../engine/repos.js';
-import { arenaInfo, arenaTasks, buildPlanted, candidatesOf, lessonCandidatesOf, lessonsOf, plantLessons, setArenaGatePoll, setLessonCaps, type PlantedTruth } from '../engine/school/arenas.js';
+import { arenaBase, arenaInfo, arenaTasks, buildPlanted, candidatesOf, lessonCandidatesOf, lessonsOf, plantLessons, setArenaGatePoll, setLessonCaps, type PlantedTruth } from '../engine/school/arenas.js';
 import { closeBeagle, loadBeagle } from '../engine/school/beagle.js';
 import { resetGateCache } from '../engine/school/gate.js';
 import { holdTrain, liveTrains, setGate } from '../engine/school/trainer.js';
@@ -342,4 +342,24 @@ test("Dec 10: the night's time for lessons spent stops the grading until the nex
   assert.ok(lessonCandidatesOf(id).every((c) => c.state === 'untried'), 'nothing graded');
   assert.equal(spawns.length, 0);
   assert.deepEqual(liveTrains(), []);
+});
+
+test("Dec 12: the night's time goes to the arenas with the fastest suites first, so a slow suite never takes it all", async () => {
+  const { id: fast } = await arena();
+  // a second arena of the same repo, built earlier, whose suite takes five minutes (palimpsest's took 314 s on Dec 11,
+  // and as the oldest arena it took the whole 30 minutes: ember's 0.4 s and f1pixelcup's 3.4 s suites got none)
+  const slow = `${fast}-slow`;
+  const info = arenaInfo(fast)!;
+  openDb().prepare('INSERT INTO arenas (id, repo, json) VALUES (?, ?, ?)').run(slow, info.repo, JSON.stringify({ ...info, id: slow, builtAt: new Date(NOW - 86_400_000).toISOString() }));
+  const state = JSON.parse(readFileSync(stateFile(fast), 'utf8')) as { id: string; headMs?: number | null };
+  mkdirSync(join(paths().school, 'arenas', slow), { recursive: true });
+  writeFileSync(stateFile(slow), JSON.stringify({ ...state, id: slow, headMs: 314_000 }));
+  writeFileSync(stateFile(fast), JSON.stringify({ ...state, headMs: 400 }));
+  cpSync(arenaBase(fast), arenaBase(slow), { recursive: true, verbatimSymlinks: true });
+  // one grade's time: only the first arena tried is graded tonight
+  setLessonCaps({ perArena: 20, tries: 40, nightMs: 1 });
+  await plantLessons(NOW);
+  assert.equal(lessonCandidatesOf(fast).filter((c) => c.state !== 'untried').length, 1, 'the fast suite is graded first');
+  assert.equal(lessonCandidatesOf(slow).filter((c) => c.state !== 'untried').length, 0, 'the slow suite waits');
+  assert.equal(spawns.filter((c) => rootOf(c) === `arena-${slow}-lesson`).length, 0);
 });
