@@ -1267,7 +1267,7 @@ test("a night's sealed races stop starting new arenas once their time is spent, 
   assert.equal(ev.status, 'passed', 'scored on arena-a alone');
   assert.deepEqual(ev.arenas.map((x) => x.id), ['arena-a']);
   assert.equal(arenaInfo('arena-c')!.sealedUses, 0);
-  assert.match(ev.cut ?? '', /time for sealed races \(0 minutes\) was spent after arena-a; arena-c was not raced/);
+  assert.match(ev.cut ?? '', /time for sealed races \(0 minutes\) was spent after arena-a \(.*\); arena-c was not raced/);
   assert.deepEqual(schoolDiffs(), []);
 });
 
@@ -1281,4 +1281,29 @@ test('a race cut by its time with neither side solving anything is inconclusive 
   assert.match(ev.reason ?? '', /arena-c was not raced/);
   const again = await evaluateAdapter(LORA, NOW + 24 * HOUR);
   assert.deepEqual(again.arenas.map((x) => x.id), ['arena-c']);
+});
+
+test('another arena starts only when the time so far and the longest arena raced fit the night\'s time for sealed races, so a long arena never runs the eval past it; the first always starts (Dec 12)', async () => {
+  const a = await fakeArena('arena-a');
+  const c = await fakeArena('arena-c');
+  trainedLora(LORA, { 'arena-a': a.sealedHash!, 'arena-c': c.sealedHash! });
+  right = (model) => model === ADAPTER;
+  // each call takes 60 ms: arena-a's six calls take over a third of a second
+  before = async () => {
+    await new Promise((r) => setTimeout(r, 60));
+  };
+  // a budget the time after arena-a is well inside, but not with another arena as long as arena-a after it
+  setEvalBudget(600);
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['arena-a'], 'arena-c would end past the budget');
+  assert.equal(arenaInfo('arena-c')!.sealedUses, 0);
+  assert.equal(ev.status, 'passed');
+  assert.match(ev.cut ?? '', /longest arena/);
+
+  // even a budget already spent races the first arena: an eval always races one
+  setEvalBudget(0);
+  trainedLora(LORA_2, { 'arena-a': a.sealedHash!, 'arena-c': c.sealedHash! });
+  right = (model) => model === `mlx:${LORA_2}`;
+  const first = await evaluateAdapter(LORA_2, NOW + 1);
+  assert.deepEqual(first.arenas.map((x) => x.id), ['arena-a']);
 });

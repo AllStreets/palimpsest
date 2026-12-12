@@ -2556,9 +2556,9 @@ export function setRaceStall(ms: number | null): void {
 }
 
 /**
- * How long a night's sealed races may go on starting new arenas (Dec 12): once this much time has
- * passed since the evaluation began, no further arena's race begins, and the evaluation is scored on
- * the arenas raced to the end. On Dec 12 one evaluation of Devstral's lora-00d58f2f raced three arenas
+ * How long a night's sealed races may take (Dec 12): another arena's race begins only when the time
+ * since the evaluation began and the longest arena raced in it so far fit inside this, and the
+ * evaluation is scored on the arenas raced to the end; the first arena always races. On Dec 12 one evaluation of Devstral's lora-00d58f2f raced three arenas
  * one after another for 4 h 20 m (about 50, 80 and 120 minutes), the window's 01:00 to 05:25, and the
  * night's lessons, LoRA and breeding never ran. An arena's race under way is never cut by it.
  */
@@ -3018,6 +3018,8 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   /** Why it stopped short of the arenas it might have raced (Dec 12), scored on those it finished. */
   let cut: string | null = null;
   const budget = evalBudgetMs;
+  /** The longest an arena raced in this evaluation took (Dec 12): what the next one is expected to take. */
+  let longest = 0;
   const sum = (xs: number[]): number => xs.reduce((n, x) => n + x, 0);
   /** The arenas after `i` that this evaluation did not race, in words. */
   const notRaced = (i: number): string => {
@@ -3045,9 +3047,13 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
           cut = `It was behind its ${oppWord} after ${finished.join(', ')} (adapter ${two(sum(mine) / mine.length)} against ${oppWord} ${two(sum(theirs) / theirs.length)} a task), so ${notRaced(i)} and no further sealed use was spent on it`;
           break;
         }
-        // the night's time for sealed races (Dec 12): the rest of the window is the lessons' and the LoRA's
-        if (Date.now() - t0 >= budget) {
-          cut = `The night's time for sealed races (${Math.round(budget / 60_000)} minutes) was spent after ${finished.join(', ')}; ${notRaced(i)}, so the night keeps its time for the lessons and the LoRA`;
+        // the night's time for sealed races (Dec 12): the rest of the window is the lessons' and the LoRA's. Another arena
+        // starts only when one as long as the longest raced so far would end inside it: an arena under way is never cut,
+        // and on Dec 12 Devstral's arenas took up to 120 minutes, so one begun at minute 89 would run the eval to 210
+        const spent = Date.now() - t0;
+        if (spent + longest > budget) {
+          const mins = (ms: number) => Math.round(ms / 60_000);
+          cut = `The night's time for sealed races (${mins(budget)} minutes) was spent after ${finished.join(', ')} (${mins(spent)} minutes in, and its longest arena took ${mins(longest)}, so another would end past it); ${notRaced(i)}, so the night keeps its time for the lessons and the LoRA`;
           break;
         }
       }
@@ -3057,6 +3063,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
       unspent = fresh;
       racing = { arena: a.id, known: new Set(sealedVoyagesOf(a.id)), voyage: null, seen: new Set() };
       let r: Awaited<ReturnType<typeof b.race.sealedRace>>;
+      const arenaBegan = Date.now();
       try {
         r = await b.race.sealedRace(a.id, [raceGenome(loraId, `mlx:${loraId}`, tools), against === null ? raceGenome(BASE_GENOME, mlx.baseRef(baseId), tools) : raceGenome(against, `mlx:${against}`, tools)], { signal: ctl.signal, seed: 1 });
       } finally {
@@ -3064,6 +3071,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
         // the last runs of the race, read before the next one begins
         readRuns();
         racing = null;
+        longest = Math.max(longest, Date.now() - arenaBegan);
       }
       const ours = r.perTask[loraId] ?? {};
       const base = r.perTask[oppId] ?? {};
