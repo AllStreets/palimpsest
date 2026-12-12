@@ -174,19 +174,19 @@ test('a mutation changes one or two genes, each to another value within the boun
   assert.equal(warmStarts(parent, { ...parent, layers: -1 }), false);
 });
 
-test('Dec 12: no learning rate a child of base A diverged at is bred again: the bounds stop at 2e-5, and a base whose bred child diverged mutates only below that rate', () => {
+test('Dec 12: no learning rate a child of base A diverged at is bred again: the bounds stop at 1e-5, the only rate above 5e-6 every A child trained at, and a base whose bred child diverged mutates only below that rate', () => {
   // on base A, 1e-4 went NaN at step 23 (lora-a421a933, Dec 11), 3e-5 went NaN at step 250 (lora-509f0896) and ended
   // at 6.77 against its parent's 0.67 (lora-10b91996); 1e-5 trained every time
-  assert.ok(Math.max(...BREED.lrs) <= 2e-5, `bounds ${BREED.lrs.join(', ')}`);
+  assert.deepEqual([...BREED.lrs], [5e-6, 7e-6, 1e-5]);
   assert.ok((BREED.lrs as readonly number[]).includes(1e-5));
-  assert.ok(BREED.lrs.length >= 3, 'still a choice of rates on either side of 1e-5');
+  assert.ok(Math.max(...BREED.lrs) <= 1e-5, 'nothing above 1e-5, where every child of A diverged');
   const parent: Genes = { lr: 1e-5, rank: 8, layers: 16, epochs: 3, testsShare: null };
   let lrChanged = 0;
   for (let seed = 0; seed < 200; seed++) {
-    const m = mutate(parent, seed, true, 1e-5);
+    const m = mutate(parent, seed, true, 7e-6);
     if (m.changed.includes('lr')) {
       lrChanged++;
-      assert.ok(m.genes.lr < 1e-5, `seed ${seed}: lr ${m.genes.lr}`);
+      assert.ok(m.genes.lr < 7e-6, `seed ${seed}: lr ${m.genes.lr}`);
     }
     assert.ok(m.changed.length >= 1, 'another gene changes when the rate cannot');
   }
@@ -194,16 +194,18 @@ test('Dec 12: no learning rate a child of base A diverged at is bred again: the 
 
   // the plan reads the ceiling from the base's own bred children that diverged, and the step keeps it for the night's breeding
   const r = root('lora-0000a001');
-  putRun('lora-0000d001', { status: 'failed', reason: 'diverged: the training loss was nan at step 23', diverged: { step: 23, loss: 'nan', good: 0 }, bred: { genome: 'g-x1', how: 'mutate', parents: [r.adapter!.loraId!], lr: 2e-5 } });
+  putRun('lora-0000d001', { status: 'failed', reason: 'diverged: the training loss was nan at step 23', diverged: { step: 23, loss: 'nan', good: 0 }, bred: { genome: 'g-x1', how: 'mutate', parents: [r.adapter!.loraId!], lr: 7e-6 } });
   putRun('lora-0000d002', { status: 'failed', reason: 'diverged', diverged: { step: 5, loss: 'nan', good: 0 }, baseId: 'b', bred: { genome: 'g-x2', how: 'mutate', parents: ['lora-0000b001'], lr: 5e-6 } });
   const input = { night: '2026-12-06', now: FIRST, genomes: listGenomes(), runs: loraRuns(), screenTasks: 50, screenedBefore: () => true, windowEnd: FIRST + 400 * MIN };
   for (let k = 0; k < 30; k++) {
     const night = `2026-12-${String(6 + k).padStart(2, '0')}`;
     const plan = planNight({ ...input, night });
     const step = plan.steps.find((s) => s.kind === 'mutate')!;
-    assert.equal(step.lrBelow, 2e-5, "A's ceiling; B's child is another base's");
+    assert.equal(step.lrBelow, 7e-6, "A's ceiling; B's child is another base's");
     const m = mutate(genesOf(r), step.seed!, step.mixable ?? true, step.lrBelow);
-    assert.ok(m.genes.lr < 2e-5, `${night}: lr ${m.genes.lr}`);
+    // the parent's own rate trained, so a child that keeps it may; a rate it changes to stays under the ceiling
+    if (m.changed.includes('lr')) assert.ok(m.genes.lr < 7e-6, `${night}: lr ${m.genes.lr}`);
+    else assert.equal(m.genes.lr, genesOf(r).lr);
   }
 });
 
