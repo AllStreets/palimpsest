@@ -63,6 +63,7 @@ import {
   trainLora,
   EvaluationRefused,
   type ChildMerge,
+  onBase,
   type ChildTrain,
   type LoraRun,
   type LoraTrainResult,
@@ -168,11 +169,24 @@ export function genesOf(g: GenomeV2): Genes {
 const BOUNDS: { [K in Gene]: readonly Genes[K][] } = { lr: BREED.lrs, rank: BREED.ranks, layers: BREED.layers, epochs: BREED.epochs, testsShare: BREED.testsShares };
 
 /**
+ * The learning rate no child of base `base` is bred at or above (Dec 12): the lowest rate any of its
+ * bred children diverged at (a loss or a checkpoint that was not finite, or a best validation loss
+ * over its bound), or null when none has. Read from the LoRA runs, so the history sets it.
+ */
+export function lrCeiling(runs: readonly LoraRun[], base: BaseId): number | null {
+  const rates = runs
+    .filter((r) => r.bred && onBase(r, base) && typeof r.bred.lr === 'number' && (r.diverged || /^diverged\b/.test(r.reason ?? '')))
+    .map((r) => r.bred!.lr!);
+  return rates.length ? Math.min(...rates) : null;
+}
+
+/**
  * One or two genes of `parent` changed, each to another value within its bounds (1.4). Without
  * `mixable` (the parent's data holds no test-writing examples, or only those) the data mix is not
- * a gene it can change, since no share of it could be met.
+ * a gene it can change, since no share of it could be met. With `lrBelow` (`lrCeiling`, Dec 12) the
+ * learning rate only changes to a rate under it.
  */
-export function mutate(parent: Genes, seed: number, mixable = true): { genes: Genes; changed: Gene[] } {
+export function mutate(parent: Genes, seed: number, mixable = true, lrBelow: number | null = null): { genes: Genes; changed: Gene[] } {
   const r = rng(seed);
   const count = r() < 0.5 ? 1 : 2;
   const pool: Gene[] = GENES.filter((g) => mixable || g !== 'testsShare');
@@ -180,7 +194,7 @@ export function mutate(parent: Genes, seed: number, mixable = true): { genes: Ge
   const genes: Genes = { ...parent };
   while (changed.length < count && pool.length) {
     const gene = pool.splice(Math.floor(r() * pool.length), 1)[0];
-    const options = (BOUNDS[gene] as readonly (number | null)[]).filter((v) => v !== parent[gene]);
+    const options = (BOUNDS[gene] as readonly (number | null)[]).filter((v) => v !== parent[gene] && (gene !== 'lr' || lrBelow === null || (v as number) < lrBelow));
     if (!options.length) continue;
     (genes as unknown as Record<Gene, number | null>)[gene] = options[Math.floor(r() * options.length)];
     changed.push(gene);
@@ -273,6 +287,8 @@ export interface PlanStep {
   seed?: number;
   /** Whether its parent's data could be mixed (it holds both kinds of example): the genes the seed could change. */
   mixable?: boolean;
+  /** The rate its learning rate stays under (`lrCeiling`, Dec 12), kept so the night breeds the child it planned. */
+  lrBelow?: number;
   /** The estimate it was planned with. */
   minutes: number;
 }
@@ -394,11 +410,12 @@ export function planNight(i: PlanInput): NightPlan {
     for (let k = 0; k < 8; k++) {
       const seed = seedOf(i.night, p.id, String(k));
       const mixable = i.mixable ? i.mixable(p.adapter!.loraId!) : true;
-      const m = mutate(genesOf(p), seed, mixable);
+      const lrBelow = lrCeiling(i.runs, p.base.id);
+      const m = mutate(genesOf(p), seed, mixable, lrBelow);
       const birth = mutantBirth(p, m, seed, i.now);
       const id = genomeIdOf(birth);
       if (all.has(id)) continue;
-      if (fits({ kind: 'mutate', child: id, name: birth.name, parents: birth.parents, genes: m.changed, seed, mixable, minutes: trainMinutes(base, m.genes.epochs) })) tonight.push({ ...birth, id, status: 'planned', screen: null });
+      if (fits({ kind: 'mutate', child: id, name: birth.name, parents: birth.parents, genes: m.changed, seed, mixable, ...(lrBelow !== null ? { lrBelow } : {}), minutes: trainMinutes(base, m.genes.epochs) })) tonight.push({ ...birth, id, status: 'planned', screen: null });
       break;
     }
   }
@@ -801,7 +818,7 @@ function birthFor(step: PlanStep, now: number): GenomeV2 | null {
     return g.id === step.child ? g : null;
   }
   if (step.kind === 'mutate' && step.seed !== undefined) {
-    const birth = mutantBirth(ps[0], mutate(genesOf(ps[0]), step.seed, step.mixable ?? true), step.seed, now);
+    const birth = mutantBirth(ps[0], mutate(genesOf(ps[0]), step.seed, step.mixable ?? true, step.lrBelow ?? null), step.seed, now);
     if (genomeIdOf(birth) === step.child) return breed(birth, 'mutate');
   }
   return null;

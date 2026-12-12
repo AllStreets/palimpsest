@@ -90,6 +90,10 @@ export const SELF_MIX = { start: 0.3, end: 0.6, ramp: 300, pass: 1 } as const;
  *   to 6 trains B's generation 0 as the rotation decides, and nothing else.
  * - Mutation genes and their bounds: `lrs`, `ranks`, `layers` (-1 is every layer), `epochs`, and the data mix,
  *   the share of test-writing examples kept (`testsShares`; null keeps the data as built). One or two change.
+ *   The rates stop at 2e-5 (Dec 12): on base A every child above 1e-5 diverged, 1e-4 to NaN at step 23
+ *   (lora-a421a933) and 3e-5 to NaN at step 250 (lora-509f0896) and to 6.77 against its parent's 0.67
+ *   (lora-10b91996), while 1e-5 trained every time; and a base whose bred child diverged mutates only below
+ *   that child's rate (breeding.ts `lrCeiling`).
  * - Merges: `density` for TIES (the share of entries kept) and DARE (1 minus the drop rate), equal weights.
  * - Screen: at most `screenTasks` planted race and breeding tasks, paired against the parent; a child passes
  *   with `lo > screenLo` and `diff > 0`.
@@ -100,7 +104,7 @@ export const SELF_MIX = { start: 0.3, end: 0.6, ramp: 300, pass: 1 } as const;
  */
 export const BREED = {
   from: '2026-12-06',
-  lrs: [1e-5, 3e-5, 1e-4],
+  lrs: [5e-6, 1e-5, 2e-5],
   ranks: [8, 16, 32],
   layers: [8, 16, -1],
   epochs: [1, 2, 3],
