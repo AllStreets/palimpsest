@@ -25,6 +25,7 @@ import {
   countTokens,
   readUsable,
   setEgressStarter,
+  setLessonRefs,
   setLoraDataBuilder,
   setTokenCounter,
   VALID_MIN,
@@ -1523,4 +1524,56 @@ test("Dec 10: lessons stand alone: kept at the end of the set with no answer aft
   assert.equal(run.mix?.lesson, 8);
   finish(spawned[0], run.iters, run.iters);
   await p;
+});
+
+test("Dec 12: lessons planted since a base's trained LoRA built its data make the night build the data again; the same lessons never do", async () => {
+  baseReady();
+  let refs: string[] = [];
+  setLessonRefs(() => refs);
+  try {
+    const first = trainLora(NIGHT);
+    await flush();
+    finish(spawned[0], 600, 600);
+    assert.equal((await first).status, 'trained');
+    assert.deepEqual(loraRuns()[0].lessonsSeen, []);
+
+    // nothing new: the trained LoRA stands and nothing is built
+    assert.equal((await trainLora(NIGHT + 86_400_000)).status, 'trained');
+    assert.equal(built.length, 1);
+    assert.equal(spawned.length, 1);
+
+    // Dec 11's lessons, kept after the data was built on Dec 9: the next night builds the data again and trains
+    refs = ['lesson:planted-a:k1', 'lesson:planted-a:k2'];
+    const second = trainLora(NIGHT + 2 * 86_400_000);
+    await flush();
+    assert.equal(built.length, 2, 'the data is built again');
+    assert.equal(spawned.length, 2, 'a new LoRA trains');
+    const runs = loraRuns();
+    assert.equal(runs.length, 2);
+    assert.deepEqual(runs[1].lessonsSeen, refs);
+    finish(spawned[1], 600, 600);
+    assert.equal((await second).status, 'trained');
+
+    // the same lessons again: nothing is built
+    assert.equal((await trainLora(NIGHT + 3 * 86_400_000)).status, 'trained');
+    assert.equal(built.length, 2);
+
+    // a lesson no longer standing (a task took its line) is no new lesson either
+    refs = ['lesson:planted-a:k1'];
+    assert.equal((await trainLora(NIGHT + 4 * 86_400_000)).status, 'trained');
+    assert.equal(built.length, 2);
+
+    // a LoRA from before Dec 12 records none: its data held no lesson line, so every lesson standing is new to it
+    const file = join(paths().school, 'ctl', 'lora', `${runs[1].id}.json`);
+    const rec = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    delete rec.lessonsSeen;
+    writeFileSync(file, JSON.stringify(rec));
+    const third = trainLora(NIGHT + 5 * 86_400_000);
+    await flush();
+    assert.equal(built.length, 3);
+    finish(spawned[2], 600, 600);
+    assert.equal((await third).status, 'trained');
+  } finally {
+    setLessonRefs(null);
+  }
 });

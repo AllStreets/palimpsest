@@ -1380,6 +1380,11 @@ export interface LoraRun {
    * summed. Absent on a run from before, whose data was all verified changes.
    */
   mix?: DataMix;
+  /**
+   * The lessons standing when its data was built (Dec 12), as `lesson:<arena>:<key>`: a first-line LoRA
+   * whose base has lessons planted since is built again (`lessonsUnseen`). Absent on a run from before.
+   */
+  lessonsSeen?: string[];
 }
 
 /** How a bred child's LoRA run was made (Stage 5). */
@@ -1715,6 +1720,51 @@ export interface LoraTrainResult {
 
 let training = false;
 
+/** The lessons a data build would draw now (Dec 12), as `lesson:<arena>:<key>`: every kept lesson of a connected repo's arenas. */
+function currentLessonRefs(): string[] {
+  try {
+    const connected = new Set(listRepos().filter((r) => r.connected).map((r) => r.fullName));
+    return lessonsOf()
+      .filter((l) => connected.has(l.repo))
+      .map((l) => `lesson:${l.arena}:${l.key}`);
+  } catch (err) {
+    console.error('palimpsest: the lessons could not be read to see whether the LoRA data is behind them:', err);
+    return [];
+  }
+}
+
+let lessonRefs: () => string[] = currentLessonRefs;
+
+/** Replaces how the lessons standing now are read (tests), or `null` for the arenas' own. */
+export function setLessonRefs(fn: (() => string[]) | null): void {
+  lessonRefs = fn ?? currentLessonRefs;
+}
+
+/**
+ * The lessons standing now that `run`'s data was built without (Dec 12): on Dec 11 five lessons were
+ * kept, but A's first-line LoRA was trained on Dec 4 and the last data build was Dec 9, and a base with
+ * a trained LoRA never built its data again, so no lesson ever reached a train. A run from before
+ * records none: one whose own data holds no lesson line saw none, and one that holds some cannot be
+ * told apart, so it is left as it is.
+ */
+export function lessonsUnseen(run: LoraRun): string[] {
+  let seen = run.lessonsSeen;
+  if (!seen) {
+    const lines = [join(adapterDir(run.id), 'data', 'train.jsonl'), join(adapterDir(run.id), 'data', 'valid.jsonl')].flatMap((f) => {
+      try {
+        return readLines(f);
+      } catch {
+        // no copy of its data: it trained on none that can be read
+        return [];
+      }
+    });
+    if (lines.some(isLessonLine)) return [];
+    seen = [];
+  }
+  const had = new Set(seen);
+  return lessonRefs().filter((r) => !had.has(r));
+}
+
 /**
  * Another of the school's bases to train instead of A (Stage 3, rotation.ts): its folder, the longest
  * sequence it trains at (examples over it are left out of its copy of the data, never cut short),
@@ -1908,7 +1958,8 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
         run = null;
       }
     }
-    if (run?.status === 'trained') return answer('trained', null, run);
+    // a first-line LoRA whose base has lessons planted since its data was built is built again (Dec 12); a bred child never is
+    if (run?.status === 'trained' && (child || lessonsUnseen(run).length === 0)) return answer('trained', null, run);
     // nothing is built or started for a train the switch or the gate would refuse now
     if (!getSettings().school.enabled) return answer('waiting', 'the Institute is off', run);
     if (!trainerPython()) return answer('failed', 'The trainer is not set up on this Mac', run);
@@ -1920,9 +1971,12 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       if ('refused' in made) return answer('refused', made.refused);
       run = made.run;
     }
+    if (run?.status === 'trained') run = null;
     if (!run) {
       // the sealed splits the data is about to be built without: only these may ever score this adapter
       const sealedArenas = heldOutSplits();
+      // and the lessons standing as it is built (Dec 12): one planted later builds it again
+      const lessonsSeen = lessonRefs();
       // the passes are drawn by the genome's recipe seed (0 when it has none)
       let data = await dataBuilder(now, { check: true, base: baseId, seed: o.seed ?? 0 });
       let n = recordUsable(data, now).usable;
@@ -2028,6 +2082,7 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
         checkpoints: [],
         best: null,
         perf: [],
+        lessonsSeen,
       };
       const dir = adapterDir(run.id);
       mkdirSync(join(dir, 'data'), { recursive: true });
