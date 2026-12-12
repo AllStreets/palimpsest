@@ -43,7 +43,7 @@ import { liveWork } from '../market/budget.js';
 import { ollamaBase } from '../market/ollama.js';
 import { baseDir, baseOnDisk, recordBases } from './bases.js';
 import { attachLora, generationZero, seedGenerationZero, settleLora } from './genomes.js';
-import { baseReady, LORA_FAIL_CAP, loraRuns, onBase, trainLora, type LoraRun, type LoraTrainResult } from './lora.js';
+import { baseReady, lessonsUnseen, LORA_FAIL_CAP, loraRuns, onBase, trainLora, type LoraRun, type LoraTrainResult } from './lora.js';
 import { nightOf } from './tick.js';
 
 /** The first night (nightOf, local) the bases rotate; before it only A trains. */
@@ -127,6 +127,28 @@ export function baseStates(): Record<BaseId, BaseState> {
     out[b.id] = { onDisk: b.id === 'a' ? baseReady() : baseOnDisk(b.id), latest: latest?.status ?? null, failures, newest: own.at(-1)?.createdAt ?? null };
   }
   return out;
+}
+
+/**
+ * The base a night with lessons nobody has trained on rebuilds first (Dec 12): D, Seed Coder, whose
+ * explore-trained LoRA (lora-79263150) made a read_file call in 8 of its 8 sealed runs on Dec 11, while
+ * A's LoRAs never have.
+ */
+export const LESSONS_FIRST: BaseId = 'd';
+
+/**
+ * The bases on disk whose newest first-line LoRA is trained and has lessons standing that its data was
+ * built without (lora.ts `lessonsUnseen`), `LESSONS_FIRST` first and then in rotation order: the line a
+ * night tries when every base has a trained LoRA (Dec 12). Empty when none has a lesson to learn.
+ */
+export function lessonLine(): BaseId[] {
+  const runs = loraRuns();
+  const stale = ROTATION.filter((id) => {
+    if (!(id === 'a' ? baseReady() : baseOnDisk(id))) return false;
+    const latest = runs.filter((r) => onBase(r, id) && !r.bred && r.status !== 'failed').at(-1);
+    return latest?.status === 'trained' && lessonsUnseen(latest).length > 0;
+  });
+  return [...stale.filter((id) => id === LESSONS_FIRST), ...stale.filter((id) => id !== LESSONS_FIRST)];
 }
 
 // ---------------------------------------------------------------- before a heavy train
@@ -232,8 +254,10 @@ export async function trainNight(now: number = Date.now()): Promise<LoraTrainRes
     recordBases();
     seedGenerationZero(now, baseReady());
   });
-  const line = nightLine(nightOf(now), baseStates());
+  let line = nightLine(nightOf(now), baseStates());
   const plain = ({ passed: _, ...r }: LoraTrainResult & { passed: boolean }): LoraTrainResult => r;
+  // every base trained: lessons none has learned rebuild a base, D first (Dec 12); else A, as before
+  if (line.length === 0 && nightOf(now) >= ROTATION_FROM) line = lessonLine().map((id) => ({ id, notOn: null }));
   if (line.length === 0) return plain(await trainBase('a', now, null));
   let first: LoraTrainResult | null = null;
   for (const { id, notOn } of line) {

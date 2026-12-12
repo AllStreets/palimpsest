@@ -12,7 +12,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { paths } from '../engine/home.js';
 import { baseDir, writeManifest } from '../engine/school/bases.js';
 import { generationZero, listGenomes } from '../engine/school/genomes.js';
-import { loraArgs, loraBaseDir, type LoraTrainResult } from '../engine/school/lora.js';
+import { loraArgs, loraBaseDir, setLessonRefs, type LoraTrainResult } from '../engine/school/lora.js';
 import { baseStates, nightBase, nightBases, nightLine, parseVmStat, prepareHeavy, ROTATION_FROM, setHeavyDeps, setNightTrainer, trainNight, type BaseState } from '../engine/school/rotation.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import type { BaseId } from '../shared/bases.js';
@@ -236,6 +236,35 @@ test('a heavy base that must wait does not cost the night: the next base in line
   setHeavyDeps({ localLive: () => 0, loaded: async () => [], unload: async () => {}, freeMemoryGB: async () => 8 });
   await trainNight(NEXT);
   assert.deepEqual(calls, [{ now: NEXT, base: 'd' }], 'C waits for memory, so D has its retry');
+});
+
+test('Dec 12: with every base trained, lessons they have not seen rebuild D first (its explore-trained LoRA read a file in 8 of 8 sealed runs), then the others in rotation order', async () => {
+  await onDisk('c');
+  await onDisk('d');
+  const runs = join(paths().school, 'ctl', 'lora');
+  const put = (id: string, o: object) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, base: 'x', status: 'trained', createdAt: '2026-12-09T00:00:00.000Z', ...o }));
+  put('lora-000000c1', { baseId: 'c' });
+  put('lora-000000d1', { baseId: 'd' });
+  try {
+    // no lessons: the line is empty and the night falls to A, as before
+    setLessonRefs(() => []);
+    await trainNight(NEXT);
+    assert.deepEqual(calls.map((c) => c.base), [null]);
+
+    // lessons none of them saw: D first, then A and C in rotation order, each refusal passing the night on
+    calls = [];
+    setLessonRefs(() => ['lesson:planted-x:k1']);
+    await trainNight(NEXT);
+    assert.deepEqual(calls.map((c) => c.base), ['d', null, 'c']);
+
+    // D built with them already: A and C
+    calls = [];
+    put('lora-000000d1', { baseId: 'd', lessonsSeen: ['lesson:planted-x:k1'] });
+    await trainNight(NEXT);
+    assert.deepEqual(calls.map((c) => c.base), [null, 'c']);
+  } finally {
+    setLessonRefs(null);
+  }
 });
 
 test('a refused base passes the night to the next in line; a closed gate ends it', async () => {
