@@ -2570,6 +2570,23 @@ export function setEvalBudget(ms: number | null): void {
   evalBudgetMs = ms ?? EVAL_BUDGET_MS;
 }
 
+/**
+ * What a night keeps of its window after its sealed races (Dec 12): 30 minutes of lessons and D's data
+ * build and train (11 and 92 minutes on Dec 9, train-0799179b's 600 steps in 5527 s), with room to spare.
+ * The sealed races' time is EVAL_BUDGET_MS or the window less this, whichever is shorter.
+ */
+export const EVAL_RESERVE_MS = 140 * 60_000;
+/** When the night's window ends (tests), or null for the school's window (breeding.ts `windowEnd`). */
+let evalWindowEnd: ((now: number) => number) | null = null;
+
+/** Sets when the window ends for the sealed races (tests), or `null` for the school's own window. */
+export function setEvalWindowEnd(fn: ((now: number) => number) | null): void {
+  evalWindowEnd = fn;
+}
+
+/** Minutes, rounded, for a reason. */
+const minutesOf = (ms: number): number => Math.round(ms / 60_000);
+
 /** The plain words for a race the watch stopped. */
 export function raceStallReason(ms: number = raceStallMs): string {
   const span = ms >= 60_000 ? `${Math.round(ms / 60_000)} minutes` : `${Math.round(ms / 100) / 10} seconds`;
@@ -2611,12 +2628,16 @@ export interface LoraEvaluation {
    * `inconclusive` (Dec 8): neither side solved any sealed task, so the exam could not tell them apart. An
    * inconclusive race is neither a win nor a loss: the adapter may race again, on an arena it has not raced.
    */
-  status: 'passed' | 'failed' | 'stopped' | 'inconclusive';
+  status: 'passed' | 'failed' | 'stopped' | 'inconclusive' | 'partial';
   reason: string | null;
   /** The train (kind `eval`) the race held. */
   train: string;
-  /** Each arena raced: the sealed hash Beagle used, the arena's sealed uses after this one, and the tasks both sides finished (0 when the hash had changed). */
-  arenas: Array<{ id: string; hash: string | null; uses: number; tasks: number }>;
+  /**
+   * Each arena raced: the sealed hash Beagle used, the arena's sealed uses after this one, and the tasks both
+   * sides finished (0 when the hash had changed); since Dec 12 also how long its race took and the paired
+   * scores of its tasks, so a partial race is judged with the arenas raced on a later night.
+   */
+  arenas: Array<{ id: string; hash: string | null; uses: number; tasks: number; ms?: number; scores?: { mine: number[]; theirs: number[] } }>;
   sealed: Interval | null;
   baseSealed: Interval | null;
   vsBase: { diff: number; lo: number; hi: number } | null;
@@ -2632,11 +2653,13 @@ export interface LoraEvaluation {
   /** `engine`: a stop the engine made itself (the race made no progress), which never counts against the adapter (Dec 5). */
   cause?: 'engine';
   /**
-   * Why it raced fewer arenas than it might have (Dec 12): it was behind its rival after the arenas it
-   * raced, or the night's time for sealed races (`EVAL_BUDGET_MS`) was spent. It is scored on the
-   * arenas it raced to the end. Absent when it raced every one.
+   * Why it raced fewer arenas than it might have (Dec 12): it was significantly behind its rival (the
+   * paired interval wholly below zero), which fails it at once, or the night's time for sealed races
+   * was spent, which leaves it `partial`. Absent when it raced every one.
    */
   cut?: string;
+  /** Every arena it was judged over (Dec 12): those raced tonight and those of the partial races before. */
+  judgedOn?: string[];
 }
 
 /** An adapter that cannot be scored now, and why; nothing was raced or spent. */
@@ -2702,9 +2725,27 @@ function scoringArenas(run: LoraRun): ArenaInfo[] {
   return fresh;
 }
 
-/** Each arena and sealed hash an inconclusive race of `run` was scored on (Dec 8), as `id\nhash`. */
+/**
+ * Each arena and sealed hash `run` is not raced on again, as `id\nhash`: those an inconclusive race was
+ * scored on (Dec 8), and those a partial race raced (Dec 12), which wait to be judged with the rest.
+ */
 function untold(run: LoraRun): Set<string> {
-  return new Set((run.evaluations ?? []).filter((e) => e.status === 'inconclusive').flatMap((e) => e.arenas.filter((a) => a.tasks > 0).map((a) => `${a.id}\n${a.hash}`)));
+  return new Set((run.evaluations ?? []).filter((e) => e.status === 'inconclusive' || e.status === 'partial').flatMap((e) => e.arenas.filter((a) => a.tasks > 0).map((a) => `${a.id}\n${a.hash}`)));
+}
+
+/** `run`'s partial races since its last inconclusive one (Dec 12): their arenas are judged with the next race's. */
+function pendingPartials(run: LoraRun): LoraEvaluation[] {
+  const evs = run.evaluations ?? [];
+  let from = 0;
+  evs.forEach((e, i) => {
+    if (e.status === 'inconclusive') from = i + 1;
+  });
+  return evs.slice(from).filter((e) => e.status === 'partial');
+}
+
+/** The arenas of `run`'s pending partial races, with their paired scores (Dec 12). */
+function pendingScores(run: LoraRun): Array<{ id: string; mine: number[]; theirs: number[] }> {
+  return pendingPartials(run).flatMap((e) => e.arenas.filter((a) => a.tasks > 0 && a.scores).map((a) => ({ id: a.id, mine: [...a.scores!.mine], theirs: [...a.scores!.theirs] })));
 }
 
 /**
@@ -2714,6 +2755,8 @@ function untold(run: LoraRun): Set<string> {
 export function raceSettled(run: LoraRun): boolean {
   const evs = run.evaluations ?? [];
   if (evs.some((e) => e.status === 'passed' || e.status === 'failed')) return true;
+  // a partial race (Dec 12) waits to be judged with the arenas it did not reach
+  if (pendingPartials(run).length > 0) return false;
   if (!evs.some((e) => e.status === 'inconclusive')) return false;
   try {
     scoringArenas(run);
@@ -2803,6 +2846,50 @@ function putTrain(kind: 'train.started' | 'train.paused' | 'train.ended', t: Tra
 
 let evaluating = false;
 
+/** What `mine` against `theirs` says (ruling 25, Dec 8): passed, failed or inconclusive, with its intervals and reason. */
+function verdict(mine: number[], theirs: number[], changed: string[], oppWord: string): Pick<LoraEvaluation, 'status' | 'reason' | 'sealed' | 'baseSealed' | 'vsBase'> {
+  if (mine.length === 0) {
+    return {
+      status: 'failed',
+      reason: changed.length ? `The sealed tasks of ${changed.join(', ')} changed since its data was built, so nothing was scored` : `No sealed task was finished by both the adapter and its ${oppWord}`,
+      sealed: null,
+      baseSealed: null,
+      vsBase: null,
+    };
+  }
+  const sealed = ci(mine, 1);
+  const baseSealed = ci(theirs, 1);
+  const vsBase = pairedCi(mine, theirs, 1);
+  const won = vsBase.lo > 0;
+  // 0 against 0 on every task (Dec 8): the exam said nothing about either, so it is no loss
+  const blank = mine.every((x) => x === 0) && theirs.every((x) => x === 0);
+  return {
+    status: won ? 'passed' : blank ? 'inconclusive' : 'failed',
+    reason: won
+      ? null
+      : blank
+        ? `Neither the adapter nor its ${oppWord} solved any sealed task; the exam could not tell them apart (0 of ${mine.length} each), so this race counts neither for nor against it, and it may race again on an arena it has not raced`
+        : `The adapter did not beat its ${oppWord} on the sealed tasks: the paired difference was ${two(vsBase.diff)} [${two(vsBase.lo)}, ${two(vsBase.hi)}] over ${mine.length} sealed tasks (adapter ${two(sealed.value)} against ${oppWord} ${two(baseSealed.value)}), and it graduates only when the whole interval is above zero`,
+    sealed,
+    baseSealed,
+    vsBase,
+  };
+}
+
+/** How long arena `id`'s last sealed race took for an adapter of base `base` (Dec 12), or null when none is known. */
+function lastArenaMs(id: string, base: string): number | null {
+  let best: { at: string; ms: number } | null = null;
+  for (const r of loraRuns()) {
+    if (!onBase(r, base)) continue;
+    for (const e of r.evaluations ?? []) {
+      for (const a of e.arenas) {
+        if (a.id === id && typeof a.ms === 'number' && (!best || e.at > best.at)) best = { at: e.at, ms: a.ms };
+      }
+    }
+  }
+  return best?.ms ?? null;
+}
+
 /**
  * Scores a trained adapter against its base (ruling 25): one `sealedRace()`
  * per arena whose sealed split its data was built without (unchanged since,
@@ -2860,7 +2947,31 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   // each adapter races over its own base (Dec 7): base A as always, another base from its own folder
   const baseId = trained.base;
   if (!baseReadyOf(baseId)) throw new EvaluationRefused(baseId === 'a' ? 'The base model is not downloaded' : `Base ${baseId.toUpperCase()} (${baseSpec(baseId)?.label ?? baseId}) is not on disk`);
-  scoringArenas(run);
+  // a partial race (Dec 12) whose arenas left are all raced, spent or rebuilt is judged now over what it raced
+  const prior = pendingScores(run);
+  let left: ArenaInfo[];
+  try {
+    left = scoringArenas(run);
+  } catch (err) {
+    if (!(err instanceof EvaluationRefused) || prior.length === 0) throw err;
+    left = [];
+  }
+  if (left.length === 0) {
+    const v = verdict(prior.flatMap((x) => x.mine), prior.flatMap((x) => x.theirs), [], oppWord);
+    const judgedOn = [...new Set(prior.map((x) => x.id))];
+    const ev: LoraEvaluation = { at: iso(now), ...v, train: `judged-${randomUUID().slice(0, 8)}`, arenas: [], credits: 0, graduate: null, judgedOn, ...(against !== null ? { against } : {}) };
+    if (ev.status === 'inconclusive') ev.reason = `${ev.reason}. Judged over ${judgedOn.join(', ')}, raced on earlier nights; no arena is left to race`;
+    keepEvaluation(loraId, ev);
+    return structuredClone(ev);
+  }
+  // the night's time for sealed races (Dec 12): EVAL_BUDGET_MS, or the window less what the lessons and a LoRA train need
+  const windowEndsAt = evalWindowEnd ? evalWindowEnd(now) : (await import('./breeding.js')).windowEnd(now);
+  const budget = Math.min(evalBudgetMs, windowEndsAt - now - EVAL_RESERVE_MS);
+  if (budget <= 0) {
+    throw new EvaluationRefused(
+      `No sealed race starts tonight: ${minutesOf(Math.max(0, windowEndsAt - now))} minutes are left of the window, and ${minutesOf(EVAL_RESERVE_MS)} are kept for the lessons and a LoRA train; it waits for the next night`,
+    );
+  }
   const g = await readGate('heavy', now);
   if (!g.ok) throw new EvaluationRefused(g.reason ?? 'the gate closed');
   canStart();
@@ -3015,12 +3126,15 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   const usesOf = (id: string) => spent.find((x) => x.id === id)?.sealedUses ?? arenaInfo(id)?.sealedUses ?? 0;
   /** The arenas raced to the end so far, of those it may be scored on: the race's steps, shown live on the school screen. */
   let racedDone = 0;
-  /** Why it stopped short of the arenas it might have raced (Dec 12), scored on those it finished. */
+  /** Why it stopped short of the arenas it might have raced (Dec 12). */
   let cut: string | null = null;
-  const budget = evalBudgetMs;
-  /** The longest an arena raced in this evaluation took (Dec 12): what the next one is expected to take. */
+  /** Whether that was a significant loss (final) rather than the night's time (partial). */
+  let lost = false;
+  /** The longest an arena raced in this evaluation took (Dec 12): what the next one is expected to take when its own last race is not known. */
   let longest = 0;
-  const sum = (xs: number[]): number => xs.reduce((n, x) => n + x, 0);
+  /** What its partial races before tonight raced (Dec 12), judged with tonight's arenas. */
+  const priorMine = prior.flatMap((x) => x.mine);
+  const priorTheirs = prior.flatMap((x) => x.theirs);
   /** The arenas after `i` that this evaluation did not race, in words. */
   const notRaced = (i: number): string => {
     const rest = raced.slice(i).map((x) => x.id);
@@ -3042,18 +3156,23 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
       }
       const finished = arenas.map((x) => x.id);
       if (finished.length > 0) {
-        // behind its rival over what it has raced (Dec 12): it cannot be shown to beat it by spending more sealed uses
-        if (mine.length > 0 && sum(mine) < sum(theirs)) {
-          cut = `It was behind its ${oppWord} after ${finished.join(', ')} (adapter ${two(sum(mine) / mine.length)} against ${oppWord} ${two(sum(theirs) / theirs.length)} a task), so ${notRaced(i)} and no further sealed use was spent on it`;
+        // significantly behind its rival over everything raced (Dec 12): the paired interval wholly below zero fails it at
+        // once, and no further sealed use is spent on it. A deficit that is not significant races on.
+        const allMine = [...priorMine, ...mine];
+        const allTheirs = [...priorTheirs, ...theirs];
+        if (allMine.length > 0 && pairedCi(allMine, allTheirs, 1).hi < 0) {
+          cut = `It was significantly behind its ${oppWord} after ${[...new Set([...prior.map((x) => x.id), ...finished])].join(', ')}, so ${notRaced(i)} and no further sealed use was spent on it`;
+          lost = true;
           break;
         }
         // the night's time for sealed races (Dec 12): the rest of the window is the lessons' and the LoRA's. Another arena
-        // starts only when one as long as the longest raced so far would end inside it: an arena under way is never cut,
-        // and on Dec 12 Devstral's arenas took up to 120 minutes, so one begun at minute 89 would run the eval to 210
-        const spent = Date.now() - t0;
-        if (spent + longest > budget) {
-          const mins = (ms: number) => Math.round(ms / 60_000);
-          cut = `The night's time for sealed races (${mins(budget)} minutes) was spent after ${finished.join(', ')} (${mins(spent)} minutes in, and its longest arena took ${mins(longest)}, so another would end past it); ${notRaced(i)}, so the night keeps its time for the lessons and the LoRA`;
+        // starts only when it would end inside that time, by its own last race when one is known, else the longest raced
+        // tonight: an arena under way is never cut, and on Dec 12 Devstral's arenas took up to 120 minutes
+        const elapsed = Date.now() - t0;
+        const own = lastArenaMs(a.id, baseId);
+        if (elapsed + (own ?? longest) > budget) {
+          const why = own !== null ? `${a.id} took ${minutesOf(own)} minutes when it was last raced` : `its longest arena took ${minutesOf(longest)}`;
+          cut = `The night's time for sealed races (${minutesOf(budget)} minutes) was spent after ${finished.join(', ')} (${minutesOf(elapsed)} minutes in, and ${why}, so another would end past it); ${notRaced(i)}, so the night keeps its time for the lessons and the LoRA, and the rest race on a later night`;
           break;
         }
       }
@@ -3071,8 +3190,9 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
         // the last runs of the race, read before the next one begins
         readRuns();
         racing = null;
-        longest = Math.max(longest, Date.now() - arenaBegan);
       }
+      const took = Date.now() - arenaBegan;
+      longest = Math.max(longest, took);
       const ours = r.perTask[loraId] ?? {};
       const base = r.perTask[oppId] ?? {};
       const tasks = Object.keys(ours).filter((t) => t in base).sort();
@@ -3088,7 +3208,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
         raced1();
         continue;
       }
-      arenas.push({ id: a.id, hash: r.hash, uses: usesOf(a.id), tasks: tasks.length });
+      arenas.push({ id: a.id, hash: r.hash, uses: usesOf(a.id), tasks: tasks.length, ms: took, scores: { mine: tasks.map((t) => ours[t]), theirs: tasks.map((t) => base[t]) } });
       for (const t of tasks) {
         mine.push(ours[t]);
         theirs.push(base[t]);
@@ -3121,24 +3241,21 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
       ev.cause = 'engine';
       ev.reason += '. The engine stopped it, so this stop does not count against the adapter';
     }
-  } else if (mine.length === 0) {
-    ev.status = 'failed';
-    ev.reason = changed.length ? `The sealed tasks of ${changed.join(', ')} changed since its data was built, so nothing was scored` : `No sealed task was finished by both the adapter and its ${oppWord}`;
   } else {
-    ev.sealed = ci(mine, 1);
-    ev.baseSealed = ci(theirs, 1);
-    ev.vsBase = pairedCi(mine, theirs, 1);
-    const won = ev.vsBase.lo > 0;
-    // 0 against 0 on every task (Dec 8): the exam said nothing about either, so it is no loss
-    const blank = mine.every((x) => x === 0) && theirs.every((x) => x === 0);
-    ev.status = won ? 'passed' : blank ? 'inconclusive' : 'failed';
-    ev.reason = won
-      ? null
-      : blank
-        ? `Neither the adapter nor its ${oppWord} solved any sealed task; the exam could not tell them apart (0 of ${mine.length} each), so this race counts neither for nor against it, and it may race again on an arena it has not raced`
-        : `The adapter did not beat its ${oppWord} on the sealed tasks: the paired difference was ${two(ev.vsBase.diff)} [${two(ev.vsBase.lo)}, ${two(ev.vsBase.hi)}] over ${mine.length} sealed tasks (adapter ${two(ev.sealed.value)} against ${oppWord} ${two(ev.baseSealed.value)}), and it graduates only when the whole interval is above zero`;
+    // judged over tonight's arenas and those of its partial races before (Dec 12)
+    const allMine = [...priorMine, ...mine];
+    const allTheirs = [...priorTheirs, ...theirs];
+    Object.assign(ev, verdict(allMine, allTheirs, changed, oppWord));
+    if (prior.length) ev.judgedOn = [...new Set([...prior.map((x) => x.id), ...arenas.filter((x) => x.tasks > 0).map((x) => x.id)])];
+    if (cut !== null && !lost) {
+      // the night's time left arenas unraced: never a pass or a final loss, so the rest race on a later night
+      ev.status = 'partial';
+      const so = allMine.length ? ` So far the paired difference is ${two(ev.vsBase!.diff)} [${two(ev.vsBase!.lo)}, ${two(ev.vsBase!.hi)}] over ${allMine.length} sealed tasks; it is judged once every arena is raced` : '';
+      ev.reason = `${cut}.${so}`;
+    } else if (cut !== null) {
+      ev.reason = `${ev.reason}. ${cut}`;
+    }
   }
-  if (ev.cut && ev.status !== 'passed') ev.reason = `${ev.reason}. ${ev.cut}`;
   ev.credits = Math.round((trainCredits(loraId) - creditsBefore) * 1e6) / 1e6;
 
   train.status = ev.status === 'stopped' ? 'paused' : 'done';
@@ -3208,7 +3325,7 @@ export async function graduate(loraId: string, now: number = Date.now(), o: { ag
   const prefix = `grad-${short}-`;
   const n = 1 + graduates().reduce((m, g) => (g.id.startsWith(prefix) ? Math.max(m, Number(g.id.slice(prefix.length)) || 0) : m), 0);
   const id = `${prefix}${n}`;
-  const used = ev.arenas.filter((a) => a.tasks > 0).map((a) => a.id);
+  const used = ev.judgedOn ?? ev.arenas.filter((a) => a.tasks > 0).map((a) => a.id);
   const g: Graduate = {
     id,
     model: `mlx:${id}`,
