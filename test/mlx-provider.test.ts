@@ -606,3 +606,67 @@ test("a graduate of a non-heavy base larger than A needs its base's size and the
   assert.equal(reads, 0);
   assert.equal(await roomFor('mlx:base-b' as ModelRef), null);
 });
+
+// ---------------------------------------------------------------- Dec 12: a call that fails says why
+
+test("a call is posted without Node's fetch, whose own 300 s wait for a reply's headers cut Devstral's long calls as \"fetch failed\" (Dec 12)", async () => {
+  m.replies = [{ json: completion({ content: 'a long file' }) }];
+  const real = globalThis.fetch;
+  // the server's readiness check may use fetch; the call itself must not: undici gives up on a reply's headers after 300 s
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    if (String(url).includes('/v1/chat/completions')) throw new TypeError('fetch failed');
+    return real(url, init);
+  }) as typeof fetch;
+  try {
+    const r = await complete(GRAD_1);
+    assert.equal(r.text, 'a long file');
+  } finally {
+    globalThis.fetch = real;
+  }
+  assert.equal(bodies.length, 1);
+});
+
+test('a server that closes a call without a reply says so, with the model it serves and its last lines, never a bare "fetch failed" (Dec 12)', async () => {
+  m.replies = [
+    {
+      hangUp: true,
+      first: () => {
+        spawned[0].say('Traceback (most recent call last):');
+        spawned[0].say("KeyError: 'arguments'");
+      },
+    },
+  ];
+  const err = await complete(GRAD_1).then(
+    () => null,
+    (e: unknown) => e as Error,
+  );
+  assert.ok(err, 'the call failed');
+  assert.doesNotMatch(err.message, /^fetch failed$/);
+  assert.match(err.message, /mlx:grad-qwen25c7-1/);
+  assert.match(err.message, /closed the call without a reply/);
+  assert.match(err.message, /still running/);
+  assert.match(err.message, /KeyError: 'arguments'/);
+  assert.ok(serverState(), 'a server still running is left to serve the next call');
+});
+
+test('a server that ends during a call says how it ended: its exit code or signal (Dec 12)', async () => {
+  m.replies = [
+    {
+      hangUp: true,
+      first: () => {
+        spawned[0].say('[METAL] Command buffer execution failed: Insufficient Memory');
+        spawned[0].end(null, 'SIGKILL');
+      },
+    },
+  ];
+  await assert.rejects(complete(GRAD_1), (e: Error) => {
+    assert.match(e.message, /the mlx server for mlx:grad-qwen25c7-1 ended during the call \(signal SIGKILL\)/);
+    assert.match(e.message, /Insufficient Memory/);
+    return true;
+  });
+  assert.equal(serverState(), null);
+
+  // and with an exit code
+  m.replies.push({ hangUp: true, first: () => spawned[1].end(1) });
+  await assert.rejects(complete(GRAD_1), /ended during the call \(exit code 1\)/);
+});

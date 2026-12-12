@@ -34,12 +34,18 @@ export interface FakeChild {
   opts: SpawnOpts;
   kills: string[];
   end(code: number | null, signal?: string | null): void;
+  /** A line the server writes (its log, a traceback), as the spawner hands it on. */
+  say(line: string): void;
 }
 
 export interface Mlx {
   spawned: FakeChild[];
   bodies: Array<Record<string, unknown>>;
-  replies: Array<{ json: unknown; delayMs?: number }>;
+  /**
+   * The answers, in order. `hangUp` closes the connection with no reply, as mlx_lm.server does when its
+   * handler raises; `first` runs just before (the child ending, a line written).
+   */
+  replies: Array<{ json?: unknown; delayMs?: number; hangUp?: boolean; first?: () => void }>;
   timers: Array<{ fn: () => void; ms: number; cleared: boolean }>;
   port: number;
   /** What `lsof` says listens on the port (default: the fake child). */
@@ -91,6 +97,7 @@ const fakeSpawner: Spawner = (cmd, args, opts): Spawned => {
     resolveDone = r;
   });
   const waiting: Array<(r: IteratorResult<SpawnLine>) => void> = [];
+  const buffered: SpawnLine[] = [];
   const f: FakeChild = {
     cmd,
     args,
@@ -102,11 +109,20 @@ const fakeSpawner: Spawner = (cmd, args, opts): Spawned => {
       for (const w of waiting.splice(0)) w({ value: undefined, done: true });
       resolveDone({ code, signal });
     },
+    say(line) {
+      const w = waiting.shift();
+      if (w) w({ value: { stream: 'stderr', line }, done: false });
+      else buffered.push({ stream: 'stderr', line });
+    },
   };
   state!.spawned.push(f);
   const lines: AsyncIterable<SpawnLine> = {
     [Symbol.asyncIterator]: () => ({
-      next: () => (closed ? Promise.resolve({ value: undefined, done: true }) : new Promise((r) => waiting.push(r))),
+      next: () => {
+        const l = buffered.shift();
+        if (l) return Promise.resolve({ value: l, done: false });
+        return closed ? Promise.resolve({ value: undefined, done: true }) : new Promise((r) => waiting.push(r));
+      },
     }),
   };
   return {
@@ -212,6 +228,11 @@ export async function installMlx(): Promise<Mlx> {
         return;
       }
       const t = setTimeout(() => {
+        reply.first?.();
+        if (reply.hangUp) {
+          req.socket.destroy();
+          return;
+        }
         if (!res.destroyed) res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(reply.json));
       }, reply.delayMs ?? 0);
       res.on('close', () => clearTimeout(t));

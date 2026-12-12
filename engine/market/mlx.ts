@@ -34,6 +34,7 @@
  * free, as its train and its race do, another its size and
  * `MLX_SERVE_MARGIN_GB`; nothing is unloaded for a market job.
  */
+import { request as httpRequest } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -46,7 +47,7 @@ import { GATE, LORA } from '../../shared/school-rules.js';
 import type { ModelRef } from '../../shared/types.js';
 import { AUDIT_PERSONA, auditPrompt, checkCommands } from '../audit/schema.js';
 import { openDb } from '../db.js';
-import { getRunner, getSpawner, signalGroup, type Spawned } from '../exec.js';
+import { getRunner, getSpawner, signalGroup, type SpawnDone, type Spawned } from '../exec.js';
 import { paths } from '../home.js';
 import { getSettings } from '../settings.js';
 import { TRAINER_DIR, trainerEnv, trainerPython } from '../school/trainer-env.js';
@@ -222,6 +223,8 @@ interface Live {
   inflight: number;
   idle: unknown;
   exited: boolean;
+  /** How it ended, once it has: its exit code or signal (Dec 12). */
+  ended: SpawnDone | null;
   drained: Array<() => void>;
   /** Aborted when the server is stopped: a call still in flight ends with an error at once. */
   calls: AbortController;
@@ -465,7 +468,7 @@ async function start(model: ModelRef, adapter: { id: string; path: string | null
     env: { ...trainerEnv(), HOME: tmp, TMPDIR: tmp },
     clearEnv: true,
   });
-  const l: Live = { model, adapterId: adapter.id, base, port, url: `http://${LOOPBACK}:${port}`, child, inflight: 0, idle: null, exited: false, drained: [], calls: new AbortController(), tail };
+  const l: Live = { model, adapterId: adapter.id, base, port, url: `http://${LOOPBACK}:${port}`, child, inflight: 0, idle: null, exited: false, ended: null, drained: [], calls: new AbortController(), tail };
   writePid(l, base);
   void (async () => {
     for await (const line of child.lines) {
@@ -473,11 +476,12 @@ async function start(model: ModelRef, adapter: { id: string; path: string | null
       if (tail.length > 20) tail.shift();
     }
   })().catch(() => undefined);
-  void child.done.then(() => {
+  void child.done.then((d) => {
     l.exited = true;
+    l.ended = d;
     clearIdle(l);
     if (current === l) current = null;
-    l.calls.abort(new Error('the mlx server ended'));
+    l.calls.abort(new Error(`the mlx server for ${l.model} ended during the call (${endedWords(d)})${lastLines(l)}`));
     forgetPid(child.pid);
     for (const r of l.drained.splice(0)) r();
   });
@@ -663,10 +667,46 @@ export function stopServer(o: { drain?: boolean } = {}): Promise<void> {
   });
 }
 
+/** How a server ended, in words: its exit code or the signal that ended it. */
+function endedWords(d: SpawnDone): string {
+  if (d.signal) return `signal ${d.signal}`;
+  if (d.code !== null) return `exit code ${d.code}`;
+  return d.error ? `it could not run: ${d.error}` : 'no exit code';
+}
+
+/** The server's last lines, for a reason: its log, a traceback's last line among them. */
+function lastLines(l: Live): string {
+  const lines = l.tail.filter((x) => x.trim()).slice(-4);
+  return lines.length ? `; its last lines: ${lines.join(' | ').slice(-600)}` : '';
+}
+
+/** How long a call that lost its connection waits to learn whether the server ended. */
+const ENDED_WAIT_MS = 1_500;
+
+/**
+ * A call whose connection failed, said plainly (Dec 12): Node's fetch said only "fetch failed" on
+ * Dec 11 and 12, which named neither the model, nor whether the server had ended, nor what it last
+ * wrote. The server ending is waited for a moment, since its socket closes before its exit is read.
+ */
+async function callFailure(l: Live, err: unknown): Promise<Error> {
+  const e = err instanceof Error ? err : new Error(String(err));
+  const code = (e as { code?: unknown }).code;
+  // only a failed connection: an answer the server gave (a status, a body) already says what it is
+  if (typeof code !== 'string') return e;
+  if (!l.exited) await Promise.race([l.child.done, sleep(ENDED_WAIT_MS)]);
+  if (l.exited && l.ended) return new Error(`the mlx server for ${l.model} ended during the call (${endedWords(l.ended)})${lastLines(l)}`);
+  return new Error(`the mlx server for ${l.model} closed the call without a reply (${code}: ${e.message}); it is still running${lastLines(l)}`);
+}
+
 async function withServer<T>(model: ModelRef, signal: AbortSignal, fn: (url: string, signal: AbortSignal) => Promise<T>): Promise<T> {
   const l = await acquire(model, signal);
+  const sig = AbortSignal.any([signal, l.calls.signal]);
   try {
-    return await fn(l.url, AbortSignal.any([signal, l.calls.signal]));
+    return await fn(l.url, sig);
+  } catch (err) {
+    // a stop (the caller's, its time, the server stopped or ended) keeps its own reason
+    if (sig.aborted) throw err;
+    throw await callFailure(l, err);
   } finally {
     release(l);
   }
@@ -715,20 +755,72 @@ function toOpenAITools(tools: ToolSpec[]): unknown[] {
   return tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
 }
 
-async function post(url: string, body: object, signal: AbortSignal): Promise<OpenAIReply> {
-  const res = await fetch(`${url}/v1/chat/completions`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-    redirect: 'error',
+/** What a stopped call rejects with: the signal's own reason, as fetch did. */
+const stopped = (signal: AbortSignal): unknown => signal.reason ?? new DOMException('This operation was aborted', 'AbortError');
+
+/**
+ * One chat completion, posted with node:http rather than fetch (Dec 12). mlx_lm.server sends a
+ * reply's headers only once the whole reply is written, and Node's fetch (undici) gives up on
+ * headers after 300 s, as "fetch failed": a long call by Devstral, writing a whole file, hit that
+ * before the call's own time (CALL_MAX_MS) did, and stopped a sealed race as the machine's failure
+ * where it was the racer's slowness. Here only `signal` (the caller's stop and the call's time) ends
+ * a call. A connection that fails rejects with node's error and its `code`, which `withServer` reads.
+ */
+function post(url: string, body: object, signal: AbortSignal): Promise<OpenAIReply> {
+  return new Promise<OpenAIReply>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(stopped(signal));
+      return;
+    }
+    const data = Buffer.from(JSON.stringify(body));
+    const u = new URL('/v1/chat/completions', url);
+    let settled = false;
+    const finish = (err: unknown, reply?: OpenAIReply): void => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      if (err !== null) reject(err);
+      else resolve(reply!);
+    };
+    const req = httpRequest(
+      { host: u.hostname, port: u.port, path: u.pathname, method: 'POST', agent: false, headers: { 'content-type': 'application/json', 'content-length': String(data.length) } },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let size = 0;
+        res.on('data', (c: Buffer) => {
+          size += c.length;
+          if (size > MAX_BODY_BYTES) {
+            finish(new Error('the mlx server answered with too much'));
+            req.destroy();
+            return;
+          }
+          chunks.push(c);
+        });
+        res.on('error', (err) => finish(err));
+        res.on('end', () => {
+          if (settled) return;
+          const text = Buffer.concat(chunks).toString('utf8');
+          const status = res.statusCode ?? 0;
+          if (status < 200 || status >= 300) return finish(new Error(`the mlx server answered ${status}: ${text.slice(0, 500)}`));
+          let reply: OpenAIReply;
+          try {
+            reply = JSON.parse(text) as OpenAIReply;
+          } catch (err) {
+            return finish(err);
+          }
+          if (reply.error !== undefined) return finish(new Error(`mlx: ${JSON.stringify(reply.error).slice(0, 500)}`));
+          finish(null, reply);
+        });
+      },
+    );
+    const onAbort = (): void => {
+      finish(stopped(signal));
+      req.destroy();
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    req.on('error', (err) => finish(err));
+    req.end(data);
   });
-  const text = await res.text();
-  if (text.length > MAX_BODY_BYTES) throw new Error('the mlx server answered with too much');
-  if (!res.ok) throw new Error(`the mlx server answered ${res.status}: ${text.slice(0, 500)}`);
-  const reply = JSON.parse(text) as OpenAIReply;
-  if (reply.error !== undefined) throw new Error(`mlx: ${JSON.stringify(reply.error).slice(0, 500)}`);
-  return reply;
 }
 
 /** Arguments as the model gave them: parsed JSON when they parse, else the raw text for the loop to refuse. */
