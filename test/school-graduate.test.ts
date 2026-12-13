@@ -22,7 +22,7 @@ import { query } from '../engine/ledger.js';
 import { liveLeaseCount } from '../engine/market/budget.js';
 import { fakeProvider } from '../engine/market/fake-provider.js';
 import { hire, quarters } from '../engine/market/firms.js';
-import { beginHeavy, ensureServer, GraduatesDown, MLX_BASE, serveBase } from '../engine/market/mlx.js';
+import { beginHeavy, ensureServer, GraduatesDown, MLX_BASE, MLX_PROMPT_CACHE_GB, serveBase } from '../engine/market/mlx.js';
 import type { CompleteInput, CompleteResult, Usage } from '../engine/market/provider.js';
 import { setProvider } from '../engine/market/providers.js';
 import { verifyReplay } from '../engine/market/replay.js';
@@ -492,7 +492,7 @@ test('the base alone is served only for a sealed race, under the same fence, and
       const profile = argv[argv.indexOf('-f') + 1];
       assert.equal(profile, join(paths().school, 'ctl', 'trainer-serve.sb'));
       const at = argv.indexOf('mlx_lm.server');
-      assert.deepEqual(argv.slice(at + 1), ['--model', loraBaseDir(), '--host', '127.0.0.1', '--port', String(mlx.port)]);
+      assert.deepEqual(argv.slice(at + 1), ['--model', loraBaseDir(), '--prompt-cache-bytes', `${MLX_PROMPT_CACHE_GB}GB`, '--host', '127.0.0.1', '--port', String(mlx.port)]);
       assert.ok(!argv.includes('--adapter-path'));
       const text = readFileSync(profile, 'utf8');
       assert.match(text, /\(deny network\*\)/);

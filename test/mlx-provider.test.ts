@@ -12,7 +12,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 
 import { openDb } from '../engine/db.js';
 import { paths } from '../engine/home.js';
-import { beginHeavy, ensureServer, gbOf, GraduatesDown, heavyRunning, MLX_GB, MLX_IDLE_MS, MLX_SERVE_MARGIN_GB, mlxProvider, NoRoom, reapStrayServer, roomFor, SchoolOff, servedBaseOf, serverPidFile, serverState, setServeMemory, STRAY_KILL_GRACE_MS } from '../engine/market/mlx.js';
+import { beginHeavy, ensureServer, gbOf, GraduatesDown, heavyRunning, MLX_GB, MLX_IDLE_MS, MLX_PROMPT_CACHE_GB, MLX_SERVE_MARGIN_GB, mlxProvider, NoRoom, reapStrayServer, roomFor, SchoolOff, servedBaseOf, serverPidFile, serverState, setServeMemory, STRAY_KILL_GRACE_MS } from '../engine/market/mlx.js';
 import type { RunLogLine, WorkInput } from '../engine/market/provider.js';
 import { providerFor } from '../engine/market/providers.js';
 import { loraBaseDir } from '../engine/school/lora.js';
@@ -345,6 +345,8 @@ test('the server starts once under the profile with loopback bind only and stops
   assert.equal(flag(argv, '--adapter-path'), adapterDir(LORA_1));
   assert.equal(flag(argv, '--host'), '127.0.0.1');
   assert.equal(flag(argv, '--port'), String(port));
+  // the prompt cache is held to a size: unbounded, base D's long race turns ran Metal out of memory (Dec 13)
+  assert.equal(flag(argv, '--prompt-cache-bytes'), `${MLX_PROMPT_CACHE_GB}GB`);
 
   const text = readFileSync(profile, 'utf8');
   assert.match(text, /\(deny network\*\)/);
@@ -678,4 +680,79 @@ test('a reply cut off part way through its body fails the call plainly and never
     return true;
   });
   assert.ok(serverState(), 'the server still runs');
+});
+
+// ---------------------------------------------------------------- Dec 13: a dead generation thread
+
+/** What mlx_lm 0.32.2 writes when its generation thread dies: the root exception once, then a handler's traceback for every call after. */
+function threadDies(child: Mlx['spawned'][number], root = 'RuntimeError: [METAL] Command buffer execution failed: Insufficient Memory (00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory).'): void {
+  child.say(`2026-12-13 01:29:58,001 - ERROR - mlx_lm.server generation thread died: ${root.replace(/^\w+: /, '')}`);
+  child.say('Traceback (most recent call last):');
+  child.say('  File "/venv/mlx_lm/server.py", line 544, in _run_generate');
+  child.say('    self._generate()');
+  // another call's handler failing at the same moment, its lines among the root's
+  child.say('RuntimeError: generation thread died');
+  child.say('  File "/venv/mlx_lm/generate.py", line 1434, in _step');
+  child.say(root);
+  // a later call's own failure, many lines long: the root above is pushed out of the lines kept
+  for (let i = 0; i < 25; i++) child.say(`  File "/venv/socketserver.py", line ${600 + i}, in handle`);
+  child.say('  File "/venv/mlx_lm/server.py", line 1160, in _await_response');
+  child.say('    raise RuntimeError("generation thread died") from None');
+  child.say('RuntimeError: generation thread died');
+  child.say('----------------------------------------');
+}
+
+test("a server whose generation thread died is stopped and the call made once more on a fresh one (Dec 13)", async () => {
+  m.replies = [{ hangUp: true, first: () => threadDies(spawned[0]) }, { json: completion({ content: 'answered on a fresh server' }) }];
+  const r = await complete(GRAD_1);
+  assert.equal(r.text, 'answered on a fresh server');
+  assert.equal(spawned.length, 2, 'a fresh server was started');
+  assert.deepEqual(spawned[0].kills, ['SIGTERM'], 'the dead one was stopped');
+  assert.equal(bodies.length, 2);
+  assert.equal(serverState()?.model, GRAD_1);
+});
+
+test("a generation thread that dies every time fails the call after one retry, its reason naming the root exception, not only the last lines (Dec 13)", async () => {
+  m.replies = [
+    { hangUp: true, first: () => threadDies(spawned[0]) },
+    { hangUp: true, first: () => threadDies(spawned[1]) },
+  ];
+  const err = await complete(GRAD_1).then(
+    () => null,
+    (e: unknown) => e as Error,
+  );
+  assert.ok(err, 'the call failed');
+  assert.match(err.message, /closed the call without a reply/);
+  assert.match(err.message, /its generation thread died: RuntimeError: \[METAL\] Command buffer execution failed: Insufficient Memory \(00000008:kIOGPUCommandBufferCallbackErrorOutOfMemory\)/);
+  assert.match(err.message, /RuntimeError: generation thread died/, 'its last lines still follow');
+  assert.equal(spawned.length, 2, 'one retry, never more');
+  assert.equal(bodies.length, 2);
+  assert.deepEqual(spawned[1].kills, ['SIGTERM'], 'the second dead server is stopped too: the next call starts fresh');
+  assert.equal(serverState(), null);
+});
+
+test("a server that answers an error saying its generation thread died is replaced for the retry too (Dec 13)", async () => {
+  m.replies = [{ json: { error: 'generation thread died' } }, { json: completion({ content: 'fresh' }) }];
+  const r = await complete(GRAD_1);
+  assert.equal(r.text, 'fresh');
+  assert.equal(spawned.length, 2);
+  assert.deepEqual(spawned[0].kills, ['SIGTERM']);
+});
+
+test('a hang-up with no dead generation thread is not retried: the server is left running (Dec 13)', async () => {
+  m.replies = [{ hangUp: true, first: () => spawned[0].say("KeyError: 'arguments'") }, { json: completion({ content: 'never asked' }) }];
+  await assert.rejects(complete(GRAD_1), /closed the call without a reply/);
+  assert.equal(bodies.length, 1);
+  assert.equal(spawned.length, 1);
+  assert.ok(serverState());
+});
+
+test('a server whose generation thread died between calls is replaced before the next call reaches it (Dec 13)', async () => {
+  m.replies = [{ json: completion({ content: 'first' }), first: () => threadDies(spawned[0]) }, { json: completion({ content: 'second' }) }];
+  assert.equal((await complete(GRAD_1)).text, 'first');
+  await until(() => serverState() !== null);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.equal((await complete(GRAD_1)).text, 'second');
+  assert.equal(spawned.length, 2);
+  assert.deepEqual(spawned[0].kills, ['SIGTERM']);
 });

@@ -74,6 +74,14 @@ export const MLX_READY_MS = 3 * 60_000;
 export const MLX_GB = LORA.gb;
 /** The memory a graduate of a non-heavy base larger than A needs free beyond its base's size: the server's context and its reply. */
 export const MLX_SERVE_MARGIN_GB = 4;
+/**
+ * The most the server's prompt cache may hold, in GB (Dec 13). mlx_lm 0.32.2 keeps the KV caches of
+ * its last ten prompts with no limit on their size; base D's are 5 GB each at 39,000 tokens, and a
+ * race's long turns filled the Mac until Metal ran out of memory and the generation thread died
+ * ("Insufficient Memory (kIOGPUCommandBufferCallbackErrorOutOfMemory)"). Enough for one long
+ * conversation's prefix, the one the next turn reuses.
+ */
+export const MLX_PROMPT_CACHE_GB = 8;
 /** Tokens a reply may run to (mlx_lm.server's own default is far too short to write a file). */
 export const MLX_MAX_TOKENS = 4096;
 /** Single plan, review, judge and complete calls. */
@@ -230,6 +238,15 @@ interface Live {
   calls: AbortController;
   /** The server's last lines, for a failure's reason. */
   tail: string[];
+  /**
+   * Whether its generation thread has died (Dec 13): mlx_lm.server then stays up but fails every
+   * call, so the server is stopped and the next call starts a fresh one.
+   */
+  threadDied: boolean;
+  /** What killed the generation thread, as its log first said it, kept when later lines push it out of `tail`. */
+  rootCause: string | null;
+  /** Reading a dying thread's traceback for its exception line. */
+  inRoot: boolean;
 }
 
 export interface MlxServer {
@@ -458,7 +475,7 @@ async function start(model: ModelRef, adapter: { id: string; path: string | null
   const argv = wrap(
     // -I: no cwd or user site on the path, no PYTHON* variables; -B: no bytecode written into a venv it borrows.
     // mlx_lm.server through school.serve: the float16 base served in bfloat16, as it is trained (Dec 3)
-    [python, '-I', '-B', '-c', SERVE_CODE, 'mlx_lm.server', '--model', base, ...(adapter.path === null ? [] : ['--adapter-path', adapter.path]), '--host', LOOPBACK, '--port', String(port)],
+    [python, '-I', '-B', '-c', SERVE_CODE, 'mlx_lm.server', '--model', base, ...(adapter.path === null ? [] : ['--adapter-path', adapter.path]), '--prompt-cache-bytes', `${MLX_PROMPT_CACHE_GB}GB`, '--host', LOOPBACK, '--port', String(port)],
     'trainer',
     { school, tmp, bindPort: port, name: 'trainer-serve.sb' },
     (line) => tail.push(`[palimpsest] ${line}`),
@@ -468,11 +485,13 @@ async function start(model: ModelRef, adapter: { id: string; path: string | null
     env: { ...trainerEnv(), HOME: tmp, TMPDIR: tmp },
     clearEnv: true,
   });
-  const l: Live = { model, adapterId: adapter.id, base, port, url: `http://${LOOPBACK}:${port}`, child, inflight: 0, idle: null, exited: false, ended: null, drained: [], calls: new AbortController(), tail };
+  const l: Live = { model, adapterId: adapter.id, base, port, url: `http://${LOOPBACK}:${port}`, child, inflight: 0, idle: null, exited: false, ended: null, drained: [], calls: new AbortController(), tail, threadDied: false, rootCause: null, inRoot: false };
   writePid(l, base);
   void (async () => {
     for await (const line of child.lines) {
-      tail.push(line.line.slice(0, 500));
+      const text = line.line.slice(0, 500);
+      readLine(l, text);
+      tail.push(text);
       if (tail.length > 20) tail.shift();
     }
   })().catch(() => undefined);
@@ -610,6 +629,8 @@ function acquire(model: ModelRef, signal?: AbortSignal): Promise<Live> {
     if (!getSettings().school.enabled) throw new SchoolOff();
     if (heavy.length) throw new GraduatesDown(heavy[0]);
     const adapter = await adapterFor(model);
+    // a server whose generation thread died answers nothing again (Dec 13): it is stopped and a fresh one started
+    if (current && !current.exited && current.threadDied) await stopLive(current, false);
     let l = current && !current.exited ? current : null;
     const replaced = l && (l.model !== model || l.adapterId !== adapter.id || l.base !== adapter.base) ? l : null;
     if (!l || replaced) {
@@ -674,10 +695,38 @@ function endedWords(d: SpawnDone): string {
   return d.error ? `it could not run: ${d.error}` : 'no exit code';
 }
 
-/** The server's last lines, for a reason: its log, a traceback's last line among them. */
+/** mlx_lm.server's own line when its generation thread dies: `mlx_lm.server generation thread died: <the exception>`. */
+const THREAD_DIED = /mlx_lm\.server generation thread died: ?(.*)$/;
+/** A traceback's exception line: `RuntimeError: ...`, `mlx.core.Error: ...`, never an indented frame. */
+const EXCEPTION_LINE = /^[A-Za-z_][\w.]*(?:Error|Exception|Exit|Interrupt|Warning)\b(?::.*)?$/;
+
+/**
+ * Reads one server line for a dead generation thread (Dec 13). mlx_lm 0.32.2 logs
+ * `generation thread died: <e>` with its traceback once, then fails every call with "generation
+ * thread died" and a traceback of its own; on Dec 13 those later tracebacks pushed the first out of
+ * the 20 lines kept, and the race's reason lost what killed the thread. The exception line ending
+ * the first traceback (its type and message) is kept as the root cause, else the logged message.
+ */
+function readLine(l: Live, text: string): void {
+  if (/generation thread died/.test(text)) l.threadDied = true;
+  const died = THREAD_DIED.exec(text);
+  if (died && l.rootCause === null) {
+    l.rootCause = died[1].trim() || 'no message';
+    l.inRoot = true;
+    return;
+  }
+  // another call's own "RuntimeError: generation thread died" may come in among the root's lines
+  if (l.inRoot && EXCEPTION_LINE.test(text.trim()) && !/^\s/.test(text) && !/generation thread died/.test(text)) {
+    l.rootCause = text.trim();
+    l.inRoot = false;
+  }
+}
+
+/** The server's last lines, for a reason: what killed its generation thread first, when it died, then its log's last lines. */
 function lastLines(l: Live): string {
+  const root = l.rootCause === null ? '' : `; its generation thread died: ${l.rootCause.slice(0, 400)}`;
   const lines = l.tail.filter((x) => x.trim()).slice(-4);
-  return lines.length ? `; its last lines: ${lines.join(' | ').slice(-600)}` : '';
+  return root + (lines.length ? `; its last lines: ${lines.join(' | ').slice(-600)}` : '');
 }
 
 /** How long a call that lost its connection waits to learn whether the server ended. */
@@ -703,18 +752,43 @@ async function callFailure(l: Live, err: unknown): Promise<Error> {
   return new Error(`the mlx server for ${l.model} closed the call without a reply (${code}: ${e.message}); it is still running${lastLines(l)}`);
 }
 
+/** Whether a failed call shows its server's generation thread dead: the server said so in its log or its answer. */
+function diedUnder(l: Live, err: unknown): boolean {
+  return l.threadDied || (err instanceof Error && /generation thread died/.test(err.message));
+}
+
+/**
+ * Runs `fn` on the server for `model`. A server whose generation thread died (Dec 13) fails every
+ * call it is given while it stays up, so it is stopped and the call is made once more on a fresh
+ * one; a second failure fails the call with its reason, so a crash that comes every time still ends.
+ */
 async function withServer<T>(model: ModelRef, signal: AbortSignal, fn: (url: string, signal: AbortSignal) => Promise<T>): Promise<T> {
-  const l = await acquire(model, signal);
-  const sig = AbortSignal.any([signal, l.calls.signal]);
-  try {
-    return await fn(l.url, sig);
-  } catch (err) {
-    // a stop (the caller's, its time, the server stopped or ended) keeps its own reason
-    if (sig.aborted) throw err;
-    throw await callFailure(l, err);
-  } finally {
-    release(l);
+  for (let attempt = 0; ; attempt++) {
+    const l = await acquire(model, signal);
+    const sig = AbortSignal.any([signal, l.calls.signal]);
+    try {
+      return await fn(l.url, sig);
+    } catch (err) {
+      // a stop (the caller's, its time, the server stopped or ended) keeps its own reason
+      if (sig.aborted) throw err;
+      const failure = await callFailure(l, err);
+      if (!diedUnder(l, err)) throw failure;
+      l.threadDied = true;
+      // a dead server is stopped either way: the next call starts a fresh one
+      await retire(l);
+      if (attempt > 0 || signal.aborted) throw failure;
+    } finally {
+      release(l);
+    }
   }
+}
+
+/** Stops `l` if it still runs, its calls in flight ending at once: a server whose generation thread died serves none of them. */
+function retire(l: Live): Promise<void> {
+  return serialized(async () => {
+    if (!l.exited) await stopLive(l, false);
+    else if (current === l) current = null;
+  });
 }
 
 /* ------------------------------------------------------------------ */
