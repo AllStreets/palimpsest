@@ -69,7 +69,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, constants, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, lstatSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join, normalize, sep } from 'node:path';
+import { isAbsolute, join, normalize, posix, sep } from 'node:path';
 
 import { localCredits } from '../../shared/credits.js';
 import { denied, globRegex, poolOfModel } from '../../shared/market-rules.js';
@@ -720,14 +720,23 @@ async function prepareBase(id: string, repo: Repo, sha: string, signal: AbortSig
   }
 }
 
-/** Every planted-bug candidate at the base, at most `max` (ARENA.mutants), in an order seeded by the head. */
-async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants): Promise<Candidate[]> {
-  const base = arenaBase(id);
-  const ls = await engineGit(base, ['ls-files', '-z']);
+/** The files tracked at an arena's base, sorted. */
+async function trackedFiles(id: string, sha: string): Promise<string[]> {
+  const ls = await engineGit(arenaBase(id), ['ls-files', '-z']);
   if (ls.code !== 0) throw new Error(`could not list the files at ${sha.slice(0, 7)}: ${ls.stderr.trim()}`);
+  return ls.stdout.split('\0').filter(Boolean).sort();
+}
+
+/**
+ * Every planted-bug candidate at the base, at most `max` (ARENA.mutants), in an order seeded by the head;
+ * only in the files of `only` when it is given (lessons: the files the suite reaches).
+ */
+async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants, only?: ReadonlySet<string>): Promise<Candidate[]> {
+  const base = arenaBase(id);
   const seed = parseInt(sha.slice(0, 8), 16) >>> 0;
   const all: Mutant[] = [];
-  for (const file of ls.stdout.split('\0').filter(Boolean).sort()) {
+  for (const file of await trackedFiles(id, sha)) {
+    if (only && !only.has(file)) continue;
     // A racer may not edit test files or their configuration, so no bug is planted there.
     if (!mutable(file) || protectedReason(file, command)) continue;
     const p = join(base, file);
@@ -1373,6 +1382,8 @@ interface LessonState {
   candidates: Array<Candidate & { at?: string }>;
   /** The grading time spent on this arena's lessons, by night (`nightOf`): only the current night is kept. */
   spent?: Record<string, number>;
+  /** Set when a draw (Dec 13) found no candidate not yet tried in a file the suite reaches: nothing more is drawn at this commit. */
+  exhausted?: boolean;
 }
 
 const LESSON_CAPS_DEFAULT = { ...LESSONS };
@@ -1447,7 +1458,163 @@ function lessonBars(repo: string): { lines: Set<string>; files: Set<string> } {
   return { lines, files };
 }
 
+/** Scripts whose imports `suiteReach` follows. */
+const REACH_JS = /\.(?:[mc]?[jt]sx?)$/i;
+const REACH_PY = /\.py$/i;
+/** The most files `suiteReach` reads, so a huge repo cannot hold the lessons up. */
+const REACH_MAX_FILES = 5000;
+
+/**
+ * The tracked files a repo's tests can reach (Dec 13), from every test file (`protectedReason`) that is
+ * JS, TS or Python: relative `import`, `export ... from`, `import()` and `require()` of JS and TS (a `.js`
+ * specifier may name its `.ts`, a bare one its extension or `index`), Python's `import` and `from ...
+ * import`, followed through every file reached; and, in a test file only, a quoted path or a `join(...)`
+ * of quoted parts that names a tracked file (a suite that loads `js/forge.js` into a vm, or reads
+ * `r3d/vegas.js`). Null when no test file is one it can read, so a suite of another language is not
+ * taken to reach nothing. Lessons are drawn only from what it reaches (Dec 13): on Dec 12 every
+ * lesson of ember (0 of 40) and all but two of f1pixelcup's were planted in files no test touches,
+ * so the suite passed with the bug in.
+ */
+export function suiteReach(base: string, files: readonly string[], command: string): Set<string> | null {
+  const tracked = new Set(files);
+  const roots = files.filter((f) => (REACH_JS.test(f) || REACH_PY.test(f)) && protectedReason(f, command) !== null);
+  if (!roots.length) return null;
+  const read = (f: string): string | null => {
+    try {
+      const p = join(base, f);
+      const st = lstatSync(p);
+      if (!st.isFile() || st.size > MAX_SOURCE_BYTES) return null;
+      const text = readFileSync(p, 'utf8');
+      return text.includes('\0') ? null : text;
+    } catch {
+      return null;
+    }
+  };
+  /** A tracked file `spec` names from `dir`, trying `.ts` for `.js`, and an extension or index when it has none. */
+  const resolve = (dir: string, spec: string, guess: boolean): string | null => {
+    const raw = posix.normalize(posix.join(dir, spec));
+    if (raw === '.' || raw.startsWith('../') || raw === '..' || raw.startsWith('/')) return null;
+    const tries = [raw];
+    const ext = /\.[mc]?jsx?$/.exec(raw);
+    if (ext) for (const e of ['.ts', '.tsx', '.mts', '.cts']) tries.push(raw.slice(0, -ext[0].length) + e);
+    if (guess) for (const e of ['.js', '.ts', '.mjs', '.cjs', '.jsx', '.tsx', '.mts', '.cts']) tries.push(raw + e, `${raw}/index${e}`);
+    return tries.find((t) => tracked.has(t)) ?? null;
+  };
+  const pyModule = (dir: string, mod: string): string[] => {
+    const dots = /^\.*/.exec(mod)![0].length;
+    const rest = mod.slice(dots).split('.').filter(Boolean).join('/');
+    let bases: string[];
+    if (dots) {
+      let d = dir;
+      for (let i = 1; i < dots; i++) d = posix.dirname(d);
+      bases = [d === '.' ? '' : d];
+    } else bases = ['', dir, 'src'];
+    const out: string[] = [];
+    for (const b of bases) {
+      const p = rest ? posix.join(b, rest) : b;
+      for (const t of [`${p}.py`, posix.join(p, '__init__.py')]) if (tracked.has(t.replace(/^\.\//, ''))) out.push(t.replace(/^\.\//, ''));
+    }
+    return out;
+  };
+  const reached = new Set<string>(roots);
+  const queue = [...roots];
+  const isRoot = new Set(roots);
+  let visited = 0;
+  while (queue.length && visited < REACH_MAX_FILES) {
+    const f = queue.shift()!;
+    visited++;
+    const text = read(f);
+    if (text === null) continue;
+    const dir = posix.dirname(f) === '.' ? '' : posix.dirname(f);
+    const found: string[] = [];
+    if (REACH_JS.test(f)) {
+      for (const m of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)(['"`])([^'"`\n]+)\1/g)) {
+        if (!m[2].startsWith('.')) continue;
+        const r = resolve(dir, m[2], true);
+        if (r) found.push(r);
+      }
+    } else {
+      for (const m of text.matchAll(/^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+([\w., \t()]+)/gm)) {
+        found.push(...pyModule(dir, m[1]));
+        for (const name of m[2].replace(/[()]/g, '').split(',')) {
+          const n = name.trim().split(/\s+/)[0];
+          if (/^\w+$/.test(n)) found.push(...pyModule(dir, m[1].endsWith('.') ? `${m[1]}${n}` : `${m[1]}.${n}`));
+        }
+      }
+      for (const m of text.matchAll(/^[ \t]*import[ \t]+([\w., \t]+)/gm)) {
+        for (const part of m[1].split(',')) {
+          const n = part.trim().split(/\s+/)[0];
+          if (n) found.push(...pyModule(dir, n));
+        }
+      }
+    }
+    if (isRoot.has(f)) {
+      // a path the test names whole, from its folder or the repo's root
+      for (const m of text.matchAll(/(['"`])([^'"`\n$]{1,300})\1/g)) {
+        if (!/[./]/.test(m[2])) continue;
+        const r = resolve(dir, m[2], false) ?? resolve('', m[2], false);
+        if (r) found.push(r);
+      }
+      // a path the test joins from quoted parts: path.join(__dirname, '..', 'r3d', 'vegas.js')
+      for (const m of text.matchAll(/\bjoin\s*\(([^()]*)\)/g)) {
+        const parts = [...m[1].matchAll(/(['"`])([^'"`\n$]+)\1/g)].map((x) => x[2]);
+        if (parts.length < 2) continue;
+        const spec = parts.join('/');
+        const r = resolve(dir, spec, false) ?? resolve('', spec, false);
+        if (r) found.push(r);
+      }
+    }
+    for (const r of found) {
+      if (reached.has(r)) continue;
+      reached.add(r);
+      queue.push(r);
+    }
+  }
+  return reached;
+}
+
 const barred = (bars: { lines: Set<string>; files: Set<string> }, m: Mutant) => bars.lines.has(`${m.file}\n${m.line}`) || bars.files.has(m.file);
+
+/** What one draw of lessons found (Dec 13). */
+interface LessonDraw {
+  /** New candidates, at most `LESSONS.tries`, never a key the build or an earlier draw planted. */
+  fresh: Candidate[];
+  /** Plantable files no task of the repo's arenas holds. */
+  free: number;
+  /** Of those, the files the suite reaches (`suiteReach`) or a planted bug was caught in; null when the reach is unknown. */
+  reached: number | null;
+}
+
+/**
+ * Draws fresh lesson candidates for an arena (Dec 13): only in plantable files no task bars and the suite
+ * can catch a bug in, that is files `suiteReach` finds or files a planted bug, of the build or a lesson,
+ * was caught in; never a key the build or the lessons tried. Files a bug was caught in come first, then
+ * files never tried, then files whose every tried bug the suite missed.
+ */
+async function drawLessons(info: ArenaInfo, repo: Repo, state: BuildState, s: LessonState, bars: ReturnType<typeof lessonBars>): Promise<LessonDraw> {
+  const command = repo.checks?.test ?? '';
+  const files = await trackedFiles(info.id, info.sha);
+  const history = new Map<string, { tried: number; kept: number }>();
+  for (const c of [...state.candidates!, ...s.candidates]) {
+    if (c.state === 'untried') continue;
+    const h = history.get(c.mutant.file) ?? { tried: 0, kept: 0 };
+    h.tried++;
+    if (c.state === 'kept') h.kept++;
+    history.set(c.mutant.file, h);
+  }
+  const free = files.filter((f) => mutable(f) && !protectedReason(f, command) && !bars.files.has(f));
+  const reach = suiteReach(arenaBase(info.id), files, command);
+  const only = new Set(free.filter((f) => !reach || reach.has(f) || (history.get(f)?.kept ?? 0) > 0));
+  const rank = (f: string) => {
+    const h = history.get(f);
+    return !h ? 1 : h.kept > 0 ? 0 : 2;
+  };
+  const keys = new Set([...state.candidates!, ...s.candidates].map((c) => c.key));
+  const fresh = only.size ? (await plant(info.id, info.sha, command, 1_000_000, only)).filter((c) => !keys.has(c.key) && !barred(bars, c.mutant)) : [];
+  // a stable sort: the seeded order holds within each rank
+  fresh.sort((a, b) => rank(a.mutant.file) - rank(b.mutant.file));
+  return { fresh: fresh.slice(0, lessonCaps.tries), free: free.length, reached: reach ? only.size : null };
+}
 
 /** The planted arenas lessons are drawn from: built (ready or spent) at a commit their build state still holds. */
 function lessonArenas(): ArenaInfo[] {
@@ -1499,9 +1666,10 @@ export interface PlantLessonsResult {
  * Plants and grades lessons (Dec 10) for each built planted arena whose repo still qualifies
  * (`refusal`), as a build grades a bug: a fresh clone of the arena base, the bug planted, the repo's
  * test command under the tool profile with no network, cut at the arena's mutant cap. Its candidates
- * come from `plant` over the base, never a key the build planted and never a file any task of the
- * repo's arenas is in, of any split (`lessonBars`); each is graded once, in the lessons' own root, and
- * kept when the suite fails. At most `LESSONS.perArena` kept per arena from `LESSONS.tries` tried, and
+ * come from `plant` over the base (`drawLessons`), only in files the suite reaches (Dec 13), never a key
+ * the build or an earlier draw planted and never a file any task of the repo's arenas is in, of any split
+ * (`lessonBars`); each is graded once, in the lessons' own root, and kept when the suite fails. At most
+ * `LESSONS.perArena` kept per arena, drawn `LESSONS.tries` at a time until a draw finds nothing new, and
  * `LESSONS.nightMs` of grading a night over every call (kept by night in each lessons.json). Its train
  * and the build slot are taken before its first gate read, so nothing starts in between. Nothing here touches `arena_tasks`,
  * Beagle's store or any sealed hash: lessons live in `<school>/arenas/<id>/lessons.json`.
@@ -1530,7 +1698,8 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
     const state = readState(a.id);
     if (!repo || refusal(repo) || !state || state.sha !== a.sha || !state.candidates || !existsSync(arenaBase(a.id))) continue;
     const ok = s && s.sha === a.sha;
-    if (ok && (s.candidates.filter((c) => c.state === 'kept').length >= lessonCaps.perArena || !s.candidates.some((c) => c.state === 'untried'))) continue;
+    // a dry arena is drawn again (Dec 13) until a draw finds nothing new
+    if (ok && (s.candidates.filter((c) => c.state === 'kept').length >= lessonCaps.perArena || (s.exhausted && !s.candidates.some((c) => c.state === 'untried')))) continue;
     work.push({ info: a, repo, state });
   }
   if (!work.length) return out;
@@ -1568,6 +1737,8 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
   let spentNow = 0;
   /** Repos whose every plantable file holds a task, so nothing could be planted for them. */
   const barren: string[] = [];
+  /** Repos whose every file their tests reach holds a task, though other files are free. */
+  const unreached: string[] = [];
   try {
     const first = await readGate('heavy', at());
     if (!first.ok) return { ...out, status: 'waiting', reason: first.reason ?? 'the gate closed' };
@@ -1581,20 +1752,8 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
       const bars = lessonBars(info.repo);
       const read = readLessons(info.id);
       if (read === 'unreadable') continue;
-      let s = read;
-      if (!s || s.sha !== info.sha) {
-        // fresh candidates: planted over the base as a build plants, past every key the build tried
-        const keys = new Set(state.candidates!.map((c) => c.key));
-        const max = Math.max(state.candidates!.length, state.mutants ?? ARENA.mutants) + 5 * lessonCaps.tries;
-        const pool = (await plant(info.id, info.sha, repo.checks?.test ?? '', max)).filter((c) => !keys.has(c.key) && !barred(bars, c.mutant));
-        s = { arena: info.id, sha: info.sha, candidates: pool.slice(0, lessonCaps.tries), spent: {} };
-        writeLessons(s);
-        if (!pool.length) {
-          barren.push(info.repo);
-          console.error(`palimpsest: no lesson could be planted for ${info.id}: every file a bug could be planted in holds a task of ${info.repo}'s arenas`);
-          continue;
-        }
-      }
+      let s: LessonState = read && read.sha === info.sha ? read : { arena: info.id, sha: info.sha, candidates: [], spent: {} };
+      if (s !== read) writeLessons(s);
       const log = (line: RunLogLine) => {
         try {
           appendFileSync(join(arenaDir(info.id), 'lessons.log.jsonl'), `${JSON.stringify(line)}\n`);
@@ -1602,46 +1761,68 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
           // best effort
         }
       };
-      const kept = () => s!.candidates.filter((x) => x.state === 'kept').length;
+      const kept = () => s.candidates.filter((x) => x.state === 'kept').length;
       try {
-        for (const c of s.candidates) {
-          if (c.state !== 'untried') continue;
-          if (kept() >= lessonCaps.perArena) break;
-          if (signal.aborted) return { ...out, status: 'waiting', reason: stopReason() };
-          // the night's time over every call and arena: the rest waits for the next night, never a later tick of this one
-          if (spentBefore + spentNow >= lessonCaps.nightMs) return { ...out, reason: "the night's time for lessons is spent" };
-          const g0 = await readGate('heavy', at());
-          if (!g0.ok) return { ...out, status: 'waiting', reason: g0.reason ?? 'the gate closed' };
-          // a line a task took since the pool was planted is never graded
-          if (barred(bars, c.mutant)) {
-            c.state = 'skipped';
+        while (kept() < lessonCaps.perArena) {
+          if (!s.candidates.some((c) => c.state === 'untried')) {
+            if (s.exhausted) break;
+            // fresh candidates (Dec 13): the first pool, or another once every one drawn is tried
+            const d = await drawLessons(info, repo, state, s, bars);
+            s.candidates.push(...d.fresh);
+            if (!d.fresh.length) s.exhausted = true;
             writeLessons(s);
-            continue;
+            if (!d.fresh.length) {
+              if (s.candidates.length) break;
+              if (d.free === 0) {
+                barren.push(info.repo);
+                console.error(`palimpsest: no lesson could be planted for ${info.id}: every file a bug could be planted in holds a task of ${info.repo}'s arenas`);
+              } else {
+                unreached.push(info.repo);
+                console.error(`palimpsest: no lesson could be planted for ${info.id}: every file ${info.repo}'s tests import or read holds a task of its arenas, and the ${d.free} files left free are ones no test reaches, where the suite would pass with the bug in`);
+              }
+              break;
+            }
           }
-          const t0 = Date.now();
-          const g = await grade(info.id, repo, plantIn(c.mutant), mutantCapMs(state.headMs), signal, log, rootId);
-          const ms = Math.max(1, Date.now() - t0);
-          spentNow += ms;
-          s.spent = { [night]: (s.spent?.[night] ?? 0) + ms };
-          if (g.aborted) {
+          for (const c of s.candidates) {
+            if (c.state !== 'untried') continue;
+            if (kept() >= lessonCaps.perArena) break;
+            if (signal.aborted) return { ...out, status: 'waiting', reason: stopReason() };
+            // the night's time over every call and arena: the rest waits for the next night, never a later tick of this one
+            if (spentBefore + spentNow >= lessonCaps.nightMs) return { ...out, reason: "the night's time for lessons is spent" };
+            const g0 = await readGate('heavy', at());
+            if (!g0.ok) return { ...out, status: 'waiting', reason: g0.reason ?? 'the gate closed' };
+            // a line a task took since the pool was planted is never graded
+            if (barred(bars, c.mutant)) {
+              c.state = 'skipped';
+              writeLessons(s);
+              continue;
+            }
+            const t0 = Date.now();
+            const g = await grade(info.id, repo, plantIn(c.mutant), mutantCapMs(state.headMs), signal, log, rootId);
+            const ms = Math.max(1, Date.now() - t0);
+            spentNow += ms;
+            s.spent = { [night]: (s.spent?.[night] ?? 0) + ms };
+            if (g.aborted) {
+              writeLessons(s);
+              return { ...out, status: 'waiting', reason: stopReason() };
+            }
+            c.state = g.skipped ? 'skipped' : g.failed ? 'kept' : 'dropped';
+            c.failing = c.state === 'kept' ? failingTests(g.raw ?? g.output) : [];
+            c.output = c.state === 'kept' ? g.output : '';
+            c.at = new Date(at()).toISOString();
+            if (c.state === 'kept') out.planted++;
             writeLessons(s);
-            return { ...out, status: 'waiting', reason: stopReason() };
           }
-          c.state = g.skipped ? 'skipped' : g.failed ? 'kept' : 'dropped';
-          c.failing = c.state === 'kept' ? failingTests(g.raw ?? g.output) : [];
-          c.output = c.state === 'kept' ? g.output : '';
-          c.at = new Date(at()).toISOString();
-          if (c.state === 'kept') out.planted++;
-          writeLessons(s);
         }
-        if (kept() < lessonCaps.perArena && !s.candidates.some((c) => c.state === 'untried')) {
-          console.error(`palimpsest: the lessons of ${info.id} ran dry with ${kept()} of ${lessonCaps.perArena} kept (${s.candidates.length} tried)`);
+        if (kept() < lessonCaps.perArena && s.exhausted && s.candidates.length) {
+          console.error(`palimpsest: the lessons of ${info.id} ran dry with ${kept()} of ${lessonCaps.perArena} kept (${s.candidates.length} tried): no file the suite reaches has a bug left to plant`);
         }
       } finally {
         await clearRoot(rootId);
       }
     }
     if (barren.length && !out.planted) out.reason = `No lesson could be planted for ${[...new Set(barren)].join(', ')}: every file a bug could be planted in holds a task of its arenas`;
+    else if (unreached.length && !out.planted) out.reason = `No lesson could be planted for ${[...new Set(unreached)].join(', ')}: every file its tests import or read holds a task of its arenas`;
     return out;
   } catch (err) {
     return { ...out, status: 'failed', reason: `The lessons failed: ${(err as Error).message}` };

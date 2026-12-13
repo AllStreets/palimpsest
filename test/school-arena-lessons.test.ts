@@ -7,7 +7,8 @@
  * guarded. Nothing reaches a real repo, GitHub, the network or Beagle's real home.
  */
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 
@@ -15,7 +16,7 @@ import { openDb } from '../engine/db.js';
 import { realSpawner, setSpawner, type Spawner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { getRepo } from '../engine/repos.js';
-import { arenaBase, arenaInfo, arenaTasks, buildPlanted, candidatesOf, lessonCandidatesOf, lessonsOf, plantLessons, setArenaGatePoll, setLessonCaps, type PlantedTruth } from '../engine/school/arenas.js';
+import { arenaBase, arenaInfo, arenaTasks, buildPlanted, candidatesOf, lessonCandidatesOf, lessonsOf, plantLessons, setArenaGatePoll, setLessonCaps, suiteReach, type PlantedTruth } from '../engine/school/arenas.js';
 import { closeBeagle, loadBeagle } from '../engine/school/beagle.js';
 import { resetGateCache } from '../engine/school/gate.js';
 import { holdTrain, liveTrains, setGate } from '../engine/school/trainer.js';
@@ -58,12 +59,16 @@ function gateState(ok: boolean, reason: string | null = null): GateState {
   return { kind: 'heavy', ok, reason, power: ok ? 'ac' : 'battery', powerMode: 0, idleMin: 60, inWindow: true, trainNowUntil: null, freeGB: 300, thermal: 'nominal' };
 }
 
-function tinyRepo(): Repo {
+/** A source file no test imports or reads: a bug planted in it never fails the suite. */
+const ORPHAN = ['export function triple(n) {', '  return n * 3;', '}', '', 'export function isOdd(n) {', '  return n % 2 === 1;', '}', ''].join('\n');
+
+function tinyRepo(extra: Record<string, string> = {}): Repo {
   makeRepo(checks({ test: 'node --test test/all.test.js', install: 'true' }), {
     'package.json': JSON.stringify({ name: 'widgets', type: 'module' }, null, 2),
     'src/math.js': MATH,
     'src/words.js': WORDS,
     'test/all.test.js': SUITE,
+    ...extra,
   });
   return getRepo(FULL)!;
 }
@@ -75,8 +80,8 @@ const stateFile = (id: string) => join(paths().school, 'arenas', id, 'state.json
  * src/words.js taken out), as a build that tried a share of a big repo's bugs leaves the rest
  * unplanted. `keepWords` keeps one task of src/words.js, written to that split.
  */
-async function arena(keepWords: 'sealed' | 'race' | 'breeding' | null = null): Promise<{ id: string; repo: Repo }> {
-  const repo = tinyRepo();
+async function arena(keepWords: 'sealed' | 'race' | 'breeding' | null = null, extra: Record<string, string> = {}): Promise<{ id: string; repo: Repo }> {
+  const repo = tinyRepo(extra);
   const info = await buildPlanted(repo, NOW);
   assert.equal(info.status, 'ready', info.reason ?? '');
   const state = JSON.parse(readFileSync(stateFile(info.id), 'utf8')) as { candidates: Array<{ mutant: { file: string }; state: string }> };
@@ -362,4 +367,102 @@ test("Dec 12: the night's time goes to the arenas with the fastest suites first,
   assert.equal(lessonCandidatesOf(fast).filter((c) => c.state !== 'untried').length, 1, 'the fast suite is graded first');
   assert.equal(lessonCandidatesOf(slow).filter((c) => c.state !== 'untried').length, 0, 'the slow suite waits');
   assert.equal(spawns.filter((c) => rootOf(c) === `arena-${slow}-lesson`).length, 0);
+});
+
+test('Dec 13: the suite reaches what its tests import, require, name or join, followed through the files reached; nothing else', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reach-'));
+  try {
+    const files: Record<string, string> = {
+      'test/a.test.ts': "import { a } from '../src/a.js';\nconst { load } = require('./load.js');\nload('js/c.js');\nconst p = path.join(__dirname, '..', 'd', 'e.js');\nconst q = import(`../src/${name}.js`);\n",
+      'test/load.js': "const fs = require('node:fs');\nmodule.exports = { load: (f) => fs.readFileSync(f) };\n",
+      'src/a.ts': "export { b } from './b';\nimport 'lodash';\n",
+      'src/b.ts': "import x from './lib/index.js';\n",
+      'src/lib/index.ts': 'export default 1;\n',
+      'js/c.js': "const z = require('./never-listed.js');\n",
+      'd/e.js': 'module.exports = 1;\n',
+      'src/orphan.js': "import { a } from './a.js';\n",
+      'tests/test_tool.py': 'from pkg.mod import thing\nimport pkg.other as o\nfrom . import helpers\n',
+      'tests/helpers.py': 'from .. import top\n',
+      'pkg/__init__.py': '',
+      'pkg/mod.py': 'from .deep import x\n',
+      'pkg/deep.py': 'x = 1\n',
+      'pkg/other.py': '',
+      'pkg/unused.py': '',
+      'README.md': "see 'src/orphan.js'\n",
+    };
+    for (const [f, t] of Object.entries(files)) {
+      mkdirSync(join(dir, f, '..'), { recursive: true });
+      writeFileSync(join(dir, f), t);
+    }
+    const reach = suiteReach(dir, Object.keys(files).sort(), 'npm test')!;
+    for (const f of ['src/a.ts', 'src/b.ts', 'src/lib/index.ts', 'js/c.js', 'd/e.js', 'pkg/mod.py', 'pkg/deep.py', 'pkg/other.py', 'tests/helpers.py']) assert.ok(reach.has(f), `${f} is reached`);
+    for (const f of ['src/orphan.js', 'pkg/unused.py', 'README.md']) assert.ok(!reach.has(f), `${f} is not reached`);
+    // a suite in a language it cannot read is unknown, not empty
+    assert.equal(suiteReach(dir, ['src/lib.rs', 'tests/it.rs'], 'cargo test'), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Dec 13: lessons are drawn only from files the suite reaches: a file no test imports or reads is never planted, and the bars still hold', async () => {
+  const { id } = await arena(null, { 'src/orphan.js': ORPHAN });
+  const r = await plantLessons(NOW);
+  assert.equal(r.status, 'done', r.reason ?? '');
+  const tried = lessonCandidatesOf(id);
+  assert.ok(tried.length > 0);
+  assert.ok(tried.every((c) => c.mutant.file === 'src/words.js'), tried.map((c) => c.mutant.file).join(', '));
+  assert.ok(lessonsOf(id).length > 0);
+});
+
+test('Dec 13: when every file the suite reaches holds a task, nothing is planted and the log and the result say why, naming the arena', async () => {
+  const { id } = await arena('sealed', { 'src/orphan.js': ORPHAN });
+  const was = console.error;
+  const said: string[] = [];
+  console.error = (...a: unknown[]) => void said.push(a.map(String).join(' '));
+  let r;
+  try {
+    r = await plantLessons(NOW);
+  } finally {
+    console.error = was;
+  }
+  assert.deepEqual(lessonCandidatesOf(id), []);
+  assert.equal(r.planted, 0);
+  assert.equal(r.reason, `No lesson could be planted for ${FULL}: every file its tests import or read holds a task of its arenas`);
+  assert.ok(said.some((l) => l.includes(id) && l.includes('the 1 files left free are ones no test reaches')), said.join('\n'));
+  assert.equal(spawns.filter((c) => rootOf(c) === `arena-${id}-lesson`).length, 0);
+  // and it is not drawn again every tick
+  spawns = [];
+  await plantLessons(NOW + 60_000);
+  assert.equal(spawns.length, 0);
+});
+
+test('Dec 13: a dry arena draws a fresh pool from files the suite reaches, never grading a tried candidate again, until nothing is left', async () => {
+  const { id } = await arena();
+  setLessonCaps({ perArena: 20, tries: 2, nightMs: 60 * 60_000 });
+  await plantLessons(NOW);
+  const all = lessonCandidatesOf(id);
+  assert.ok(all.length > 2, `more than one pool of 2 was drawn (${all.length})`);
+  assert.equal(new Set(all.map((c) => c.key)).size, all.length, 'no candidate drawn twice');
+  assert.ok(all.every((c) => c.state !== 'untried'));
+  const graded = () => spawns.filter((c) => rootOf(c) === `arena-${id}-lesson`).length;
+  assert.equal(graded(), all.length, 'each graded once');
+
+  // a lessons file from before Dec 13, its two candidates tried and no draw recorded as dry, draws the rest and grades none of the two again
+  const file = join(paths().school, 'arenas', id, 'lessons.json');
+  const s = JSON.parse(readFileSync(file, 'utf8')) as { candidates: unknown[]; exhausted?: boolean };
+  assert.equal(s.exhausted, true);
+  delete s.exhausted;
+  s.candidates = s.candidates.slice(0, 2);
+  writeFileSync(file, JSON.stringify(s));
+  spawns = [];
+  await plantLessons(NOW + 86_400_000);
+  const again = lessonCandidatesOf(id);
+  assert.deepEqual(again.slice(0, 2), all.slice(0, 2), 'the tried two are kept as they were');
+  assert.equal(again.length, all.length);
+  assert.equal(graded(), all.length - 2, 'only the fresh ones are graded');
+
+  // dry for good: the next night grades nothing
+  spawns = [];
+  await plantLessons(NOW + 2 * 86_400_000);
+  assert.equal(spawns.length, 0);
 });

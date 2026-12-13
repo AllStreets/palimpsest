@@ -126,9 +126,10 @@ export const BREED = {
 export const ARENA = { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24, fastHeadMs: 120_000, fastMutants: 400, fastKeep: 150 } as const;
 /**
  * Lessons (Dec 10): planted bugs graded apart from every split, only to train a LoRA's first read_file
- * call on exactly what a race shows (arenas.ts `plantLessons`). At most `perArena` kept per arena, from at
- * most `tries` fresh candidates, and at most `nightMs` of grading a night, so a slow suite never takes the
- * window from the sealed race and the LoRA.
+ * call on exactly what a race shows (arenas.ts `plantLessons`). At most `perArena` kept per arena, drawn
+ * `tries` fresh candidates at a time from files the suite reaches (a dry arena draws again, Dec 13, never a
+ * candidate it tried), and at most `nightMs` of grading a night, so a slow suite never takes the window
+ * from the sealed race and the LoRA.
  */
 export const LESSONS = { perArena: 20, tries: 40, nightMs: 30 * 60_000 } as const;
 /** The repo the engine imports as a library: never asked about, granted or acted on (ruling 1). */
