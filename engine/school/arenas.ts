@@ -731,7 +731,7 @@ async function trackedFiles(id: string, sha: string): Promise<string[]> {
  * Every planted-bug candidate at the base, at most `max` (ARENA.mutants), in an order seeded by the head;
  * only in the files of `only` when it is given (lessons: the files the suite reaches).
  */
-async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants, only?: ReadonlySet<string>): Promise<Candidate[]> {
+async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants, only?: ReadonlySet<string>, seen?: { unread: number }): Promise<Candidate[]> {
   const base = arenaBase(id);
   const seed = parseInt(sha.slice(0, 8), 16) >>> 0;
   const all: Mutant[] = [];
@@ -747,6 +747,8 @@ async function plant(id: string, sha: string, command: string, max: number = ARE
       if (!st.isFile() || st.size > MAX_SOURCE_BYTES || !insideClone(base, file)) continue;
       text = readFileSync(p, 'utf8');
     } catch {
+      // perhaps for a moment: a lesson draw that met one is never taken as the last
+      if (seen) seen.unread++;
       continue;
     }
     if (text.includes('\0')) continue;
@@ -1387,6 +1389,16 @@ interface LessonState {
 }
 
 const LESSON_CAPS_DEFAULT = { ...LESSONS };
+/** The most draws of lessons one arena gets in one call (Dec 13): a draw whose every candidate is graded in no time never loops on. */
+export const LESSON_DRAWS_PER_CALL = 3;
+type LessonGrade = (id: string, repo: Repo, mutant: Mutant, timeoutMs: number, signal: AbortSignal, log: (l: RunLogLine) => void, rootId: string) => Promise<Graded>;
+const realLessonGrade: LessonGrade = (id, repo, mutant, timeoutMs, signal, log, rootId) => grade(id, repo, plantIn(mutant), timeoutMs, signal, log, rootId);
+let lessonGrade: LessonGrade = realLessonGrade;
+
+/** Replaces how a lesson is graded (tests); null restores the real grade. */
+export function setLessonGrade(fn: ((mutant: Mutant) => Promise<{ skipped: boolean; failed: boolean; aborted: boolean; output: string }>) | null): void {
+  lessonGrade = fn ? async (_i, _r, m) => ({ passed: false, ms: 0, ...(await fn(m)) }) : realLessonGrade;
+}
 let lessonCaps: { perArena: number; tries: number; nightMs: number } = { ...LESSONS };
 
 /** Replaces the lesson caps (tests); null restores LESSONS. */
@@ -1461,7 +1473,8 @@ function lessonBars(repo: string): { lines: Set<string>; files: Set<string> } {
 /** Scripts whose imports `suiteReach` follows. */
 const REACH_JS = /\.(?:[mc]?[jt]sx?)$/i;
 const REACH_PY = /\.py$/i;
-/** The most files `suiteReach` reads, so a huge repo cannot hold the lessons up. */
+/** The most test files `suiteReach` starts from, and the most files it follows from them, so a huge repo cannot hold the lessons up. */
+const REACH_MAX_ROOTS = 20_000;
 const REACH_MAX_FILES = 5000;
 
 /**
@@ -1471,14 +1484,15 @@ const REACH_MAX_FILES = 5000;
  * import`, followed through every file reached; and, in a test file only, a quoted path or a `join(...)`
  * of quoted parts that names a tracked file (a suite that loads `js/forge.js` into a vm, or reads
  * `r3d/vegas.js`). Null when no test file is one it can read, so a suite of another language is not
- * taken to reach nothing. Lessons are drawn only from what it reaches (Dec 13): on Dec 12 every
+ * taken to reach nothing, and null when there are more test files than `REACH_MAX_ROOTS` or more files
+ * reached than `REACH_MAX_FILES` follows: a reach cut short is unknown, never taken as all there is. Lessons are drawn only from what it reaches (Dec 13): on Dec 12 every
  * lesson of ember (0 of 40) and all but two of f1pixelcup's were planted in files no test touches,
  * so the suite passed with the bug in.
  */
 export function suiteReach(base: string, files: readonly string[], command: string): Set<string> | null {
   const tracked = new Set(files);
   const roots = files.filter((f) => (REACH_JS.test(f) || REACH_PY.test(f)) && protectedReason(f, command) !== null);
-  if (!roots.length) return null;
+  if (!roots.length || roots.length > REACH_MAX_ROOTS) return null;
   const read = (f: string): string | null => {
     try {
       const p = join(base, f);
@@ -1519,10 +1533,11 @@ export function suiteReach(base: string, files: readonly string[], command: stri
   const reached = new Set<string>(roots);
   const queue = [...roots];
   const isRoot = new Set(roots);
-  let visited = 0;
-  while (queue.length && visited < REACH_MAX_FILES) {
+  /** Files followed that no test is: the roots are bounded on their own, so many tests never starve the imports. */
+  let followed = 0;
+  while (queue.length) {
     const f = queue.shift()!;
-    visited++;
+    if (!isRoot.has(f) && ++followed > REACH_MAX_FILES) return null;
     const text = read(f);
     if (text === null) continue;
     const dir = posix.dirname(f) === '.' ? '' : posix.dirname(f);
@@ -1583,6 +1598,8 @@ interface LessonDraw {
   free: number;
   /** Of those, the files the suite reaches (`suiteReach`) or a planted bug was caught in; null when the reach is unknown. */
   reached: number | null;
+  /** Files that could not be read this time: a draw that met one is never the last. */
+  unread: number;
 }
 
 /**
@@ -1610,10 +1627,11 @@ async function drawLessons(info: ArenaInfo, repo: Repo, state: BuildState, s: Le
     return !h ? 1 : h.kept > 0 ? 0 : 2;
   };
   const keys = new Set([...state.candidates!, ...s.candidates].map((c) => c.key));
-  const fresh = only.size ? (await plant(info.id, info.sha, command, 1_000_000, only)).filter((c) => !keys.has(c.key) && !barred(bars, c.mutant)) : [];
+  const seen = { unread: 0 };
+  const fresh = only.size ? (await plant(info.id, info.sha, command, 1_000_000, only, seen)).filter((c) => !keys.has(c.key) && !barred(bars, c.mutant)) : [];
   // a stable sort: the seeded order holds within each rank
   fresh.sort((a, b) => rank(a.mutant.file) - rank(b.mutant.file));
-  return { fresh: fresh.slice(0, lessonCaps.tries), free: free.length, reached: reach ? only.size : null };
+  return { fresh: fresh.slice(0, lessonCaps.tries), free: free.length, reached: reach ? only.size : null, unread: seen.unread };
 }
 
 /** The planted arenas lessons are drawn from: built (ready or spent) at a commit their build state still holds. */
@@ -1739,6 +1757,8 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
   const barren: string[] = [];
   /** Repos whose every file their tests reach holds a task, though other files are free. */
   const unreached: string[] = [];
+  /** Repos whose free files the tests reach have no line a new bug could be planted in. */
+  const unplantable: string[] = [];
   try {
     const first = await readGate('heavy', at());
     if (!first.ok) return { ...out, status: 'waiting', reason: first.reason ?? 'the gate closed' };
@@ -1763,22 +1783,37 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
       };
       const kept = () => s.candidates.filter((x) => x.state === 'kept').length;
       try {
+        let draws = 0;
         while (kept() < lessonCaps.perArena) {
           if (!s.candidates.some((c) => c.state === 'untried')) {
             if (s.exhausted) break;
-            // fresh candidates (Dec 13): the first pool, or another once every one drawn is tried
+            // at most a few draws an arena a call: the rest waits for a later call
+            if (draws >= LESSON_DRAWS_PER_CALL) break;
+            if (signal.aborted) return { ...out, status: 'waiting', reason: stopReason() };
+            // a draw is never made once the night's time is spent, by this arena or another
+            if (spentBefore + spentNow >= lessonCaps.nightMs) return { ...out, reason: "the night's time for lessons is spent" };
+            draws++;
+            // fresh candidates (Dec 13): the first pool, or another once every one drawn is tried; its time is the night's
+            const t0 = Date.now();
             const d = await drawLessons(info, repo, state, s, bars);
+            const ms = Math.max(1, Date.now() - t0);
+            spentNow += ms;
+            s.spent = { [night]: (s.spent?.[night] ?? 0) + ms };
             s.candidates.push(...d.fresh);
-            if (!d.fresh.length) s.exhausted = true;
+            // a file that could not be read may be read next time, and a reach cut short is not all there is
+            if (!d.fresh.length && d.unread === 0) s.exhausted = true;
             writeLessons(s);
             if (!d.fresh.length) {
-              if (s.candidates.length) break;
+              if (s.candidates.length || !s.exhausted) break;
               if (d.free === 0) {
                 barren.push(info.repo);
                 console.error(`palimpsest: no lesson could be planted for ${info.id}: every file a bug could be planted in holds a task of ${info.repo}'s arenas`);
-              } else {
+              } else if (d.reached === 0) {
                 unreached.push(info.repo);
                 console.error(`palimpsest: no lesson could be planted for ${info.id}: every file ${info.repo}'s tests import or read holds a task of its arenas, and the ${d.free} files left free are ones no test reaches, where the suite would pass with the bug in`);
+              } else {
+                unplantable.push(info.repo);
+                console.error(`palimpsest: no lesson could be planted for ${info.id}: the ${d.reached ?? d.free} free files ${info.repo}'s tests reach have no line a new bug could be planted in`);
               }
               break;
             }
@@ -1798,7 +1833,7 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
               continue;
             }
             const t0 = Date.now();
-            const g = await grade(info.id, repo, plantIn(c.mutant), mutantCapMs(state.headMs), signal, log, rootId);
+            const g = await lessonGrade(info.id, repo, c.mutant, mutantCapMs(state.headMs), signal, log, rootId);
             const ms = Math.max(1, Date.now() - t0);
             spentNow += ms;
             s.spent = { [night]: (s.spent?.[night] ?? 0) + ms };
@@ -1823,6 +1858,7 @@ export async function plantLessons(now: number, o: { signal?: AbortSignal } = {}
     }
     if (barren.length && !out.planted) out.reason = `No lesson could be planted for ${[...new Set(barren)].join(', ')}: every file a bug could be planted in holds a task of its arenas`;
     else if (unreached.length && !out.planted) out.reason = `No lesson could be planted for ${[...new Set(unreached)].join(', ')}: every file its tests import or read holds a task of its arenas`;
+    else if (unplantable.length && !out.planted) out.reason = `No lesson could be planted for ${[...new Set(unplantable)].join(', ')}: the free files its tests reach have no line a new bug could be planted in`;
     return out;
   } catch (err) {
     return { ...out, status: 'failed', reason: `The lessons failed: ${(err as Error).message}` };

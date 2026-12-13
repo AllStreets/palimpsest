@@ -7,7 +7,7 @@
  * guarded. Nothing reaches a real repo, GitHub, the network or Beagle's real home.
  */
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, sep } from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
@@ -16,7 +16,7 @@ import { openDb } from '../engine/db.js';
 import { realSpawner, setSpawner, type Spawner } from '../engine/exec.js';
 import { paths } from '../engine/home.js';
 import { getRepo } from '../engine/repos.js';
-import { arenaBase, arenaInfo, arenaTasks, buildPlanted, candidatesOf, lessonCandidatesOf, lessonsOf, plantLessons, setArenaGatePoll, setLessonCaps, suiteReach, type PlantedTruth } from '../engine/school/arenas.js';
+import { arenaBase, arenaInfo, arenaTasks, buildPlanted, candidatesOf, LESSON_DRAWS_PER_CALL, lessonCandidatesOf, lessonsOf, plantLessons, setArenaGatePoll, setLessonCaps, setLessonGrade, suiteReach, type PlantedTruth } from '../engine/school/arenas.js';
 import { closeBeagle, loadBeagle } from '../engine/school/beagle.js';
 import { resetGateCache } from '../engine/school/gate.js';
 import { holdTrain, liveTrains, setGate } from '../engine/school/trainer.js';
@@ -85,8 +85,10 @@ async function arena(keepWords: 'sealed' | 'race' | 'breeding' | null = null, ex
   const info = await buildPlanted(repo, NOW);
   assert.equal(info.status, 'ready', info.reason ?? '');
   const state = JSON.parse(readFileSync(stateFile(info.id), 'utf8')) as { candidates: Array<{ mutant: { file: string }; state: string }> };
-  state.candidates = state.candidates.filter((c) => c.mutant.file !== 'src/words.js');
+  state.candidates = state.candidates.filter((c) => c.mutant.file !== 'src/words.js' && !(c.mutant.file in extra));
   writeFileSync(stateFile(info.id), JSON.stringify(state));
+  // an extra file's tasks are taken out too: it is left for the lessons
+  for (const t of arenaTasks(info.id)) if ((t.truth as PlantedTruth).file in extra) openDb().prepare('DELETE FROM arena_tasks WHERE id = ?').run(t.id);
   const words = arenaTasks(info.id).filter((t) => (t.truth as PlantedTruth).file === 'src/words.js');
   assert.ok(words.length > 0, 'the build kept bugs in src/words.js');
   const db = openDb();
@@ -113,6 +115,7 @@ afterEach(async () => {
   resetGateCache();
   setArenaGatePoll(null);
   setLessonCaps(null);
+  setLessonGrade(null);
   setGate(null);
   closeBeagle();
   delete process.env.BEAGLE_HOME;
@@ -259,16 +262,21 @@ test('Dec 10: a gate closed at the first read releases the train and the build s
 test("Dec 10: the night's time is the night's, not each call's: a stop and a retry the same night do not get it again, the next night does", async () => {
   const { id } = await arena();
   setLessonCaps({ perArena: 20, tries: 40, nightMs: 1 });
+  // since Dec 13 a draw's time is the night's too: the first night's millisecond goes to drawing the pool
   const r1 = await plantLessons(NOW);
-  const graded1 = lessonCandidatesOf(id).filter((c) => c.state !== 'untried').length;
-  assert.equal(graded1, 1, 'one grade spends the millisecond');
+  const drawn = lessonCandidatesOf(id).length;
+  assert.ok(drawn > 0, 'the pool is drawn');
+  assert.equal(lessonCandidatesOf(id).filter((c) => c.state !== 'untried').length, 0, 'the draw spent the millisecond');
   assert.equal(r1.reason, "the night's time for lessons is spent");
   spawns = [];
   const r2 = await plantLessons(NOW + 20 * 60_000);
   assert.equal(r2.reason, "the night's time for lessons is spent");
   assert.equal(spawns.length, 0, 'nothing graded again tonight');
+  assert.equal(lessonCandidatesOf(id).length, drawn, 'nothing drawn again tonight');
   await plantLessons(NOW + 24 * 3_600_000);
-  assert.equal(lessonCandidatesOf(id).filter((c) => c.state !== 'untried').length, 2, 'the next night grades one more');
+  assert.equal(lessonCandidatesOf(id).filter((c) => c.state !== 'untried').length, 1, 'the next night grades one');
+  await plantLessons(NOW + 48 * 3_600_000);
+  assert.equal(lessonCandidatesOf(id).filter((c) => c.state !== 'untried').length, 2, 'and the night after one more');
 });
 
 test('Dec 10: an unreadable lessons file is never planted over', async () => {
@@ -361,9 +369,13 @@ test("Dec 12: the night's time goes to the arenas with the fastest suites first,
   writeFileSync(stateFile(slow), JSON.stringify({ ...state, id: slow, headMs: 314_000 }));
   writeFileSync(stateFile(fast), JSON.stringify({ ...state, headMs: 400 }));
   cpSync(arenaBase(fast), arenaBase(slow), { recursive: true, verbatimSymlinks: true });
-  // one grade's time: only the first arena tried is graded tonight
+  // one step's time: the fast arena's draw takes the first night (Dec 13: a draw is the night's time, and none is made
+  // once it is spent, so the slow arena does not draw after it), and its first grade the next
   setLessonCaps({ perArena: 20, tries: 40, nightMs: 1 });
   await plantLessons(NOW);
+  assert.ok(lessonCandidatesOf(fast).length > 0, 'the fast arena draws first');
+  assert.equal(lessonCandidatesOf(slow).length, 0, 'the slow arena draws nothing once the night is spent');
+  await plantLessons(NOW + 86_400_000);
   assert.equal(lessonCandidatesOf(fast).filter((c) => c.state !== 'untried').length, 1, 'the fast suite is graded first');
   assert.equal(lessonCandidatesOf(slow).filter((c) => c.state !== 'untried').length, 0, 'the slow suite waits');
   assert.equal(spawns.filter((c) => rootOf(c) === `arena-${slow}-lesson`).length, 0);
@@ -438,10 +450,10 @@ test('Dec 13: when every file the suite reaches holds a task, nothing is planted
 
 test('Dec 13: a dry arena draws a fresh pool from files the suite reaches, never grading a tried candidate again, until nothing is left', async () => {
   const { id } = await arena();
-  setLessonCaps({ perArena: 20, tries: 2, nightMs: 60 * 60_000 });
+  setLessonCaps({ perArena: 20, tries: 3, nightMs: 60 * 60_000 });
   await plantLessons(NOW);
   const all = lessonCandidatesOf(id);
-  assert.ok(all.length > 2, `more than one pool of 2 was drawn (${all.length})`);
+  assert.ok(all.length > 3, `more than one pool of 3 was drawn (${all.length})`);
   assert.equal(new Set(all.map((c) => c.key)).size, all.length, 'no candidate drawn twice');
   assert.ok(all.every((c) => c.state !== 'untried'));
   const graded = () => spawns.filter((c) => rootOf(c) === `arena-${id}-lesson`).length;
@@ -465,4 +477,90 @@ test('Dec 13: a dry arena draws a fresh pool from files the suite reaches, never
   spawns = [];
   await plantLessons(NOW + 2 * 86_400_000);
   assert.equal(spawns.length, 0);
+});
+
+test('Dec 13: draws stop at a few an arena a call even when every grade is skipped at once, and each draw is charged to the night', async () => {
+  const { id } = await arena();
+  let graded = 0;
+  setLessonGrade(async () => {
+    graded++;
+    return { skipped: true, failed: false, aborted: false, output: '' };
+  });
+  setLessonCaps({ perArena: 20, tries: 1, nightMs: 60 * 60_000 });
+  await plantLessons(NOW);
+  assert.equal(lessonCandidatesOf(id).length, LESSON_DRAWS_PER_CALL);
+  assert.equal(graded, LESSON_DRAWS_PER_CALL);
+  const s = JSON.parse(readFileSync(join(paths().school, 'arenas', id, 'lessons.json'), 'utf8')) as { spent: Record<string, number>; exhausted?: boolean };
+  const spent = Object.values(s.spent)[0];
+  assert.ok(spent >= graded + LESSON_DRAWS_PER_CALL, `each grade and each draw is charged (${spent} ms)`);
+  assert.notEqual(s.exhausted, true, 'cut short, not dry');
+  await plantLessons(NOW + 60_000);
+  assert.ok(lessonCandidatesOf(id).length > LESSON_DRAWS_PER_CALL, 'a later call draws again');
+});
+
+test('Dec 13: a reach is followed past any number of tests, and one cut short at its bound is unknown, not empty', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reach-'));
+  try {
+    const files: string[] = [];
+    const put = (f: string, t: string) => {
+      mkdirSync(join(dir, f, '..'), { recursive: true });
+      writeFileSync(join(dir, f), t);
+      files.push(f);
+    };
+    for (let i = 0; i < 5200; i++) put(`test/t${i}.test.js`, "require('../src/a.js');\n");
+    put('src/a.js', "require('./b.js');\n");
+    put('src/b.js', '');
+    const reach = suiteReach(dir, files.sort(), 'npm test');
+    assert.ok(reach?.has('src/a.js') && reach.has('src/b.js'), 'imports are followed though the tests are many');
+
+    const chain = mkdtempSync(join(tmpdir(), 'reach-'));
+    try {
+      const cf: string[] = [];
+      const cput = (f: string, t: string) => {
+        mkdirSync(join(chain, f, '..'), { recursive: true });
+        writeFileSync(join(chain, f), t);
+        cf.push(f);
+      };
+      cput('test/a.test.js', "require('../src/f0.js');\n");
+      for (let i = 0; i <= 5001; i++) cput(`src/f${i}.js`, `require('./f${i + 1}.js');\n`);
+      assert.equal(suiteReach(chain, cf.sort(), 'npm test'), null, 'more files than it follows: unknown');
+    } finally {
+      rmSync(chain, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Dec 13: free files the tests reach with no line a bug could be planted in are said as such', async () => {
+  const { id } = await arena('sealed', { 'src/notes.js': '// nothing to break here\n', 'test/notes.test.js': "import '../src/notes.js';\n" });
+  const was = console.error;
+  const said: string[] = [];
+  console.error = (...a: unknown[]) => void said.push(a.map(String).join(' '));
+  let r;
+  try {
+    r = await plantLessons(NOW);
+  } finally {
+    console.error = was;
+  }
+  assert.deepEqual(lessonCandidatesOf(id), []);
+  assert.equal(r.reason, `No lesson could be planted for ${FULL}: the free files its tests reach have no line a new bug could be planted in`);
+  assert.ok(said.some((l) => l.includes(id) && l.includes('have no line a new bug could be planted in')), said.join('\n'));
+});
+
+test('Dec 13: a file that cannot be read during a draw never makes the arena dry for good', async () => {
+  const { id } = await arena('sealed', { 'src/orphan.js': ORPHAN, 'test/orphan.test.js': "import '../src/orphan.js';\n" });
+  const file = join(arenaBase(id), 'src', 'orphan.js');
+  chmodSync(file, 0o000);
+  try {
+    await plantLessons(NOW);
+  } finally {
+    chmodSync(file, 0o644);
+  }
+  assert.deepEqual(lessonCandidatesOf(id), []);
+  const s = JSON.parse(readFileSync(join(paths().school, 'arenas', id, 'lessons.json'), 'utf8')) as { exhausted?: boolean };
+  assert.notEqual(s.exhausted, true);
+  await plantLessons(NOW + 60_000);
+  assert.ok(lessonCandidatesOf(id).length > 0, 'read again, it is drawn');
+  assert.ok(lessonCandidatesOf(id).every((c) => c.mutant.file === 'src/orphan.js'));
 });
