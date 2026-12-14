@@ -401,10 +401,10 @@ export function reportBlocks(md: string): ReportBlock[] {
   return out;
 }
 
-// ---------------------------------------------------------------- the two-week test (two-week engine plan, step 3)
+// ---------------------------------------------------------------- the weekly scorecard (two-week engine plan, step 3; the two-week test ended Dec 14 and the scorecard stays as the weekly measure)
 
 /** The scorecard's section in the treasury. */
-export const SCORE_TITLE = 'The two-week test';
+export const SCORE_TITLE = 'Weekly scorecard';
 
 /** How many weeks the trend draws, the newest at the right. */
 export const SCORE_WEEKS = 8;

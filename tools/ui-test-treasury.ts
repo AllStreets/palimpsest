@@ -14,7 +14,7 @@
  * beam and its pin, Now as one readout row, Resume as a spend key and nothing
  * weighing grant, and no write from opening it.
  *
- * The two-week test (the scorecard) is checked against GET /api/scorecard and its reader, and shot as treasury-score.png.
+ * The weekly scorecard is checked against GET /api/scorecard and its reader, and shot as treasury-score.png.
  *
  * Saves treasury.png, treasury-spend.png, treasury-stale.png and report.png at 1600 x 1000 for the quality rounds.
  *
@@ -365,7 +365,7 @@ export async function treasuryChecks(page: Page, check: Check, shots: string, se
       const score = await api<ScorecardView>(page, '/api/scorecard');
       check(JSON.stringify(score.weeks) === JSON.stringify(scorecardWeeks(openDb())), `GET /api/scorecard answers the rows npm run scorecard counts (${score.weeks.length} weeks)`);
       const sec = sheet.locator('.treasury-score');
-      check((await sheet.locator('#treasury-sec-score .treasury-sec-name').textContent()) === 'The two-week test', 'the treasury holds the two-week test, under its own section head');
+      check((await sheet.locator('#treasury-sec-score .treasury-sec-name').textContent()) === 'Weekly scorecard', 'the treasury holds the weekly scorecard, under its own section head');
       const order = await page.evaluate(() => [...document.querySelectorAll('.sheet.treasury .sheet-body > *')].map((e) => e.className.split(' ')[0]));
       check(order.indexOf('treasury-score') > order.indexOf('treasury-now') && order.indexOf('treasury-score') < order.indexOf('treasury-report'), `between Now and the daily report (${order.join(', ')})`);
       check(await within(page, 6000, async () => (await sec.locator('.score-reads .os-readout').count()) === 4), 'this week reads as four figures');

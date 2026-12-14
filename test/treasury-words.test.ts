@@ -338,8 +338,8 @@ function scoreRow(over: Partial<ScorecardWeek> = {}): ScorecardWeek {
   return { week: '2026-11-09', runs: 10, merged: 4, unattended: 1, reverted: 0, broken: 1, credits: 120, perMerge: 30, localMerged: 1, localShare: 0.25, rounds: 6, awarded: 3, awardRate: 0.5, failures: [], ...over };
 }
 
-test('the two-week test: this week read as four figures, none where nothing divides', () => {
-  assert.equal(voiceOf.SCORE_TITLE, 'The two-week test');
+test('the weekly scorecard: this week read as four figures, none where nothing divides', () => {
+  assert.equal(voiceOf.SCORE_TITLE, 'Weekly scorecard');
   const r = voiceOf.scoreReadouts(scoreRow());
   assert.deepEqual(r.map((x) => [x.key, x.v, x.k]), [
     ['merged', '4', 'merged and kept'],
@@ -359,7 +359,7 @@ test('the two-week test: this week read as four figures, none where nothing divi
   assertVoice([...r, ...none].flatMap((x) => [x.v, x.k ?? '']), 'treasury-words');
 });
 
-test('the two-week test: the trend runs eight weeks up to this one, a missing week as nothing merged', () => {
+test('the weekly scorecard: the trend runs eight weeks up to this one, a missing week as nothing merged', () => {
   const t = voiceOf.scoreTrend([scoreRow({ week: '2026-10-26', merged: 2, perMerge: 50 }), scoreRow({ week: '2026-11-09', merged: 6, perMerge: 12.5 })], NOW);
   assert.equal(t.weeks.length, 8);
   assert.equal(t.weeks[7].week, '2026-11-09');
@@ -377,7 +377,7 @@ test('the two-week test: the trend runs eight weeks up to this one, a missing we
   assertVoice([said, ...t.weeks.map((w) => w.label)], 'treasury-words');
 });
 
-test('the two-week test: a failure reason in plain words, an unknown one cleaned', () => {
+test('the weekly scorecard: a failure reason in plain words, an unknown one cleaned', () => {
   assert.equal(voiceOf.reasonWords('check:test'), 'Failed the tests check');
   assert.equal(voiceOf.reasonWords('check:ci'), 'Failed the CI check');
   assert.equal(voiceOf.reasonWords('inconclusive'), 'Inspection reached no verdict');

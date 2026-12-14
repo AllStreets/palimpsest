@@ -104,7 +104,7 @@ function payerRow(p: SpendPeriod, key: string): { credits: number; entries: numb
  * same length, so where the money went reads against what it ran on. Below
  * it a row per payer, in the beam's order, each opening to its entries, a
  * firm's balance on Firms' instrument. Now is one readout row at the list's
- * foot, then the two-week test (the scorecard: this week's figures, an
+ * foot, then the weekly scorecard (this week's figures, an
  * eight-week trend in plain SVG and why runs failed), then the daily report.
  * Every firm payer whose tower stands is pinned
  * on it, the school's rows on the campus clock. Its one write is Resume.
@@ -145,7 +145,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
   const nowHost = el('div', 'treasury-now');
   nowHost.setAttribute('role', 'group');
   nowHost.setAttribute('aria-label', 'Now');
-  // The two-week test: the scorecard `npm run scorecard` prints, read from the same reader (GET /api/scorecard).
+  // The weekly scorecard: what `npm run scorecard` prints, read from the same reader (GET /api/scorecard).
   const scoreHead = sectionHead(SCORE_TITLE, 'score');
   const scoreWhen = el('span', 'treasury-sec-aside');
   scoreHead.el.append(scoreWhen);
@@ -760,7 +760,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
     }
   }
 
-  // ---------------------------------------------------------------- the two-week test
+  // ---------------------------------------------------------------- the weekly scorecard
 
   /**
    * The trend as plain SVG: a bar a week for the merges kept, over a line of
@@ -1011,7 +1011,7 @@ export function createTreasury(parent: HTMLElement, opts: TreasuryOptions): Trea
       return [el('span', 'treasury-now-name', 'Now'), row];
     });
 
-    // The two-week test.
+    // The weekly scorecard.
     const thisWeek = scoreWeek(now);
     scoreWhen.textContent = `week of ${weekLabel(thisWeek)}`;
     draw(scoreBody, JSON.stringify([score?.weeks ?? null, scoreFailed, thisWeek]), () => scoreNodes(now));

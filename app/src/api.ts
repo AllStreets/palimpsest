@@ -388,7 +388,7 @@ export const api = {
   shotUrl: (inspectionId: string, route: string, which: 'before' | 'after') => `/api/inspections/${enc(inspectionId)}/shot/${enc(route)}/${which}`,
   treasury: () => request<TreasuryView>('GET', '/api/treasury'),
   resumeStale: () => request<TreasuryView>('POST', '/api/treasury/resume-stale'),
-  /** The two-week test's scorecard, a row a week, oldest first (engine/market/scorecard.ts, the same reader as npm run scorecard). */
+  /** The weekly scorecard, a row a week, oldest first (engine/market/scorecard.ts, the same reader as npm run scorecard). */
   scorecard: () => request<ScorecardView>('GET', '/api/scorecard'),
   /** Stage 8: every award rule against every pay rule replayed since Dec 1, and the tier proposals with pricing hints on (engine/market/economy-options.ts). */
   economy: () => request<EconomyOptionsView>('GET', '/api/economy'),

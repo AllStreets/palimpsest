@@ -1,4 +1,4 @@
-// The one number for the two-week test: merged changes per week that stayed merged, and what they cost.
+// The weekly scorecard (first the two-week test's number): merged changes per week that stayed merged, and what they cost.
 // Reads the live database read-only. Run: npm run scorecard (PALIMPSEST_HOME overrides the data home).
 // Counted by engine/market/scorecard.ts, the same reader GET /api/scorecard (the treasury) answers from.
 import { DatabaseSync } from 'node:sqlite';
