@@ -367,6 +367,28 @@ test('the LoRA data build skips the checks of a repo whose last 5 checks all hun
   }
 });
 
+test('a check that hangs ends the checks of its repo for that call, so a week-old retry costs one cap, not ten (Dec 14)', async () => {
+  // Dec 14: coranto's week was up, and the build ran CHECKS_PER_CALL (10) of its checks, each killed at its
+  // 15-minute cap: 150 of the build's 163 minutes, and the LoRA after it got 250 of its 600 steps.
+  const w = world();
+  setTestCheck(async (repo, sha) => {
+    checked.push(`${repo.fullName}:${sha}`);
+    return { passed: false, detail: 'node --test exited without a code: ok 12 - last' };
+  });
+  await verifiedChanges(w.repo, NOW, { check: true });
+  assert.equal(checked.length, 1, `one hung check, then none: ${checked.join(', ')}`);
+
+  // a check that finishes, even failing with a code, does not stop the next
+  checked = [];
+  openDb().prepare('DELETE FROM verified WHERE repo = ?').run(FULL);
+  setTestCheck(async (repo, sha) => {
+    checked.push(`${repo.fullName}:${sha}`);
+    return { passed: false, detail: 'node --test exited 1' };
+  });
+  await verifiedChanges(w.repo, NOW, { check: true });
+  assert.ok(checked.length > 1, `failing checks with a code go on: ${checked.length}`);
+});
+
 test('with no test check declared, a surviving commit is verified without one', async () => {
   const w = world(null);
   const list = await verifiedChanges(w.repo, NOW, {});

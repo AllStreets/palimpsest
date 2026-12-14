@@ -329,6 +329,9 @@ export async function verifiedChanges(repo: Repo, now: number, o: { check?: bool
     const signal = o.signal ?? new AbortController().signal;
     const filesOf = async (sha: string) => bySha.get(sha)?.files ?? [];
     let checks = 0;
+    // A check killed at its cap (no exit code) ends this call's checks of the repo (Dec 14): its suite hangs, and
+    // ten more would each cost the cap (coranto's week-old retry spent 150 minutes of a night's build).
+    let hungHere = false;
     // Oldest first, so the checks a call can afford go to the work that has waited longest.
     for (const c of [...line].reverse()) {
       if (c.parents.length !== 1 || cityShas.has(c.sha) || prShas.has(c.sha)) continue;
@@ -342,10 +345,11 @@ export async function verifiedChanges(repo: Repo, now: number, o: { check?: bool
         if (check && check.command !== command) check = null;
         // `now` is when the call began, so clock() - now is the time spent; no new check starts once it reaches the budget.
         let at = 0;
-        if (!check && o.check && checks < CHECKS_PER_CALL && !signal.aborted && (at = clock()) - now < CHECK_BUDGET_MS && (await gateNow('heavy', at)).ok) {
+        if (!check && o.check && !hungHere && checks < CHECKS_PER_CALL && !signal.aborted && (at = clock()) - now < CHECK_BUDGET_MS && (await gateNow('heavy', at)).ok) {
           checks++;
           const got = await (testCheck ?? realTestCheck)(repo, c.sha, signal);
           if (got) {
+            if (!got.passed && NO_CODE.test(got.detail)) hungHere = true;
             check = { ...got, command, at: new Date(now).toISOString() };
             const row = rows.get(c.sha) ?? { check: null, change: null };
             row.check = check;
