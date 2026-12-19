@@ -156,7 +156,17 @@ function parse(readme: string): { refs: Ref[]; groups: string[][]; images: Array
   return { refs, groups, images };
 }
 
-export function mediaCheck(readme: string, dir: string): MediaCheck {
+/** A page under docs/ names the media relative to itself (`media/x`); read as the README would name it. */
+export function fromDocs(page: string): string {
+  return page.replace(/(["'(\s])(?:\.\/)?media\//g, '$1docs/media/');
+}
+
+/**
+ * `others`: further pages (docs/TOUR.md, through `fromDocs`) whose references
+ * count as uses. Their images are not fetched with the README, so they never
+ * add to its payload, and their alt text is held to the same rules.
+ */
+export function mediaCheck(readme: string, dir: string, others: readonly string[] = []): MediaCheck {
   const problems: string[] = [];
   const files = existsSync(dir) ? readdirSync(dir).filter((f) => statSync(join(dir, f)).isFile() && !f.startsWith('.')) : [];
   const media = files.filter((f) => MEDIA_EXT.has(extname(f).toLowerCase()));
@@ -164,16 +174,23 @@ export function mediaCheck(readme: string, dir: string): MediaCheck {
   const { refs, groups, images } = parse(readme);
 
   const used = new Set(refs.map((r) => r.name));
+  const otherRefs: Ref[] = [];
+  for (const page of others) {
+    const o = parse(page);
+    otherRefs.push(...o.refs);
+    for (const r of o.refs) used.add(r.name);
+    images.push(...o.images);
+  }
   // A snippet kept beside the media (the profile's) uses its own files; they are not fetched with the README.
   for (const md of files.filter((f) => extname(f).toLowerCase() === '.md')) {
     for (const r of parse(readFileSync(join(dir, md), 'utf8')).refs) used.add(r.name);
   }
   // A poster is used when its clip is linked, or played inline as an AVIF (the poster is its fallback).
-  for (const r of refs) if (/\.(mp4|avif)$/i.test(r.name)) used.add(r.name.replace(/\.(mp4|avif)$/i, '-poster.webp'));
+  for (const r of [...refs, ...otherRefs]) if (/\.(mp4|avif)$/i.test(r.name)) used.add(r.name.replace(/\.(mp4|avif)$/i, '-poster.webp'));
 
-  for (const f of media) if (!used.has(f)) problems.push(`docs/media/${f} is not used by the README`);
+  for (const f of media) if (!used.has(f)) problems.push(`docs/media/${f} is not used by the README or the tour`);
   const missing = new Set<string>();
-  for (const r of refs) if (!existsSync(join(dir, r.name)) && !missing.has(r.name)) {
+  for (const r of [...refs, ...otherRefs]) if (!existsSync(join(dir, r.name)) && !missing.has(r.name)) {
     missing.add(r.name);
     problems.push(`docs/media/${r.name} is referenced but missing`);
   }
@@ -213,7 +230,9 @@ export function mediaCheck(readme: string, dir: string): MediaCheck {
 
 function main(): void {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-  const r = mediaCheck(readFileSync(join(root, 'README.md'), 'utf8'), join(root, 'docs', 'media'));
+  const tour = join(root, 'docs', 'TOUR.md');
+  const others = existsSync(tour) ? [fromDocs(readFileSync(tour, 'utf8'))] : [];
+  const r = mediaCheck(readFileSync(join(root, 'README.md'), 'utf8'), join(root, 'docs', 'media'), others);
   for (const p of r.problems) console.error(p);
   console.log(`${r.ok ? 'Within the budget' : `${r.problems.length} problems`}: inline payload ${fmt(r.payload)}.`);
   process.exit(r.ok ? 0 : 1);

@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { mediaCheck } from '../tools/media-check.js';
+import { fromDocs, mediaCheck } from '../tools/media-check.js';
 
 const KB = 1024;
 const MB = 1024 * 1024;
@@ -220,6 +220,23 @@ test('a poster counts as used when its clip plays inline as an AVIF', () => {
     const r = mediaCheck(`<picture><source type="image/avif" srcset="docs/media/ride.avif" /><img src="docs/media/hero.webp" alt="The ride." /></picture>`, dir);
     assert.ok(!r.problems.some((p) => /ride-poster\.webp/.test(p)), r.problems.join('\n'));
     assert.ok(r.problems.some((p) => /ride\.mp4/.test(p) && /not used/.test(p)), 'the unlinked MP4 is still unused');
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test('a file used only by the tour (docs/TOUR.md) counts as used, adds nothing to the payload, and is held to the alt rules', () => {
+  const dir = fixture({ 'hero.webp': 200 * KB, 'jobs.webp': 300 * KB, 'ride.mp4': 400 * KB, 'ride-poster.webp': 100 * KB });
+  try {
+    const tour = fromDocs('# Tour\n\n<img src="media/jobs.webp" alt="The job board." />\n\n<a href="media/ride.mp4"><img src="media/ride-poster.webp" alt="The lift." /></a>\n');
+    const r = mediaCheck(img('hero.webp'), dir, [tour]);
+    assert.deepEqual(r.problems, []);
+    assert.equal(r.payload, 200 * KB, 'only the README is fetched on open');
+    const bare = mediaCheck(img('hero.webp'), dir, [fromDocs('<img src="media/jobs.webp" />')]);
+    assert.ok(bare.problems.some((p) => /jobs\.webp/.test(p) && /alt/i.test(p)), bare.problems.join('\n'));
+    assert.ok(bare.problems.some((p) => /ride\.mp4/.test(p) && /not used/.test(p)), bare.problems.join('\n'));
+    const gone = mediaCheck(img('hero.webp'), dir, [fromDocs('<img src="media/nope.webp" alt="Gone." />')]);
+    assert.ok(gone.problems.some((p) => /nope\.webp/.test(p) && /missing/.test(p)), gone.problems.join('\n'));
   } finally {
     cleanup(dir);
   }
