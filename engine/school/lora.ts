@@ -2728,6 +2728,9 @@ const usesLine = (arenas: ArenaInfo[]) => arenas.map((a) => `${a.id}: ${a.sealed
  */
 function scoringArenas(run: LoraRun): ArenaInfo[] {
   const eligible = tierArenas(run);
+  if (eligible.length === 0 && runTier(run) === 'easy') {
+    throw new EvaluationRefused("Its data held out the easy exam tier, and no easy arena it held out still stands unchanged, so there is nothing sealed to score it on; it is never raced on the hard tier in their place");
+  }
   if (eligible.length === 0) throw new EvaluationRefused("No arena's sealed tasks were held out of its data and still stand unchanged, so there is nothing sealed to score it on");
   const usable = eligible.filter((a) => a.status !== 'spent' && a.sealedUses < SEALED_USES);
   if (usable.length === 0) {
@@ -2745,23 +2748,27 @@ function scoringArenas(run: LoraRun): ArenaInfo[] {
 
 /**
  * The arenas `run`'s data held out that still stand unchanged (ready or spent), of the tier it is judged on
- * (Dec 18): the easy tier when any easy arena is among them, so its verdict comes from tasks a 7B to 8B
- * model can solve some of; else the hard tier, as every adapter was judged before. An adapter judged on the
- * easy tier is never raced on the hard one, even once its easy arenas are spent or told nothing.
+ * (`runTier`, Dec 18). An adapter judged on the easy tier is never raced on the hard one, even once its easy
+ * arenas are spent, told nothing, changed or gone: `scoringArenas` then refuses it.
  */
 function tierArenas(run: LoraRun): ArenaInfo[] {
   const held = run.sealedArenas ?? {};
-  const eligible = Object.keys(held)
+  const tier = runTier(run);
+  return Object.keys(held)
     .sort()
     .map((id) => arenaInfo(id))
-    .filter((a): a is ArenaInfo => a !== null && (a.status === 'ready' || a.status === 'spent') && a.sealedHash !== null && a.sealedHash === held[a.id]);
-  const tier = judgedTier(eligible);
-  return eligible.filter((a) => tierOf(a) === tier);
+    .filter((a): a is ArenaInfo => a !== null && (a.status === 'ready' || a.status === 'spent') && a.sealedHash !== null && a.sealedHash === held[a.id] && tierOf(a) === tier);
 }
 
-/** The tier a run is judged on, from the arenas its data held out that still stand (Dec 18). */
-function judgedTier(arenas: ArenaInfo[]): ArenaTier {
-  return arenas.some((a) => tierOf(a) === 'easy') ? 'easy' : 'hard';
+/**
+ * The tier `run` is judged on (Dec 18), fixed by the data it was built without: the easy tier when its
+ * `sealedArenas` names an easy arena (by the arena's row, or its `easy-` id when the row is gone), else
+ * the hard tier, as every adapter was judged before. A tier an earlier evaluation recorded is kept.
+ */
+export function runTier(run: Pick<LoraRun, 'sealedArenas' | 'evaluations'>): ArenaTier {
+  const recorded = (run.evaluations ?? []).find((e) => e.tier)?.tier;
+  if (recorded) return recorded;
+  return Object.keys(run.sealedArenas ?? {}).some((id) => id.startsWith('easy-') || tierOf(arenaInfo(id)) === 'easy') ? 'easy' : 'hard';
 }
 
 /**
@@ -2992,7 +2999,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   const baseId = trained.base;
   if (!baseReadyOf(baseId)) throw new EvaluationRefused(baseId === 'a' ? 'The base model is not downloaded' : `Base ${baseId.toUpperCase()} (${baseSpec(baseId)?.label ?? baseId}) is not on disk`);
   // the exam tier it is judged on (Dec 18): the easy tier when its data held out an easy arena
-  const tier: ArenaTier = tierArenas(run)[0]?.tier === 'easy' ? 'easy' : 'hard';
+  const tier: ArenaTier = runTier(run);
   // a partial race (Dec 12) whose arenas left are all raced, spent or rebuilt is judged now over what it raced
   const prior = pendingScores(run);
   let left: ArenaInfo[];

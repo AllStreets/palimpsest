@@ -1139,21 +1139,32 @@ export function easyDue(now: number): Repo[] {
     if (!hard) continue;
     const easy = arenas.filter((a) => tierOf(a) === 'easy');
     if (easy.some((a) => a.status === 'building' || a.status === 'paused' || a.status === 'ready')) continue;
-    if (easy.some((a) => a.status === 'failed' && now - Date.parse(a.builtAt) < EASY.retryMs)) continue;
+    // the failures since the newest hard planted arena and the newest easy one that did not fail: after
+    // EASY.maxFailures in a row the repo waits for a new hard arena; before, each waits EASY.retryMs
+    const since = arenas
+      .filter((a) => a.kind === 'planted' && (tierOf(a) === 'hard' ? a.status === 'ready' || a.status === 'spent' : a.status !== 'failed'))
+      .reduce((m, a) => (a.builtAt > m ? a.builtAt : m), '');
+    const failed = easy.filter((a) => a.status === 'failed' && a.builtAt > since);
+    if (failed.length >= EASY.maxFailures) continue;
+    if (failed.some((a) => now - Date.parse(a.builtAt) < EASY.retryMs)) continue;
     out.push(repo);
   }
   return out;
 }
 
 /**
- * The tick's easy arenas (Dec 18), with no click: builds one for each repo `easyDue` names, one after
- * another, each while the heavy gate holds and no other build or train runs. A build the gate pauses
- * ends the pass; `resumeArenas` goes on with it at a later tick. Returns the arenas it built.
+ * The tick's easy arenas (Dec 18), with no click: first resumes any paused easy build
+ * (`resumeArenas(now, 'easy')`), then builds one for each repo `easyDue` names, one after another, each
+ * while the heavy gate holds and no other build or train runs. A build the gate pauses ends the pass, and
+ * the next call goes on with it. The tick calls it only once the night's LoRA and breeding are settled.
+ * Returns the arenas it resumed or built.
  */
 export async function buildEasyDue(now: number): Promise<ArenaInfo[]> {
-  const out: ArenaInfo[] = [];
   const began = Date.now();
-  for (const repo of easyDue(now)) {
+  if (live || liveTrains().length > 0) return [];
+  const out: ArenaInfo[] = await resumeArenas(now, 'easy');
+  if (out.some((a) => a.status === 'paused')) return out;
+  for (const repo of easyDue(now + (Date.now() - began))) {
     if (live || liveTrains().length > 0) break;
     const g = await readGate('heavy', now + (Date.now() - began));
     if (!g.ok) break;
@@ -1450,11 +1461,13 @@ export function pauseStrandedBuilds(now: number = Date.now()): ArenaInfo[] {
  * another, each while the heavy gate holds (a later night's work; never a
  * new arena, which only his click builds). Returns the arenas it moved.
  */
-export async function resumeArenas(now: number): Promise<ArenaInfo[]> {
+export async function resumeArenas(now: number, tier: ArenaTier = 'hard'): Promise<ArenaInfo[]> {
   const out: ArenaInfo[] = [];
   const began = Date.now();
   for (const a of listArenas()) {
-    if (a.status !== 'paused' || live) continue;
+    // only the tier asked for (Dec 18): the tick's early resume is the hard tier's, and a paused easy build goes
+    // on in the easy tier's own slot (`buildEasyDue`), after the night's LoRA, so it never starves it
+    if (a.status !== 'paused' || tierOf(a) !== tier || live) continue;
     const repo = getRepo(a.repo);
     if (!repo || refusal(repo)) continue;
     // each build can run for hours: the gate is read at the time the next one would start, not when the pass began

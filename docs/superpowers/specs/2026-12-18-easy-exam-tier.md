@@ -36,9 +36,9 @@ already holds (so no easy sealed task is the same bug as a hard race, breeding o
 No click is needed. The school tick, once a night, after the night's LoRA and breeding are settled and
 before the voyage, calls `buildEasyDue`: for each repo that qualifies (connected, market on, test
 command) and has a hard planted arena ready or spent (today ember, f1pixelcup, palimpsest), it builds an
-easy arena when the repo has none building, paused or ready, and none failed in the last 7 days. A spent
+easy arena when the repo has none building, paused or ready, and none failed in the last 7 days (after 2 failures in a row, not until a newer hard arena). A spent
 easy arena is rebuilt the same way. Builds are behind the heavy gate as always; a paused one resumes
-through `resumeArenas` on a later tick.
+in the easy slot on a later tick, never before the LoRA.
 
 ## Racing: the verdict comes from the easy tier
 
@@ -55,6 +55,24 @@ The hard tier stays built, sealed and shown. Its sealing is unchanged. Voyages (
 commissions, `sailVoyage`) do not sail easy arenas, so their 10 sealed uses are kept for the LoRA's
 verdict. Lessons are not drawn from easy arenas, and the existing bars keep every lesson out of any file
 an easy task holds.
+
+## Review fixes (Dec 18, second commit)
+
+- A paused easy build resumes only in the easy slot (`buildEasyDue` calls `resumeArenas(now, 'easy')`),
+  after the night's LoRA and breeding are settled; the tick's early `resumeArenas` is the hard tier's alone.
+- A run's tier is fixed by the data it was built without (`runTier`: its `sealedArenas` names an easy
+  arena, by row or by its `easy-` id; a tier an evaluation recorded is kept). An easy-tier run whose easy
+  arenas are all gone or changed is refused with that reason, never raced on the hard tier.
+- After `EASY.maxFailures` (2) failed easy builds in a row, a repo is not tried again until it has a
+  newer hard planted arena.
+
+## Known limits
+
+- A hard arena built after an easy one is not barred from the easy arena's lines (only the easy build
+  reads the bars), so a later hard task can be the same bug as an easy one. Hard arenas are built only on
+  his click; if this matters, the hard build can read the same bars.
+- More task files mean fewer files for lessons, since every task's file bars lessons.
+- The 15 to 40 percent solve rate is an estimate, not a measurement; the first easy races will tell.
 
 ## What it needs
 

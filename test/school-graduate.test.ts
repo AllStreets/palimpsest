@@ -1483,6 +1483,42 @@ test('an easy-tier win graduates; an adapter with no easy arena held out races t
   assert.equal(ev.tier, 'hard');
 });
 
+test("a run's tier is fixed by the data it was built without: an easy arena it held out that changed is refused, never raced on the hard tier (Dec 18)", async () => {
+  const hard = await fakeArena('arena-a');
+  const easy = await fakeArena('easy-a', { tier: 'easy' });
+  trainedLora(LORA, { 'arena-a': hard.sealedHash!, 'easy-a': easy.sealedHash! });
+  // the easy arena's sealed split changes after the data was built
+  await fakeArena('easy-a', { tier: 'easy', tag: 'rebuilt' });
+  right = (model) => model === ADAPTER;
+  await assert.rejects(evaluateAdapter(LORA, NOW), /easy exam tier/);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0, 'the hard tier is never raced in its place');
+  // its row gone altogether: the id still says it was easy
+  openDb().prepare('DELETE FROM arenas WHERE id = ?').run('easy-a');
+  await assert.rejects(evaluateAdapter(LORA, NOW), /easy exam tier/);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+});
+
+test('a partial easy race whose easy arenas left changed is judged on the easy tier, its record saying easy (Dec 18)', async () => {
+  const hard = await fakeArena('arena-a');
+  const e1 = await fakeArena('easy-a', { tier: 'easy' });
+  const e2 = await fakeArena('easy-b', { tier: 'easy' });
+  trainedLora(LORA, { 'arena-a': hard.sealedHash!, 'easy-a': e1.sealedHash!, 'easy-b': e2.sealedHash! });
+  right = (model) => model === ADAPTER;
+  slowCalls(60);
+  setEvalBudget(600);
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'partial');
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['easy-a']);
+  await fakeArena('easy-b', { tier: 'easy', tag: 'rebuilt' });
+  before = async () => {};
+  setEvalBudget(null);
+  const last = await evaluateAdapter(LORA, NOW + 24 * HOUR);
+  assert.deepEqual(last.arenas, []);
+  assert.deepEqual(last.judgedOn, ['easy-a']);
+  assert.equal(last.tier, 'easy');
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+});
+
 test('a partial race on the easy tier is judged on the easy tier, never finished on the hard one (Dec 18)', async () => {
   const hard = await fakeArena('arena-a');
   const e1 = await fakeArena('easy-a', { tier: 'easy' });
