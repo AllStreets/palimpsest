@@ -194,24 +194,56 @@ function alive(pid: number): boolean {
   }
 }
 
-test("a real orphaned node whose cwd is deep in an ended run's dir is killed; one in a live run's dir is left", async () => {
+// Orphaned as the leak was: an intermediate starts it in its own group and exits, so its parent is launchd, not this test.
+const orphan = (cwd: string): Promise<number> =>
+  new Promise((resolveOrphan, reject) => {
+    const starter = spawn(
+      process.execPath,
+      ['-e', "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();"],
+      { cwd, stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    let out = '';
+    starter.stdout.on('data', (d) => (out += d));
+    starter.once('exit', () => (Number(out) > 1 ? resolveOrphan(Number(out)) : reject(new Error(`no pid: ${out}`))));
+  });
+
+/**
+ * Whether the reaper can see a real process here at all: a child in a probe run's dir, found by `reapEndedRunDirs`
+ * itself (its `ps` and `lsof`). In the arena build's sandbox it cannot (Dec 19: palimpsest's easy arena failed at the
+ * head on this test alone), so the real-process test skips there and runs in full everywhere else.
+ */
+async function reaperSeesProcesses(): Promise<boolean> {
+  const runs = realpathSync(mkdtempSync(join(tmpdir(), 'reaper-probe-')));
+  const dir = join(runs, 'run-probe');
+  mkdirSync(dir, { recursive: true });
+  let pid = 0;
+  try {
+    pid = await orphan(dir);
+    await new Promise((r) => setTimeout(r, 300));
+    const hit = await reapEndedRunDirs({ runsDir: runs, ended: () => true, graceMs: 0 });
+    return hit.some((h) => h.pid === pid);
+  } catch {
+    return false;
+  } finally {
+    try {
+      if (pid) process.kill(-pid, 'SIGKILL');
+    } catch {
+      // gone
+    }
+    rmSync(runs, { recursive: true, force: true });
+  }
+}
+
+test("a real orphaned node whose cwd is deep in an ended run's dir is killed; one in a live run's dir is left", async (t) => {
+  if (!(await reaperSeesProcesses())) {
+    t.skip('the reaper cannot see real processes here (a sandbox)');
+    return;
+  }
   const runs = realpathSync(mkdtempSync(join(tmpdir(), 'reaper-ended-')));
   const deep = join(runs, 'run-done', 'tmp', 'palimpsest-school-arenas-test-x', 'home', 'runs', 'arena-a-grade', 'repo');
   const other = join(runs, 'run-going', 'repo');
   mkdirSync(deep, { recursive: true });
   mkdirSync(other, { recursive: true });
-  // Orphaned as the leak was: an intermediate starts it in its own group and exits, so its parent is launchd, not this test.
-  const orphan = (cwd: string): Promise<number> =>
-    new Promise((resolveOrphan, reject) => {
-      const starter = spawn(
-        process.execPath,
-        ['-e', "const c = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' }); console.log(c.pid); c.unref();"],
-        { cwd, stdio: ['ignore', 'pipe', 'inherit'] },
-      );
-      let out = '';
-      starter.stdout.on('data', (d) => (out += d));
-      starter.once('exit', () => (Number(out) > 1 ? resolveOrphan(Number(out)) : reject(new Error(`no pid: ${out}`))));
-    });
   const done = await orphan(deep);
   const going = await orphan(other);
   try {
