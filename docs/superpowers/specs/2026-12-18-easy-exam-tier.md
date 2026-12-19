@@ -89,3 +89,14 @@ repo, once; the voyage still waits for the LoRA and breeding to settle.
 A restart of the engine to load the code. The first easy arenas are built on the first night after it;
 the first adapter judged on them is the first one whose data is built after they are ready (its
 `sealedArenas` then holds them), raced the following night.
+
+## The easy slot's time per pass (Dec 19)
+
+A rehearsal of the night's easy builds on a scratch copy of the data home found palimpsest's easy build
+grading 120 candidate bugs at about 4 minutes each (its whole suite per grade): about 8 hours, most of a
+night, while the easy slot now runs before the lessons and the LoRA. Each pass of the slot (`buildEasyDue`)
+now has `EASY.passMs` (75 minutes). Past it, the build in flight pauses with its grades kept
+(`EASY_PASS_REASON`), the pass ends, and the tick goes on to the lessons and the LoRA. A later pass, that
+night once the LoRA is done or a later night, resumes it first. Ember (about 3 minutes) and F1PixelCup
+(about 27) fit in one pass; palimpsest's takes several nights of leftover time, and until it is ready a
+LoRA's data holds out only the easy arenas that are.

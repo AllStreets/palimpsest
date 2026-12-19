@@ -1163,18 +1163,36 @@ export function easyDue(now: number): Repo[] {
 export async function buildEasyDue(now: number): Promise<ArenaInfo[]> {
   const began = Date.now();
   if (live || liveTrains().length > 0) return [];
-  const out: ArenaInfo[] = await resumeArenas(now, 'easy');
-  if (out.some((a) => a.status === 'paused')) return out;
-  for (const repo of easyDue(now + (Date.now() - began))) {
-    if (live || liveTrains().length > 0) break;
-    const g = await readGate('heavy', now + (Date.now() - began));
-    if (!g.ok) break;
-    const info = await buildEasy(repo, now + (Date.now() - began));
-    if (!info.id) break;
-    out.push(info);
-    if (info.status === 'paused') break;
+  // the pass's time (Dec 19): a rehearsal found palimpsest's easy build grading 120 bugs at about 4 minutes
+  // each, most of a night; past easyPassMs the build in flight pauses with its grades kept, the lessons and
+  // the LoRA run, and a later pass (that night once the LoRA is done, or the next) goes on with it
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(EASY_PASS_REASON), easyPassMs);
+  timer.unref?.();
+  try {
+    const out: ArenaInfo[] = await resumeArenas(now, 'easy', { signal: ctl.signal });
+    if (out.some((a) => a.status === 'paused')) return out;
+    for (const repo of easyDue(now + (Date.now() - began))) {
+      if (live || liveTrains().length > 0 || ctl.signal.aborted) break;
+      const g = await readGate('heavy', now + (Date.now() - began));
+      if (!g.ok) break;
+      const info = await buildEasy(repo, now + (Date.now() - began), { signal: ctl.signal });
+      if (!info.id) break;
+      out.push(info);
+      if (info.status === 'paused') break;
+    }
+    return out;
+  } finally {
+    clearTimeout(timer);
   }
-  return out;
+}
+
+/** Why an easy build paused at the end of its pass's time (Dec 19). */
+export const EASY_PASS_REASON = "The easy exams' time for this pass is up; the build goes on in a later pass with its grades kept";
+let easyPassMs: number = EASY.passMs;
+/** Replaces the easy slot's time per pass (tests); null restores EASY.passMs. */
+export function setEasyPassMs(ms: number | null): void {
+  easyPassMs = ms ?? EASY.passMs;
 }
 
 async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { signal?: AbortSignal }, tier: ArenaTier = 'hard'): Promise<ArenaInfo> {
@@ -1210,6 +1228,8 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
   const unregister = registerAbort(() => ctl.abort(TURNED_OFF_REASON));
   const onOuter = () => ctl.abort(o.signal?.reason ?? 'stopped');
   o.signal?.addEventListener('abort', onOuter, { once: true });
+  // an outer signal that ended before the build began (an easy pass's time ran out during a gate read) stops it at once
+  if (o.signal?.aborted) onOuter();
   const signal = ctl.signal;
   // the gate re-read every GATE.pollMs while a grade runs: closed or unreadable, the grade in flight is stopped
   const checkGate = async () => {
@@ -1462,19 +1482,19 @@ export function pauseStrandedBuilds(now: number = Date.now()): ArenaInfo[] {
  * another, each while the heavy gate holds (a later night's work; never a
  * new arena, which only his click builds). Returns the arenas it moved.
  */
-export async function resumeArenas(now: number, tier: ArenaTier = 'hard'): Promise<ArenaInfo[]> {
+export async function resumeArenas(now: number, tier: ArenaTier = 'hard', o: { signal?: AbortSignal } = {}): Promise<ArenaInfo[]> {
   const out: ArenaInfo[] = [];
   const began = Date.now();
   for (const a of listArenas()) {
     // only the tier asked for (Dec 18): the tick's early resume is the hard tier's, and a paused easy build goes
     // on in the easy tier's own slot (`buildEasyDue`), which the tick reaches after the night's sealed race
-    if (a.status !== 'paused' || tierOf(a) !== tier || live) continue;
+    if (a.status !== 'paused' || tierOf(a) !== tier || live || o.signal?.aborted) continue;
     const repo = getRepo(a.repo);
     if (!repo || refusal(repo)) continue;
     // each build can run for hours: the gate is read at the time the next one would start, not when the pass began
     const g = await readGate('heavy', now + (Date.now() - began));
     if (!g.ok) break;
-    out.push(await build(a.kind, repo, now, {}, tierOf(a)));
+    out.push(await build(a.kind, repo, now, { signal: o.signal }, tierOf(a)));
   }
   return out;
 }

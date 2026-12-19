@@ -137,7 +137,7 @@ export const ARENA = { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24
  * planted arena gets one built by the tick; one that failed is tried again after `retryMs`, and after
  * `maxFailures` in a row not until the repo has a newer hard planted arena.
  */
-export const EASY = { window: 21, edge: 3, retryMs: 7 * 24 * 60 * 60_000, maxFailures: 2, lineChars: 200 } as const;
+export const EASY = { window: 21, edge: 3, retryMs: 7 * 24 * 60 * 60_000, maxFailures: 2, lineChars: 200, passMs: 75 * 60_000 } as const;
 export const LESSONS = { perArena: 20, tries: 40, nightMs: 30 * 60_000 } as const;
 /** The repo the engine imports as a library: never asked about, granted or acted on (ruling 1). */
 export const BEAGLE_REPO = 'AllStreets/beagle';

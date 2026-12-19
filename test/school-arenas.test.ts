@@ -24,7 +24,7 @@ import { paths } from '../engine/home.js';
 import { query, record } from '../engine/ledger.js';
 import { unattended } from '../engine/market/budget.js';
 import { getRepo } from '../engine/repos.js';
-import { arenaInfo as arenaInfoOf, arenaTasks, buildEasy, buildEasyDue, buildPast, buildPlanted, easyDue, easyRegion, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, racedRefs, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
+import { arenaInfo as arenaInfoOf, arenaTasks, buildEasy, buildEasyDue, EASY_PASS_REASON, setEasyPassMs, buildPast, buildPlanted, easyDue, easyRegion, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, racedRefs, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
 import { ARENA, EASY } from '../shared/school-rules.js';
 import { verifyReplay } from '../engine/market/replay.js';
 import { sailVoyage } from '../engine/school/voyages.js';
@@ -1207,6 +1207,27 @@ test("a paused easy build is resumed only in the easy tier's slot (buildEasyDue)
   // a spent easy arena is built again
   openDb().prepare('UPDATE arenas SET json = ? WHERE id = ?').run(JSON.stringify({ ...arenaInfoOf(paused.id)!, status: 'spent' }), paused.id);
   assert.deepEqual(easyDue(NOW + 4000).map((r) => r.fullName), [FULL]);
+});
+
+test("an easy pass that runs past its time pauses the build with its grades kept, and a later pass goes on with it (Dec 19)", async (t) => {
+  const repo = tinyRepo();
+  assert.ok(repo);
+  hardRow('planted-fake-1', NOW - 1000);
+  setGate(async () => gateState(true));
+  t.after(() => setEasyPassMs(null));
+  setEasyPassMs(1);
+  const [paused] = await buildEasyDue(NOW);
+  assert.equal(paused.tier, 'easy');
+  assert.equal(paused.status, 'paused');
+  assert.equal(paused.reason, EASY_PASS_REASON);
+  assert.deepEqual(easyDue(NOW + 1000), [], 'a paused easy arena is not built anew');
+  // a pass whose time is already up resumes nothing
+  const again = await buildEasyDue(NOW + 1000);
+  assert.ok(again.every((a) => a.status === 'paused'), 'still paused, never failed');
+  assert.equal(arenaInfoOf(paused.id)?.status, 'paused');
+  setEasyPassMs(null);
+  const resumed = await buildEasyDue(NOW + 2000);
+  assert.deepEqual(resumed.map((a) => [a.id, a.tier, a.status]), [[paused.id, 'easy', 'ready']]);
 });
 
 test('buildEasyDue: none for a repo without a hard arena, behind the gate, and after two failures it waits for a new hard arena', async () => {
