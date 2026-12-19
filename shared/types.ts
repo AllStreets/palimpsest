@@ -1583,6 +1583,12 @@ export interface VoyageView {
   sealedUsesSpent?: number;
   /** Set by the school's routes (Task 28): a commission not yet sailed (`voyageQueued`), shown as queued, not paused. */
   queued?: boolean;
+  /**
+   * Breeding that ran out of time (Dec 18): the generation being bred, how
+   * many nights in a row it paused there on a timeout, and the night
+   * (`nightOf`) of the last. Cleared once a breeding works.
+   */
+  timeoutPause?: { generation: number; nights: number; night: string };
 }
 /** A LoRA adapter that beat its base on a sealed set (ruling 25). */
 export interface Graduate {

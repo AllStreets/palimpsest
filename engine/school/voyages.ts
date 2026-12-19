@@ -42,6 +42,12 @@
  *   `voyage.started` (carrying `commissionedBy`); sailing never records a
  *   commission. Every credits row of a voyage, commissioned or not, is the
  *   city's (`firm_id NULL`).
+ * - A model call that runs out of time (Dec 18) never ends a voyage by
+ *   itself. In the race, Beagle stores that run unanswered, scored zero. In
+ *   breeding (a probe or the designer's own call), the breeding is tried once
+ *   more; a second timeout pauses the voyage until the next night
+ *   (`timeoutPause`, kept out of `dueArenas` for the rest of this one). The
+ *   third night in a row paused so at the same generation fails it.
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -58,10 +64,10 @@ import { agent as storedAgent } from '../market/firms.js';
 import { homeFromSchool, toSchool } from '../market/trips.js';
 import { getSettings } from '../settings.js';
 import { arenaInfo, listArenas, registerArenas, releaseArenaViews, sealedRefs, tierOf } from './arenas.js';
-import type { BeagleApi, BeagleGenome, BeagleRaceEvent } from './beagle-api.js';
+import type { BeagleApi, BeagleBred, BeagleGenome, BeagleRaceEvent } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { ci, pairedCi } from './stats.js';
-import { registerAbort, TURNED_OFF_REASON } from './tick.js';
+import { nightOf, registerAbort, TURNED_OFF_REASON } from './tick.js';
 import { ENGINE_STOPPED_REASON, holdTrain, liveTrains, readGate, takeMachine } from './trainer.js';
 import { voyage, voyages } from './voyage-table.js';
 
@@ -71,6 +77,8 @@ export const ELITES = 2;
 export const PROBE = 2;
 /** Where a child that was not promoted is set aside in Beagle's store (its generation, minus this): out of every later breeding. */
 const SET_ASIDE = -1000;
+/** Nights in a row a voyage may pause on breeding that ran out of time at one generation; the last of them fails it. */
+export const TIMEOUT_NIGHTS = 3;
 export const STOP_FILE_REASON = 'The stop file is set.';
 export const NOT_COMPARED = 'Claude agents were not compared: voyages race local models only.';
 
@@ -266,6 +274,37 @@ function scoreGeneration(view: VoyageView, g: number, members: Member[], scores:
   view.scores = [...view.scores.filter((x) => x.generation !== gen), ...setAsideScored, ...rows];
 }
 
+/** A model call that failed only because it ran out of time (Ollama's or mlx's own limit). */
+const ranOutOfTime = (err: unknown): boolean => err instanceof Error && /ran out of time/.test(err.message);
+
+/**
+ * Breeds generation `g + 1` from generation `g`'s race. A breeding that runs
+ * out of time is tried once more; a second timeout pauses the voyage for the
+ * night, or fails it on the `TIMEOUT_NIGHTS`th night in a row at this
+ * generation. A breeding that works clears the count.
+ */
+async function breedOrStop(s: Sail, g: number): Promise<BeagleBred | Stop> {
+  const { b, view, ctl } = s;
+  const gen = g + 1;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const bred = await b.designer.breed(view.id, g - 1, { children: VOYAGE.population - ELITES, elites: ELITES, probe: PROBE, signal: ctl.signal });
+      delete view.timeoutPause;
+      return bred;
+    } catch (err) {
+      if (ctl.signal.aborted || !ranOutOfTime(err)) throw err;
+      if (attempt < 2) continue;
+      const message = (err as Error).message;
+      const night = nightOf(s.clock());
+      const last = view.timeoutPause;
+      const nights = last && last.generation === gen ? last.nights + (last.night === night ? 0 : 1) : 1;
+      view.timeoutPause = { generation: gen, nights, night };
+      if (nights >= TIMEOUT_NIGHTS) return { status: 'failed', reason: `Breeding generation ${gen} ran out of time on ${nights} nights in a row (${message}), so the voyage stops here` };
+      return { status: 'paused', reason: `Breeding generation ${gen} ran out of time twice tonight (${message}); the voyage tries again next night` };
+    }
+  }
+}
+
 /** Races the generations not yet raced (breeding each from the last); null when the last is raced, else how it stopped. */
 async function sailGenerations(s: Sail): Promise<Stop | null> {
   const { b, view, ctl } = s;
@@ -279,7 +318,8 @@ async function sailGenerations(s: Sail): Promise<Stop | null> {
       if (g === 0) members = s.starters.slice(0, VOYAGE.population).map((genome) => ({ genome, parents: [] }));
       else {
         setAside(b, view, g - 1);
-        const bred = await b.designer.breed(view.id, g - 1, { children: VOYAGE.population - ELITES, elites: ELITES, probe: PROBE, signal: ctl.signal });
+        const bred = await breedOrStop(s, g);
+        if ('status' in bred) return bred;
         members = bred.next.map((genome) => ({ genome, parents: (bred.parents[genome.id] ?? []).filter((p) => p !== genome.id) }));
       }
     }
@@ -596,7 +636,7 @@ async function sail(info: ArenaInfo, now: number): Promise<VoyageView> {
 /**
  * The arenas a tick would sail on, in order: unfinished voyages first (a
  * commissioned one first, then the oldest), except one paused today on the
- * school's daily Claude allowance; then ready arenas with no voyage under
+ * school's daily Claude allowance or tonight on breeding that ran out of time; then ready arenas with no voyage under
  * way, the least recently voyaged first.
  */
 export function dueArenas(now: number): string[] {
@@ -605,6 +645,7 @@ export function dueArenas(now: number): string[] {
   const open = all
     .filter(isUnfinished)
     .filter((v) => !(v.status === 'paused' && /credits a day/.test(v.reason ?? '') && v.pausedAt && localDay(Date.parse(v.pausedAt)) === today))
+    .filter((v) => !(v.status === 'paused' && v.timeoutPause?.night === nightOf(now)))
     .sort((a, z) => Number(z.commissionedBy !== null) - Number(a.commissionedBy !== null) || a.startedAt.localeCompare(z.startedAt));
   const busy = new Set(all.filter(isUnfinished).map((v) => v.arena));
   const last = (arena: string) => all.filter((v) => v.arena === arena).reduce((m, v) => (v.startedAt > m ? v.startedAt : m), '');

@@ -513,6 +513,90 @@ test('school Claude spend in a voyage stops at the day\'s 30 credits', async () 
   assert.ok(view.credits >= spent);
 });
 
+// ---------------------------------------------------------------- a call that ran out of time (Dec 18)
+
+/** What Ollama throws when one call outlives its five minutes. */
+const TIMED_OUT = () => new Error('ollama complete ran out of time');
+const isDesign = (i: CompleteInput) => i.system.startsWith('You design agents');
+/** A probe: an agent answering a breeding task for the designer's evidence. */
+const isProbe = (i: CompleteInput) => !isDesign(i) && i.turns.some((t) => /^Task b\d/.test(t.content));
+const DAY = 24 * HOUR;
+
+test('an agent run that runs out of time in the race is scored zero, and the voyage sails on', async () => {
+  seedLocals();
+  let timedOut = 0;
+  backends({ hold: (i) => (!isDesign(i) && !isProbe(i) && timedOut++ === 0 ? Promise.reject(TIMED_OUT()) : null) });
+  await fakeArena();
+  const view = await sailVoyage(ARENA, NOW);
+  assert.equal(view.status, 'done', view.reason ?? '');
+  const b = await loadBeagle();
+  const zero = b.store.open().prepare("SELECT score, status, trace FROM runs WHERE voyage = ? AND generation = 0 AND trace LIKE '%ran out of time%'").all(view.id) as Array<{ score: number; status: string }>;
+  assert.equal(zero.length, 1, 'the run that ran out of time is stored');
+  assert.equal(zero[0].score, 0);
+  assert.equal(zero[0].status, 'no-answer');
+});
+
+test('a breeding probe that runs out of time once is bred again, and the voyage sails on', async () => {
+  seedLocals();
+  let timedOut = 0;
+  backends({ hold: (i) => (isProbe(i) && timedOut++ === 0 ? Promise.reject(TIMED_OUT()) : null) });
+  await fakeArena();
+  const view = await sailVoyage(ARENA, NOW);
+  assert.equal(view.status, 'done', view.reason ?? '');
+  assert.equal(timedOut > 1, true);
+  assert.equal(view.timeoutPause, undefined);
+});
+
+test('a designer call that runs out of time twice pauses the voyage for the night, and it resumes the next', async () => {
+  seedLocals();
+  let failing = true;
+  let designs = 0;
+  backends({ hold: (i) => (isDesign(i) && ++designs && failing ? Promise.reject(TIMED_OUT()) : null) });
+  await fakeArena();
+  const night1 = await sailVoyage(ARENA, NOW);
+  assert.equal(night1.status, 'paused');
+  assert.equal(night1.generation, 2);
+  assert.equal(designs, 2, 'the breeding is tried once more, then the voyage pauses');
+  assert.match(night1.reason ?? '', /ran out of time/);
+  assert.match(night1.reason ?? '', /generation 2/);
+  assert.ok(!/—|--/.test(night1.reason ?? ''));
+  assert.equal(night1.endedAt, null);
+  assert.equal(night1.runs.done, RACE_RUNS, 'generation one is kept');
+  assert.equal(night1.timeoutPause?.generation, 2);
+  assert.equal(night1.timeoutPause?.nights, 1);
+  assert.equal(liveTrains().length, 0);
+  assert.equal(ledgerOf('train.paused').length, 1);
+  assertSchoolReplays();
+  // not again tonight, but the next night
+  assert.deepEqual(dueArenas(NOW + HOUR), []);
+  assert.deepEqual(dueArenas(NOW + DAY), [ARENA]);
+
+  failing = false;
+  readingAt(NOW + DAY);
+  const night2 = await sailVoyage(ARENA, NOW + DAY);
+  assert.equal(night2.id, night1.id);
+  assert.equal(night2.status, 'done', night2.reason ?? '');
+  assert.equal(night2.timeoutPause, undefined, 'a breeding that works clears the count');
+});
+
+test('three nights in a row paused on a timeout at the same generation fail the voyage', async () => {
+  seedLocals();
+  backends({ hold: (i) => (isDesign(i) ? Promise.reject(TIMED_OUT()) : null) });
+  await fakeArena();
+  const nights: VoyageView[] = [];
+  for (let n = 0; n < 3; n++) {
+    readingAt(NOW + n * DAY);
+    nights.push(await sailVoyage(ARENA, NOW + n * DAY));
+  }
+  assert.deepEqual(nights.map((v) => v.status), ['paused', 'paused', 'failed']);
+  assert.deepEqual(nights.map((v) => v.timeoutPause?.nights), [1, 2, 3]);
+  assert.match(nights[2].reason ?? '', /ran out of time on 3 nights in a row/);
+  assert.match(nights[2].reason ?? '', /generation 2/);
+  assert.ok(nights[2].endedAt);
+  assert.equal(voyages().find((v) => v.id === nights[0].id)?.status, 'failed', 'it is never resumed');
+  assertSchoolReplays();
+});
+
 // ---------------------------------------------------------------- the switch, the stop file, one train at a time
 
 test('school off ends the race at once, even while a call waits for its lease, and one train runs at a time', async () => {
