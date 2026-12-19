@@ -140,11 +140,12 @@ test('capture.ts walks the week its history was seeded in, never the week the ru
   assert.ok(!/fetch\('\/api\/tour'\)/.test(uiTest), 'ui-test plans the seeded week, not the current one');
 });
 
-test("a bare capture.ts writes the palette with the README's media", async () => {
+test("a bare capture.ts writes the palette with the README's and the tour's media", async () => {
   const { readFileSync } = await import('node:fs');
   const capture = readFileSync(new URL('../tools/capture.ts', import.meta.url), 'utf8');
   const shots = /const README_SHOTS = \[([^\]]*)\]/.exec(capture)?.[1] ?? '';
   assert.ok(/'palette'/.test(shots), 'palette is in README_SHOTS');
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
-  assert.ok(readme.includes('docs/media/palette.webp'), 'the README shows palette.webp');
+  const tour = readFileSync(new URL('../docs/TOUR.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes('docs/media/palette.webp') || tour.includes('media/palette.webp'), 'the README or the tour shows palette.webp');
 });
