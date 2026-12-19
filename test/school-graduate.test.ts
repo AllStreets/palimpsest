@@ -99,7 +99,7 @@ function mlxBackend(): void {
 const show = (input: unknown) => `Task ${(input as { q: string }).q}`;
 
 /** A ready arena with four breeding, three race and three sealed tasks, in the school's tables, the ledger and Beagle's store. */
-async function fakeArena(id: string, o: { sealedUses?: number; status?: ArenaInfo['status']; tag?: string } = {}): Promise<ArenaInfo> {
+async function fakeArena(id: string, o: { sealedUses?: number; status?: ArenaInfo['status']; tag?: string; tier?: 'easy' } = {}): Promise<ArenaInfo> {
   const b = await loadBeagle();
   const splits = { breeding: ['b1', 'b2', 'b3', 'b4'], race: ['r1', 'r2', 'r3'], sealed: [...SEALED] } as const;
   const rows = (Object.entries(splits) as Array<[keyof typeof splits, readonly string[]]>).flatMap(([split, qs]) => qs.map((q) => ({ id: `${id}:${q}`, split, q })));
@@ -128,6 +128,7 @@ async function fakeArena(id: string, o: { sealedUses?: number; status?: ArenaInf
     id,
     repo: FULL,
     kind: 'planted',
+    ...(o.tier ? { tier: o.tier } : {}),
     sha: 'a'.repeat(40),
     tasks: { breeding: 4, race: 3, sealed: 3 },
     candidates: 10,
@@ -1443,4 +1444,64 @@ test('a race judged with nothing left to race shows the tasks it was judged on, 
   assert.equal(g.sealed.n, 3);
   const shown = latestLora()!.evaluation!;
   assert.equal(shown.tasks, 3, 'the screen counts the tasks it was judged on');
+});
+
+// ---------------------------------------------------------------- the easy tier (Dec 18)
+
+test('with an easy arena held out of its data, the adapter is raced and judged on the easy tier alone; the hard tier is left untouched (Dec 18)', async () => {
+  const hard = await fakeArena('arena-a');
+  const easy = await fakeArena('easy-a', { tier: 'easy' });
+  trainedLora(LORA, { 'arena-a': hard.sealedHash!, 'easy-a': easy.sealedHash! });
+  right = () => false;
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['easy-a'], 'only the easy arena is raced');
+  assert.equal(ev.tier, 'easy');
+  assert.equal(ev.status, 'inconclusive');
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0, 'the hard tier spends no use');
+  assert.equal(arenaInfo('easy-a')!.sealedUses, 1);
+  // told apart nowhere on the easy tier, it is not raced on the hard one: it waits for an easy arena it has not raced
+  await assert.rejects(evaluateAdapter(LORA, NOW + HOUR), /could not tell them apart/);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+  assert.equal(raceSettled(runOf(LORA)), true);
+  assert.deepEqual(schoolDiffs(), []);
+});
+
+test('an easy-tier win graduates; an adapter with no easy arena held out races the hard tier as before (Dec 18)', async () => {
+  const hard = await fakeArena('arena-a');
+  const easy = await fakeArena('easy-a', { tier: 'easy' });
+  trainedLora(LORA, { 'arena-a': hard.sealedHash!, 'easy-a': easy.sealedHash! });
+  right = (model) => model === ADAPTER;
+  const g = await graduate(LORA, NOW);
+  assert.ok(g);
+  assert.deepEqual(g.arenas, ['easy-a']);
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0);
+  // trained before the easy arena was built: its data held out the hard tier alone
+  trainedLora(LORA_2, { 'arena-a': hard.sealedHash! });
+  right = () => false;
+  const ev = await evaluateAdapter(LORA_2, NOW + HOUR);
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['arena-a']);
+  assert.equal(ev.tier, 'hard');
+});
+
+test('a partial race on the easy tier is judged on the easy tier, never finished on the hard one (Dec 18)', async () => {
+  const hard = await fakeArena('arena-a');
+  const e1 = await fakeArena('easy-a', { tier: 'easy' });
+  const e2 = await fakeArena('easy-b', { tier: 'easy' });
+  trainedLora(LORA, { 'arena-a': hard.sealedHash!, 'easy-a': e1.sealedHash!, 'easy-b': e2.sealedHash! });
+  right = (model) => model === ADAPTER;
+  slowCalls(60);
+  setEvalBudget(600);
+  const ev = await evaluateAdapter(LORA, NOW);
+  assert.equal(ev.status, 'partial');
+  assert.deepEqual(ev.arenas.map((x) => x.id), ['easy-a']);
+  // easy-b is spent before the next night: nothing easy is left to race, so it is judged over easy-a alone
+  const spent = arenaInfo('easy-b')!;
+  openDb().prepare('UPDATE arenas SET json = ? WHERE id = ?').run(JSON.stringify({ ...spent, status: 'spent', sealedUses: SEALED_USES }), spent.id);
+  before = async () => {};
+  setEvalBudget(null);
+  const last = await evaluateAdapter(LORA, NOW + 24 * HOUR);
+  assert.deepEqual(last.arenas, [], 'nothing raced tonight');
+  assert.deepEqual(last.judgedOn, ['easy-a']);
+  assert.equal(last.status, 'passed');
+  assert.equal(arenaInfo('arena-a')!.sealedUses, 0, 'the hard tier is never raced to finish an easy verdict');
 });

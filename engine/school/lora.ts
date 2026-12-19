@@ -101,7 +101,7 @@ import { join } from 'node:path';
 
 import { BASES, baseSpec, type BaseId } from '../../shared/bases.js';
 import { GATE, LESSONS_REBUILD_MIN, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
-import type { ArenaInfo, DataMix, Graduate, Interval, Repo, TrainState } from '../../shared/types.js';
+import type { ArenaInfo, ArenaTier, DataMix, Graduate, Interval, Repo, TrainState } from '../../shared/types.js';
 import { isTestCode } from '../audit/schema.js';
 import { openDb } from '../db.js';
 import { emit } from '../events.js';
@@ -119,7 +119,7 @@ import { SECRET_PATHS, wrap } from '../market/sandbox.js';
 import { getSettings, patchSettings } from '../settings.js';
 import { ENGINE_GIT_FLAGS } from '../market/worktree.js';
 import { listRepos } from '../repos.js';
-import { arenaInfo, creationRefused, layoutNote, layoutOf, lessonsOf, listArenas, protectedReason, raceTurnSchema, racedRefs, registerArenas, repoLayout, scopeRefusal, showTask, toBeagleArena, type ArenaEdit, type PlantedInput } from './arenas.js';
+import { arenaInfo, creationRefused, layoutNote, layoutOf, lessonsOf, listArenas, protectedReason, raceTurnSchema, racedRefs, registerArenas, repoLayout, scopeRefusal, showTask, tierOf, toBeagleArena, type ArenaEdit, type PlantedInput } from './arenas.js';
 import type { BeagleApi, BeagleDriver, BeagleGenome } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { answerKey, builtManifestPath, copyManifest, isExploreLine, isLessonLine, lineKey, localPasses, mergedMix, mixOfLines, mixPasses, readManifest, type MixManifest, type PassLeft, type PassLine, type PassScan } from './distil.js';
@@ -2680,6 +2680,8 @@ export interface LoraEvaluation {
   cut?: string;
   /** Every arena it was judged over (Dec 12): those raced tonight and those of the partial races before. */
   judgedOn?: string[];
+  /** The exam tier it was judged on (Dec 18): `easy` when its data held out an easy arena, else `hard`. Absent on a record from before. */
+  tier?: ArenaTier;
 }
 
 /** An adapter that cannot be scored now, and why; nothing was raced or spent. */
@@ -2725,11 +2727,7 @@ const usesLine = (arenas: ArenaInfo[]) => arenas.map((a) => `${a.id}: ${a.sealed
  * when there are none, or when every one of them is spent.
  */
 function scoringArenas(run: LoraRun): ArenaInfo[] {
-  const held = run.sealedArenas ?? {};
-  const eligible = Object.keys(held)
-    .sort()
-    .map((id) => arenaInfo(id))
-    .filter((a): a is ArenaInfo => a !== null && (a.status === 'ready' || a.status === 'spent') && a.sealedHash !== null && a.sealedHash === held[a.id]);
+  const eligible = tierArenas(run);
   if (eligible.length === 0) throw new EvaluationRefused("No arena's sealed tasks were held out of its data and still stand unchanged, so there is nothing sealed to score it on");
   const usable = eligible.filter((a) => a.status !== 'spent' && a.sealedUses < SEALED_USES);
   if (usable.length === 0) {
@@ -2743,6 +2741,27 @@ function scoringArenas(run: LoraRun): ArenaInfo[] {
     throw new EvaluationRefused(`Neither it nor its rival solved any sealed task of ${usable.map((a) => a.id).join(', ')}, so the exam could not tell them apart there; it is not raced on those tasks again and waits for an arena it has not raced`);
   }
   return fresh;
+}
+
+/**
+ * The arenas `run`'s data held out that still stand unchanged (ready or spent), of the tier it is judged on
+ * (Dec 18): the easy tier when any easy arena is among them, so its verdict comes from tasks a 7B to 8B
+ * model can solve some of; else the hard tier, as every adapter was judged before. An adapter judged on the
+ * easy tier is never raced on the hard one, even once its easy arenas are spent or told nothing.
+ */
+function tierArenas(run: LoraRun): ArenaInfo[] {
+  const held = run.sealedArenas ?? {};
+  const eligible = Object.keys(held)
+    .sort()
+    .map((id) => arenaInfo(id))
+    .filter((a): a is ArenaInfo => a !== null && (a.status === 'ready' || a.status === 'spent') && a.sealedHash !== null && a.sealedHash === held[a.id]);
+  const tier = judgedTier(eligible);
+  return eligible.filter((a) => tierOf(a) === tier);
+}
+
+/** The tier a run is judged on, from the arenas its data held out that still stand (Dec 18). */
+function judgedTier(arenas: ArenaInfo[]): ArenaTier {
+  return arenas.some((a) => tierOf(a) === 'easy') ? 'easy' : 'hard';
 }
 
 /**
@@ -2972,6 +2991,8 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   // each adapter races over its own base (Dec 7): base A as always, another base from its own folder
   const baseId = trained.base;
   if (!baseReadyOf(baseId)) throw new EvaluationRefused(baseId === 'a' ? 'The base model is not downloaded' : `Base ${baseId.toUpperCase()} (${baseSpec(baseId)?.label ?? baseId}) is not on disk`);
+  // the exam tier it is judged on (Dec 18): the easy tier when its data held out an easy arena
+  const tier: ArenaTier = tierArenas(run)[0]?.tier === 'easy' ? 'easy' : 'hard';
   // a partial race (Dec 12) whose arenas left are all raced, spent or rebuilt is judged now over what it raced
   const prior = pendingScores(run);
   let left: ArenaInfo[];
@@ -2985,7 +3006,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   const judgeNow = (why: string): LoraEvaluation => {
     const v = verdict(prior.flatMap((x) => x.mine), prior.flatMap((x) => x.theirs), [], oppWord);
     const judgedOn = [...new Set(prior.map((x) => x.id))];
-    const ev: LoraEvaluation = { at: iso(now), ...v, train: `judged-${randomUUID().slice(0, 8)}`, arenas: [], credits: 0, graduate: null, judgedOn, ...(against !== null ? { against } : {}) };
+    const ev: LoraEvaluation = { at: iso(now), ...v, train: `judged-${randomUUID().slice(0, 8)}`, arenas: [], credits: 0, graduate: null, judgedOn, tier, ...(against !== null ? { against } : {}) };
     if (ev.status !== 'passed') ev.reason = `${ev.reason}. Judged over ${judgedOn.join(', ')}, raced on earlier nights: ${why}`;
     keepEvaluation(loraId, ev);
     return structuredClone(ev);
@@ -3265,7 +3286,7 @@ async function evaluate(loraId: string, now: number, against: string | null): Pr
   const extra = { lora, arenas: spent.map((a) => structuredClone(arenaInfo(a.id) ?? a)) };
 
   const end = clock();
-  const ev: LoraEvaluation = { at: iso(now), status: 'stopped', reason: null, train: train.id, arenas, sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null, ...(against !== null ? { against } : {}) };
+  const ev: LoraEvaluation = { at: iso(now), status: 'stopped', reason: null, train: train.id, arenas, sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null, tier, ...(against !== null ? { against } : {}) };
   if (cut !== null && stop === null) {
     ev.cut = cut;
     // its steps are the arenas it raced

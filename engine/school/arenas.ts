@@ -62,6 +62,16 @@
  * paused at the next start (`pauseStrandedBuilds`). The wall time of each session is charged as
  * local `school` credits to the city.
  *
+ * Since Dec 18 a planted arena may be of the easy exam tier (`ArenaInfo.tier`
+ * `easy`; absent is hard, as every arena before): `buildEasy` builds it as
+ * `buildPlanted` does, with its own seed and never on a line a task of the
+ * repo's arenas holds, and each task names the broken file and shows
+ * `EASY.window` numbered lines around the bug (`easyRegion`). Across 57
+ * sealed hard tasks the 7B and 8B bases solved about one and every LoRA none,
+ * so no adapter could show a paired win; the tick builds an easy arena with
+ * no click for each repo with a hard one (`buildEasyDue`), and a LoRA whose
+ * data held one out is judged on the easy tier (lora.ts `tierArenas`).
+ *
  * What a build has tried lives in `<school>/arenas/<id>/state.json`; its
  * log in `<school>/arenas/<id>/log.jsonl`.
  */
@@ -73,8 +83,8 @@ import { isAbsolute, join, normalize, posix, sep } from 'node:path';
 
 import { localCredits } from '../../shared/credits.js';
 import { denied, globRegex, poolOfModel } from '../../shared/market-rules.js';
-import { ARENA, arenaRefusal, BUSY_REFUSAL, GATE, LESSONS, RACE_REFUSAL } from '../../shared/school-rules.js';
-import type { ArenaInfo, ModelRef, Repo, TrainState } from '../../shared/types.js';
+import { ARENA, arenaRefusal, BUSY_REFUSAL, EASY, GATE, LESSONS, RACE_REFUSAL } from '../../shared/school-rules.js';
+import type { ArenaInfo, ArenaTier, ModelRef, Repo, TrainState } from '../../shared/types.js';
 import { openDb } from '../db.js';
 import { getRunner } from '../exec.js';
 import { paths } from '../home.js';
@@ -113,6 +123,18 @@ export interface PlantedInput {
    * Absent on the other half and on every task built before.
    */
   files?: string[];
+  /**
+   * On a task of the easy tier (Dec 18, `easyRegion`): `EASY.window` numbered lines of the broken file as
+   * they are now, the bug among them at a seeded place. Absent on every hard task.
+   */
+  region?: EasyRegion;
+}
+
+/** The lines an easy task shows (Dec 18): `from` to `to`, 1-based and inclusive, each as `<n> | <line>`. */
+export interface EasyRegion {
+  from: number;
+  to: number;
+  text: string;
 }
 
 /** What a planted task's grade knows: the bug, and the tests it broke. */
@@ -231,6 +253,13 @@ interface BuildState {
   mutants?: number;
   /** The most bugs a planted build of version 2 keeps, set when the head passes. */
   keep?: number;
+  /** `easy` on a build of the easy tier (Dec 18); absent on a hard one and every build before. */
+  tier?: 'easy';
+}
+
+/** An arena's tier: `easy`, or `hard` when it carries none (every arena before Dec 18). */
+export function tierOf(a: { tier?: ArenaTier } | null | undefined): ArenaTier {
+  return a?.tier === 'easy' ? 'easy' : 'hard';
 }
 
 /** The model a build's wall time is charged under: local, sized 0 GB (no model runs). */
@@ -409,11 +438,12 @@ export function refusal(repo: Repo): string | null {
   return arenaRefusal(repo, getSettings().school.enabled);
 }
 
-function refused(repo: Repo, reason: string, now: number, kind: ArenaInfo['kind'] = 'planted'): ArenaInfo {
+function refused(repo: Repo, reason: string, now: number, kind: ArenaInfo['kind'] = 'planted', tier: ArenaTier = 'hard'): ArenaInfo {
   return {
     id: '',
     repo: repo.fullName,
     kind,
+    ...(tier === 'easy' ? { tier } : {}),
     sha: '',
     tasks: { breeding: 0, race: 0, sealed: 0 },
     candidates: 0,
@@ -727,13 +757,17 @@ async function trackedFiles(id: string, sha: string): Promise<string[]> {
   return ls.stdout.split('\0').filter(Boolean).sort();
 }
 
+/** What an easy build's seed is turned by (Dec 18). */
+const EASY_SALT = 0x5eed_ea5e;
+
 /**
  * Every planted-bug candidate at the base, at most `max` (ARENA.mutants), in an order seeded by the head;
  * only in the files of `only` when it is given (lessons: the files the suite reaches).
  */
-async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants, only?: ReadonlySet<string>, seen?: { unread: number }): Promise<Candidate[]> {
+async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants, only?: ReadonlySet<string>, seen?: { unread: number }, easy?: { lines: ReadonlySet<string> }): Promise<Candidate[]> {
   const base = arenaBase(id);
-  const seed = parseInt(sha.slice(0, 8), 16) >>> 0;
+  // an easy build (Dec 18) draws in its own order, so it is not the hard build's first bugs over again
+  const seed = (parseInt(sha.slice(0, 8), 16) ^ (easy ? EASY_SALT : 0)) >>> 0;
   const all: Mutant[] = [];
   for (const file of await trackedFiles(id, sha)) {
     if (only && !only.has(file)) continue;
@@ -752,7 +786,8 @@ async function plant(id: string, sha: string, command: string, max: number = ARE
       continue;
     }
     if (text.includes('\0')) continue;
-    all.push(...mutate(file, text, max, seed));
+    // an easy build never plants on a line a task of the repo's arenas already holds (`lessonBars`)
+    all.push(...mutate(file, text, max, seed).filter((m) => !easy?.lines.has(`${m.file}\n${m.line}`)));
   }
   return shuffled(all, seed)
     .slice(0, max)
@@ -935,17 +970,37 @@ const atChange = (c: PastCandidate): Prepare => async (dir) => {
  * (`toBeagleArena`): Beagle reads the sealed split through `Arena.data`,
  * which is the arena id.
  */
-function sealedHashOf(b: BeagleApi, info: Pick<ArenaInfo, 'id' | 'repo' | 'kind'>): string {
+function sealedHashOf(b: BeagleApi, info: Pick<ArenaInfo, 'id' | 'repo' | 'kind' | 'tier'>): string {
   registerOne(b, info);
   return b.race.sealedHash(info.id);
 }
 
 /** Writes the kept bugs as tasks, to `arena_tasks` and to Beagle's store; returns the counts by split and Beagle's sealed hash. */
-async function writeTasks(id: string, repo: Repo, kept: Candidate[], past: PastCandidate[], v2 = false): Promise<{ counts: ArenaInfo['tasks']; sealedHash: string }> {
+async function writeTasks(id: string, repo: Repo, kept: Candidate[], past: PastCandidate[], v2 = false, tier: ArenaTier = 'hard'): Promise<{ counts: ArenaInfo['tasks']; sealedHash: string }> {
   const b = await loadBeagle();
   const test = repo.checks?.test ?? '';
   // a build since Dec 5 names the bug's file on half its tasks and says how many tests ran; one from before is written as it was
   const ran = (n: number | undefined) => (v2 && typeof n === 'number' && n > 0 ? { ran: n } : {});
+  // an easy task (Dec 18) names the file and shows the lines around the bug, read from the arena base
+  const texts = new Map<string, string | null>();
+  const textOf = (file: string): string | null => {
+    if (!texts.has(file)) {
+      let t: string | null = null;
+      try {
+        const p = join(arenaBase(id), file);
+        if (lstatSync(p).isFile() && insideClone(arenaBase(id), file)) t = readFileSync(p, 'utf8');
+      } catch {
+        t = null;
+      }
+      texts.set(file, t);
+    }
+    return texts.get(file) ?? null;
+  };
+  const easyOf = (taskId: string, c: Candidate): Pick<PlantedInput, 'files' | 'region'> => {
+    const text = textOf(c.mutant.file);
+    const region = text === null ? null : easyRegion(text, c.mutant, taskId);
+    return { files: [c.mutant.file], ...(region ? { region } : {}) };
+  };
   const planted: ArenaTask[] = kept.map((c) => {
     const taskId = `${id}:${c.key}`;
     return {
@@ -953,7 +1008,7 @@ async function writeTasks(id: string, repo: Repo, kept: Candidate[], past: PastC
       arena: id,
       split: b.arenas.splitOf(taskId),
       ref: null,
-      input: { kind: 'planted', repo: repo.fullName, test, failing: c.failing, output: c.output, ...(v2 && namesFile(taskId) ? { files: [c.mutant.file] } : {}) },
+      input: { kind: 'planted', repo: repo.fullName, test, failing: c.failing, output: c.output, ...(tier === 'easy' ? easyOf(taskId, c) : v2 && namesFile(taskId) ? { files: [c.mutant.file] } : {}) },
       truth: { kind: 'planted', ...c.mutant, failing: c.failing, ...ran(c.ran) },
     };
   });
@@ -980,18 +1035,19 @@ async function writeTasks(id: string, repo: Repo, kept: Candidate[], past: PastC
     db.exec('ROLLBACK');
     throw err;
   }
-  b.store.putArena(id, `${repo.fullName}: ${past.length ? 'past changes' : 'planted bugs'}`);
+  const kind: ArenaInfo['kind'] = past.length ? 'past' : 'planted';
+  b.store.putArena(id, `${repo.fullName}: ${arenaName({ kind, tier })}`);
   b.store.putTasks(id, tasks.map((t) => ({ id: t.id, input: t.input, truth: t.truth, split: t.split })));
   const counts = { breeding: 0, race: 0, sealed: 0 };
   for (const t of tasks) counts[t.split]++;
-  return { counts, sealedHash: sealedHashOf(b, { id, repo: repo.fullName, kind: past.length ? 'past' : 'planted' }) };
+  return { counts, sealedHash: sealedHashOf(b, { id, repo: repo.fullName, kind, ...(tier === 'easy' ? { tier } : {}) }) };
 }
 
 // ---------------------------------------------------------------- the build
 
-function newId(repo: Repo, kind: ArenaInfo['kind']): string {
+function newId(repo: Repo, kind: ArenaInfo['kind'], tier: ArenaTier = 'hard'): string {
   const slug = repo.fullName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-  return `${kind}-${slug}-${randomUUID().slice(0, 6)}`;
+  return `${tier === 'easy' ? 'easy' : kind}-${slug}-${randomUUID().slice(0, 6)}`;
 }
 
 const kindOf = (s: BuildState): ArenaInfo['kind'] => s.kind ?? 'planted';
@@ -1013,6 +1069,7 @@ function infoOf(s: BuildState, status: ArenaInfo['status'], reason: string | nul
     id: s.id,
     repo: s.repo,
     kind: kindOf(s),
+    ...(s.tier === 'easy' ? { tier: 'easy' as const } : {}),
     sha: s.sha ?? '',
     tasks: { breeding: 0, race: 0, sealed: 0 },
     candidates: c.length,
@@ -1029,9 +1086,9 @@ function infoOf(s: BuildState, status: ArenaInfo['status'], reason: string | nul
 }
 
 /** The paused arena of `repo` of this kind, if it has one. */
-function pausedOf(fullName: string, kind: ArenaInfo['kind']): BuildState | null {
+function pausedOf(fullName: string, kind: ArenaInfo['kind'], tier: ArenaTier = 'hard'): BuildState | null {
   for (const a of listArenas(fullName)) {
-    if (a.kind === kind && a.status === 'paused') return readState(a.id);
+    if (a.kind === kind && tierOf(a) === tier && a.status === 'paused') return readState(a.id);
   }
   return null;
 }
@@ -1059,18 +1116,68 @@ export function buildPast(repo: Repo, now: number, o: { signal?: AbortSignal } =
   return build('past', repo, now, o);
 }
 
-async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { signal?: AbortSignal }): Promise<ArenaInfo> {
-  // a graduation's sealed race holds the graduates' server: a build would take the machine from under it
-  if (liveTrains().some((t) => t.kind === 'eval')) return refused(repo, RACE_REFUSAL, now, kind);
-  const why = refusal(repo);
-  if (why) return refused(repo, why, now, kind);
-  if (live) return refused(repo, live.id.startsWith('lessons-') ? `Lessons for the LoRA are being planted (${live.repo}); build the arena once they end` : `An arena is already being built (${live.repo})`, now, kind);
-  // one train at a time (the school's rule): a build waits for the nets, a LoRA or a voyage, as they wait for it
-  if (liveTrains().length > 0) return refused(repo, BUSY_REFUSAL, now, kind);
+/**
+ * Builds (or resumes) a planted arena of the easy tier (Dec 18) from `repo`: graded, kept, split and sealed
+ * as `buildPlanted`'s, with its own seed and never on a line a task of the repo's arenas holds; each task
+ * names the broken file and shows the lines around the bug (`easyRegion`). Refused, gated, paused and
+ * resumed as `buildPlanted` is, apart from the hard tier's paused builds.
+ */
+export function buildEasy(repo: Repo, now: number, o: { signal?: AbortSignal } = {}): Promise<ArenaInfo> {
+  return build('planted', repo, now, o, 'easy');
+}
 
-  const state: BuildState = pausedOf(repo.fullName, kind) ?? {
+/**
+ * The repos an easy arena is due for (Dec 18), by name: those an arena could be built from now with a
+ * hard planted arena ready or spent, and no easy arena building, paused or ready, nor one that failed
+ * within `EASY.retryMs`. A spent easy arena is built again.
+ */
+export function easyDue(now: number): Repo[] {
+  const out: Repo[] = [];
+  for (const repo of arenaRepos().sort((a, b) => a.fullName.localeCompare(b.fullName))) {
+    const arenas = listArenas(repo.fullName);
+    const hard = arenas.some((a) => a.kind === 'planted' && tierOf(a) === 'hard' && (a.status === 'ready' || a.status === 'spent'));
+    if (!hard) continue;
+    const easy = arenas.filter((a) => tierOf(a) === 'easy');
+    if (easy.some((a) => a.status === 'building' || a.status === 'paused' || a.status === 'ready')) continue;
+    if (easy.some((a) => a.status === 'failed' && now - Date.parse(a.builtAt) < EASY.retryMs)) continue;
+    out.push(repo);
+  }
+  return out;
+}
+
+/**
+ * The tick's easy arenas (Dec 18), with no click: builds one for each repo `easyDue` names, one after
+ * another, each while the heavy gate holds and no other build or train runs. A build the gate pauses
+ * ends the pass; `resumeArenas` goes on with it at a later tick. Returns the arenas it built.
+ */
+export async function buildEasyDue(now: number): Promise<ArenaInfo[]> {
+  const out: ArenaInfo[] = [];
+  const began = Date.now();
+  for (const repo of easyDue(now)) {
+    if (live || liveTrains().length > 0) break;
+    const g = await readGate('heavy', now + (Date.now() - began));
+    if (!g.ok) break;
+    const info = await buildEasy(repo, now + (Date.now() - began));
+    if (!info.id) break;
+    out.push(info);
+    if (info.status === 'paused') break;
+  }
+  return out;
+}
+
+async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { signal?: AbortSignal }, tier: ArenaTier = 'hard'): Promise<ArenaInfo> {
+  // a graduation's sealed race holds the graduates' server: a build would take the machine from under it
+  if (liveTrains().some((t) => t.kind === 'eval')) return refused(repo, RACE_REFUSAL, now, kind, tier);
+  const why = refusal(repo);
+  if (why) return refused(repo, why, now, kind, tier);
+  if (live) return refused(repo, live.id.startsWith('lessons-') ? `Lessons for the LoRA are being planted (${live.repo}); build the arena once they end` : `An arena is already being built (${live.repo})`, now, kind, tier);
+  // one train at a time (the school's rule): a build waits for the nets, a LoRA or a voyage, as they wait for it
+  if (liveTrains().length > 0) return refused(repo, BUSY_REFUSAL, now, kind, tier);
+
+  const state: BuildState = pausedOf(repo.fullName, kind, tier) ?? {
     kind,
-    id: newId(repo, kind),
+    id: newId(repo, kind, tier),
+    ...(tier === 'easy' ? { tier } : {}),
     repo: repo.fullName,
     sha: null,
     installed: false,
@@ -1213,7 +1320,9 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
     }
     const keepCap = state.keep ?? ARENA.keepPlanted;
     if (!state.candidates) {
-      state.candidates = await plant(state.id, state.sha, repo.checks?.test ?? '', state.mutants ?? ARENA.mutants);
+      // an easy build (Dec 18) never plants on a line a task of the repo's arenas holds, so no easy task is a bug another split already showed
+      const easy = state.tier === 'easy' ? { lines: lessonBars(repo.fullName).lines } : undefined;
+      state.candidates = await plant(state.id, state.sha, repo.checks?.test ?? '', state.mutants ?? ARENA.mutants, undefined, undefined, easy);
       writeState(state);
       putProgress(infoOf(state, 'building', null, now));
     }
@@ -1244,7 +1353,7 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
     await clearRoot(gradeRunId(state.id));
     const kept = state.candidates.filter((x) => x.state === 'kept');
     if (kept.length === 0) return await fail('None of the planted bugs made the tests fail');
-    const { counts, sealedHash } = await writeTasks(state.id, repo, kept, [], state.version === 2);
+    const { counts, sealedHash } = await writeTasks(state.id, repo, kept, [], state.version === 2, tierOf(state));
     writeState(state);
     return putInfo(infoOf(state, 'ready', null, at(), { tasks: counts, sealedHash }));
   } catch (err) {
@@ -1318,7 +1427,7 @@ export async function rewritePlantedTasks(id: string, repo: Repo, fill: Readonly
     c.output = f.output;
   }
   writeState(state);
-  return writeTasks(id, repo, state.candidates.filter((c) => c.state === 'kept'), [], state.version === 2);
+  return writeTasks(id, repo, state.candidates.filter((c) => c.state === 'kept'), [], state.version === 2, tierOf(state));
 }
 
 /**
@@ -1351,7 +1460,7 @@ export async function resumeArenas(now: number): Promise<ArenaInfo[]> {
     // each build can run for hours: the gate is read at the time the next one would start, not when the pass began
     const g = await readGate('heavy', now + (Date.now() - began));
     if (!g.ok) break;
-    out.push(await build(a.kind, repo, now, {}));
+    out.push(await build(a.kind, repo, now, {}, tierOf(a)));
   }
   return out;
 }
@@ -1636,7 +1745,8 @@ async function drawLessons(info: ArenaInfo, repo: Repo, state: BuildState, s: Le
 
 /** The planted arenas lessons are drawn from: built (ready or spent) at a commit their build state still holds. */
 function lessonArenas(): ArenaInfo[] {
-  return listArenas().filter((a) => a.kind === 'planted' && (a.status === 'ready' || a.status === 'spent') && SHA.test(a.sha));
+  // never the easy tier (Dec 18): its tasks bar their files from lessons as every task does, and the night's lesson time stays the hard tier's
+  return listArenas().filter((a) => a.kind === 'planted' && tierOf(a) === 'hard' && (a.status === 'ready' || a.status === 'spent') && SHA.test(a.sha));
 }
 
 /**
@@ -2663,6 +2773,40 @@ export function namesFile(taskId: string): boolean {
   return createHash('sha1').update(`${taskId}:names-file`).digest()[0] % 2 === 0;
 }
 
+/**
+ * The lines an easy task shows (Dec 18): `EASY.window` lines of `text` (the file at the arena base) with
+ * the mutant planted, numbered from 1 as `<n> | <line>`, each cut at `EASY.lineChars`. The broken line
+ * sits at a place seeded by the task id, never among the first or last `EASY.edge` lines of the window
+ * unless the file's own start or end puts it there; a file shorter than the window is shown whole. Null
+ * when the mutant's line is not its original in `text`.
+ */
+export function easyRegion(text: string, mutant: Mutant, taskId: string): EasyRegion | null {
+  const lines = text.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  const i = mutant.line - 1;
+  if (i < 0 || i >= lines.length || lines[i].replace(/\r$/, '') !== mutant.original.replace(/\r$/, '')) return null;
+  lines[i] = mutant.mutated;
+  const n = EASY.window;
+  const span = Math.max(1, n - 2 * EASY.edge);
+  const at = EASY.edge + (createHash('sha1').update(`${taskId}:easy-window`).digest().readUInt32BE(0) % span);
+  let from = Math.max(1, mutant.line - at);
+  const to = Math.min(lines.length, from + n - 1);
+  from = Math.max(1, to - n + 1);
+  const cut = (s: string) => {
+    const t = s.replace(/\r$/, '');
+    return t.length > EASY.lineChars ? `${t.slice(0, EASY.lineChars)} ...` : t;
+  };
+  const shown: string[] = [];
+  for (let k = from; k <= to; k++) shown.push(`${k} | ${cut(lines[k - 1])}`);
+  return { from, to, text: shown.join('\n') };
+}
+
+/** An arena's name, by kind and tier: "planted bugs", "easy planted bugs" or "past changes". */
+export function arenaName(a: { kind: ArenaInfo['kind']; tier?: ArenaTier }): string {
+  if (a.kind === 'past') return 'past changes';
+  return tierOf(a) === 'easy' ? 'easy planted bugs' : 'planted bugs';
+}
+
 /** How a planted task's words open (`showTask`): a LoRA lesson's line is known by it (distil.ts `isLessonLine`). */
 export const PLANTED_OPENS = 'The test suite of ';
 
@@ -2676,17 +2820,28 @@ export const PLANTED_OPENS = 'The test suite of ';
  * deep: on Dec 8 a base asked for a bug in a large repo guessed ./src, which
  * does not exist there, and gave up. The layout is shown, never stored in the
  * task's input, so the sealed hash (over ids, inputs and truths) is unchanged.
+ * Since Dec 18 an easy task also shows its `region`: the numbered lines
+ * around the bug, as they are now.
  */
 export function showTask(input: unknown, layout: string | null = null): string {
   const i = (input ?? {}) as Partial<PlantedInput> & Partial<PastInput>;
   const failing = Array.isArray(i.failing) && i.failing.length ? i.failing.map((n) => `- ${n}`).join('\n') : '(the test runner named none: the suite as a whole fails)';
   const files = Array.isArray(i.files) ? i.files.filter((f): f is string => typeof f === 'string' && f !== '') : [];
+  // an easy task (Dec 18) shows the lines around the bug
+  const r = i.region as Partial<EasyRegion> | undefined;
+  const region = r && Number.isInteger(r.from) && Number.isInteger(r.to) && typeof r.text === 'string' && r.text ? (r as EasyRegion) : null;
   const parts =
     i.kind === 'past'
       ? [`A change to ${i.repo} added or changed these tests, and they fail on the code before it. Change the source so they pass.`, '', 'The tests it added or changed:', String(i.tests ?? '')]
       : [
           `${PLANTED_OPENS}${i.repo} has started to fail: one line of its source has been broken. The tests are right; the broken line is in a source file, not in a test.`,
-          ...(files.length ? ['', `The broken line is in ${files.join(', ')}.`] : layout ? ['', layoutNote(layout)] : []),
+          ...(files.length && region
+            ? ['', `The broken line is in ${files.join(', ')}, between lines ${region.from} and ${region.to}. Those lines as they are now:`, region.text]
+            : files.length
+              ? ['', `The broken line is in ${files.join(', ')}.`]
+              : layout
+                ? ['', layoutNote(layout)]
+                : []),
         ];
   parts.push('', `The test command: ${i.test ?? ''}`, '', 'These tests fail:', failing, '', 'The output:', String(i.output ?? ''), '', TASK_ASK);
   return noLocalPaths(parts.join('\n'));
@@ -2809,11 +2964,11 @@ export function raceTurnSchema(tools: readonly string[]): object {
  * the four tools, the grade above, `graderTimeoutMs` CHECK_MS (15 minutes)
  * and `maxTurns` 24. Its starters are the seeded local agents.
  */
-export function toBeagleArena(info: Pick<ArenaInfo, 'id' | 'repo' | 'kind'>): BeagleArena {
+export function toBeagleArena(info: Pick<ArenaInfo, 'id' | 'repo' | 'kind' | 'tier'>): BeagleArena {
   return {
     id: info.id,
     data: info.id,
-    name: `${info.repo}: ${info.kind === 'past' ? 'past changes' : 'planted bugs'}`,
+    name: `${info.repo}: ${arenaName(info)}`,
     describe: ARENA_DESCRIBE,
     kind: 'fixtest',
     answer: arenaAnswer(),
@@ -2859,7 +3014,7 @@ function starters(): BeagleGenome[] {
     });
 }
 
-function registerOne(b: BeagleApi, info: Pick<ArenaInfo, 'id' | 'repo' | 'kind'>): void {
+function registerOne(b: BeagleApi, info: Pick<ArenaInfo, 'id' | 'repo' | 'kind' | 'tier'>): void {
   b.arenas.registerArena(toBeagleArena(info));
   registered.add(info.id);
 }

@@ -57,7 +57,7 @@ import { creditEntries } from '../market/budget.js';
 import { agent as storedAgent } from '../market/firms.js';
 import { homeFromSchool, toSchool } from '../market/trips.js';
 import { getSettings } from '../settings.js';
-import { arenaInfo, listArenas, registerArenas, releaseArenaViews, sealedRefs } from './arenas.js';
+import { arenaInfo, listArenas, registerArenas, releaseArenaViews, sealedRefs, tierOf } from './arenas.js';
 import type { BeagleApi, BeagleGenome, BeagleRaceEvent } from './beagle-api.js';
 import { loadBeagle, schoolDriver, useDriver } from './beagle.js';
 import { ci, pairedCi } from './stats.js';
@@ -400,6 +400,8 @@ export async function sailVoyage(arenaId: string, now: number): Promise<VoyageVi
   const info = arenaInfo(arenaId);
   if (!info) throw new VoyageRefused(`There is no arena ${arenaId}`);
   if (info.status !== 'ready' && info.status !== 'spent') throw new VoyageRefused(`The arena ${arenaId} is ${info.status}, not ready`);
+  // an easy arena's sealed uses are kept for the LoRA's verdict (Dec 18): a voyage's champion claim would spend them
+  if (tierOf(info) === 'easy') throw new VoyageRefused(`The arena ${arenaId} is of the easy exam tier, kept for judging the LoRA; voyages sail the hard tier`);
   sailing = { arena: arenaId };
   try {
     const g = await readGate('heavy', now);
@@ -607,7 +609,7 @@ export function dueArenas(now: number): string[] {
   const busy = new Set(all.filter(isUnfinished).map((v) => v.arena));
   const last = (arena: string) => all.filter((v) => v.arena === arena).reduce((m, v) => (v.startedAt > m ? v.startedAt : m), '');
   const fresh = listArenas()
-    .filter((a) => a.status === 'ready' && !busy.has(a.id))
+    .filter((a) => a.status === 'ready' && tierOf(a) === 'hard' && !busy.has(a.id))
     .sort((a, z) => last(a.id).localeCompare(last(z.id)) || a.builtAt.localeCompare(z.builtAt));
   return [...new Set([...open.map((v) => v.arena), ...fresh.map((a) => a.id)])];
 }

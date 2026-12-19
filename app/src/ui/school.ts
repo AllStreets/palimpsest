@@ -706,7 +706,7 @@ export function createSchool(parent: HTMLElement, opts: SchoolOptions): SchoolSc
         kind: 'arena',
         data: { arena: a.id, status: a.status },
         pin: pin(`arena:${a.id}`, st.repos.has(key) ? key : null, repoShort(a.repo), `arena, ${a.status}`, a.status === 'ready' ? 'ok' : a.status === 'failed' ? 'fail' : 'quiet'),
-        meta: [el('span', 'sch-meta-k', ARENA_KIND[a.kind] ?? a.kind)],
+        meta: [el('span', 'sch-meta-k', a.tier === 'easy' ? `easy ${ARENA_KIND[a.kind] ?? a.kind}` : (ARENA_KIND[a.kind] ?? a.kind))],
         title: cleanText(a.repo, 80),
         href: placeHref('repo', a.repo),
         reads: arenaReadouts(a),

@@ -24,8 +24,8 @@ import { paths } from '../engine/home.js';
 import { query, record } from '../engine/ledger.js';
 import { unattended } from '../engine/market/budget.js';
 import { getRepo } from '../engine/repos.js';
-import { arenaInfo as arenaInfoOf, arenaTasks, buildPast, buildPlanted, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, racedRefs, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
-import { ARENA } from '../shared/school-rules.js';
+import { arenaInfo as arenaInfoOf, arenaTasks, buildEasy, buildEasyDue, buildPast, buildPlanted, easyDue, easyRegion, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, racedRefs, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
+import { ARENA, EASY } from '../shared/school-rules.js';
 import { verifyReplay } from '../engine/market/replay.js';
 import { sailVoyage } from '../engine/school/voyages.js';
 import type { BeagleArena } from '../engine/school/beagle-api.js';
@@ -1086,4 +1086,116 @@ test('failingTests keeps at most 50 names, each once in first-seen order', () =>
   const names = failingTests([...lines, ...lines].join('\n'));
   assert.equal(names.length, 50);
   assert.deepEqual(names, Array.from({ length: 50 }, (_, i) => `Test${i}`));
+});
+
+// ---------------------------------------------------------------- the easy tier (Dec 18)
+
+const LONG = Array.from({ length: 60 }, (_, i) => `const v${i + 1} = ${i + 1};`).join('\n');
+
+test('easyRegion: a seeded window of EASY.window numbered lines with the bug planted, never at its edges', () => {
+  const mutant = { file: 'src/x.js', line: 30, original: 'const v30 = 30;', mutated: 'const v30 = 31;', op: 'off-by-one' as const };
+  const r = easyRegion(LONG, mutant, 'easy-a:k1');
+  assert.ok(r);
+  assert.equal(r.to - r.from + 1, EASY.window);
+  assert.ok(r.from + EASY.edge <= 30 && 30 <= r.to - EASY.edge, `line 30 inside ${r.from}..${r.to}, not at an edge`);
+  const lines = r.text.split('\n');
+  assert.equal(lines.length, EASY.window);
+  assert.match(lines[30 - r.from], /^30 \| const v30 = 31;$/, 'the window shows the line as it is now, bug planted');
+  assert.ok(!r.text.includes('const v30 = 30;'), 'never the original line');
+  assert.deepEqual(easyRegion(LONG, mutant, 'easy-a:k1'), r, 'the same task id gives the same window');
+  const places = new Set(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((k) => easyRegion(LONG, mutant, `easy-a:${k}`)!.from));
+  assert.ok(places.size > 1, 'the bug is not always at the same place in its window');
+  // near the top of a file the window starts at line 1 and still holds the bug
+  const top = easyRegion(LONG, { ...mutant, line: 2, original: 'const v2 = 2;', mutated: 'const v2 = 3;' }, 'easy-a:k2')!;
+  assert.equal(top.from, 1);
+  assert.equal(top.to, EASY.window);
+  // a short file is shown whole
+  const short = easyRegion(MATH, { file: 'src/math.js', line: 2, original: '  if (a > b) return a;', mutated: '  if (a <= b) return a;', op: 'comparison' }, 'easy-a:k3')!;
+  assert.equal(short.from, 1);
+  assert.equal(short.to, MATH.split('\n').length - 1, 'its last line, not the empty one after the final newline');
+  // a line that is not the mutant's original: no window
+  assert.equal(easyRegion(LONG, { ...mutant, original: 'something else' }, 'easy-a:k1'), null);
+});
+
+test('showTask of an easy task names the file and shows its lines; a hard one shows none', () => {
+  const input: PlantedInput = { kind: 'planted', repo: FULL, test: 'npm test', failing: ['max'], output: 'boom', files: ['src/math.js'], region: { from: 1, to: 3, text: '1 | a\n2 | b\n3 | c' } };
+  const shown = showTask(input);
+  assert.match(shown, /The broken line is in src\/math\.js, between lines 1 and 3\. Those lines as they are now:\n1 \| a\n2 \| b\n3 \| c\n/);
+  const hard = showTask({ ...input, region: undefined });
+  assert.doesNotMatch(hard, /between lines/);
+  assert.match(hard, /The broken line is in src\/math\.js\./);
+});
+
+test('an easy arena: tier easy, its own id, and every task names the file and shows the lines with the bug', async () => {
+  const repo = tinyRepo();
+  const info = await buildEasy(repo, NOW);
+  assert.equal(info.status, 'ready', info.reason ?? '');
+  assert.equal(info.kind, 'planted');
+  assert.equal(info.tier, 'easy');
+  assert.match(info.id, /^easy-/);
+  assert.equal(arenaInfoOf(info.id)?.tier, 'easy', 'the stored row carries the tier');
+  const built = query({ kind: 'arena.built' }).map((e) => (e.data as { arena: ArenaInfo }).arena);
+  assert.ok(built.every((a) => a.tier === 'easy'), 'every recorded row of it carries the tier');
+  const tasks = arenaTasks(info.id);
+  assert.ok(tasks.length > 0);
+  for (const t of tasks) {
+    const i = t.input as PlantedInput;
+    const m = t.truth as PlantedTruth;
+    assert.deepEqual(i.files, [m.file]);
+    assert.ok(i.region && i.region.from <= m.line && m.line <= i.region.to);
+    assert.ok(i.region.text.includes(m.mutated.trim()), 'the window shows the broken line as it is now');
+    assert.equal(i.region.text.includes(tempDir), false);
+  }
+  const b = await loadBeagle();
+  assert.equal(info.sealedHash, b.race.sealedHash(info.id));
+  // a hard build after it is a new hard arena, never the easy one
+  const hard = await buildPlanted(repo, NOW + 1000);
+  assert.notEqual(hard.id, info.id);
+  assert.equal(hard.tier, undefined, 'a hard arena carries no tier, as before');
+  assert.ok(arenaTasks(hard.id).every((t) => !(t.input as PlantedInput).region));
+  assert.deepEqual(verifyReplay().diffs.filter((d) => /^arena/.test(d)), []);
+});
+
+test("an easy build never plants on a line a task of the repo's arenas holds, and its paused build resumes as easy", async () => {
+  const repo = tinyRepo();
+  // a hard arena kept to the first few bugs, so lines are left for the easy one
+  const hard = await buildPlanted(repo, NOW);
+  assert.equal(hard.status, 'ready', hard.reason ?? '');
+  const held = new Set(arenaTasks(hard.id).map((t) => `${(t.truth as PlantedTruth).file}\n${(t.truth as PlantedTruth).line}`));
+  assert.ok(held.size > 0);
+  let calls = 0;
+  setGate(async () => (++calls <= 2 ? gateState(true) : gateState(false, 'on battery')));
+  const paused = await buildEasy(repo, NOW + 1000);
+  assert.equal(paused.tier, 'easy');
+  for (const c of candidatesOf(paused.id)) assert.ok(!held.has(`${c.mutant.file}\n${c.mutant.line}`), `line ${c.mutant.line} holds a task already`);
+  if (paused.status !== 'paused') return;
+  setGate(async () => gateState(true));
+  // the tick's resume goes on with it as easy
+  const resumed = await resumeArenas(NOW + 2000);
+  assert.deepEqual(resumed.map((a) => [a.id, a.tier]), [[paused.id, 'easy']]);
+});
+
+test('buildEasyDue builds an easy arena for a repo with a hard one, once; none for a repo without', async () => {
+  const repo = tinyRepo();
+  assert.deepEqual(easyDue(NOW).map((r) => r.fullName), [], 'no hard arena yet: nothing is due');
+  const hard = await buildPlanted(repo, NOW);
+  assert.equal(hard.status, 'ready', hard.reason ?? '');
+  assert.deepEqual(easyDue(NOW).map((r) => r.fullName), [FULL]);
+  setGate(async () => gateState(false, 'on battery'));
+  assert.deepEqual(await buildEasyDue(NOW), [], 'behind the heavy gate');
+  setGate(async () => gateState(true));
+  const out = await buildEasyDue(NOW + 1000);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].tier, 'easy');
+  assert.equal(out[0].repo, FULL);
+  if (out[0].status === 'ready') assert.deepEqual(easyDue(NOW + 2000), [], 'a ready easy arena is not built again');
+  else {
+    assert.equal(out[0].status, 'failed');
+    assert.deepEqual(easyDue(NOW + 2000), [], 'a failed one waits');
+    assert.deepEqual(easyDue(NOW + EASY.retryMs + 10 * 60_000).map((r) => r.fullName), [FULL], 'and is tried again after EASY.retryMs');
+  }
+  // a spent easy arena is rebuilt
+  const easy = listArenas(FULL).find((a) => a.tier === 'easy')!;
+  openDb().prepare('UPDATE arenas SET json = ? WHERE id = ?').run(JSON.stringify({ ...easy, status: 'spent' }), easy.id);
+  assert.deepEqual(easyDue(NOW + 3000).map((r) => r.fullName), [FULL]);
 });

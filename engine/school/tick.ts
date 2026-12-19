@@ -26,7 +26,9 @@
  *   the switch stopped records nothing and is tried again at a later tick
  *   the same night.
  * - After the nets, a tick resumes any arena build a gate loss paused
- *   (`resumeArenas`, each behind the heavy gate); it never starts one.
+ *   (`resumeArenas`, each behind the heavy gate); the only one it starts is
+ *   the easy exam tier's (`buildEasyDue`, Dec 18), after the night's LoRA
+ *   and breeding are settled and before the voyage.
  *   Then, once the base model is downloaded and no train is live, the LoRA
  *   trains or resumes (`trainLora`, ruling 24); a refusal or a finished
  *   LoRA waits for the next night, a gate or a pause is tried again at a
@@ -147,6 +149,8 @@ export interface SchoolOptions {
   act?: (now: number | (() => number)) => Promise<number>;
   /** Resumes arena builds a gate loss paused (each behind the heavy gate); defaults to `resumeArenas`. */
   resume?: (now: number) => Promise<unknown>;
+  /** Builds the easy exam tier's arenas a repo with a hard one lacks (Dec 18), behind the heavy gate; defaults to arenas.ts `buildEasyDue`. */
+  easy?: (now: number) => Promise<unknown>;
   /** Sails tonight's voyage (behind the heavy gate, one at a time, resumed per run); defaults to `sailDue`. */
   sail?: (now: number) => Promise<unknown>;
   /** Trains or resumes the LoRA (behind the heavy gate) once the base model is downloaded; defaults to `trainLora`. */
@@ -206,6 +210,7 @@ export function startSchool(o: SchoolOptions = {}): School {
   const deps = o.deps ?? {};
   // loaded when first used: arenas.ts registers its builds' aborts here
   const resume = o.resume ?? (async (now: number) => (await import('./arenas.js')).resumeArenas(now));
+  const easy = o.easy ?? (async (now: number) => (await import('./arenas.js')).buildEasyDue(now));
   // loaded when first used, like the arenas: voyages.ts registers its voyage's abort here
   const sail = o.sail ?? (async (now: number) => (await import('./voyages.js')).sailDue(now));
   // loaded when first used, like the voyages (lora.ts reaches back here through arenas.ts)
@@ -302,7 +307,7 @@ export function startSchool(o: SchoolOptions = {}): School {
         tried.add(`${night}\n${net}`);
         if (r.status === 'trained') out.trained.push(net);
       }
-      // A paused arena build (never a new one: only his click starts those) goes on with its untried candidates.
+      // A paused arena build goes on with its untried candidates (new ones are his click, or the easy tier's below).
       if (!stopped && getSettings().school.enabled) {
         try {
           await resume(later());
@@ -369,6 +374,17 @@ export function startSchool(o: SchoolOptions = {}): School {
       // its train when the LoRA looked) kept the night's base from training at all. With no base on disk there is
       // no LoRA to wait for.
       const settled = !getSettings().school.baseModelReady || (tried.has(loraKey) && tried.has(breedKey));
+      // Then the easy exam tier (Dec 18), with no click: an easy arena for each repo with a hard planted one and none
+      // of its own, built behind the heavy gate once the night's LoRA and breeding are settled, so it never takes their
+      // window. Nothing is due once one is built (a failed one waits a week), so no night key is needed; a build the
+      // gate pauses goes on through `resume` at a later tick.
+      if (!stopped && getSettings().school.enabled && settled && liveTrains().length === 0) {
+        try {
+          await easy(later());
+        } catch (err) {
+          console.error('palimpsest: the school could not build its easy arenas:', err);
+        }
+      }
       if (!stopped && getSettings().school.enabled && settled) {
         try {
           await sail(later());

@@ -1511,10 +1511,19 @@ export interface TrainState {
   credits: number;
 }
 /** An arena built from one repo (ruling 20). */
+/** An arena's exam tier (Dec 18): `easy` tasks name the file and show the lines around the bug; absent is `hard`. */
+export type ArenaTier = 'hard' | 'easy';
+
 export interface ArenaInfo {
   id: string;
   repo: string;
   kind: 'planted' | 'past';
+  /**
+   * `easy` on a planted arena of the easy tier (Dec 18): each task names the broken file and shows the
+   * lines around the bug, and a LoRA's verdict is judged on these when it has any. Absent on every
+   * arena before, and on the hard tier.
+   */
+  tier?: ArenaTier;
   sha: string;
   tasks: { breeding: number; race: number; sealed: number };
   candidates: number;

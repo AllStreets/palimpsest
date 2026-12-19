@@ -31,7 +31,7 @@ import { resetGateCache } from '../engine/school/gate.js';
 import { schoolOff, startSchool, TURNED_OFF_REASON } from '../engine/school/tick.js';
 import { failInterruptedTrains, liveTrains, setGate } from '../engine/school/trainer.js';
 import { commission } from '../engine/school/roster.js';
-import { pauseStrandedVoyages, sailVoyage, setVoyagePoll, voyages } from '../engine/school/voyages.js';
+import { dueArenas, pauseStrandedVoyages, sailVoyage, setVoyagePoll, voyages } from '../engine/school/voyages.js';
 import { localDay } from '../shared/day.js';
 import { COMMISSION, SEALED_USES, VOYAGE } from '../shared/school-rules.js';
 import type { ArenaInfo, GateState, Trip, VoyageView } from '../shared/types.js';
@@ -584,6 +584,18 @@ test('a voyage does not sail while another train runs, or with the school off', 
   await assert.rejects(sailVoyage(ARENA, NOW), /on battery/);
   assert.equal(voyages().length, 0);
   assert.equal(calls.length, 0);
+});
+
+test("an easy-tier arena is never sailed: its sealed uses are kept for the LoRA's verdict (Dec 18)", async () => {
+  seedLocals();
+  backends();
+  const info = await fakeArena();
+  openDb().prepare('UPDATE arenas SET json = ? WHERE id = ?').run(JSON.stringify({ ...info, tier: 'easy' }), ARENA);
+  assert.deepEqual(dueArenas(NOW), [], 'the tick does not sail it');
+  await assert.rejects(sailVoyage(ARENA, NOW), /easy exam tier/);
+  assert.equal(voyages().length, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(arenaInfo(ARENA)!.sealedUses, 0);
 });
 
 // ---------------------------------------------------------------- commissions and trips

@@ -51,7 +51,7 @@ import { lineOfGraduate, spinoffRefusal } from '../market/founding.js';
 import { fromCampus, type TripOptions } from '../market/trips.js';
 import { earnedFloors, getRepo } from '../repos.js';
 import { getSettings } from '../settings.js';
-import { arenaInfo, listArenas } from './arenas.js';
+import { arenaInfo, listArenas, tierOf } from './arenas.js';
 import { bidRaw } from './datasets.js';
 import { predict, standingOf } from './decisions.js';
 import { setRosterHook } from './hooks.js';
@@ -348,7 +348,7 @@ function arenasFor(firmId: string, all: VoyageView[]): string[] {
   const busy = new Set(all.filter(isUnfinished).map((v) => v.arena));
   const last = (arena: string) => all.filter((v) => v.arena === arena).reduce((m, v) => (v.startedAt > m ? v.startedAt : m), '');
   return listArenas()
-    .filter((a) => a.status === 'ready' && repos.has(a.repo) && !busy.has(a.id))
+    .filter((a) => a.status === 'ready' && tierOf(a) === 'hard' && repos.has(a.repo) && !busy.has(a.id))
     .sort((a, z) => last(a.id).localeCompare(last(z.id)) || a.builtAt.localeCompare(z.builtAt))
     .map((a) => a.id);
 }

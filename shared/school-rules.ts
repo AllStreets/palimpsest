@@ -131,6 +131,12 @@ export const ARENA = { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24
  * candidate it tried), and at most `nightMs` of grading a night, so a slow suite never takes the window
  * from the sealed race and the LoRA.
  */
+/**
+ * The easy exam tier (Dec 18): a planted task that names the broken file and shows `window` numbered lines
+ * around the bug, so a 7B to 8B base solves some and a better adapter can show a gap. A repo with a hard
+ * planted arena gets one built by the tick; one that failed is tried again after `retryMs`.
+ */
+export const EASY = { window: 21, edge: 3, retryMs: 7 * 24 * 60 * 60_000, lineChars: 200 } as const;
 export const LESSONS = { perArena: 20, tries: 40, nightMs: 30 * 60_000 } as const;
 /** The repo the engine imports as a library: never asked about, granted or acted on (ruling 1). */
 export const BEAGLE_REPO = 'AllStreets/beagle';

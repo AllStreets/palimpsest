@@ -474,9 +474,9 @@ export function trainedLine(seconds: number): string {
 
 const ARENA_WORD: Record<'planted' | 'past', string> = { planted: 'planted bugs', past: 'past changes' };
 
-/** "the planted bugs arena on tidewater/harbor-ledger". */
-export function arenaWords(a: { repo: string; kind: 'planted' | 'past' }): string {
-  return `the ${ARENA_WORD[a.kind] ?? a.kind} arena on ${a.repo}`;
+/** "the planted bugs arena on tidewater/harbor-ledger"; "the easy planted bugs arena on ..." for the easy exam tier (Dec 18). */
+export function arenaWords(a: { repo: string; kind: 'planted' | 'past'; tier?: 'hard' | 'easy' }): string {
+  return `the ${a.tier === 'easy' ? 'easy ' : ''}${ARENA_WORD[a.kind] ?? a.kind} arena on ${a.repo}`;
 }
 
 /** Where a bred specialist came from: its generation, the voyage's arena, and who commissioned it. */
@@ -487,7 +487,7 @@ export function bredLine(v: { generation: number; commissionedBy: string | null 
 }
 
 /** What a graduate was taught on, and the arenas of its sealed race. */
-export function graduatedLine(g: { examples: number; arenas: string[] }, arenas: Array<{ id: string; repo: string; kind: 'planted' | 'past' }>): string {
+export function graduatedLine(g: { examples: number; arenas: string[] }, arenas: Array<{ id: string; repo: string; kind: 'planted' | 'past'; tier?: 'hard' | 'easy' }>): string {
   const raced = g.arenas.map((id) => {
     const a = arenas.find((x) => x.id === id);
     return a ? arenaWords(a) : `arena ${id}`;

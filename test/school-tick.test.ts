@@ -392,6 +392,35 @@ test('the steps after a long net are handed the time it is, not the time the pas
   }
 });
 
+test('the tick builds the easy exam tier with no click, after the nets and arena resumes and before the voyage (Dec 18)', async () => {
+  const order: string[] = [];
+  const school = startSchool({
+    train: async (net) => {
+      order.push(net);
+      return { net, status: 'trained', reason: null, version: null, promoted: false, train: null };
+    },
+    labels: () => ({ ...all(0), master: 50 }),
+    resume: async () => {
+      order.push('resume');
+    },
+    easy: async () => {
+      order.push('easy');
+    },
+    sail: async () => {
+      order.push('sail');
+    },
+  });
+  try {
+    await school.tick(NOW);
+    assert.deepEqual(order, ['master', 'resume', 'easy', 'sail']);
+    gate = { ...ok(), ok: false, reason: 'on battery' };
+    await school.tick(NOW + MIN);
+    assert.deepEqual(order, ['master', 'resume', 'easy', 'sail'], 'nothing behind a closed gate');
+  } finally {
+    school.stop();
+  }
+});
+
 test('after the nets the tick sails a voyage, and not while a train runs or the gate is closed', async () => {
   const order: string[] = [];
   const school = startSchool({
