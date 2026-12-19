@@ -1156,7 +1156,8 @@ export function easyDue(now: number): Repo[] {
  * The tick's easy arenas (Dec 18), with no click: first resumes any paused easy build
  * (`resumeArenas(now, 'easy')`), then builds one for each repo `easyDue` names, one after another, each
  * while the heavy gate holds and no other build or train runs. A build the gate pauses ends the pass, and
- * the next call goes on with it. The tick calls it only once the night's LoRA and breeding are settled.
+ * the next call goes on with it. The tick calls it after the night's sealed race and before the lessons and
+ * the LoRA (Dec 19), so the LoRA's data holds the new easy arenas out.
  * Returns the arenas it resumed or built.
  */
 export async function buildEasyDue(now: number): Promise<ArenaInfo[]> {
@@ -1466,7 +1467,7 @@ export async function resumeArenas(now: number, tier: ArenaTier = 'hard'): Promi
   const began = Date.now();
   for (const a of listArenas()) {
     // only the tier asked for (Dec 18): the tick's early resume is the hard tier's, and a paused easy build goes
-    // on in the easy tier's own slot (`buildEasyDue`), after the night's LoRA, so it never starves it
+    // on in the easy tier's own slot (`buildEasyDue`), which the tick reaches after the night's sealed race
     if (a.status !== 'paused' || tierOf(a) !== tier || live) continue;
     const repo = getRepo(a.repo);
     if (!repo || refusal(repo)) continue;

@@ -27,8 +27,9 @@
  *   the same night.
  * - After the nets, a tick resumes any arena build a gate loss paused
  *   (`resumeArenas`, each behind the heavy gate); the only one it starts is
- *   the easy exam tier's (`buildEasyDue`, Dec 18), after the night's LoRA
- *   and breeding are settled and before the voyage.
+ *   the easy exam tier's (`buildEasyDue`, Dec 18), after the night's sealed
+ *   race and before the lessons and the LoRA (Dec 19), so the LoRA's data
+ *   holds the new easy arenas out.
  *   Then, once the base model is downloaded and no train is live, the LoRA
  *   trains or resumes (`trainLora`, ruling 24); a refusal or a finished
  *   LoRA waits for the next night, a gate or a pause is tried again at a
@@ -328,6 +329,19 @@ export function startSchool(o: SchoolOptions = {}): School {
           console.error('palimpsest: the school could not score its adapter:', err);
         }
       }
+      // Then the easy exam tier (Dec 18), with no click: an easy arena for each repo with a hard planted one and none
+      // of its own, built behind the heavy gate once the night's race is done and no train is live. It comes before the
+      // lessons and the LoRA (Dec 19): built after them, it waited on a LoRA that ran to the window's close, so no easy
+      // arena was ever built, and only a LoRA whose data is built after an easy arena exists holds one out and is judged
+      // on the easy tier. Nothing is due once one is built (two failed builds wait for a newer hard arena), so it costs a
+      // night's window once per repo and no night key is needed; a build the gate pauses goes on here at a later tick.
+      if (!stopped && getSettings().school.enabled && liveTrains().length === 0) {
+        try {
+          await easy(later());
+        } catch (err) {
+          console.error('palimpsest: the school could not build its easy arenas:', err);
+        }
+      }
       // Then the lessons (Dec 10), once a night and before the LoRA, whose data is built from them: a planted bug of
       // each built arena graded apart from every split. A gate, a train or the night's time that stops them is tried
       // again at a later tick; the LoRA does not wait for them.
@@ -374,17 +388,6 @@ export function startSchool(o: SchoolOptions = {}): School {
       // its train when the LoRA looked) kept the night's base from training at all. With no base on disk there is
       // no LoRA to wait for.
       const settled = !getSettings().school.baseModelReady || (tried.has(loraKey) && tried.has(breedKey));
-      // Then the easy exam tier (Dec 18), with no click: an easy arena for each repo with a hard planted one and none
-      // of its own, built behind the heavy gate once the night's LoRA and breeding are settled, so it never takes their
-      // window. Nothing is due once one is built (a failed one waits a week), so no night key is needed; a build the
-      // gate pauses goes on through `resume` at a later tick.
-      if (!stopped && getSettings().school.enabled && settled && liveTrains().length === 0) {
-        try {
-          await easy(later());
-        } catch (err) {
-          console.error('palimpsest: the school could not build its easy arenas:', err);
-        }
-      }
       if (!stopped && getSettings().school.enabled && settled) {
         try {
           await sail(later());

@@ -421,11 +421,41 @@ test('the tick builds the easy exam tier with no click, after the nets and arena
   }
 });
 
-test("with a base on disk the easy tier waits for the night's LoRA and breeding to settle, and for no train to be live (Dec 18)", async () => {
+test('an easy build that throws does not keep the lessons and the LoRA from running (Dec 19)', async () => {
+  patchSettings({ school: { ...getSettings().school, baseModelReady: true } });
+  const order: string[] = [];
+  const school = startSchool({
+    train: async (net) => ({ net, status: 'thin', reason: null, version: null, promoted: false, train: null }),
+    labels: () => all(0),
+    resume: async () => void order.push('resume'),
+    graduate: async () => void order.push('graduate'),
+    easy: async () => {
+      order.push('easy');
+      throw new Error('a build broke');
+    },
+    lessons: async () => {
+      order.push('lessons');
+      return { status: 'done' };
+    },
+    lora: async () => {
+      order.push('lora');
+      return { status: 'waiting' };
+    },
+    sail: async () => void order.push('sail'),
+  });
+  try {
+    await school.tick(NOW);
+    assert.deepEqual(order, ['resume', 'graduate', 'easy', 'lessons', 'lora']);
+  } finally {
+    school.stop();
+    patchSettings({ school: { ...getSettings().school, baseModelReady: false } });
+  }
+});
+
+test("with a base on disk the easy tier is built after the night's race and before the lessons and the LoRA, never beside a live train (Dec 19)", async () => {
   patchSettings({ school: { ...getSettings().school, baseModelReady: true } });
   const order: string[] = [];
   let loraStatus = 'waiting';
-  let holdOnBreed = false;
   let release: () => void = () => {};
   const school = startSchool({
     train: async (net) => ({ net, status: 'thin', reason: null, version: null, promoted: false, train: null }),
@@ -442,31 +472,53 @@ test("with a base on disk the easy tier waits for the night's LoRA and breeding 
     },
     breed: async () => {
       order.push('breed');
-      // a train still live when the easy tier's turn comes
-      if (holdOnBreed) release = holdTrain({ id: 'train-x', kind: 'voyage', status: 'running', reason: null, startedAt: new Date(NOW).toISOString(), endedAt: null, seconds: 0, steps: null, credits: 0 }, () => {});
       return { status: 'done' };
     },
     easy: async () => void order.push('easy'),
     sail: async () => void order.push('sail'),
   });
   try {
-    // the LoRA waits on its gate: not settled, so no easy build takes its window
+    // a LoRA still waiting on its gate no longer holds the easy tier back: it is built before the lessons and the LoRA
     await school.tick(NOW);
-    assert.deepEqual(order, ['resume', 'graduate', 'lessons', 'lora']);
+    assert.deepEqual(order, ['resume', 'graduate', 'easy', 'lessons', 'lora']);
     order.length = 0;
-    // settled, but a train is live: still none
+    // later the same night: the race is done, the easy tier is looked at again (nothing due costs nothing), then the LoRA
     loraStatus = 'trained';
-    holdOnBreed = true;
     await school.tick(NOW + MIN);
-    assert.deepEqual(order, ['resume', 'lora', 'breed', 'sail'], 'no easy build beside a live train (the voyage refuses one itself)');
-    release();
-    order.length = 0;
-    // settled and nothing live: the easy tier, then the voyage
-    await school.tick(NOW + 2 * MIN);
-    assert.deepEqual(order, ['resume', 'easy', 'sail']);
+    assert.deepEqual(order, ['resume', 'easy', 'lora', 'breed', 'sail']);
   } finally {
     release();
     school.stop();
+    patchSettings({ school: { ...getSettings().school, baseModelReady: false } });
+  }
+  // the next night, a race that leaves a train live: no easy build beside it
+  const order2: string[] = [];
+  patchSettings({ school: { ...getSettings().school, baseModelReady: true } });
+  const school2 = startSchool({
+    train: async (net) => ({ net, status: 'thin', reason: null, version: null, promoted: false, train: null }),
+    labels: () => all(0),
+    resume: async () => void order2.push('resume'),
+    graduate: async () => {
+      order2.push('graduate');
+      release = holdTrain({ id: 'train-y', kind: 'voyage', status: 'running', reason: null, startedAt: new Date(NOW).toISOString(), endedAt: null, seconds: 0, steps: null, credits: 0 }, () => {});
+    },
+    lessons: async () => {
+      order2.push('lessons');
+      return { status: 'done' };
+    },
+    lora: async () => {
+      order2.push('lora');
+      return { status: 'waiting' };
+    },
+    easy: async () => void order2.push('easy'),
+    sail: async () => void order2.push('sail'),
+  });
+  try {
+    await school2.tick(NOW);
+    assert.deepEqual(order2, ['resume', 'graduate'], 'no easy build, lessons or LoRA beside a live train');
+  } finally {
+    release();
+    school2.stop();
     patchSettings({ school: { ...getSettings().school, baseModelReady: false } });
   }
 });

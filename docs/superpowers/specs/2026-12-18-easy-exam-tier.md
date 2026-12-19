@@ -33,12 +33,12 @@ build state reads as before. An easy arena is a planted build (`build('planted',
 `easy-<repo>-<6 hex>`) with its own seed, and it never plants on a line any task of the repo's arenas
 already holds (so no easy sealed task is the same bug as a hard race, breeding or sealed task).
 
-No click is needed. The school tick, once a night, after the night's LoRA and breeding are settled and
-before the voyage, calls `buildEasyDue`: for each repo that qualifies (connected, market on, test
+No click is needed. The school tick, after the night's sealed race and before the lessons and the LoRA
+(moved there on Dec 19, see below), with no train live, calls `buildEasyDue`: for each repo that qualifies (connected, market on, test
 command) and has a hard planted arena ready or spent (today ember, f1pixelcup, palimpsest), it builds an
 easy arena when the repo has none building, paused or ready, and none failed in the last 7 days (after 2 failures in a row, not until a newer hard arena). A spent
 easy arena is rebuilt the same way. Builds are behind the heavy gate as always; a paused one resumes
-in the easy slot on a later tick, never before the LoRA.
+in the easy slot on a later tick.
 
 ## Racing: the verdict comes from the easy tier
 
@@ -56,10 +56,20 @@ commissions, `sailVoyage`) do not sail easy arenas, so their 10 sealed uses are 
 verdict. Lessons are not drawn from easy arenas, and the existing bars keep every lesson out of any file
 an easy task holds.
 
+## The easy slot moves before the LoRA (Dec 19)
+
+On the first night the slot waited for the LoRA and breeding to settle. A 14B LoRA started at 05:02
+(after a sealed race the idle gate stopped and an engine restart reran) and paused at the window's close,
+so the slot was never reached and no easy arena was built. Since only a LoRA whose data is built after an
+easy arena exists is judged on the easy tier, every night the slot waits on the LoRA costs a night of
+easy results. The slot now runs right after the sealed race, before the lessons and the LoRA, with no
+train live. Nothing is due once a repo has its easy arena, so the cost is one window's build time per
+repo, once; the voyage still waits for the LoRA and breeding to settle.
+
 ## Review fixes (Dec 18, second commit)
 
 - A paused easy build resumes only in the easy slot (`buildEasyDue` calls `resumeArenas(now, 'easy')`),
-  after the night's LoRA and breeding are settled; the tick's early `resumeArenas` is the hard tier's alone.
+  (Dec 19: the slot is now before the lessons and the LoRA); the tick's early `resumeArenas` is the hard tier's alone.
 - A run's tier is fixed by the data it was built without (`runTier`: its `sealedArenas` names an easy
   arena, by row or by its `easy-` id; a tier an evaluation recorded is kept). An easy-tier run whose easy
   arenas are all gone or changed is refused with that reason, never raced on the hard tier.
