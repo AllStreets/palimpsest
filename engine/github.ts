@@ -9,7 +9,7 @@ export type GhErrorKind = 'missing' | 'auth' | 'notfound' | 'network' | 'other';
 
 /** What gh, git and Go's net package print when GitHub cannot be reached at all. */
 const NETWORK_FAILURE =
-  /no route to host|network is unreachable|no such host|could not resolve host|temporary failure in name resolution|dial tcp.*lookup|error connecting to|timed? ?out|i\/o timeout|connection refused|connection reset|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN/i;
+  /no route to host|network is unreachable|no such host|could not resolve host|temporary failure in name resolution|dial tcp.*lookup|error connecting to|timed? ?out|i\/o timeout|connection refused|connection reset|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|handshake|deadline exceeded|HTTP 50[0234]\b|bad gateway|gateway time-?out|service unavailable/i;
 
 /** A gh CLI failure, classified so callers can show a readable, specific error. */
 export class GhError extends Error {
@@ -83,6 +83,13 @@ export async function classifyGhFailure(
   if (auth.code !== 0) {
     if (NETWORK_FAILURE.test(`${auth.stderr}\n${auth.stdout}\n${result.stderr}`)) {
       return new GhError('network', 'Cannot reach GitHub: the network appears to be down. Check your connection, then try again.');
+    }
+    // gh auth status calls any failure but a timeout an invalid token, so a GitHub 5xx read as "Not logged in" 257 times
+    // while he was logged in (Dec 20). A login still stored (gh auth token reads it without the network; the token is
+    // never kept or shown) means GitHub could not be reached to check it.
+    const stored = await runner('gh', ['auth', 'token'], { timeoutMs: TIMEOUT_MS }).catch(() => ({ stdout: '', stderr: '', code: 1 }));
+    if (stored.code === 0 && stored.stdout.trim() !== '') {
+      return new GhError('network', 'Cannot reach GitHub to check the login: GitHub may be down or slow. The login is still stored; try again later.');
     }
     return new GhError('auth', 'Not logged in to the GitHub CLI. Run `gh auth login`, then try again.');
   }

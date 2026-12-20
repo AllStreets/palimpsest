@@ -567,8 +567,8 @@ test('a designer call that runs out of time twice pauses the voyage for the nigh
   assert.equal(liveTrains().length, 0);
   assert.equal(ledgerOf('train.paused').length, 1);
   assertSchoolReplays();
-  // not again tonight, but the next night
-  assert.deepEqual(dueArenas(NOW + HOUR), []);
+  // not again tonight, but the next night (a night runs noon to noon, so an hour on from a time after 11:00 is the next night: Dec 20)
+  assert.deepEqual(dueArenas(NOW), []);
   assert.deepEqual(dueArenas(NOW + DAY), [ARENA]);
 
   failing = false;

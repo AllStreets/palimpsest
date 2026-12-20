@@ -182,6 +182,11 @@ test('GhError kind network, in plain words, when gh auth status fails offline', 
     'Get "https://api.github.com/": context deadline exceeded: i/o timeout',
     'dial tcp 140.82.112.5:443: connect: connection refused',
     'read tcp: read: connection reset by peer',
+    // Dec 20: during GitHub's outages the log said "Not logged in" 257 times while he was logged in all along
+    'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
+    'HTTP 504: 504 Gateway Timeout (https://api.github.com/graphql)',
+    'HTTP 502: Bad Gateway (https://api.github.com/)',
+    'HTTP 503: Service Unavailable',
   ]) {
     setRunner(async (cmd, args) => {
       if (args[0] === 'auth') return { stdout: '', stderr: out, code: 1 };
@@ -196,6 +201,22 @@ test('GhError kind network, in plain words, when gh auth status fails offline', 
       return true;
     });
   }
+});
+
+test('GhError kind network when gh auth status fails but the login is still stored (Dec 20)', async () => {
+  setRunner(async (cmd, args) => {
+    if (args[0] === 'auth' && args[1] === 'token') return { stdout: 'stored-token\n', stderr: '', code: 0 };
+    if (args[0] === 'auth') return { stdout: '', stderr: 'X Failed to log in to github.com account AllStreets (keyring)\n- The token in keyring is invalid.', code: 1 };
+    return { stdout: '', stderr: 'some repo list failure', code: 1 };
+  });
+
+  await assert.rejects(availableRepos(), (err) => {
+    assert.ok(err instanceof GhError);
+    assert.equal(err.kind, 'network');
+    assert.match(err.message, /Cannot reach GitHub/);
+    assert.doesNotMatch(err.message, /stored-token|gh auth login/);
+    return true;
+  });
 });
 
 test('GhError kind other when gh fails for another reason and auth is fine', async () => {
