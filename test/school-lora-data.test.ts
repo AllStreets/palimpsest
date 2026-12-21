@@ -206,6 +206,30 @@ test('hunksToEdits widens a repeated line until unique and reproduces the after 
   assert.equal(hunksToEdits(UTIL, '@@ -5 +5 @@\n-  return 9;\n+  return 2;\n'), null);
 });
 
+test("hunksToEdits drops a diff's unchanged context lines, so a find is only as wide as uniqueness needs (Dec 21)", () => {
+  // Dec 20's race: the 14B LoRA answered with finds of 290 to 1662 chars and none applied; its data's finds carried git's 3 context lines a side.
+  const before = Array.from({ length: 30 }, (_, i) => `const v${i} = ${i};\n`).join('');
+  const after = before.replace('const v12 = 12;\n', 'const v12 = 120;\n').replace('const v20 = 20;\n', 'const v20 = 20;\nconst extra = 1;\n');
+  const dir = join(tempDir, 'context');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'a'), before);
+  writeFileSync(join(dir, 'b'), after);
+  const r = spawnSync('git', ['diff', '--no-index', '-U3', 'a', 'b'], { cwd: dir, encoding: 'utf8', env: { PATH: '/usr/bin:/bin', HOME: '/nonexistent', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } });
+  const got = hunksToEdits(before, r.stdout);
+  assert.ok(got, 'the patch becomes edits');
+  assert.deepEqual(got, [
+    { find: 'const v12 = 12;\n', replace: 'const v12 = 120;\n' },
+    // a pure insertion anchors on one neighbouring line
+    { find: 'const v20 = 20;\n', replace: 'const v20 = 20;\nconst extra = 1;\n' },
+  ]);
+  assert.equal(applyAll(before, got), after);
+
+  // A repeated changed line still widens only as far as it must.
+  const patch = '@@ -3,4 +3,4 @@\n }\n export function b() {\n-  return 1;\n+  return 2;\n }\n';
+  const edits = hunksToEdits(UTIL, patch);
+  assert.deepEqual(edits, [{ find: 'export function b() {\n  return 1;\n', replace: 'export function b() {\n  return 2;\n' }]);
+});
+
 test("a race task's change is never in the data either (Dec 5), and a breeding task's still is", async () => {
   const w = world();
   // the sealed commit stands here as a race task, and util as a breeding one
@@ -568,10 +592,10 @@ test('the same change in a fork trains once, and the build is the same bytes eac
  * The world's set as the builder wrote it before local passes existed (Dec 5, 9cafb93): its train and valid files' sha256 and its examples' refs in order.
  * Since Dec 8 the files also hold exploring examples, and each race-shaped example's last user turn asks for the
  * race's schema as the mlx provider asks in a race: the answers alone are these bytes (b3b268da… and 023f9bf1… before
- * the schema line), the order is unchanged.
+ * the schema line), the order is unchanged. Dec 21: train is a55fe8c5... (c23a3d54... before) as finds lost the diff's context lines.
  */
 const GOLD = {
-  train: 'c23a3d54c29ee4f2259763a02caec4ad6e59cce08918c1bc1993f340a7a854b0',
+  train: 'a55fe8c5d85f5efb32fa62bf6b903f91cf441c0a5421dd2762c4193b9445c7e6',
   valid: 'a4bbe2209fbbe2c30ea9cf1244f9be44c40933d270e4f8035fb5001183dcaaff',
   order: 'e1b3e7c93c4176e9c99b952e39f1545872b9fcd82d2b7d82adda273e67d29e51',
 };

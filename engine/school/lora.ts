@@ -100,7 +100,7 @@ import { closeSync, copyFileSync, existsSync, fstatSync, mkdirSync, openSync, re
 import { join } from 'node:path';
 
 import { BASES, baseSpec, type BaseId } from '../../shared/bases.js';
-import { GATE, LESSONS_REBUILD_MIN, LORA, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
+import { GATE, LESSONS_REBUILD_MIN, LORA, LORA_DATA_FORMAT, SEALED_USES, VOYAGE } from '../../shared/school-rules.js';
 import type { ArenaInfo, ArenaTier, DataMix, Graduate, Interval, Repo, TrainState } from '../../shared/types.js';
 import { isTestCode } from '../audit/schema.js';
 import { openDb } from '../db.js';
@@ -295,7 +295,13 @@ export function hunksToEdits(before: string, patch: string): Array<{ find: strin
     const e = s + h.count;
     if (s < 0 || e > lines.length || join_(s, e) !== h.old.join('')) return null;
     if (placed.length && s < placed[placed.length - 1].e) return null;
-    placed.push({ s, e, text: h.neu.join('') });
+    // Dec 21: the diff's unchanged context lines are not part of the change. Left in, every find carried
+    // git's 3 lines a side, and a LoRA trained on them answered with long finds that did not apply.
+    let head = 0;
+    while (head < h.old.length && head < h.neu.length && h.old[head] === h.neu[head]) head++;
+    let tail = 0;
+    while (tail < h.old.length - head && tail < h.neu.length - head && h.old[h.old.length - 1 - tail] === h.neu[h.neu.length - 1 - tail]) tail++;
+    placed.push({ s: s + head, e: e - tail, text: h.neu.slice(head, h.neu.length - tail).join('') });
   }
 
   // The after text, from the hunks alone.
@@ -1359,6 +1365,8 @@ export interface LoraRun {
   evaluationAskedAt?: string | null;
   /** The sha256 of the train and valid files it was built on (Dec 2): failed runs on the same data are capped. */
   dataHash?: string;
+  /** The shape of its data's edits (Dec 21, `LORA_DATA_FORMAT`); absent on a run built before it, shape 1. */
+  dataFormat?: number;
   /** The last finite training loss the trainer reported, and its step (Dec 3). */
   lastLoss?: { step: number; loss: number } | null;
   /**
@@ -1782,6 +1790,15 @@ export function lessonRebuildDue(run: LoraRun): boolean {
 }
 
 /**
+ * Whether the night builds `run`'s base's data again because its data has an older edit shape (Dec 21,
+ * `LORA_DATA_FORMAT`): as lessonRebuildDue, only once its race is settled, never while it is unraced, due or held.
+ */
+export function formatRebuildDue(run: LoraRun): boolean {
+  if (run.status !== 'trained' || run.bred || run.evaluationHeld || !raceSettled(run)) return false;
+  return (run.dataFormat ?? 1) < LORA_DATA_FORMAT;
+}
+
+/**
  * Another of the school's bases to train instead of A (Stage 3, rotation.ts): its folder, the longest
  * sequence it trains at (examples over it are left out of its copy of the data, never cut short),
  * its size for the local credits and its repo for the record.
@@ -1975,7 +1992,7 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
       }
     }
     // a first-line LoRA whose base has lessons planted since its data was built is built again (Dec 12); a bred child never is
-    if (run?.status === 'trained' && (child || !lessonRebuildDue(run))) return answer('trained', null, run);
+    if (run?.status === 'trained' && (child || !(lessonRebuildDue(run) || formatRebuildDue(run)))) return answer('trained', null, run);
     // nothing is built or started for a train the switch or the gate would refuse now
     if (!getSettings().school.enabled) return answer('waiting', 'the Institute is off', run);
     if (!trainerPython()) return answer('failed', 'The trainer is not set up on this Mac', run);
@@ -2098,6 +2115,7 @@ export async function trainLora(now: number = Date.now(), o: { base?: LoraBase; 
         sealedArenas,
         evaluations: [],
         dataHash,
+        dataFormat: LORA_DATA_FORMAT,
         checkpoints: [],
         best: null,
         perf: [],

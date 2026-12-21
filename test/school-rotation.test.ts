@@ -16,7 +16,7 @@ import { loraArgs, loraBaseDir, setLessonRefs, type LoraTrainResult } from '../e
 import { baseStates, lessonLine, nightBase, nightBases, nightLine, parseVmStat, prepareHeavy, ROTATION_FROM, setHeavyDeps, setNightTrainer, trainNight, type BaseState } from '../engine/school/rotation.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import type { BaseId } from '../shared/bases.js';
-import { LESSONS_REBUILD_MIN, LORA } from '../shared/school-rules.js';
+import { LESSONS_REBUILD_MIN, LORA, LORA_DATA_FORMAT } from '../shared/school-rules.js';
 import { setUp, tearDown } from './guild-fixtures.js';
 
 /** 03:00 local on 4 December 2026: the night of Dec 3 to 4, which trains A alone. */
@@ -243,7 +243,7 @@ test('Dec 12: with every base trained and raced, ten or more lessons they have n
   await onDisk('d');
   const runs = join(paths().school, 'ctl', 'lora');
   const raced = [{ at: '2026-12-10T07:00:00.000Z', status: 'failed', reason: 'x', train: 'train-eval-x', arenas: [], sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null }];
-  const put = (id: string, o: object) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, base: 'x', status: 'trained', createdAt: '2026-12-09T00:00:00.000Z', evaluations: raced, ...o }));
+  const put = (id: string, o: object) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, base: 'x', status: 'trained', createdAt: '2026-12-09T00:00:00.000Z', evaluations: raced, dataFormat: LORA_DATA_FORMAT, ...o }));
   put('lora-0000000a', { base: 'mlx-community/Qwen2.5-Coder-7B-Instruct-4bit', createdAt: '2026-12-01T00:00:00.000Z' });
   put('lora-000000c1', { baseId: 'c' });
   put('lora-000000d1', { baseId: 'd' });
@@ -276,6 +276,30 @@ test('Dec 12: with every base trained and raced, ten or more lessons they have n
     calls = [];
     put('lora-000000c1', { baseId: 'c', evaluations: [] });
     put('lora-0000000a', { base: 'mlx-community/Qwen2.5-Coder-7B-Instruct-4bit', createdAt: '2026-12-01T00:00:00.000Z', evaluations: [], evaluationHeld: 'held' });
+    assert.deepEqual(lessonLine(), []);
+  } finally {
+    setLessonRefs(null);
+  }
+});
+
+test('Dec 21: a raced LoRA built on an older edit shape is rebuilt; one unraced, held or already on the new shape is not', async () => {
+  await onDisk('c');
+  await onDisk('d');
+  setLessonRefs(() => []);
+  const runs = join(paths().school, 'ctl', 'lora');
+  const raced = [{ at: '2026-12-21T07:00:00.000Z', status: 'failed', reason: 'x', train: 'train-eval-x', arenas: [], sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null }];
+  const put = (id: string, o: object) => writeFileSync(join(runs, `${id}.json`), JSON.stringify({ id, base: 'x', status: 'trained', createdAt: '2026-12-20T00:00:00.000Z', evaluations: raced, ...o }));
+  try {
+    // A on the new shape, C held, D unraced, all on the old shape but A: none is due
+    put('lora-0000000a', { base: 'mlx-community/Qwen2.5-Coder-7B-Instruct-4bit', createdAt: '2026-12-01T00:00:00.000Z', dataFormat: LORA_DATA_FORMAT });
+    put('lora-000000c1', { baseId: 'c', evaluationHeld: 'held' });
+    put('lora-000000d1', { baseId: 'd', evaluations: [] });
+    assert.deepEqual(lessonLine(), []);
+    // D raced and settled on the old shape (no dataFormat): due
+    put('lora-000000d1', { baseId: 'd' });
+    assert.deepEqual(lessonLine(), ['d']);
+    // rebuilt on the new shape: no longer due
+    put('lora-000000d1', { baseId: 'd', dataFormat: LORA_DATA_FORMAT });
     assert.deepEqual(lessonLine(), []);
   } finally {
     setLessonRefs(null);

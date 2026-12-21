@@ -179,6 +179,13 @@ export function voyageQueued(v: Pick<VoyageView, 'status' | 'generation' | 'scor
  * would spend a night's train on a handful of new examples.
  */
 export const LESSONS_REBUILD_MIN = 10;
+/**
+ * The shape of the LoRA data's edits (Dec 21). 1: a find kept the diff's unchanged context lines (3 a side);
+ * 2: a find holds the changed lines alone, widened only until unique. A LoRA built on an older shape is due a
+ * rebuild once its race is settled (lora.ts `formatRebuildDue`): Dec 20's 14B answered with finds of 290 to
+ * 1662 chars that never applied, and lost 0 of 12 to its base's 4 of 12.
+ */
+export const LORA_DATA_FORMAT = 2;
 /** Sealed races an arena's sealed split allows before it is spent (ruling 25). */
 export const SEALED_USES = 10;
 /** A firm's commission of a voyage (ruling 22, Decision 15). */

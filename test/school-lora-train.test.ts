@@ -37,7 +37,7 @@ import { schoolView } from '../engine/school/api.js';
 import { startSchool } from '../engine/school/tick.js';
 import { liveTrains, pauseAll, setGate } from '../engine/school/trainer.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
-import { LORA } from '../shared/school-rules.js';
+import { LORA, LORA_DATA_FORMAT } from '../shared/school-rules.js';
 import type { GateState, SchoolSettings } from '../shared/types.js';
 import { setUp, tearDown, tempDir } from './guild-fixtures.js';
 
@@ -540,6 +540,7 @@ test('after two failed LoRA runs on the same data the next night trains nothing 
     assert.equal((await p).status, 'failed');
   }
   assert.equal(new Set(loraRuns().map((r) => r.dataHash)).size, 1, 'both runs trained on the same data');
+  assert.ok(loraRuns().every((r) => r.dataFormat === LORA_DATA_FORMAT), 'a new run records the data\'s edit shape (Dec 21)');
   const held = await trainLora(NIGHT + LORA_FAIL_CAP * 86_400_000);
   assert.equal(held.status, 'refused');
   assert.match(held.reason ?? '', /failed 2 times on the same data/);
@@ -1600,4 +1601,37 @@ test("Dec 12: ten or more lessons a raced base's LoRA has not seen build its dat
   } finally {
     setLessonRefs(null);
   }
+});
+
+test('Dec 21: a raced LoRA built on an older edit shape builds its data again, and trains; one on the new shape does not', async () => {
+  baseReady();
+  const first = trainLora(NIGHT);
+  await flush();
+  finish(spawned[0], 600, 600);
+  assert.equal((await first).status, 'trained');
+  const id1 = loraRuns()[0].id;
+  const file = join(paths().school, 'ctl', 'lora', `${id1}.json`);
+  const { dataFormat: _, ...old } = JSON.parse(readFileSync(file, 'utf8')) as LoraRun;
+  const evaluations = [{ at: new Date(NIGHT).toISOString(), status: 'failed', reason: 'x', train: 'train-eval-x', arenas: [], sealed: null, baseSealed: null, vsBase: null, credits: 0, graduate: null }];
+
+  // unraced on the old shape: raced first, nothing built
+  writeFileSync(file, JSON.stringify(old));
+  assert.equal((await trainLora(NIGHT + 86_400_000)).status, 'trained');
+  assert.equal(built.length, 1);
+
+  // raced and settled on the old shape: built again, and a new LoRA trains on the new shape
+  writeFileSync(file, JSON.stringify({ ...old, evaluations }));
+  const second = trainLora(NIGHT + 2 * 86_400_000);
+  await flush();
+  assert.equal(built.length, 2, 'the data is built again');
+  assert.equal(spawned.length, 2, 'a new LoRA trains');
+  assert.equal(loraRuns()[1].dataFormat, LORA_DATA_FORMAT);
+  finish(spawned[1], 600, 600);
+  assert.equal((await second).status, 'trained');
+
+  // that one raced too: on the new shape, nothing more
+  const file2 = join(paths().school, 'ctl', 'lora', `${loraRuns()[1].id}.json`);
+  writeFileSync(file2, JSON.stringify({ ...(JSON.parse(readFileSync(file2, 'utf8')) as LoraRun), evaluations }));
+  assert.equal((await trainLora(NIGHT + 3 * 86_400_000)).status, 'trained');
+  assert.equal(built.length, 2);
 });
