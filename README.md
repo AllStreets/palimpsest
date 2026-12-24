@@ -68,7 +68,8 @@ It also reads your READMEs against your code, with every claim checked to a file
 
 - **Off by default.** The market, push mode and the Institute are switched on one repo at a time.
 - **Sandboxed runs.** Every agent works in a fresh clone under a deny-by-default `sandbox-exec` profile, with no shell, no credentials and a per-stage network proxy. Commands go through a broker that refuses pushes, history rewrites and credential access.
-- **One pusher.** No agent can push. The engine pushes only its own `palimpsest/` branches and never force-pushes.
+- **One pusher.** No agent can push. The engine pushes its own `palimpsest/` branches, and your default branch only in push mode. It never force-pushes.
+- **Checked merges.** In push mode, a change that passes every gate is merged into your default branch as a merge commit, tested and built again, then pushed. If the branch is protected or GitHub's checks are still running, the city opens a pull request and merges it once they pass, as a squash, or as a merge commit where squash is not allowed. A merge made under earned autonomy is always a merge commit. The city never rebases. Its pull request merges name the exact inspected commit and never use `--admin`, `--auto` or `--delete-branch`.
 - **An append-only ledger.** Every bid, award, diff, test run, inspection, push and payment is recorded, and the ledger alone can rebuild the market.
 - **Earned autonomy.** The city may act on its own for a kind of work only after its master net has agreed with my decisions 95% of the time over the last 50, and only when I grant it. A revert revokes the grant.
 - **Local first.** Everything runs on your Mac. No account, no telemetry, and your Claude login is never read.
