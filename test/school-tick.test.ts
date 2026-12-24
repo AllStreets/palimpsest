@@ -421,6 +421,53 @@ test('the tick builds the easy exam tier with no click, after the nets and arena
   }
 });
 
+test("Dec 23: once the night's LoRA is settled its adapter races the same night, once, before the breeding", async () => {
+  patchSettings({ school: { ...getSettings().school, baseModelReady: true } });
+  const order: string[] = [];
+  let loraStatus = 'waiting';
+  const school = startSchool({
+    train: async (net) => ({ net, status: 'thin', reason: null, version: null, promoted: false, train: null }),
+    labels: () => all(0),
+    resume: async () => void order.push('resume'),
+    graduate: async () => void order.push('graduate'),
+    lateRace: async () => {
+      order.push('late');
+      return true;
+    },
+    easy: async () => void order.push('easy'),
+    lessons: async () => {
+      order.push('lessons');
+      return { status: 'done' };
+    },
+    lora: async () => {
+      order.push('lora');
+      return { status: loraStatus };
+    },
+    breed: async () => {
+      order.push('breed');
+      return { status: 'done' };
+    },
+    sail: async () => void order.push('sail'),
+  });
+  try {
+    // the LoRA still training: no late race
+    await school.tick(NOW);
+    assert.deepEqual(order, ['resume', 'graduate', 'easy', 'lessons', 'lora']);
+    order.length = 0;
+    // it finished: the late race, then the breeding and the voyage
+    loraStatus = 'trained';
+    await school.tick(NOW + MIN);
+    assert.deepEqual(order, ['resume', 'easy', 'lora', 'late', 'breed', 'sail']);
+    order.length = 0;
+    // once a night
+    await school.tick(NOW + 2 * MIN);
+    assert.deepEqual(order, ['resume', 'easy', 'sail']);
+  } finally {
+    school.stop();
+    patchSettings({ school: { ...getSettings().school, baseModelReady: false } });
+  }
+});
+
 test('an easy build that throws does not keep the lessons and the LoRA from running (Dec 19)', async () => {
   patchSettings({ school: { ...getSettings().school, baseModelReady: true } });
   const order: string[] = [];

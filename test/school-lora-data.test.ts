@@ -33,6 +33,10 @@ import type { Repo } from '../shared/types.js';
 import { putArena, putLora, putRun, putTask } from './distil-fixtures.js';
 import { checks, FULL, setUp, tearDown, tempDir } from './guild-fixtures.js';
 
+// Dec 23: the golden values below were recorded on Central time, and the order of the examples follows local days, so
+// the file failed on Eastern time (his Mac on holiday). Pinned to the zone they were recorded in.
+process.env.TZ = 'America/Chicago';
+
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = new Date(2026, 10, 12, 3, 0).getTime();
 const ago = (days: number) => new Date(NOW - days * DAY).toISOString();

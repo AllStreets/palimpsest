@@ -160,6 +160,12 @@ export interface SchoolOptions {
   lessons?: (now: number) => Promise<{ status: string }>;
   /** Scores a trained adapter against its base on a sealed race and graduates it if it wins (ruling 25); defaults to `graduateDue`. */
   graduate?: (now: number) => Promise<unknown>;
+  /**
+   * The late race (Dec 23): once the night's LoRA is settled, an adapter due a race runs it the same night when
+   * LATE_RACE_MS or more of the window is left; answers whether it raced. Defaults to lora.ts `dueAdapters`,
+   * breeding.ts `windowEnd` and `raceNight`.
+   */
+  lateRace?: (now: number) => Promise<boolean>;
   /** Mines his repos' history for durability rows (offline, cached, bounded) before the labels are counted; defaults to `mineHistory`. */
   mine?: (now: number) => Promise<unknown>;
   /** Tonight's breeding (Stage 5) after the LoRA, answering `waiting` when a gate stopped it; defaults to breeding.ts `breedNight`. */
@@ -201,6 +207,9 @@ function trainedTonight(net: NetName, night: string): boolean {
   });
 }
 
+/** The window a late race needs left (Dec 23): Dec 20's easy race ran 22 minutes; an hour leaves room for a slow one. */
+export const LATE_RACE_MS = 60 * 60_000;
+
 /** Starts the nightly retrain: `{ tick(), stop() }`. The interval is unref'd, so it never holds the engine open. */
 export function startSchool(o: SchoolOptions = {}): School {
   const gate = o.gate ?? readGate;
@@ -219,6 +228,20 @@ export function startSchool(o: SchoolOptions = {}): School {
   const lora = o.lora ?? (async (now: number) => (await import('./rotation.js')).trainNight(now));
   // breeding.ts races the first line's adapter as lora.ts's graduateDue did, and from Stage 5's first night a screened child when none is due
   const graduate = o.graduate ?? (async (now: number) => (await import('./breeding.js')).raceNight(now));
+  const lateRace =
+    o.lateRace ??
+    (async (now: number) => {
+      const { dueAdapters, loraRuns } = await import('./lora.js');
+      const due = new Set(dueAdapters());
+      if (due.size === 0) return false;
+      // never a second race in a night (Sonnet review): an adapter the early race stopped or left partial waits for the next night
+      const night = nightOf(now);
+      if (loraRuns().some((r) => due.has(r.id) && (r.evaluations ?? []).some((e) => nightOf(Date.parse(e.at)) === night))) return false;
+      const breeding = await import('./breeding.js');
+      if (breeding.windowEnd(now) - now < LATE_RACE_MS) return false;
+      await breeding.raceNight(now);
+      return true;
+    });
   const lessons = o.lessons ?? (async (now: number) => (await import('./arenas.js')).plantLessons(now));
   const breedStep = o.breed ?? (async (now: number) => (await import('./breeding.js')).breedNight(now));
   const report = o.report ?? (async (now: number) => (await import('./breeding.js')).reportDue(now));
@@ -365,6 +388,18 @@ export function startSchool(o: SchoolOptions = {}): School {
         } catch (err) {
           tried.add(loraKey);
           console.error('palimpsest: the school could not train its LoRA:', err);
+        }
+      }
+      // Then the late race (Dec 23): the race above runs before the LoRA, so a LoRA trained tonight waited a whole
+      // day to race. Once the night's LoRA is settled, an adapter due a race runs it now when an hour or more of the
+      // window is left (a race that starts late is cut off at the close and spends a sealed use for nothing).
+      const lateKey = `${night}\ngraduate-late`;
+      if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && tried.has(loraKey) && liveTrains().length === 0 && !tried.has(lateKey)) {
+        tried.add(lateKey);
+        try {
+          await lateRace(later());
+        } catch (err) {
+          console.error('palimpsest: the school could not race its new adapter:', err);
         }
       }
       // Then tonight's breeding (Stage 5), once the night's LoRA is settled and nothing else holds a train: the plan
