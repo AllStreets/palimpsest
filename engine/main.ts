@@ -33,6 +33,7 @@ import { ENGINE_STOPPED_REASON, failInterruptedTrains, pauseAll } from './school
 import { isSampleHome } from './sample.js';
 import { bootSampleEngine } from './sample-boot.js';
 import { startServer } from './server.js';
+import { watchLag } from './lag.js';
 import { refreshUsageCalibration } from './usage.js';
 
 async function main(): Promise<void> {
@@ -164,6 +165,8 @@ async function main(): Promise<void> {
   // Phase 4 ruling 12: the nightly retrain. Each tick does nothing while the school is off or the light gate says no;
   // never started on a sample home (sampleMain) or by a test (tests call startSchool themselves, with fakes).
   const school = startSchool();
+  // Dec 24: a stall of 5 s or more is logged with the school step that ran, so the next one can be told apart.
+  watchLag();
   // Phase 4 ruling 21: every ready (or spent) arena is known to Beagle before anything races on it, and scratch
   // clones an earlier engine left are removed. Only here, never on a sample home or under a test.
   registerArenas().catch((err) => console.error('palimpsest: the arenas could not be registered with Beagle:', err));

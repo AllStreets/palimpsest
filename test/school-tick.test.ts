@@ -12,7 +12,7 @@ import { realSpawner, setSpawner, type SpawnLine, type Spawned, type Spawner } f
 import { acquire } from '../engine/market/budget.js';
 import { query, record } from '../engine/ledger.js';
 import type { TrainNetResult } from '../engine/school/nets.js';
-import { registerAbort, schoolOff, startSchool, TRAIN_ORDER, TURNED_OFF_REASON } from '../engine/school/tick.js';
+import { registerAbort, schoolOff, startSchool, tickStep, TRAIN_ORDER, TURNED_OFF_REASON } from '../engine/school/tick.js';
 import { holdTrain, liveTrains, setGate } from '../engine/school/trainer.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { FEATURES } from '../shared/net-features.js';
@@ -662,6 +662,33 @@ test('inside the window a market run in flight is waited for, never killed, and 
     const after = await acquire('ollama:qwen2.5-coder:7b', 'work', 1, { now: NOW });
     assert.equal(after.ok, true);
     after.lease.release();
+  } finally {
+    school.stop();
+  }
+});
+
+test('Dec 24: the step a pass is in is readable while it runs, and cleared once it ends', async () => {
+  const seen: Array<ReturnType<typeof tickStep>> = [];
+  const school = startSchool({
+    train: async (net) => ({ net, status: 'trained', reason: null, version: null, promoted: false, train: null }),
+    labels: () => ({ ...all(0), master: 50 }),
+    resume: async () => {
+      seen.push(tickStep());
+    },
+    easy: async () => {
+      seen.push(tickStep());
+      throw new Error('boom');
+    },
+    sail: async () => {
+      seen.push(tickStep());
+    },
+  });
+  try {
+    assert.equal(tickStep(), null);
+    await school.tick(NOW);
+    assert.deepEqual(seen.map((s) => s?.step), ['resume', 'easy', 'voyage']);
+    assert.ok(seen.every((s) => s && Number.isFinite(Date.parse(s.since))));
+    assert.equal(tickStep(), null, 'cleared after the pass, even past a step that threw');
   } finally {
     school.stop();
   }

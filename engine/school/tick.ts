@@ -210,6 +210,27 @@ function trainedTonight(net: NetName, night: string): boolean {
 /** The window a late race needs left (Dec 23): Dec 20's easy race ran 22 minutes; an hour leaves room for a slow one. */
 export const LATE_RACE_MS = 60 * 60_000;
 
+/** The step a school pass is in now and since when (Dec 24): Dec 24's LoRA data build ran its test checks for hours
+ * with nothing in the log, and looked like a hung tick. Read by GET /api/school; a step of five minutes or more is logged when it ends. */
+let current: { step: string; since: string } | null = null;
+export function tickStep(): { step: string; since: string } | null {
+  return current ? { ...current } : null;
+}
+/** A step of this long or more is logged when it ends. */
+export const STEP_LOG_MS = 5 * 60_000;
+
+async function inStep<T>(step: string, fn: () => Promise<T>): Promise<T> {
+  const began = Date.now();
+  current = { step, since: new Date(began).toISOString() };
+  try {
+    return await fn();
+  } finally {
+    current = null;
+    const ms = Date.now() - began;
+    if (ms >= STEP_LOG_MS) console.log(`palimpsest: the school's ${step} step took ${Math.round(ms / 60_000)} min`);
+  }
+}
+
 /** Starts the nightly retrain: `{ tick(), stop() }`. The interval is unref'd, so it never holds the engine open. */
 export function startSchool(o: SchoolOptions = {}): School {
   const gate = o.gate ?? readGate;
@@ -311,7 +332,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       if (!tried.has(mineKey)) {
         tried.add(mineKey);
         try {
-          await mine(now);
+          await inStep('mine', () => mine(now));
         } catch (err) {
           console.error('palimpsest: the school could not read his repos\' history:', err);
         }
@@ -324,7 +345,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       const out: TickResult = { reason: null, night, asked, acted, trained: [], results: [] };
       for (const net of due) {
         if (stopped || !getSettings().school.enabled) break;
-        const r = await train(net, now, deps);
+        const r = await inStep(`net ${net}`, () => train(net, now, deps));
         out.results.push(r);
         // the gate or the switch stopped it: nothing is recorded, and it is tried again at a later tick tonight
         if (r.status === 'waiting' || r.status === 'stopped') break;
@@ -334,7 +355,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       // A paused arena build goes on with its untried candidates (new ones are his click, or the easy tier's below).
       if (!stopped && getSettings().school.enabled) {
         try {
-          await resume(later());
+          await inStep('resume', () => resume(later()));
         } catch (err) {
           console.error('palimpsest: the school could not resume an arena build:', err);
         }
@@ -347,7 +368,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && liveTrains().length === 0 && !tried.has(gradKey)) {
         tried.add(gradKey);
         try {
-          await graduate(later());
+          await inStep('race', () => graduate(later()));
         } catch (err) {
           console.error('palimpsest: the school could not score its adapter:', err);
         }
@@ -360,7 +381,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       // night's window once per repo and no night key is needed; a build the gate pauses goes on here at a later tick.
       if (!stopped && getSettings().school.enabled && liveTrains().length === 0) {
         try {
-          await easy(later());
+          await inStep('easy', () => easy(later()));
         } catch (err) {
           console.error('palimpsest: the school could not build its easy arenas:', err);
         }
@@ -371,7 +392,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       const lessonKey = `${night}\nlessons`;
       if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && liveTrains().length === 0 && !tried.has(lessonKey)) {
         try {
-          const r = await lessons(later());
+          const r = await inStep('lessons', () => lessons(later()));
           if (r.status !== 'waiting') tried.add(lessonKey);
         } catch (err) {
           tried.add(lessonKey);
@@ -383,7 +404,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       const loraKey = `${night}\nlora`;
       if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && liveTrains().length === 0 && !tried.has(loraKey)) {
         try {
-          const r = await lora(later());
+          const r = await inStep('lora', () => lora(later()));
           if (r.status !== 'waiting' && r.status !== 'paused') tried.add(loraKey);
         } catch (err) {
           tried.add(loraKey);
@@ -397,7 +418,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && tried.has(loraKey) && liveTrains().length === 0 && !tried.has(lateKey)) {
         tried.add(lateKey);
         try {
-          await lateRace(later());
+          await inStep('late race', () => lateRace(later()));
         } catch (err) {
           console.error('palimpsest: the school could not race its new adapter:', err);
         }
@@ -407,7 +428,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       const breedKey = `${night}\nbreed`;
       if (!stopped && getSettings().school.enabled && getSettings().school.baseModelReady && tried.has(loraKey) && liveTrains().length === 0 && !tried.has(breedKey)) {
         try {
-          const r = await breedStep(later());
+          const r = await inStep('breed', () => breedStep(later()));
           if (r.status !== 'waiting') tried.add(breedKey);
         } catch (err) {
           tried.add(breedKey);
@@ -425,7 +446,7 @@ export function startSchool(o: SchoolOptions = {}): School {
       const settled = !getSettings().school.baseModelReady || (tried.has(loraKey) && tried.has(breedKey));
       if (!stopped && getSettings().school.enabled && settled) {
         try {
-          await sail(later());
+          await inStep('voyage', () => sail(later()));
         } catch (err) {
           console.error('palimpsest: the school could not sail a voyage:', err);
         }

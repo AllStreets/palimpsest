@@ -39,7 +39,7 @@ import { askEvaluation, baseReady, downloadBase, graduates, loraRuns, onBase, re
 import { baseDownloading, baseOnDisk, basesView, downloadBaseOf } from './bases.js';
 import { familyTree } from './genomes.js';
 import { netCard, netCards, versions } from './nets.js';
-import { registerAbort } from './tick.js';
+import { registerAbort, tickStep } from './tick.js';
 import { liveTrains } from './trainer.js';
 import { trainerStatus, type TrainerStatus } from './trainer-env.js';
 import { voyage, voyages } from './voyage-table.js';
@@ -265,6 +265,8 @@ export interface SchoolView {
     /** The newest LoRA on base A as it stands: its steps saved of its whole, the best checkpoint, and its last sealed race; null before any. */
     latest: LatestLora | null;
   };
+  /** The step the school's pass is in now, if one is running (Dec 24). */
+  step: { step: string; since: string } | null;
   /** The local model server: up (and the adapter it serves) or down. */
   server: { up: boolean; adapterId: string | null };
   /** The school's bases (Stage 3): each pinned repo, revision and licence, on disk or downloading, and his last click on each. */
@@ -311,6 +313,7 @@ export async function schoolView(now: number = Date.now()): Promise<SchoolView> 
       held: heldLora(),
       latest: latestLora(),
     },
+    step: tickStep(),
     server: await serverNow(),
     bases: basesView().map((b) => ({ ...b, last: lastBaseDownloads.get(b.id) ?? null })),
     family: familyTree(baseReady()),
