@@ -10,6 +10,7 @@ import {
   GhError,
   headChecks,
   issueState,
+  mergeCityPR,
   mergedPRs,
   mergePR,
   MergeMethodError,
@@ -418,6 +419,60 @@ test('only a merge-method refusal is a MergeMethodError; any other failed merge 
   ]) {
     answer(text);
     await assert.rejects(mergePR('acme/widgets', 9, 'b'.repeat(40)), (err: unknown) => err instanceof GhError && !(err instanceof MergeMethodError) && (err as Error).message.includes(text));
+  }
+});
+
+test('no merge argv carries --admin, --auto or --delete-branch, on any path', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] }); // the not-ready retry waits a few seconds
+  const sha = 'b'.repeat(40);
+  const msg = { subject: 'Fix it (#9)', body: 'Palimpsest-Job: job-1\n' };
+  const noSquash = 'GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)';
+  const noMergeCommit = 'GraphQL: Merge commits are not allowed on this repository. (mergePullRequest)';
+  const review = 'GraphQL: At least 1 approving review is required. (mergePullRequest)';
+  const notReady = 'GraphQL: Pull request is still being processed (mergePullRequest)';
+
+  // What gh says to each call in turn ('' is success), and the styles the city then tries.
+  const paths: { answers: string[]; styles: string[] }[] = [
+    { answers: [''], styles: ['--squash'] },
+    { answers: [noSquash, ''], styles: ['--squash', '--merge'] },
+    { answers: [noSquash, noMergeCommit], styles: ['--squash', '--merge'] },
+    { answers: [review], styles: ['--squash'] },
+    { answers: [notReady, ''], styles: ['--squash', '--squash'] },
+    { answers: [notReady, noSquash, ''], styles: ['--squash', '--squash', '--merge'] },
+  ];
+  const all: string[][] = [];
+  const record = (answers: string[]) => {
+    const calls: string[][] = [];
+    setRunner(async (_cmd, args) => {
+      if (args[0] !== 'pr' || args[1] !== 'merge') return { stdout: '', stderr: '', code: 0 };
+      const stderr = answers[calls.length] ?? review;
+      calls.push(args);
+      all.push(args);
+      return { stdout: '', stderr, code: stderr ? 1 : 0 };
+    });
+    return calls;
+  };
+
+  for (const { answers, styles } of paths) {
+    const calls = record(answers);
+    let done = false;
+    const merging = mergeCityPR('acme/widgets', 9, sha, msg).finally(() => (done = true));
+    while (!done) {
+      await new Promise((ok) => setImmediate(ok));
+      t.mock.timers.tick(5_000);
+    }
+    await merging;
+    assert.deepEqual(calls.map((a) => a.find((w) => w === '--squash' || w === '--merge' || w === '--rebase')), styles);
+  }
+  for (const answer of ['', noMergeCommit, review]) {
+    record([answer]);
+    await mergePR('acme/widgets', 9, sha).catch(() => {});
+  }
+
+  assert.equal(all.length, paths.reduce((n, p) => n + p.styles.length, 0) + 3);
+  for (const args of all) {
+    assert.ok(!args.some((w) => /^--(admin|auto|delete-branch)(=|$)/.test(w)), args.join(' '));
+    assert.equal(args[args.indexOf('--match-head-commit') + 1], sha, args.join(' '));
   }
 });
 
