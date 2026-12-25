@@ -764,10 +764,11 @@ const EASY_SALT = 0x5eed_ea5e;
  * Every planted-bug candidate at the base, at most `max` (ARENA.mutants), in an order seeded by the head;
  * only in the files of `only` when it is given (lessons: the files the suite reaches).
  */
-async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants, only?: ReadonlySet<string>, seen?: { unread: number }, easy?: { lines: ReadonlySet<string> }): Promise<Candidate[]> {
+async function plant(id: string, sha: string, command: string, max: number = ARENA.mutants, only?: ReadonlySet<string>, seen?: { unread: number }, easy?: { lines: ReadonlySet<string>; round?: number }): Promise<Candidate[]> {
   const base = arenaBase(id);
-  // an easy build (Dec 18) draws in its own order, so it is not the hard build's first bugs over again
-  const seed = (parseInt(sha.slice(0, 8), 16) ^ (easy ? EASY_SALT : 0)) >>> 0;
+  // an easy build (Dec 18) draws in its own order, so it is not the hard build's first bugs over again; a
+  // repo's second easy build (Dec 25, `easyRound`) is turned again, so it does not grade the first's misses anew
+  const seed = (parseInt(sha.slice(0, 8), 16) ^ (easy ? EASY_SALT : 0) ^ Math.imul(easy?.round ?? 0, 0x9e3779b1)) >>> 0;
   const all: Mutant[] = [];
   for (const file of await trackedFiles(id, sha)) {
     if (only && !only.has(file)) continue;
@@ -1128,8 +1129,8 @@ export function buildEasy(repo: Repo, now: number, o: { signal?: AbortSignal } =
 
 /**
  * The repos an easy arena is due for (Dec 18), by name: those an arena could be built from now with a
- * hard planted arena ready or spent, and no easy arena building, paused or ready, nor one that failed
- * within `EASY.retryMs`. A spent easy arena is built again.
+ * hard planted arena ready or spent, no easy arena building or paused, fewer than `EASY.perRepo` ready
+ * (Dec 25), and none that failed within `EASY.retryMs`. A spent easy arena is built again.
  */
 export function easyDue(now: number): Repo[] {
   const out: Repo[] = [];
@@ -1138,7 +1139,8 @@ export function easyDue(now: number): Repo[] {
     const hard = arenas.some((a) => a.kind === 'planted' && tierOf(a) === 'hard' && (a.status === 'ready' || a.status === 'spent'));
     if (!hard) continue;
     const easy = arenas.filter((a) => tierOf(a) === 'easy');
-    if (easy.some((a) => a.status === 'building' || a.status === 'paused' || a.status === 'ready')) continue;
+    if (easy.some((a) => a.status === 'building' || a.status === 'paused')) continue;
+    if (easy.filter((a) => a.status === 'ready').length >= EASY.perRepo) continue;
     // the failures since the newest hard planted arena and the newest easy one that did not fail: after
     // EASY.maxFailures in a row the repo waits for a new hard arena; before, each waits EASY.retryMs
     const since = arenas
@@ -1153,10 +1155,12 @@ export function easyDue(now: number): Repo[] {
 }
 
 /**
- * The tick's easy arenas (Dec 18), with no click: first resumes any paused easy build
- * (`resumeArenas(now, 'easy')`), then builds one for each repo `easyDue` names, one after another, each
- * while the heavy gate holds and no other build or train runs. A build the gate pauses ends the pass, and
- * the next call goes on with it. The tick calls it after the night's sealed race and before the lessons and
+ * The tick's easy arenas (Dec 18), with no click: builds one for each repo `easyDue` names, one after
+ * another, each while the heavy gate holds and no other build or train runs, then resumes any paused easy
+ * build (`resumeArenas(now, 'easy')`) with the pass's time left. New builds go first (Dec 25): a paused
+ * build of a slow suite (palimpsest's, about 8 hours) took every pass, so no other repo's arena was built
+ * while it lasted; a repo with a build in flight is never due, so new builds cannot hold the resumes off
+ * for long. A build the gate or the pass's time pauses ends the pass, and the next call goes on with it. The tick calls it after the night's sealed race and before the lessons and
  * the LoRA (Dec 19), so the LoRA's data holds the new easy arenas out.
  * Returns the arenas it resumed or built.
  */
@@ -1170,21 +1174,29 @@ export async function buildEasyDue(now: number): Promise<ArenaInfo[]> {
   const timer = setTimeout(() => ctl.abort(EASY_PASS_REASON), easyPassMs);
   timer.unref?.();
   try {
-    const out: ArenaInfo[] = await resumeArenas(now, 'easy', { signal: ctl.signal });
-    if (out.some((a) => a.status === 'paused')) return out;
+    const out: ArenaInfo[] = [];
     for (const repo of easyDue(now + (Date.now() - began))) {
-      if (live || liveTrains().length > 0 || ctl.signal.aborted) break;
+      if (live || liveTrains().length > 0 || ctl.signal.aborted) return out;
       const g = await readGate('heavy', now + (Date.now() - began));
-      if (!g.ok) break;
+      if (!g.ok) return out;
       const info = await buildEasy(repo, now + (Date.now() - began), { signal: ctl.signal });
       if (!info.id) break;
       out.push(info);
-      if (info.status === 'paused') break;
+      if (info.status === 'paused') return out;
     }
-    return out;
+    if (ctl.signal.aborted || live || liveTrains().length > 0) return out;
+    return [...out, ...(await resumeArenas(now + (Date.now() - began), 'easy', { signal: ctl.signal }))];
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * How many easy arenas of `repo` other than `id` were built before (Dec 25), failed ones apart: 0 for its
+ * first, which draws as every easy build did before, and 1 for its second, whose draw is turned by it.
+ */
+export function easyRound(repo: string, id: string): number {
+  return listArenas(repo).filter((a) => a.id !== id && tierOf(a) === 'easy' && a.status !== 'failed').length;
 }
 
 /** Why an easy build paused at the end of its pass's time (Dec 19). */
@@ -1353,7 +1365,7 @@ async function build(kind: ArenaInfo['kind'], repo: Repo, now: number, o: { sign
     const keepCap = state.keep ?? ARENA.keepPlanted;
     if (!state.candidates) {
       // an easy build (Dec 18) never plants on a line a task of the repo's arenas holds, so no easy task is a bug another split already showed
-      const easy = state.tier === 'easy' ? { lines: lessonBars(repo.fullName).lines } : undefined;
+      const easy = state.tier === 'easy' ? { lines: lessonBars(repo.fullName).lines, round: easyRound(repo.fullName, state.id) } : undefined;
       state.candidates = await plant(state.id, state.sha, repo.checks?.test ?? '', state.mutants ?? ARENA.mutants, undefined, undefined, easy);
       writeState(state);
       putProgress(infoOf(state, 'building', null, now));

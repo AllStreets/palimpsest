@@ -24,7 +24,7 @@ import { paths } from '../engine/home.js';
 import { query, record } from '../engine/ledger.js';
 import { unattended } from '../engine/market/budget.js';
 import { getRepo } from '../engine/repos.js';
-import { arenaInfo as arenaInfoOf, arenaTasks, buildEasy, buildEasyDue, EASY_PASS_REASON, setEasyPassMs, buildPast, buildPlanted, easyDue, easyRegion, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, racedRefs, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
+import { arenaInfo as arenaInfoOf, arenaTasks, buildEasy, buildEasyDue, easyRound, EASY_PASS_REASON, setEasyPassMs, buildPast, buildPlanted, easyDue, easyRegion, BUSY_REFUSAL, candidatesOf, failingTests, listArenas, mutantCapMs, namesFile, pastCandidatesOf, pauseStrandedBuilds, racedRefs, resumeArenas, sealedRefs, setArenaGatePoll, setMutantCap, showTask, type Candidate, type PastInput, type PastTruth, type PlantedInput, type PlantedTruth } from '../engine/school/arenas.js';
 import { ARENA, EASY } from '../shared/school-rules.js';
 import { verifyReplay } from '../engine/market/replay.js';
 import { sailVoyage } from '../engine/school/voyages.js';
@@ -1203,10 +1203,36 @@ test("a paused easy build is resumed only in the easy tier's slot (buildEasyDue)
   assert.equal(arenaInfoOf(paused.id)?.status, 'paused');
   const resumed = await buildEasyDue(NOW + 2000);
   assert.deepEqual(resumed.map((a) => [a.id, a.tier, a.status]), [[paused.id, 'easy', 'ready']]);
-  assert.deepEqual(easyDue(NOW + 3000), [], 'a ready easy arena is not built again');
+  // Dec 25: a repo stands at up to EASY.perRepo ready easy arenas
+  assert.equal(EASY.perRepo, 2);
+  assert.deepEqual(easyDue(NOW + 3000).map((r) => r.fullName), [FULL], 'one ready easy arena: a second is due');
+  const second: ArenaInfo = { ...arenaInfoOf(paused.id)!, id: 'easy-fake-2', builtAt: new Date(NOW + 2500).toISOString() };
+  openDb().prepare('INSERT OR REPLACE INTO arenas (id, repo, json) VALUES (?, ?, ?)').run(second.id, second.repo, JSON.stringify(second));
+  assert.deepEqual(easyDue(NOW + 3000), [], 'two ready easy arenas: no third');
+  // the first easy build draws as before; a second is turned by its round
+  assert.equal(easyRound(FULL, paused.id), 1);
+  assert.equal(easyRound(FULL, 'easy-new'), 2);
+  openDb().prepare('DELETE FROM arenas WHERE id = ?').run(second.id);
+  assert.equal(easyRound(FULL, paused.id), 0);
   // a spent easy arena is built again
   openDb().prepare('UPDATE arenas SET json = ? WHERE id = ?').run(JSON.stringify({ ...arenaInfoOf(paused.id)!, status: 'spent' }), paused.id);
   assert.deepEqual(easyDue(NOW + 4000).map((r) => r.fullName), [FULL]);
+});
+
+test("Dec 25: an easy pass builds a due repo's new arena before it resumes another repo's paused build", async () => {
+  const repo = tinyRepo();
+  assert.ok(repo);
+  hardRow('planted-fake-1', NOW - 1000);
+  // another repo's easy build, paused: before Dec 25 it took the whole pass
+  const other: ArenaInfo = { id: 'easy-other-paused', repo: 'someone/slow', kind: 'planted', tier: 'easy', sha: 'b'.repeat(40), tasks: { breeding: 0, race: 0, sealed: 0 }, candidates: 0, kept: 0, sealedUses: 0, sealedHash: null, builtAt: new Date(NOW - 500).toISOString(), status: 'paused', reason: EASY_PASS_REASON };
+  openDb().prepare('INSERT OR REPLACE INTO arenas (id, repo, json) VALUES (?, ?, ?)').run(other.id, other.repo, JSON.stringify(other));
+  openDb().prepare('INSERT OR REPLACE INTO repos (full_name, json) VALUES (?, ?)').run(other.repo, JSON.stringify({ ...repo, fullName: other.repo }));
+  setGate(async () => gateState(true));
+  const out = await buildEasyDue(NOW);
+  assert.deepEqual(out.map((a) => a.repo), [FULL, other.repo], 'both ran: the new build, then the resume');
+  assert.equal(out[0].repo, FULL, 'the due repo is built first');
+  assert.equal(out[0].tier, 'easy');
+  assert.equal(out[0].status, 'ready', out[0].reason ?? '');
 });
 
 test("an easy pass that runs past its time pauses the build with its grades kept, and a later pass goes on with it (Dec 19)", async (t) => {

@@ -135,9 +135,11 @@ export const ARENA = { mutants: 120, keepPlanted: 60, keepPast: 40, maxTurns: 24
  * The easy exam tier (Dec 18): a planted task that names the broken file and shows `window` numbered lines
  * around the bug, so a 7B to 8B base solves some and a better adapter can show a gap. A repo with a hard
  * planted arena gets one built by the tick; one that failed is tried again after `retryMs`, and after
- * `maxFailures` in a row not until the repo has a newer hard planted arena.
+ * `maxFailures` in a row not until the repo has a newer hard planted arena. A repo stands at up to `perRepo`
+ * ready easy arenas (Dec 25): Dec 25's race led its base 0.25 on 12 sealed easy tasks and could not tell the
+ * lead from luck, so a second arena of each repo adds its sealed tasks to the next adapters' races.
  */
-export const EASY = { window: 21, edge: 3, retryMs: 7 * 24 * 60 * 60_000, maxFailures: 2, lineChars: 200, passMs: 75 * 60_000 } as const;
+export const EASY = { window: 21, edge: 3, retryMs: 7 * 24 * 60 * 60_000, maxFailures: 2, lineChars: 200, passMs: 75 * 60_000, perRepo: 2 } as const;
 export const LESSONS = { perArena: 20, tries: 40, nightMs: 30 * 60_000 } as const;
 /** The repo the engine imports as a library: never asked about, granted or acted on (ruling 1). */
 export const BEAGLE_REPO = 'AllStreets/beagle';
