@@ -37,8 +37,9 @@ if [[ "${1:-}" != "--now" ]]; then
   done
 fi
 launchctl kickstart -k "gui/$(id -u)/com.palimpsest.engine"
-for i in {1..40}; do
+# 120 tries (Dec 25): a start that morning took about three minutes, past the two the script waited
+for i in {1..120}; do
   curl -s -m3 "127.0.0.1:$PORT/api/health" | grep -q '"ok":true' && { echo "engine up"; exit 0; }
   sleep 3
 done
-echo "engine did not come back within 2 minutes"; exit 1
+echo "engine did not come back within 6 minutes"; exit 1

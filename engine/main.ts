@@ -34,18 +34,22 @@ import { isSampleHome } from './sample.js';
 import { bootSampleEngine } from './sample-boot.js';
 import { startServer } from './server.js';
 import { watchLag } from './lag.js';
+import { startupClock, startupLine } from './startup.js';
 import { refreshUsageCalibration } from './usage.js';
 
 async function main(): Promise<void> {
   // A sample home (tools/sample.ts) reaches nothing real, from the first call on: `ollama list` and gh go to the
   // sample stand-in and the budget reads the sample's own folders. Its runs are scripted, so none is failed here.
   if (isSampleHome()) return sampleMain();
+  const clock = startupClock();
   // An analysis the last engine was running when it stopped can never finish: say so, with a Retry.
   failInterruptedAnalyses();
   // Likewise a run the last engine had live: its strays are reaped, it ends crashed and its job returns to the board once (ruling 16).
   await failInterruptedRuns();
+  clock.mark('interrupted runs');
   // Phase 4 ruling 7: a train the last engine had running is reaped if it still runs and paused in the ledger.
   await failInterruptedTrains();
+  clock.mark('interrupted trains');
   // ...and an arena build or a voyage it had going reads paused ("the engine stopped") until the tick resumes it
   try {
     pauseStrandedBuilds();
@@ -53,13 +57,16 @@ async function main(): Promise<void> {
   } catch (err) {
     console.error('palimpsest: a stopped build or voyage could not be marked paused:', err);
   }
+  clock.mark('stranded builds');
   // a graduates' server the last engine left running (ruling 26), only while it is still ours
   await reapStrayServer().catch((err) => console.error('palimpsest: a stray mlx server could not be reaped:', err));
   // Beagle's concurrency a graduation race set aside when the last engine stopped mid-race
   await restoreBeagleConcurrency().catch((err) => console.error("palimpsest: Beagle's concurrency could not be put back:", err));
+  clock.mark('mlx server and Beagle');
   // The five firms are seeded here and only here (never inside startServer, so tests never run ollama list).
   // An agent whose Ollama model is not installed seeds retired; seeding is idempotent per firm.
   const installed = await installedModels();
+  clock.mark('installed models');
   seedFirms(installed);
   // An agent that seeded retired for a missing model comes back once that model is installed.
   reviveAgents(installed);
@@ -70,6 +77,7 @@ async function main(): Promise<void> {
   // Task 17: the treasury books every payment and cost from the event bus. Every hour it checks
   // for bankruptcy (72 hours below zero); once a day it sells dark towers and hires (ruling 6).
   installTreasury();
+  clock.mark('firms, campus and treasury');
   // Dec 5: the award rule and pay rule in Settings take effect from here (an economy.rules row when they changed); nothing past is redone.
   try {
     const r = startEconomy();
@@ -91,11 +99,13 @@ async function main(): Promise<void> {
   installDecisions();
   // Phase 4 Task 23: the roster reads the school's specialists, hires prefer them where the router is trusted, and the daily tick may commission a voyage.
   installRoster();
+  clock.mark('economy, lessons and installs');
   try {
     backfillMilestones(Date.now());
   } catch (err) {
     console.error('palimpsest: the milestone backfill failed:', err);
   }
+  clock.mark('milestones backfill');
   const every = (name: string, fn: (now: number) => void, ms: number) => {
     const once = () => {
       try {
@@ -121,10 +131,14 @@ async function main(): Promise<void> {
   } catch (err) {
     console.error('palimpsest: the cut-short acts could not be closed:', err);
   }
+  clock.mark('sweeps and cut-short acts');
   const { close, port } = await startServer();
+  clock.mark('server');
   const stopped = existsSync(paths().stop);
   // eslint-disable-next-line no-console
   console.log(`Palimpsest engine listening on 127.0.0.1:${port} (stop file ${stopped ? 'present' : 'absent'})`);
+  const slowStart = startupLine(clock.steps());
+  if (slowStart) console.log(slowStart);
   // The scheduler always starts; each tick does nothing while the stop file is set, so clearing it
   // resumes the market without a restart.
   // Task 18 ruling: a past day with ledger entries and no report (the engine was down at midnight) gets one now,
