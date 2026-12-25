@@ -571,8 +571,10 @@ describe('anthropic api complete', () => {
     const api = await fakeApi([{ hang: true, blocks: [], usage: { input_tokens: 4000, output_tokens: 0 } }]);
     enable();
     const started = Date.now();
-    await assert.rejects(anthropicProvider({ baseUrl: api.base, keychain: fakeKc }).complete(input({ maxMs: 60 })));
+    // Long enough for the request to be sent on a loaded machine: a call stopped before that has spent nothing.
+    await assert.rejects(anthropicProvider({ baseUrl: api.base, keychain: fakeKc }).complete(input({ maxMs: 2000 })));
     assert.ok(Date.now() - started < 5000);
+    assert.equal(api.requests.length, 1, 'the request reached the fake API');
     const rows = openDb().prepare("SELECT usd FROM credits WHERE kind = 'school'").all() as Array<{ usd: number }>;
     assert.equal(rows.length, 1);
     assert.ok(rows[0].usd > 0);
