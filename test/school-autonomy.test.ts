@@ -20,7 +20,7 @@ import { repoTowerId } from '../engine/market/ship.js';
 import { mirrorDir } from '../engine/mirror.js';
 import { getRepo, layEarnedFloor } from '../engine/repos.js';
 import { askDue, BEAGLE_REPO, decline, grant, grantOf, grants, isBeagle, mayAct, noteActed, noteActResult, revoke, revokeOnRevert, suspend } from '../engine/school/autonomy.js';
-import { agreement, installDecisions, registerPrediction } from '../engine/school/decisions.js';
+import { agreement, installDecisions, registerPrediction, resolve } from '../engine/school/decisions.js';
 import { startSchool } from '../engine/school/tick.js';
 import { getSettings, patchSettings } from '../engine/settings.js';
 import { repoMarketDefaults } from '../shared/market-rules.js';
@@ -251,6 +251,35 @@ test('an eligible kind with a trusted master asks once', () => {
   openDb().exec("DELETE FROM ledger WHERE kind = 'autonomy.asked'");
   installNet(constant('master', 3, 0.95), { trusted: false });
   assert.deepEqual(askDue(clock), []);
+});
+
+/**
+ * A window of exactly `AGREE.window` decisions of `propose:readme-gap`, `agreed` of them agreed. His
+ * dismissals are on another repo and come first, so FULL passes its own test and only the pooled rate differs.
+ */
+function windowAgreeing(agreed: number): void {
+  putRepo(OTHER);
+  for (let i = 0; i < AGREE.window - agreed; i++) {
+    const k = storeJobRow(`against-${i}`, { repo: OTHER, source: 'proposal', status: 'proposed' });
+    registerPrediction(k, null, clock);
+    later();
+    resolve(k, 'dismiss', clock);
+    later();
+  }
+  clock = agreedDecisions('propose:readme-gap', FULL, agreed, clock);
+  const a = agreement('propose:readme-gap', FULL);
+  assert.deepEqual([a.rows, a.agreed, a.repoOk], [AGREE.window, agreed, true]);
+}
+
+test('47 of 50 agreed (94%) offers no ask', () => {
+  windowAgreeing(47);
+  assert.deepEqual(askDue(clock), []);
+  assert.equal(grantOf('propose:readme-gap', FULL), null);
+});
+
+test('48 of 50 agreed (96%, the fewest that reaches 95%) offers the ask', () => {
+  windowAgreeing(48);
+  assert.deepEqual(askDue(clock).map((g) => [g.kind, g.repo, g.state]), [['propose:readme-gap', FULL, 'asked']]);
 });
 
 test("a repo's agreement carries its own last ten beside the kind's window", () => {
@@ -489,6 +518,18 @@ test('mayAct suspends when the window is no longer eligible or the repo test fai
   openDb().prepare("UPDATE ledger SET json = json_set(json, '$.skewed', json('[\"propose:readme-gap\"]')) WHERE kind = 'net.trained' AND json_extract(json, '$.version.net') = 'master'").run();
   await refused('propose:readme-gap', FULL, j.id, 'The master is skewed on propose:readme-gap.');
   assert.equal(grantOf('propose:readme-gap', FULL)?.state, 'granted');
+});
+
+test('mayAct refuses a prediction of 0.89 and allows one of 0.901', async () => {
+  granted('propose:readme-gap');
+  installNet(constant('master', 3, 0.89), { at: new Date(clock).toISOString() });
+  const under = proposal('under');
+  await refused('propose:readme-gap', FULL, under.id, "The master's guess on propose:readme-gap:job-under is 0.89, under 0.9.");
+  assert.equal(grantOf('propose:readme-gap', FULL)?.state, 'granted', 'a low guess refuses without a suspension');
+  // just over the threshold: the fixture's net goes through a logit, so exactly 0.9 comes back a hair under it
+  installNet(constant('master', 4, 0.901), { at: new Date(clock).toISOString() });
+  const enough = proposal('enough');
+  assert.deepEqual(await mayAct('propose:readme-gap', FULL, enough.id, clock), { ok: true, reason: null });
 });
 
 test('mayAct refuses with the master missing, untrusted or old, no prediction, 0.89, and a guess from a replaced master 9 days old', async () => {
