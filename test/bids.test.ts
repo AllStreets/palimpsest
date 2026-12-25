@@ -198,6 +198,14 @@ test('openBidding opens a window of bidWindowSec and eligibleAgents filters by f
   assert.deepEqual(eligibleAgents(j).map((a) => a.id), ['a1']);
 });
 
+test('by default bidding opens for two minutes: bidsCloseAt is 120 s after opening', () => {
+  assert.equal(getSettings().bidWindowSec, 120);
+  // Literal times, so neither side of the check is worked out from the setting.
+  const j = bidding('normal', {}, Date.parse('2026-11-09T14:00:00.000Z'));
+  assert.equal(j.bidsCloseAt, '2026-11-09T14:02:00.000Z');
+  assert.equal(job(j.id)?.bidsCloseAt, '2026-11-09T14:02:00.000Z', 'and it is stored');
+});
+
 test('a graduate bids only in its sheltered lane: low-tier jobs whose scope is test files alone', () => {
   const school = { origin: 'school' as const, parents: [], generation: 0, at: '2026-12-02T00:00:00.000Z' };
   addAgent('grad-qwen25c7-1', 'alpha', 'mlx:grad-qwen25c7-1' as ModelRef, { bidsOn: ['low', 'normal'], lineage: school });
